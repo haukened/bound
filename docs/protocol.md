@@ -1,0 +1,134 @@
+# Protocol
+
+Status: **provisional** until the M0 prototypes pass. Version 1.
+
+All structures are deterministic CBOR. Signatures are ECDSA P-256 with SHA-256 over a purpose label (for example `bound/v1/receipt`) followed by the encoded structure. Unknown versions and algorithms are rejected.
+
+## Identity log
+
+Each entry contains: `version`, `sequence`, `previous_hash`, `type`, `body`, and one or more signatures. The identity ID is the SHA-256 hash of entry 0. Entry types and required signers are listed in [identity.md](identity.md).
+
+Rules for accepting a log:
+
+1. Sequence numbers are continuous and hashes link.
+2. Every signer was active immediately before the entry. A new device also signs its own enrollment.
+3. If two valid entries share a sequence number, stop using the log for new transfers.
+4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. Between two recovery-signed branches, treat as conflict and stop.
+5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
+6. A device with any restriction can't sign log entries that change devices or policy. Only an unrestricted device or the recovery key can.
+7. Never accept a shorter log than one already seen, except under rule 4.
+
+Two devices that change the log while apart create a conflict. To make this rare, a device fetches the latest log from the relay, if one is reachable, before signing a change. A conflict is resolved with the recovery key.
+
+## Enrollment
+
+Both devices must be on the same local network. Either side may show the QR code; the other scans it. The device already in the identity is **E**, the new one **N**.
+
+1. The QR code carries the protocol version, the displaying device's role, a fresh public key, a random 128-bit session ID and its LAN address. Instead of scanning, the user can type an 8-character code that only locates the session; keys are then exchanged in step 2 and protected by the comparison in step 3.
+2. Both connect over an encrypted channel. The scanner first sends a **commitment** to its fresh public key and nonce, then the displayer sends its nonce, then the scanner reveals. This prevents an attacker from searching for a matching code.
+3. Both derive a 6-digit code from the whole exchange and display it. **The user confirms the codes match on both devices.**
+4. N sends its device public keys and name. E adds an enroll entry, with user presence. N countersigns. New devices are unrestricted unless the user chooses otherwise here.
+5. E sends the complete log, relay details and the discovery key, encrypted to N.
+
+A session is single-use and expires after 5 minutes. A photographed QR code alone is not enough to join or hijack a session, provided the user compares the codes.
+
+## Transfer file
+
+One transfer is encrypted once and used unchanged on LAN and relay. For the relay it is sent in parts ([Uploading in parts](#uploading-in-parts)).
+
+| Part | Readable by the relay | Contents |
+|---|---|---|
+| Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size and count |
+| Wrapped keys | Yes (cannot open) | For each device: recipient type, device ID, prekey ID, wrapped file key |
+| Upload authorization | Yes | Sender signature over the hash of the parts above |
+| Payload | No | File in 1 MiB chunks |
+| Manifest | No | Name, type, size, SHA-256 of the original, thumbnail, sender signature |
+
+- The transfer ID is a random 128-bit value created once per send. Retries reuse it.
+- `file_key` is 32 random bytes. Payload and manifest keys are derived from it with HKDF-SHA256 and different labels.
+- Payload chunks use AES-256-GCM. The nonce contains the chunk number and a final-chunk flag, so truncation and reordering are detected.
+- The manifest signature also covers the transfer ID, recipient identity and a hash of the preamble and wrapped keys. A recipient therefore cannot pass the transfer on as if it were addressed to someone else.
+- Section lengths are computable before encryption, so everything can be written in one pass.
+
+### Wrapping the file key
+
+The file key is sealed with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180), DHKEM P-256, HKDF-SHA256, AES-256-GCM) to the device's **prekey**, and the result is sealed again to its hardware **agreement key**. Opening it needs both. The preamble is bound in as associated data.
+
+Each wrapped key is about 200 bytes. A post-quantum hybrid suite is reserved but not in v0.1.
+
+### Prekeys
+
+Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
+
+## LAN
+
+**Discovery.** Devices advertise `_bound._tcp` with a random instance name and a tag: HMAC of the current 15-minute period under the identity's discovery key. Only the owner's devices recognize it. The discovery key is replaced whenever a device is removed. The removal entry contains the new key, wrapped for each remaining device. Devices keep recognizing the previous tag until every remaining device has synced, so one that missed the removal can still be found and told.
+
+**Before TLS.** A TLS server reveals its certificate, and so its permanent key, to anyone who connects. Therefore both sides first prove they know the discovery key (a MAC over fresh nonces from both), or the session ID during enrollment. Without that proof, the connection closes with nothing revealed.
+
+**Connection.** TLS 1.3 with mutual authentication. Certificates are self-signed with each device's signing key and are accepted only if that key is active in the identity log. There are no certificate authorities. If the key isn't in the local log, the connection may be used **only** to exchange log entries. It becomes a normal connection if a valid extension of the log shows the device is active.
+
+**Exchange.**
+
+1. Compare log heads and send missing entries. A removed device is rejected here.
+2. Sender offers the preamble, wrapped keys and manifest.
+3. Receiver replies accept (with the byte offset it already has), decline, or already received.
+4. Sender streams the payload from that offset.
+5. Receiver verifies, saves and returns a receipt.
+
+## Relay API
+
+HTTPS only. Requests carry a device signature over method, path, body hash, timestamp and nonce. The relay checks the key against the identity log. There are two exceptions:
+
+- **Uploads** use authorization prepared in advance, so iOS can send them without the app running.
+- **Log entries** are authorized by their own signatures, so a recovering device that isn't in the log yet can submit them. Size and rate are limited.
+
+| Request | Purpose |
+|---|---|
+| `POST /v1/identities` | Register an identity with a setup code |
+| `GET`, `POST /v1/identities/{id}/log` | Read or append log entries |
+| `GET /v1/recovery/{hash}` | Find a log by hash of the recovery public key |
+| `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
+| `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
+| `GET /v1/transfers/{id}/parts` | List the parts the relay already has |
+| `GET /v1/inbox?wait=60` | List waiting transfers; long-poll |
+| `GET /v1/transfers/{id}` | Download, with byte ranges |
+| `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease |
+| `POST /v1/transfers/{id}/receipt` | Submit the receipt |
+| `GET /v1/transfers/{id}/status` | Sender checks progress |
+| `DELETE /v1/transfers/{id}` | Sender cancels |
+
+### Uploading in parts
+
+Many proxies and hosts limit request size. Cloudflare's Free and Pro plans, for example, allow [100 MB](https://developers.cloudflare.com/workers/platform/limits/index.md). Bound therefore never sends more than one part per request.
+
+- **Part 0** holds the preamble, wrapped keys, upload authorization and manifest. It is at most 1 MiB.
+- **Parts 1 to n** are consecutive slices of the encrypted payload. Each is 64 MiB except the last. Relays must accept 64 MiB parts.
+- Every request carries the preamble and upload authorization in headers, plus the part's SHA-256 and a sender signature over transfer ID, part number and hash. All of this is prepared during encryption, so parts can arrive **in any order** with no earlier request needed.
+- The relay checks the signatures, sender status, policy and limits **before reading the body**. It checks the hash afterwards and discards a part that doesn't match.
+- Sending the same part twice is harmless. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
+- The transfer becomes **Stored** when every part is safely on disk. The response to whichever part completes it says so. If that response is lost, the sender asks for the status.
+
+Resuming inside a part with the [IETF resumable upload draft](https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/) is optional and not needed for v0.1.
+
+| Response | Meaning |
+|---|---|
+| `201` | Part saved and transfer complete (**Stored**) |
+| `202` | Part saved, others missing |
+| `200` | Already had this part |
+| `401` | Device unknown, removed or signature invalid |
+| `403` | Blocked by policy |
+| `409` | Different content already exists for this part or transfer |
+| `413` | Part or transfer too large |
+| `429` | Too many requests or unfinished uploads; retry later |
+| `507` | Inbox full |
+
+## Receipts
+
+A receipt contains the transfer ID, the manifest hash, the result (`delivered`, `declined` or `failed` with a reason), the time and the device ID, signed by the receiving device. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
+
+The receiver records completed transfer IDs before sending the receipt, and keeps them until 30 days after expiry. If it sees the ID again, it resends the receipt without saving another file.
+
+## Compatibility
+
+`test-vectors/` holds fixed inputs and outputs for logs, enrollment codes, wrapping, transfer files, receipts and invalid cases. Every implementation must pass all of them.

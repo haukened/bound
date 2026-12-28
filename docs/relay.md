@@ -1,0 +1,149 @@
+# Relay
+
+Status: draft
+
+`bound-relay` holds encrypted transfers for devices that are asleep or away. It can't read them. It also stores identity logs so devices can sync and recover.
+
+## Deployment
+
+One container, one data volume, SQLite for records and plain files for transfers. The volume is the only state.
+
+| Setting | Default |
+|---|---|
+| `BOUND_PUBLIC_URL` | Required; must be `https://` |
+| `BOUND_TRUSTED_PROXIES` | Required; list of IP addresses or CIDR ranges |
+| `BOUND_LISTEN` | `0.0.0.0:8080`, plain HTTP |
+| `BOUND_INTERNAL_LISTEN` | `0.0.0.0:9090`, status and metrics; never public |
+| `BOUND_LOG_LEVEL` | `info` |
+| `BOUND_DATA_DIR` | `/data` |
+| `BOUND_MAX_FILE_SIZE` | 5 GB |
+| `BOUND_IDENTITY_QUOTA` | 20 GB |
+| `BOUND_MAX_LIFETIME` | 30 days |
+| `BOUND_MIN_FREE_DISK` | 5 GB |
+| `BOUND_MAX_STORAGE` | None; total for all identities |
+| `BOUND_MAX_UNFINISHED` | 20 unfinished uploads per identity |
+| `BOUND_MAX_CONCURRENT` | 32 requests with bodies at once |
+
+**TLS:** the relay sits behind a reverse proxy that provides a certificate the phone already trusts. The documentation includes a complete example with automatic certificates. Proxies must allow 64 MiB request bodies, slow uploads and 60-second waiting requests. No proxy login page may sit in front, because iOS can't complete one in the background.
+
+**Trusted proxies:** the relay won't start if `BOUND_TRUSTED_PROXIES` is missing, invalid, or covers every address. It believes `X-Forwarded-For` and `X-Forwarded-Proto` only when the direct connection comes from a listed address. It then reads `X-Forwarded-For` from right to left and uses the first address that isn't a listed proxy. Otherwise it ignores both headers. The proxy must overwrite, not append to, values sent by clients. The result is used for rate limits and security events.
+
+**Container:** runs as non-root user `10001` with a read-only root filesystem, no added capabilities, the data volume, and a small `/tmp`. On `SIGTERM` it stops accepting work, finishes or drops requests within 10 seconds, and exits. Interrupted parts are sent again.
+
+**Reachability:** the phone must reach the relay from cellular for the walk-home scenario. Home users need a public address or a hosted server. The docs must say this before the install steps.
+
+## First-time setup
+
+1. The operator starts the container and runs `bound-relay invite`.
+2. The command prints a QR code and link containing the relay address and a single-use code, valid for 24 hours.
+3. The owner scans or opens it in the app. The app registers the identity.
+
+There is no open registration. Without an invite, the relay answers only a health check, the log lookup for recovery, and valid new entries for identities it already holds.
+
+## Storage rules
+
+- An upload becomes visible only when every part is present and flushed to disk. Only then does the relay answer **Stored**.
+- Space for the declared size is reserved when the first part of an upload arrives, against the identity quota, total storage and free disk.
+- Every minute the relay deletes expired transfers, abandoned uploads and lapsed leases. It also checks expiry before every new download, so a late cleanup never delivers an expired file. A download already running may finish within its current lease.
+- On delivery, decline, cancel, failure reported by the receiver, or expiry, the file and wrapped keys are deleted. A status record (ID, result, times, receipt) remains for 30 days.
+- Deleted data may remain in filesystem snapshots or backups. Excluding transfers from backups avoids this.
+
+## What the relay learns
+
+IP addresses, device and identity IDs, file sizes, timing, lifetimes, the number of devices, and results. It doesn't learn filenames, types, previews or contents.
+
+Device names in the log are encrypted for the owner's devices, so the relay sees only opaque IDs.
+
+## Logging
+
+The relay writes one JSON object per line and never writes log files itself.
+
+- **stdout:** requests, security events and state changes.
+- **stderr:** faults that need the operator, including the reason for a failed start.
+
+Common fields: `time` (UTC), `level`, `event`, `request_id`. Requests add `method`, `route` (the pattern, such as `/v1/transfers/{id}`), `status`, `bytes`, `duration_ms`, and a device pseudonym that changes at each restart.
+
+Logs never contain filenames, keys, tokens, request bodies, invite codes or raw URLs. Text from clients is length-limited and JSON-escaped, so it can't forge a log line. Debug logging follows the same rules.
+
+### Security events
+
+Tools such as CrowdSec can ban abusive addresses by reading these events. They have `"level":"warn"`, `"category":"security"` and the **full** `client_ip`:
+
+```json
+{"time":"2026-12-28T21:04:11Z","level":"warn","category":"security","event":"auth_failed","reason":"bad_signature","client_ip":"203.0.113.7","route":"/v1/inbox","status":401,"request_id":"c1f0"}
+```
+
+| Event | Meaning | Suggested use |
+|---|---|---|
+| `auth_failed` | Missing, invalid or replayed signature or token | Ban after repeats |
+| `invite_failed` | Wrong, used or expired invite | Ban after a few |
+| `recovery_lookup_failed` | Unknown recovery hash | Ban after a few |
+| `request_malformed` | Not a valid Bound request | Ban after repeats |
+| `rate_limited` | Limit exceeded | Ban only if sustained |
+| `device_removed` | A removed device tried to connect | Don't ban: may be the owner's own address |
+
+Ordinary results such as a full inbox, a conflict or an expired transfer aren't security events. Apps stop retrying after `401` or `403`, so a misconfigured device doesn't get its owner's address banned.
+
+`client_ip` follows the trusted-proxy rules above. If those are wrong, a tool could ban the proxy and block everyone, so the relay warns at start-up and in its status when a private address that isn't a trusted proxy sends forwarding headers.
+
+Other events contain only a shortened address (/24 for IPv4, /48 for IPv6). The deployment guide includes a tested CrowdSec parser and scenario.
+
+**The reverse proxy has its own logs**, which usually include full client addresses and URLs. Bound never puts secrets, invite codes or names in URLs, but transfer and device IDs do appear. The deployment guide tells operators how to shorten or turn off these logs.
+
+## Health, state and metrics
+
+The relay uses the endpoint names that [Kubernetes](https://kubernetes.io/docs/reference/using-api/health-checks/) and Prometheus tools expect.
+
+| Endpoint | Port | Question it answers | Response |
+|---|---|---|---|
+| `GET /livez` | Internal | Is the process running? | `200 ok` |
+| `GET /healthz` | Public and internal | Same as `/livez`, for tools that expect this name | `200 ok` |
+| `GET /readyz` | Internal | Can it serve requests? | `200` or `503`, with the state |
+| `GET /metrics` | Internal | What is stored, and how is it doing? | Prometheus text format |
+
+`/livez`, `/healthz` and `/readyz` answer in plain text. On the internal port, adding `?verbose` lists each check: database, data volume, free disk, storage limit and cleanup job.
+
+The internal port is `BOUND_INTERNAL_LISTEN`, default `0.0.0.0:9090`. It has no authentication, so it must **not** be published or routed by the proxy.
+
+| State | Meaning | `/readyz` |
+|---|---|---|
+| `starting` | Opening or upgrading the database | `503` |
+| `ready` | Working normally | `200` |
+| `degraded` | Downloads work, uploads are refused; for example, the disk or total storage is full | `200` |
+| `draining` | Shutting down | `503` |
+| `failed` | Storage can't be used | `503` |
+
+- `degraded` stays ready so that proxies keep sending downloads, which is how space gets freed. Alert on the state itself, through `bound_state`.
+- Restart the container only when `/livez` or `/healthz` fails. They don't check storage, so a full or broken disk doesn't cause a restart loop.
+- Each change of state is logged once, with its reason.
+
+### Metrics
+
+| Metric | Type | Labels |
+|---|---|---|
+| `bound_transfers` | Gauge | `state`: uploading, stored, claimed |
+| `bound_stored_bytes` | Gauge | `state` |
+| `bound_reserved_bytes`, `bound_storage_limit_bytes`, `bound_disk_free_bytes` | Gauge | - |
+| `bound_oldest_transfer_age_seconds` | Gauge | - |
+| `bound_next_expiry_seconds` | Gauge | - |
+| `bound_identities`, `bound_devices` | Gauge | - |
+| `bound_transfers_finished_total` | Counter | `result`: delivered, declined, expired, cancelled, failed |
+| `bound_parts_received_total`, `bound_received_bytes_total`, `bound_sent_bytes_total` | Counter | - |
+| `bound_requests_total`, `bound_request_duration_seconds` | Counter, histogram | `route`, `status` |
+| `bound_security_events_total` | Counter | `event` |
+| `bound_state` | Gauge | `state` |
+| `bound_build_info` | Gauge | `version`, `protocol` |
+
+Metrics are totals only. They never carry identity, device or transfer IDs, or client addresses.
+
+## Maintenance
+
+- **Backup:** `bound-relay backup` writes identity logs and settings. Waiting transfers are left out by default.
+- **Restore:** devices push any log entries the backup is missing on next contact.
+- **Upgrade:** replace the container. Database changes run at start, after an automatic copy. An unsupported downgrade stops with an explanation.
+- **Remove an identity:** `bound-relay remove <identity>` deletes its log, transfers and status records.
+- **Moving relays:** an owner registers with the new relay and adds a "change inbox relay" entry. Waiting transfers aren't moved.
+
+## Push gateway (not in v0.1)
+
+A self-hosted relay can't wake phones, because iOS push requires the app publisher's credentials. Phones receiving in the background will later need a small publisher-run service that sends "check your inbox" with no other content. It isn't needed in v0.1, because the Mac is the background receiver.

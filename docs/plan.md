@@ -1,0 +1,115 @@
+# Bound v0.1 plan
+
+Status: draft for review
+
+## Goal
+
+Take a photo on a walk, share it to your Mac, and put your phone away. The Mac is asleep at home. When it wakes, it retrieves, verifies and saves the original. The relay in between can't read it.
+
+## Scope
+
+**In:** iPhone share extension and app, Mac receiving app, self-hosted relay, QR enrollment, recovery key, LAN and relay delivery, expiry, receipts, device removal, basic policy.
+
+**Out:** sending to other people, Android and Windows apps, offline radio transfer, sending from Mac, push gateway, branding, managed hosting, clipboard sync, admin console.
+
+## Documents
+
+| Document | Contents |
+|---|---|
+| [brief.md](brief.md) | Original product brief |
+| [identity.md](identity.md) | People, devices, removal, recovery |
+| [delivery.md](delivery.md) | Encryption approach, inbox, states, limits |
+| [protocol.md](protocol.md) | Formats, enrollment, LAN, relay API |
+| [architecture.md](architecture.md) | Components and platform constraints |
+| [decisions/](decisions/0001-effects-for-slow-work.md) | Reasons behind larger design choices |
+| [transports.md](transports.md) | Route selection, future offline paths |
+| [relay.md](relay.md) | Running a relay |
+| [ux.md](ux.md) | Flows and wording |
+| [threat-model.md](threat-model.md) | Adversaries, controls, limits |
+| [licensing-and-release.md](licensing-and-release.md) | License exception, contributions, distribution |
+| [stories/](stories/README.md) | User stories |
+
+## Milestones
+
+| Milestone | Done when |
+|---|---|
+| **M0 Prototypes** | The questions below are answered on real devices and `protocol.md` is updated |
+| **M1 Identity** | An iPhone and Mac join one identity over LAN, and either can remove the other. A conflict can be resolved and the recovery key replaced |
+| **M2 LAN** | A photo arrives byte for byte with internet off and no relay |
+| **M3 Relay** | The walk-home scenario passes; recovery after losing every device works |
+| **M4 Hardening** | Every acceptance test below passes and review findings are resolved |
+
+## M0 prototypes
+
+Throwaway code in `prototypes/`. Each ends with a short written result.
+
+| # | Question | Pass | If it fails |
+|---|---|---|---|
+| P1 | Does a background upload started in the share extension finish after the sheet closes and the phone locks? | 20 of 20 uploads of 100 MB finish on Wi-Fi and cellular, including one network drop each. An upload scheduled 2 minutes ahead also starts, and can be cancelled | Ask the user to keep the app open for uploads |
+| P2 | How should uploads be split? Compare 32 MiB parts, 64 MiB parts and one large request, and queuing all parts at once against sending each after the last | 1 GB finishes with the phone locked, 20 of 20, repeating no more than one part per connection after an interruption | Use the most reliable size and order; ask the user to keep the app open for larger files |
+| P3 | What happens when the phone is powered off, or the app force-quit, midway? | The app shows the true state afterwards and can resume or restart | Change the messages to match what happens |
+| P4 | Can the share extension encrypt a 4 GB video? | Finishes within memory limits | Hand large files to the app and set the size threshold from the measurement |
+| P5 | Can Secure Enclave keys be used on a locked iPhone and Mac after first unlock? | Sign and unwrap succeed while locked | Fetch while locked, then unwrap at next unlock |
+| P6 | How soon after wake does the Mac fetch a file? | Within 30 seconds of having network, 20 of 20 | Adjust the promise in the UI |
+| P7 | Does the share sheet hand over the original photo? | Hash matches the unmodified original in Photos for HEIC, Live Photo and ProRAW | Add an in-app picker that reads originals with photo permission |
+| P8 | Can a Rust HPKE library use a Secure Enclave key? | Matches CryptoKit test vectors | Do wrapping in Swift |
+| P9 | Can iPhone and Android exchange a file with no shared network? | 100 MB over Wi-Fi Aware or an Android-hosted network | Doesn't block v0.1; record results for the next release |
+| P10 | Do local network records expose the device's hostname, and can we require proof of the discovery key before TLS? | A stranger's capture shows no name or lasting identifier | Use a different discovery or handshake design; otherwise document the exposure |
+| P11 | Can iPhone and Mac complete enrollment over Bluetooth after a QR scan, with no network? | 20 of 20 in under 15 seconds | Doesn't block v0.1; consider two-way QR |
+
+**Test equipment:** an iPhone on iOS 26 and a **physical** Mac on macOS 26. A virtual machine is fine for building, but not for Secure Enclave, sleep, Bluetooth or local network results. P1 to P3 also need a public HTTPS server.
+
+**Order:** P1 to P3 first, because failure changes the upload design. P9 and P11 can run at any time.
+
+## Brief acceptance tests
+
+| Test | Stories |
+|---|---|
+| Local transfer with internet off and no relay | E3-03 |
+| Mac asleep, cellular upload, phone powered off, bytes match | E4-01, E4-02, E4-03, E2-04 |
+| Interrupted upload and lost acknowledgment, no duplicate | E4-01, E4-06 |
+| Mac offline past expiry; relay removes payload, sender informed | E4-05, E6-04 |
+| Unknown peers can't prompt; removed devices get nothing new | E3-01, E5-02, E1-05, E7-02 |
+| No plaintext, filenames, previews or keys on the relay | E9-05, E7-04 |
+| Blocked transfer stays blocked on every path | E8-03 |
+
+## Decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-28 | Plain AGPL-3.0. The owner publishes in the App Store using rights from the CLA |
+| 2026-12-28 | Files are encrypted once, with the key wrapped for each recipient device |
+| 2026-12-28 | Offline recovery key; no server reset |
+| 2026-12-28 | Relay delivery uses an outbox, inbox and expiry; upload happens before acceptance |
+| 2026-12-28 | v0.1 covers the owner's own devices only |
+| 2026-12-28 | Minimum iOS 26 and macOS 26 |
+| 2026-12-28 | Shared Rust core and Rust relay; Swift and SwiftUI on Apple; Kotlin on Android; Windows undecided |
+| 2026-12-28 | One repository for clients, relay and docs |
+| 2026-12-28 | Ports and adapters, with slow or remote work returned as effects ([0001](decisions/0001-effects-for-slow-work.md)) |
+| Proposed | SQLite and local disk for the relay |
+| 2026-12-28 | Uploads are split into parts under 100 MB, so any proxy or host works. 64 MiB until P2 is measured |
+| 2026-12-28 | The relay requires an explicit list of trusted proxies |
+| 2026-12-28 | The relay logs JSON to stdout and stderr, with full client addresses only in security events, and has internal status and metrics endpoints |
+| Proposed | One encrypted format shared by LAN and relay |
+| 2026-12-28 | 24-word recovery key |
+| 2026-12-28 | Defaults, all configurable: 7-day expiry, 5 GB per file and 20 GB per identity on a relay, 200 MB cellular threshold |
+| 2026-12-28 | v0.1 adds devices on one local network. QR with Bluetooth is planned next |
+| 2026-12-28 | Contributors accept a CLA through CLA Assistant. No outside code until it is in effect |
+| 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
+
+## Risks
+
+| Risk | Response |
+|---|---|
+| iOS limits background uploads more than documented | P1 to P3 before other work |
+| A design mistake in the custom parts of the protocol | Reviewed building blocks, test vectors, outside review (E9-06) |
+| Users swipe the app away before "Stored" | Clear wording; detect and resume |
+| Home users can't make a relay reachable | Say so early; provide a hosted-server guide |
+| App Store rejects the license or design | Early TestFlight submission; legal review if one becomes available |
+| Name conflict | Check before public TestFlight |
+
+## Open questions
+
+1. Who will do the outside security review, and is there a budget?
+2. Is the name final enough to register a bundle ID?
+3. Should the Mac app also go to the App Store?
