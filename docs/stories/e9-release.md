@@ -1,0 +1,53 @@
+# E9: Release quality
+
+## E9-01 Install signed apps
+**As a** user **I want** ready-to-install apps **so that** I never need to compile anything.
+
+M4 · Size M · Depends on: E4-03 · Spec: [distribution](../licensing-and-release.md#distribution-for-v01)
+
+- Given the TestFlight link, then the iPhone app installs and works with a release relay.
+- Given the Mac download, then it's signed and notarized and opens without a security override.
+- Given a tampered Mac download, then macOS refuses to open it.
+
+## E9-02 Verify the relay image
+**As an** operator **I want** a signed image **so that** I know what I'm running.
+
+M4 · Size S · Depends on: E7-01 · Spec: [distribution](../licensing-and-release.md#distribution-for-v01)
+
+- Given a release, then the documented command verifies its signature and links it to the source tag.
+- Given a modified image, then verification fails.
+
+## E9-03 Use Bound with assistive technology
+**As a** person using assistive technology **I want** every flow accessible **so that** I can use Bound independently.
+
+M4 · Size M · Depends on: E1-06, E2-05, E5-02 · Spec: [accessibility](../ux.md#accessibility)
+
+- Given VoiceOver, then setup, sending, receiving, removal and recovery can all be completed.
+- Given the largest text size, then no text or control is cut off.
+- Given a state shown by colour, then it also has text.
+
+## E9-04 Share protocol test vectors
+**As a** developer **I want** fixed test cases **so that** every implementation agrees.
+
+M1 · Size M · Depends on: none · Spec: [compatibility](../protocol.md#compatibility)
+
+- Given the vectors, then the core, the Swift code and the relay all pass in CI.
+- Given invalid signatures, truncated files, reordered chunks or unknown versions, then every implementation rejects them.
+
+## E9-05 Prove the relay can't read files
+**As a** user **I want** the privacy claim tested **so that** I needn't take it on trust.
+
+M4 · Size M · Depends on: E4-06, E7-04 · Spec: [threat model](../threat-model.md)
+
+- Given files with known marker names and contents have been sent, then a scan of the relay's volume, database and logs finds none of them.
+- Given a marker is planted deliberately, then the scan finds it, which proves that the test works.
+- Given the full relay volume, then no key that opens a transfer is present.
+
+## E9-06 Complete a security review
+**As a** user **I want** independent review **so that** mistakes are found before release.
+
+M4 · Size L · Depends on: E1-06, E3-05, E4-06, E8-03, E9-05 · Spec: [before a public release](../threat-model.md#before-a-public-release)
+
+- Given the review, then every critical and high finding is fixed and checked again before public release.
+- Given an accepted lower finding, then it's listed in the known limits.
+- Given no reviewer outside the project has looked at it, then the release is labelled experimental.

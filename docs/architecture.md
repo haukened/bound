@@ -1,0 +1,172 @@
+# Architecture
+
+Status: draft
+
+## Components
+
+| Component | Technology | Responsibility |
+|---|---|---|
+| Shared core | Rust | Identity log, policy, encryption format, transfer rules |
+| iOS app and share extension | Swift, SwiftUI | Setup, sending, outbox, devices, settings |
+| macOS app | Swift, SwiftUI, menu bar | Receiving, inbox folder, devices, settings |
+| Relay | Rust, SQLite, local disk | Hold encrypted transfers and identity logs |
+| Android app (later) | Kotlin, Jetpack Compose | Same role as iOS, calling the shared core |
+| Windows app (later) | To be decided | Calls the shared core; the core doesn't depend on this choice |
+
+Minimum versions: iOS 26 and macOS 26.
+
+Security-critical logic is written once, in Rust. The apps call it through generated bindings ([UniFFI](https://mozilla.github.io/uniffi-rs/) for Swift and Kotlin, to be confirmed in M0).
+
+## Ports, adapters and effects
+
+The core follows ports and adapters, with one change: **slow or remote work isn't called through a port. The core returns it as an effect, and the platform carries it out.** The reasons are in [decision 0001](decisions/0001-effects-for-slow-work.md).
+
+| Layer | Contents |
+|---|---|
+| Domain | Identity log, policy, file format, signature checks. No I/O |
+| Application | Use cases: enroll, send, receive, remove, recover. Transfer state machine |
+| Driving adapters | Share extension, apps, command line, tests. The relay's HTTP API drives the relay |
+| Driven adapters | Platform code that implements ports and carries out effects |
+
+**The rule:** quick, local and unattended work is a port. Work that is remote, waits for a person, or may outlive the process is an effect.
+
+### Ports
+
+| Port | Purpose | Apple adapter |
+|---|---|---|
+| `DeviceKeys` | Sign and perform key agreement with background-usable keys. Private keys never cross the boundary | Secure Enclave |
+| `IdentityStore` | Read and append log entries | SQLite |
+| `TransferStore` | Save transfer state and pending effects together | SQLite |
+| `FileSource`, `FileSink` | Read and write files in chunks | File handles |
+| `Clock`, `Random` | Time and secure randomness | System |
+
+Every port has an in-memory version for tests.
+
+### Effects
+
+| Effect | Result reported back |
+|---|---|
+| `ScheduleUpload` (transfer, part files with headers, earliest start) | Per part: finished with status, failed, or cancelled |
+| `CancelUpload` | Cancelled, or already finished |
+| `RelayRequest` (inbox, claim, receipt, log, prekeys) | Response or failure |
+| `Download` (transfer, offset, destination) | Progress, finished, or failed |
+| `FindDevice`, `ConnectLan` | Found or not found, connected, message received, disconnected |
+| `SendLan` (message or file range) | Sent or failed |
+| `AdminSign` | Signature, or declined by the user |
+| `Notify` | None |
+| `WakeAt` (time) | Time reached |
+
+The platform handles discovery, TLS and sockets. The core decides what each LAN message means.
+
+### Example: relay upload
+
+1. The share extension reports `SendRequested`.
+2. The core encrypts the file, saves the new state, and returns `ScheduleUpload`.
+3. Swift hands the upload to iOS and the extension exits.
+4. Later the app is launched and reports `PartFinished` for each part. One has status `201`.
+5. The core loads the saved state, moves the transfer to **Stored**, and returns `Notify`.
+
+### Rules
+
+- **State and effects are saved in one transaction.** At launch, the platform asks for unfinished effects, compares them with what the system is still running, and carries out the rest.
+- **Effects are safe to repeat.** Each has a stable ID. Uploads reuse the transfer ID and part number, so a repeat never creates a second transfer.
+- **Results are safe to repeat** and may arrive late or out of order. The core ignores ones that no longer apply.
+- **Two processes share the database.** Every transfer has a version number. An update based on an old version is rejected and retried from the current state.
+- **Encryption runs in the core in small steps** on a background thread, with bounded memory. If interrupted, an incomplete file is deleted and never uploaded.
+- **Only the core chooses routes and checks policy.** Adapters never pick another route themselves. Receivers and the relay still check independently.
+- **Add a port only** for a second implementation, a test fake or a platform boundary.
+
+SwiftUI views show state and send events. They don't get extra layers.
+
+### The relay
+
+The relay is a separate application, not a client. It shares `bound-domain` for logs, signatures and formats, but has no transfer client states or effects. Its only ports are storage and time.
+
+### Key agreement across the boundary
+
+CryptoKit accepts Secure Enclave keys directly for HPKE ([`SecureEnclave.P256.KeyAgreement.PrivateKey`](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/keyagreement/privatekey) conforms to `HPKEDiffieHellmanPrivateKey`). The Rust side needs an HPKE library that accepts an external key-agreement operation. If prototype P8 finds none, wrapping and unwrapping move behind `DeviceKeys`, and shared test vectors prove both sides match.
+
+## Repository
+
+One repository holds everything, because clients and relay share a protocol that will change together.
+
+```
+crates/
+  bound-domain/    identity log, policy, formats, signature checks
+  bound-client/    use cases, transfer states, ports, effects
+  bound-ffi/       Swift and Kotlin bindings
+  bound-relay/     server and container file
+apps/
+  apple/           iOS app, share extension, macOS app, shared Swift package
+  android/         added when work starts
+  windows/         added when work starts
+test-vectors/      protocol fixtures every implementation must pass
+prototypes/        M0 experiments; not shipped
+docs/
+```
+
+### Allowed dependencies
+
+| Crate or app | May depend on |
+|---|---|
+| `bound-domain` | No other Bound crate; no network, database, async runtime or platform library |
+| `bound-client` | `bound-domain` |
+| `bound-ffi` | `bound-client`, `bound-domain` |
+| `bound-relay` | `bound-domain` only |
+| `apps/*` | `bound-ffi` bindings only |
+
+CI fails if these are broken.
+
+### Build and release
+
+- Each part uses its own tools: Cargo, Xcode, Gradle. A small `justfile` provides shared commands such as `just test`.
+- CI runs only what a change affects. Changes to `bound-domain` or `test-vectors` run everything.
+- Parts are released separately with tags such as `relay-v0.1.0` and `apple-v0.1.0`. Each release states the protocol version it supports.
+- A part moves to its own repository only if it gains separate maintainers or outside projects depend on it.
+
+## Device keys
+
+Each device creates three P-256 keys in Secure Enclave:
+
+| Key | Use | Access |
+|---|---|---|
+| Signing | Transfers, receipts, relay requests, TLS identity | After first unlock |
+| Agreement | Unwrapping file keys | After first unlock |
+| Admin | Log entries: enroll, revoke, policy | Requires user presence each time |
+
+"After first unlock" is [Apple's recommendation](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly) for items used in the background. Consequence: after a restart, a device cannot send or receive until it has been unlocked once.
+
+One-time and fallback prekeys are software keys stored in the keychain with the same access level.
+
+## iOS behaviour
+
+- The share extension and app share an app group container and keychain group.
+- The extension encrypts, writes each upload part as its own file, hands all parts to a background `URLSession`, and exits. Apple's guide confirms the transfer [continues after the extension ends](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionScenarios.html).
+- Background sessions support [HTTP and HTTPS only](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background(withidentifier:)).
+- **Force-quitting the app cancels its background transfers**, and iOS won't relaunch it to recover. The outbox must detect this at next launch and requeue. The user must be told not to swipe the app away before "Stored".
+- Large files: if the extension cannot encrypt within its limits, it copies the file to the shared container and asks the user to continue in the app. The app can use a [continued processing task](https://developer.apple.com/documentation/backgroundtasks/bgcontinuedprocessingtask), which shows progress and can be cancelled by the user or system.
+- Encrypting before upload temporarily needs free space about equal to the file size.
+
+## macOS behaviour
+
+- The app registers as a login item with `SMAppService` and lives in the menu bar.
+- It checks the relay on launch, on wake ([`didWakeNotification`](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)), on network change, and holds a long-poll request while awake.
+- It does not wake a sleeping Mac.
+
+## Local network permission
+
+Both platforms ask the user before local network access. Extensions [share the containing app's permission](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy), so the app must request it during setup, before the share sheet is first used.
+
+## Moving to a new phone
+
+Hardware keys can't move to another device, so Bound's data is excluded from backups. A phone restored from backup starts as new and joins through **Add this phone** or recovery. If Bound finds its database without matching keys, it says so and offers the same choices.
+
+## Local data
+
+| Data | Location | Protection |
+|---|---|---|
+| Identity log, transfer records | SQLite in shared container, excluded from backup | Available after first unlock |
+| Encrypted outbox files | Shared container, excluded from backup | Already encrypted |
+| Plaintext handed to the app for large files | Shared container, deleted once encrypted | iOS "complete unless open" |
+| Unconfirmed recovery key | Device-only keychain | Biometrics or passcode; erased once confirmed |
+| Received partial files (Mac) | Private temporary folder on the inbox volume | Moved into place after verification |

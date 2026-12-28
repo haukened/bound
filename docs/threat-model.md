@@ -1,0 +1,62 @@
+# Threat model
+
+Status: draft, not independently reviewed
+
+**v0.1 scope:** one owner with their own devices. Rows about contacts apply from the next release.
+
+## Protected
+
+- File contents, filenames, previews and types.
+- Who can send to a person, and which devices can receive.
+- The integrity of a person's device list.
+
+## Adversaries
+
+| Adversary | Can | Must not be able to |
+|---|---|---|
+| Relay operator, or someone who compromises the relay | See IP addresses, timing, sizes, device counts and results; delay, withhold or delete transfers; withhold log updates | Read files or manifests; forge senders, receipts or devices; add a device |
+| Network observer | See that Bound is in use, and traffic timing and volume | Read or alter transfers |
+| Nearby stranger | Detect that some device runs Bound on the same network | Identify the owner or device, recognize it later, or prompt it |
+| Someone who photographs an enrollment QR code | Try to join the session | Enroll a device if the owner compares codes |
+| Malicious contact (next release) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
+| Thief with a locked device | Attack the operating system | Use the device keys |
+| Thief with an unlocked device | Read saved files; send and accept as the owner until removed | Change the device list without the passcode or biometrics; extract hardware keys |
+| Thief who also knows the passcode | Everything above; enroll or remove devices | Undo a recovery-signed entry (they can pause sending by causing a conflict) |
+| Someone with the recovery key | Take over the identity and enroll devices | Decrypt past or waiting files |
+
+## Controls
+
+| Threat | Control | Stories |
+|---|---|---|
+| Relay reads files | Encryption before upload; no keys on the relay | E4-01, E9-05 |
+| Relay lies about delivery | Sender checks the signed receipt | E6-02 |
+| QR interception | Commitment and matching codes on both devices | E1-03 |
+| Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
+| Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
+| Tracking on local networks | Rotating tags; proof of discovery key before revealing device keys | E3-01 |
+| Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
+| Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
+| Harmful filename or content | Safe names, verification, quarantine mark, never auto-open | E5-04, E5-05 |
+| Policy bypass by changing route | Policy checked on both ends and before each route | E8-03 |
+| Plaintext left on the phone | Immediate encryption, prompt deletion, no backup | E2-04 |
+| Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
+| Guessing or flooding | Refusal before the body is read, rate limits, security events that ban tools can read | E7-03, E7-04 |
+| Metrics reveal activity | Totals only, on an internal port | E7-08 |
+| Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |
+
+## Known limits
+
+- "Zero knowledge" is not an accurate description of the relay. Say **end-to-end encrypted: the relay can't read your files**.
+- Removing a device isn't immediate for devices that are offline or served by a dishonest relay.
+- A removed device keeps files it already saved, and could open waiting files that were already wrapped for it if it obtained them.
+- Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.
+- Expiry removes the relay's copy. It cannot erase a file already saved.
+- A compromised operating system on either end defeats the protections there.
+- Hardware protection varies by device. The app must report when a key is not hardware-backed.
+- v0.1 encryption isn't resistant to future quantum computers. The format reserves a hybrid option.
+
+## Before a public release
+
+- Independent review of the protocol and its implementation.
+- Tests that relay storage and logs contain no plaintext, filenames or keys.
+- Tests for forked logs, replayed transfers, removed devices and withheld updates.
