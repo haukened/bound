@@ -1,6 +1,6 @@
 # Bound Individual Contributor License Agreement
 
-Version 1.0 (draft, not yet in effect)
+Version 1.0, effective December 28, 2026
 
 This agreement is adapted from the Apache Software Foundation's Individual Contributor License Agreement. It isn't endorsed by the Foundation.
 
@@ -55,3 +55,7 @@ You aren't expected to provide support for your Contributions. Unless required b
 ## 9. Changes in circumstances
 
 You agree to notify the Project Owner if you learn of anything that would make these representations inaccurate.
+
+## 10. Changes to this agreement
+
+The Project Owner may publish new versions of this agreement. A new version applies to you only after you accept it, and only to Contributions you submit from then on. Contributions you submitted earlier stay under the version you had accepted. The Project Owner may require acceptance of the current version before accepting further Contributions.

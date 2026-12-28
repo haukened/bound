@@ -1,6 +1,6 @@
 # Licensing and release
 
-Status: draft
+Status: the license and CLA are in effect; the release details are a draft
 
 ## License
 
@@ -18,7 +18,7 @@ Anyone can still use, change, share, self-host and build Bound, including for th
 
 ## Contributions
 
-Contributors accept a [contributor license agreement](../CLA.md) (CLA) through CLA Assistant on their first pull request. [CONTRIBUTING.md](../CONTRIBUTING.md) explains it.
+Contributors accept a [contributor license agreement](../CLA.md) (CLA) on their first pull request. [CONTRIBUTING.md](../CONTRIBUTING.md) explains it.
 
 The text is adapted from the [Apache Individual CLA](https://www.apache.org/licenses/contributor-agreements.html), with two deliberate changes:
 
@@ -27,12 +27,15 @@ The text is adapted from the [Apache Individual CLA](https://www.apache.org/lice
 
 The CLA is essential: without it, one outside contribution could prevent App Store releases. The Developer Certificate of Origin wouldn't grant the rights needed.
 
-**Before accepting outside code:**
+The CLA is in effect from version 1.0. No contribution is merged until its author has accepted the current version, through the bot or by the comment described in CONTRIBUTING.md.
 
-1. Have a lawyer review the CLA and this App Store approach. This is strongly recommended.
-2. Remove "draft" from the CLA and publish the same text for CLA Assistant.
-3. Install CLA Assistant, test it with a second account, and require its check on `main`.
-4. Update the notice in CONTRIBUTING.md.
+**CLA Assistant setup:**
+
+1. Publish the exact text of [CLA.md](../CLA.md) for the bot.
+2. Install the app for this repository only, and test it with a second account.
+3. Require its check on `main`.
+
+Until then, the maintainer checks for the acceptance comment before merging. A legal review of the CLA and the App Store approach is still recommended.
 
 Changing the CLA later means asking contributors to accept the new version.
 

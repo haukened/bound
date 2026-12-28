@@ -20,9 +20,13 @@ Don't open a public issue. Use **Report a vulnerability** on the repository's Se
 
 ## Contributor license agreement
 
-**We can't accept outside code yet.** The [agreement](CLA.md) is still a draft. Issues and feedback are welcome now.
+Before we can merge your first contribution, you need to accept the [Bound Individual Contributor License Agreement](CLA.md). You only do this once per version.
 
-Once it's in effect, a bot will ask you to accept it with your GitHub account on your first pull request. You only do this once per version of the agreement.
+To accept, follow the CLA bot's prompt on your pull request. If there is no prompt, post this comment on it from your own GitHub account:
+
+> I have read and accept the Bound Individual Contributor License Agreement, version 1.0.
+
+In short:
 
 - You keep your copyright.
 - The project owner may use and license your contribution, including under other licenses. This includes publishing it in Apple's App Store, whose terms conflict with the AGPL.

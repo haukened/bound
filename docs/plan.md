@@ -94,7 +94,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-28 | 24-word recovery key |
 | 2026-12-28 | Defaults, all configurable: 7-day expiry, 5 GB per file and 20 GB per identity on a relay, 200 MB cellular threshold |
 | 2026-12-28 | v0.1 adds devices on one local network. QR with Bluetooth is planned next |
-| 2026-12-28 | Contributors accept a CLA through CLA Assistant. No outside code until it is in effect |
+| 2026-12-28 | CLA version 1.0 is in effect. Every contributor accepts it before their first merge |
 | 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
 
 ## Risks
