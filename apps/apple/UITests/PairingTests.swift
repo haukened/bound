@@ -21,6 +21,12 @@ final class PairingTests: AppTestCase {
         capture("23-added")
         wait(for: "the other device to finish") { mac.finished }
 
+        // From now on they find each other by themselves.
+        try mac.meetOthers()
+        XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
+        wait(for: "the other device to find this one") { mac.isNearAnother }
+        capture("29-nearby")
+
         // It's still there after a restart.
         app.terminate()
         app.launch()
@@ -40,10 +46,32 @@ final class PairingTests: AppTestCase {
         confirmIfAsked()
         XCTAssertTrue(app.staticTexts["This iPhone, Software keys"].waitForExistence(timeout: 30) || app.staticTexts["This iPhone"].exists)
         XCTAssertFalse(row("My Mac").exists)
+        wait(for: "the other device to hear about it") { mac.isRemoved }
         capture("32-removed")
         app.terminate()
         app.launch()
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
+    }
+
+    func testBeingRemovedByAnotherDevice() throws {
+        createIdentity()
+        app.buttons["Later"].tap()
+        let mac = try OtherDevice()
+        defer { mac.stop() }
+        openScanner()
+        try type(mac.showDigits())
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        wait(for: "the other device to finish") { mac.finished }
+
+        try mac.meetOthers()
+        XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
+        try mac.removeOther()
+        XCTAssertTrue(app.staticTexts["This iPhone was removed"].waitForExistence(timeout: 30))
+        capture("33-was-removed")
+        app.buttons["Start again"].tap()
+        XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 30))
     }
 
     func testJoinAnotherDevice() throws {
@@ -88,7 +116,9 @@ final class PairingTests: AppTestCase {
     }
 
     /// A device that can be opened, and says how its keys are kept.
-    private func row(_ name: String) -> XCUIElement { app.buttons["\(name), Software keys"] }
+    private func row(_ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name), Software keys")).firstMatch
+    }
 
     private func openScanner() {
         app.buttons["Add a device"].tap()

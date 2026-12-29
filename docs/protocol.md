@@ -208,15 +208,37 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 ## LAN
 
-**Discovery.** Devices advertise `_bound._tcp` with a random instance name and a tag: HMAC of the current 15-minute period under the identity's discovery key. Only the owner's devices recognize it. The discovery key is replaced whenever a device is removed. It comes from the new owner secret in the removal entry. Devices keep recognizing the previous tag until every remaining device has synced, so one that missed the removal can still be found and told.
+**Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes.
 
-**Before TLS.** A TLS server reveals its certificate, and so its permanent key, to anyone who connects. Therefore both sides first prove they know the discovery key (a MAC over fresh nonces from both), or, while adding a device, use the [enrollment](#enrollment) channel instead of TLS. Without that proof, the connection closes with nothing revealed.
+The tag is HMAC-SHA-256 under the discovery key, over `bound/v1/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
 
-**Connection.** TLS 1.3 with mutual authentication. Certificates are self-signed with each device's signing key and are accepted only if that key is active in the identity log. There are no certificate authorities. If the key isn't in the local log, the connection may be used **only** to exchange log entries. It becomes a normal connection if a valid extension of the log shows the device is active.
+The discovery key comes from the newest owner secret, so it's replaced whenever a device is removed. Devices advertise with the newest, but recognize names made with any earlier one too. That way a device that missed a removal, or was itself removed, can still be found and told.
+
+Both devices connect to each name they recognize, because only the side that connects learns which name belongs to which device.
+
+**Before TLS.** A TLS server reveals its permanent key to anyone who connects. Therefore both sides first prove that they know a discovery key. While adding a device, the [enrollment](#enrollment) channel is used instead of TLS.
+
+| Type | Message | Body |
+|---|---|---|
+| 24 | `nonce` | 32 random bytes, sent by both sides at once |
+| 25 | `proof` | HMAC-SHA-256 under the discovery key, over a label, the connecting side's nonce and the listening side's nonce |
+
+The label is `bound/v1/lan/connecting` or `bound/v1/lan/listening`, for the side that sends the proof. The connecting side goes first, using the secret that made the name. The listening side answers with the same secret. If the proof is wrong, it closes the connection without having revealed anything.
+
+**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, and both sides must name it. There is no resumption, so every connection proves both keys again.
+
+TLS only shows that the other side holds its key. Comparing logs shows whether that key belongs to the owner. Until then, only log entries are exchanged.
+
+**Comparing logs.** Both sides send `log_head`, and answer the other's first one with `log_entries`: everything after that entry, or the whole log if they don't know it. Entries are sent in runs of up to 512 KiB. Each side then applies the [log rules](#identity-log) to what arrived.
+
+- Whoever learned something saves it, new owner secrets first, and sends `log_head` again. That tells the other side that this device is up to date.
+- A removed device gets entries only up to its own removal, so it learns that it was removed and nothing later. The connection then closes.
+- If the logs conflict, neither side changes its log, and the connection closes.
+- A device keeps the time of its last contact with each other one, and the newest entry that device is known to have. That's how it can say that another device may not know about a removal yet.
 
 **Exchange.**
 
-1. Compare log heads and send missing entries. A removed device is rejected here.
+1. Compare logs, as above.
 2. Sender offers the preamble, wrapped keys and manifest.
 3. Receiver replies accept (with the number of the first chunk it needs), decline, or already received.
 4. Sender streams the payload chunks from that number.
@@ -228,8 +250,8 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 | Type | Message | Body |
 |---|---|---|
-| 1 | `log_head` | Sequence number and hash |
-| 2 | `log_entries` | Log entries |
+| 1 | `log_head` | `[sequence number, hash]` of the newest entry |
+| 2 | `log_entries` | `[sequence number of the first, whether this is the last run, entries]` |
 | 3 | `offer` | Preamble, wrapped keys and manifest |
 | 4 | `accept` | Transfer ID, first chunk needed |
 | 5 | `decline` | Transfer ID, reason |
@@ -241,6 +263,7 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 - Bodies are CBOR, except `chunk`, which is raw so file data isn't encoded twice.
 - A `chunk` body is at most 1 MiB plus 24 bytes (number and authentication tag). Every other body is at most 1 MiB. The receiver checks the length before allocating memory.
 - One transfer runs at a time on a connection, and chunks arrive in order. An unknown type, wrong order or oversized body closes the connection.
+- A connection that isn't open after 10 seconds is closed.
 - Either side closes the connection after 30 seconds without a message, except while the receiver waits for the user to accept.
 
 ## Relay API

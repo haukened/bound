@@ -79,13 +79,11 @@ File data never goes in the database. The database holds each file's ID, state, 
 | `CancelUpload` | Cancelled, or already finished |
 | `RelayRequest` (inbox, claim, receipt, log, prekeys) | Response or failure |
 | `Download` (transfer, offset, destination) | Progress, finished, or failed |
-| `FindDevice`, `ConnectLan` | Found or not found, connected, message received, disconnected |
-| `SendLan` (message or file range) | Sent or failed |
 | `AdminSign` | Signature, or declined by the user |
 | `Notify` | None |
 | `WakeAt` (time) | Time reached |
 
-The platform handles discovery, TLS and sockets. The core decides what each LAN message means.
+Direct connections aren't effects, because nothing about them outlives the app. The platform advertises, finds names and carries bytes over TCP. The core does everything else, including TLS ([0004](decisions/0004-tls-in-the-core.md)): it takes the bytes that arrive and says what to send, save or close.
 
 ### Example: relay upload
 
@@ -134,6 +132,7 @@ crates/
   bound-domain/      identity log, policy, transfer rules, signature checks
   bound-wire/        encodings, transfer file layout, LAN messages
   bound-client/      use cases, transfer states, ports, effects
+  bound-lan/         direct connections: greeting, TLS, comparing logs; no I/O
   bound-store/       SQLite adapter for the client's storage ports
   bound-ffi/         Swift and Kotlin bindings; chooses the client's adapters
   bound-relay-core/  relay rules and ports
@@ -155,8 +154,9 @@ docs/
 | `bound-wire` | `bound-domain` | No |
 | `bound-client` | `bound-domain`, `bound-wire` | No |
 | `bound-relay-core` | `bound-domain`, `bound-wire` | No |
+| `bound-lan` | `bound-client`, `bound-domain`, `bound-wire` | TLS only |
 | `bound-store` | `bound-client`, `bound-domain` | Database only |
-| `bound-ffi` | `bound-client`, `bound-store`, `bound-domain` | As needed |
+| `bound-ffi` | `bound-client`, `bound-lan`, `bound-store`, `bound-domain` | As needed |
 | `bound-relay` | `bound-relay-core`, `bound-domain`, `bound-wire` | As needed |
 | `apps/*` | `bound-ffi` bindings only | As needed |
 

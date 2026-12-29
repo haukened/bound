@@ -151,10 +151,10 @@ final class PairingModel {
         case .listening(let port):
             self.port = port
             refreshCode()
-        case .opened(let connection): run(pairing.opened(connection: connection), of: pairing)
-        case .received(let connection, let bytes): run(pairing.received(connection: connection, bytes: bytes), of: pairing)
-        case .closed(let connection): pairing.closed(connection: connection)
-        case .notAllowed:
+        case .connection(.opened(let connection)): run(pairing.opened(connection: connection), of: pairing)
+        case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes), of: pairing)
+        case .connection(.closed(let connection)): pairing.closed(connection: connection)
+        case .connection(.notAllowed):
             stop()
             stage = .problem(.init(title: "Local Network is off", detail: nil), opensSettings: true)
         }

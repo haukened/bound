@@ -12,6 +12,7 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 | Folder | Contents |
 |---|---|
 | `Shared/Core` | Keys, keychain, storage and app state |
+| `Network` | Finding other devices and carrying bytes. Also used by the tests |
 | `Shared/Views` | Bound's look, and the screens both apps use |
 | `iPhone`, `Mac` | What differs |
 | `UITests` | Tests that drive the iPhone app in the simulator. For pairing, the test itself is the second device, on the real network |

@@ -62,10 +62,44 @@ struct OwnKeys: Codable, Sendable {
         return try key.signature(for: bytes).rawRepresentation
     }
 
+    /// Signs with the key that works in the background. It never signs changes to the owner's devices.
+    func sign(_ message: Data) throws -> Data {
+        guard inHardware else {
+            return try P256.Signing.PrivateKey(rawRepresentation: signing).signature(for: message).rawRepresentation
+        }
+        return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: signing).signature(for: message).rawRepresentation
+    }
+
+    /// Opens an owner secret that another device sealed for this one.
+    func open(_ secret: SealedOwnerSecret) throws -> NewSecret {
+        let suite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256, info = Data("bound/v1/owner-secrets".utf8)
+        var recipient = if inHardware {
+            try HPKE.Recipient(
+                privateKey: SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: agreement),
+                ciphersuite: suite, info: info, encapsulatedKey: secret.encapsulatedKey
+            )
+        } else {
+            try HPKE.Recipient(
+                privateKey: P256.KeyAgreement.PrivateKey(rawRepresentation: agreement),
+                ciphersuite: suite, info: info, encapsulatedKey: secret.encapsulatedKey
+            )
+        }
+        return NewSecret(number: secret.number, bytes: try recipient.open(secret.ciphertext))
+    }
+
     private static func access(_ when: CFString, _ flags: SecAccessControlCreateFlags) throws -> SecAccessControl {
         guard let access = SecAccessControlCreateWithFlags(nil, when, flags, nil) else {
             throw Keychain.Failure.other(errSecParam)
         }
         return access
     }
+}
+
+/// Lets the core prove to the owner's other devices that it runs on this one.
+final class OwnSigner: DeviceSigner {
+    private let keys: OwnKeys
+
+    init(_ keys: OwnKeys) { self.keys = keys }
+
+    func sign(message: Data) -> Data? { try? keys.sign(message) }
 }

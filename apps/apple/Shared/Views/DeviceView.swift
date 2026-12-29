@@ -7,11 +7,20 @@ struct DeviceView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var asking = false
 
+    private var contact: String? {
+        guard !model.nearby.devices.contains(device.id) else { return "Nearby" }
+        guard let time = device.lastContact.map({ Date(timeIntervalSince1970: TimeInterval($0)) }) else { return nil }
+        return Calendar.current.isDateInToday(time) ? "Today" : time.formatted(.dateTime.month().day().year())
+    }
+
     private var added: Date { Date(timeIntervalSince1970: TimeInterval(device.added)) }
 
     var body: some View {
         Screen(device.shownName) {
             Card {
+                if let contact {
+                    Row(title: "Last contact", value: contact) {}.accessibilityElement(children: .combine)
+                }
                 Row(title: "Added", value: added.formatted(.dateTime.month().day().year())) {}
                     .accessibilityElement(children: .combine)
                 if !device.inHardware { Row(title: "Software keys") {} }
