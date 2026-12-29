@@ -152,12 +152,20 @@ actor Vault: NearbyStorage, RelayStorage {
 
     /// Saves the private halves first, so that nothing arrives that can't be opened.
     func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) throws -> [NearbyStep] {
+        try save(secrets) ? connection.sendPrekeys() : []
+    }
+
+    func publishPrekeys(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) throws -> [RelayStep] {
+        try save(secrets) ? connection.publishPrekeys() : []
+    }
+
+    private func save(_ secrets: [NewPrekeySecrets]) throws -> Bool {
         for batch in secrets {
             // Far more than any device needs. One that keeps asking gets no more.
-            guard try keychain.names().filter({ $0.hasPrefix(Item.prekeys(from: batch.sender)) }).count < Self.mostBatches else { return [] }
+            guard try keychain.names().filter({ $0.hasPrefix(Item.prekeys(from: batch.sender)) }).count < Self.mostBatches else { return false }
             try keychain.save(batch.keys, as: Item.prekeys(batch))
         }
-        return connection.sendPrekeys()
+        return true
     }
 
     func keepPrekeys(from connection: NearbyConnection) throws {

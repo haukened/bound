@@ -60,7 +60,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 
 **Test equipment:** an iPhone on iOS 26 and a **physical** Mac on macOS 26. A virtual machine is fine for building, but not for Secure Enclave, sleep, Bluetooth or local network results. P1 to P3 also need a public HTTPS server.
 
-**Order:** P1 to P3 are postponed to the first TestFlight build of the real app, which will carry the upload test. They must pass **before the iPhone's relay sending (E4-01) is built**, because failure changes its design. M1 and M2 don't depend on them. P11 must pass before adding devices over Bluetooth (E1-11) is built. P9 can run at any time.
+**Order:** P1 to P3 are postponed to the first TestFlight build of the real app, which will carry the upload test. They must pass **before uploading in the background (E4-01) is built**, because failure changes its design. Uploading while Bound is open comes first, as it's needed either way. M1 and M2 don't depend on them. P11 must pass before adding devices over Bluetooth (E1-11) is built. P9 can run at any time.
 
 **Results so far:** the upload code works in a simulator against the hosted test server's software: parts, order, resuming and uploading while the app is closed. A simulator doesn't lock, limit memory or manage power like an iPhone, so P1 to P3 stay open.
 

@@ -83,7 +83,7 @@ struct FileRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        let status = detail ?? file.shownStatus(deviceName: deviceName, isNearby: model.nearby.devices.contains(file.device))
+        let status = detail ?? file.shownStatus(deviceName: deviceName, reach: model.reach(of: file))
         let part = isProblem ? nil : model.files.part(of: file)
         HStack(spacing: Space.medium) {
             FilePicture(path: file.thumbnail, kind: file.kind)

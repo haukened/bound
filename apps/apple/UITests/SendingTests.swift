@@ -77,20 +77,4 @@ final class SendingTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 30))
         photos.terminate()
     }
-
-    /// Home, below the sheet, has a button with the same name.
-    private func send() {
-        app.buttons.matching(identifier: "Send").allElementsBoundByIndex.last { $0.isHittable }!.tap()
-    }
-
-    /// Opens "Send to" with the newest photo.
-    private func pickPhoto() {
-        app.buttons["Send"].tap()
-        XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
-        app.buttons["Photo"].tap()
-        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 30))
-        photo.tap()
-        XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
-    }
 }

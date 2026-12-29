@@ -57,13 +57,32 @@ final class AppModel {
             moved: { progress in if let progress { files.note(progress) } else { Task { await files.refresh() } } },
             hasWork: { files.hasWork(with: $0) }, makeLink: makeLink
         )
-        relay = RelayLink(storage: vault) { await model?.load() }
-        files.nearby = nearby
+        let nearby = nearby
+        relay = RelayLink(
+            storage: vault, changed: { await model?.load() },
+            moved: { progress in if let progress { files.note(progress) } else { Task { await files.refresh() } } },
+            nearby: { nearby.devices }
+        )
+        (files.nearby, files.relay) = (nearby, relay)
+        nearby.devicesChanged = { model?.relay.updateTransfers() }
         model = self
     }
 
     var isInConflict: Bool {
         if case .ready(let identity) = stage { identity.conflict() != nil } else { false }
+    }
+
+    /// Whether a file's device can be reached now, and how.
+    func reach(of file: TransferInfo) -> TransferInfo.Reach {
+        if nearby.devices.contains(file.device) { return .nearby }
+        guard file.isSending, relay.address != nil, file.relayCopy != .over else { return .away }
+        switch (relay.notTaken[file.id], relay.status) {
+        case (.full, _): return .relayFull
+        case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
+        case (nil, .online), (nil, .connecting): return .relay
+        case (nil, .offline): return .relayOffline
+        case (nil, .refused), (nil, .wrongTime): return .away
+        }
     }
 
     /// The first load. A view can appear more than once.

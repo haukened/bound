@@ -66,6 +66,17 @@ final class RelayTests: AppTestCase {
         try add(tablet, "Tablet")
         wait(for: "the Mac to hear of the tablet") { mac.deviceCount == 3 }
 
+        // A file for the Mac, which is out of reach. The relay takes it, and gives it up again.
+        app.tabBars.buttons["Home"].tap()
+        pickPhoto()
+        app.buttons["My Mac"].firstMatch.tap()
+        send()
+        XCTAssertTrue(app.staticTexts["Sent"].waitForExistence(timeout: 60))
+        capture("68-sent")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 30))
+        app.buttons["Done"].tap()
+
         app.terminate()
         app.launch()
         app.tabBars.buttons["You"].tap()

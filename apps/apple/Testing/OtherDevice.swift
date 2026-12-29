@@ -258,6 +258,11 @@ private final class Storage: NearbyStorage, RelayStorage {
         prekeys += secrets.map(\.keys)
         return connection.sendPrekeys()
     }
+    func publishPrekeys(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) -> [RelayStep] {
+        prekeys += secrets.map(\.keys)
+        return connection.publishPrekeys()
+    }
+    func transfers() -> Transfers { transfers }
     func keepPrekeys(from connection: NearbyConnection) throws {
         try connection.keepPrekeys(store: store)
         batches += 1

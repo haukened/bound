@@ -136,7 +136,8 @@ pub enum RelayStep {
         /// How much of the file.
         bytes: u64,
     },
-    /// The relay doesn't take a file. It's asked again on the next connection.
+    /// The relay doesn't take a file. It's asked again once another transfer
+    /// is over, or on the next connection.
     NotTaken {
         /// The transfer.
         transfer: Vec<u8>,

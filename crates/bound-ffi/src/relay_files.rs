@@ -47,7 +47,7 @@ pub(crate) struct Files {
     /// What the relay was asked about since it last said that something ended.
     asked_about: BTreeSet<TransferId>,
     tries: BTreeMap<TransferId, u32>,
-    /// What this connection won't try any more.
+    /// What isn't tried any more until something has ended.
     given_up: BTreeSet<TransferId>,
     /// How many of this device's transfers were over at the relay.
     over: Option<u64>,
@@ -101,6 +101,8 @@ impl Running {
     pub fn look(&mut self, inbox: &Inbox) -> Result<Vec<RelayStep>, RelayProblem> {
         if self.files.over.replace(inbox.over) != Some(inbox.over) {
             self.files.asked_about.clear();
+            // There may be room now.
+            self.files.given_up.clear();
         }
         let mut steps = self.fetch_prekeys()?;
         steps.extend(self.make_prekeys(inbox)?);

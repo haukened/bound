@@ -221,6 +221,8 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 Devices that are connected directly top each other up. Once both have the same log, each sends `prekeys_left`, which says how many of the other's prekeys it has. If fewer than 50 one-time prekeys are left, or the fallback is a week old or missing, the other saves the private halves of new ones and sends each batch in a `prekeys` message. Each side does this once for each connection.
 
+Through a relay, a device publishes new batches when its inbox says that another device could pick up only a few, at most every 10 minutes for each. A device that has fewer than 50 of another's fetches what's there. It remembers the first key of every batch, so it never uses one twice when the relay hands out the same batch again.
+
 If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
 ## LAN
