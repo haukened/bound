@@ -49,7 +49,7 @@ Three tabs: Home, History and You. People joins them in the next release.
 - **Send** picks a photo or file, then opens "Send to". Tapping a nearby device does the same with that device already selected.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
-- **Relay** shows the address, "Online" or "Offline", and storage used, with **Remove**.
+- **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
 - **Settings** has the default expiry, cellular limit, notifications, help, "Debug logging" with **Share log**, and the version.
 
 ## Sending (share sheet)
@@ -89,6 +89,19 @@ Three tabs: Home, History and You. People joins them in the next release.
 | Devices | This Mac, then the others with their last contact. **Add a device** |
 | Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay, help and "Debug logging" with **Share log** |
 
+## Adding a relay
+
+The row says "Add a relay" while there's none. Until the recovery key is saved, it's off and says "Save your recovery key first".
+
+| Step | Text | Buttons |
+|---|---|---|
+| Scan (iPhone) | "Add a relay", with the camera | **Enter code** |
+| Paste (Mac, or after **Enter code**) | "Code from your relay". Below it if wrong: "Not a code from a relay", "This code isn't for a relay", "This code is incomplete" or "Update Bound to use this code" | **Continue** |
+| Confirm | "Use relay.example?", then "It keeps files until your devices get them. It can't read them." | **Use**, **Cancel** |
+| Result | "Relay added" with the address, then "If you lose all your devices, you need this address and your recovery key." | **Done**, **Print** |
+
+Adding and removing need Face ID, Touch ID or passcode. **Remove** asks "Remove relay.example?", then "Your devices can then send only when they're near each other."
+
 ## Managing devices
 
 Each device's own screen has its last contact and the date it was added, with **Send** (iPhone) and **Remove**. It says "Software keys" if its keys aren't in secure hardware. Last contact is "Nearby", "Today" or a date.
@@ -113,6 +126,10 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
 | Wrong code typed | Not added, wrong code | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
+| Relay can't be reached while adding it | Not added, relay offline | |
+| Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
+| Clock is wrong, here or on the relay | Not added, clock is wrong, then "Check the date and time on this iPhone." | |
+| Relay doesn't accept the request | Not added, relay refused | |
 | Devices can't reach each other | Not added, My Mac not found | **Retry** |
 | Wi-Fi and Bluetooth both off or not allowed | Not added, Wi-Fi and Bluetooth off | **Settings** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |

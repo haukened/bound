@@ -4,28 +4,33 @@ import SwiftUI
 
 /// The camera, which goes on by itself when it sees one of Bound's codes.
 struct ScanView<Cancel: View>: View {
-    let pairing: PairingModel
+    let title: String
+    /// Where the code is, for VoiceOver.
+    let place: String
+    /// Returns whether to stop.
+    let found: (String) -> Bool
+    let enterCode: () -> Void
     @ViewBuilder let cancel: Cancel
     @Environment(\.openURL) private var openURL
     @State private var allowed: Bool?
 
     var body: some View {
-        Screen(allowed == false ? "Camera is off" : "Add a device") {
+        Screen(allowed == false ? "Camera is off" : title) {
             if allowed != false {
                 Group {
-                    if allowed == true { Camera { pairing.scanned($0) } } else { Color.clear }
+                    if allowed == true { Camera(found: found) } else { Color.clear }
                 }
                 .frame(height: 440)
                 .background(Color(red: 0x2A / 255, green: 0x2F / 255, blue: 0x3D / 255))
                 .clipShape(.rect(cornerRadius: Space.corner))
                 .accessibilityElement()
-                .accessibilityLabel("Camera. Point it at the code on your other device.")
+                .accessibilityLabel("Camera. Point it at the code \(place).")
             }
         } buttons: {
             if allowed == false {
                 Button("Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }.buttonStyle(.boundMain)
             }
-            Button("Enter code") { pairing.start(.type) }.buttonStyle(.boundSoft)
+            Button("Enter code") { enterCode() }.buttonStyle(.boundSoft)
             cancel
         }
         .task { allowed = await AVCaptureDevice.requestAccess(for: .video) }

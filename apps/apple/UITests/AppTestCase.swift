@@ -106,6 +106,34 @@ class AppTestCase: XCTestCase {
         wait(for: [done], timeout: 30)
     }
 
+    /// Writes the recovery key down, from the screen that shows it.
+    func saveWords() {
+        let words = shownWords()
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.textFields.element(boundBy: 2).waitForExistence(timeout: 30))
+        for index in 0..<3 {
+            let field = app.textFields.element(boundBy: index)
+            let number = Int(field.label.dropFirst("Word ".count))!
+            field.tap()
+            field.typeText(words[number - 1])
+        }
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
+    }
+
+    /// Adds another device, which shows its code.
+    func add(_ device: OtherDevice, _ name: String) throws {
+        app.buttons["Add a device"].tap()
+        if name == "My Mac" { allowCamera() }
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        try type(device.showDigits(name: name))
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(row(name).waitForExistence(timeout: 30))
+        wait(for: "\(name) to finish") { device.finished }
+    }
+
     /// Sets the app up, adds a Mac, and has both find each other.
     func pairWithMac() throws -> OtherDevice {
         createIdentity()

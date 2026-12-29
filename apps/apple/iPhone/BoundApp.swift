@@ -57,6 +57,7 @@ private struct YouView: View {
             VStack(alignment: .leading, spacing: Space.small) {
                 Text("Devices").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 DeviceCards(identity: identity)
+                RelayCard()
             }
         } buttons: { AddDeviceButton() }
     }

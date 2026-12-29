@@ -33,6 +33,7 @@ struct SettingsView: View {
                 NotificationsRow()
             }
             RecoveryKeyCard()
+            RelayCard()
         } buttons: {}
     }
 }

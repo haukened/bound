@@ -128,18 +128,6 @@ final class PairingTests: AppTestCase {
         wait(for: "the other device to keep the same") { mac.deviceCount == 3 }
     }
 
-    private func add(_ device: OtherDevice, _ name: String) throws {
-        app.buttons["Add a device"].tap()
-        if name == "My Mac" { allowCamera() }
-        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
-        try type(device.showDigits(name: name))
-        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
-        app.buttons["Add"].tap()
-        confirmIfAsked()
-        XCTAssertTrue(row(name).waitForExistence(timeout: 30))
-        wait(for: "\(name) to finish") { device.finished }
-    }
-
     func testJoinAnotherDevice() throws {
         let mac = try OtherDevice(setUpAs: "My Mac")
         defer { mac.stop() }
