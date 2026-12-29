@@ -75,10 +75,19 @@ struct App {
     first_key: u8,
     store: Arc<BoundStore>,
     secrets: Vec<Vec<u8>>,
-    pairing: Arc<Pairing>,
+    pairing: Option<Arc<Pairing>>,
     finished: bool,
 }
 impl App {
+    fn new(first_key: u8, store: Arc<BoundStore>, secrets: Vec<Vec<u8>>) -> Self {
+        Self { first_key, store, secrets, pairing: None, finished: false }
+    }
+    fn pairing(&self) -> Arc<Pairing> {
+        self.pairing.clone().unwrap()
+    }
+    fn identity(&self) -> Arc<Identity> {
+        self.store.identity(keys(self.first_key), self.secrets.clone()).unwrap().unwrap()
+    }
     /// Carries out the steps, and returns the bytes to send. The user agrees to everything.
     fn carry_out(&mut self, steps: Vec<PairingStep>) -> Vec<u8> {
         let mut out = vec![];
@@ -88,14 +97,14 @@ impl App {
                     out.extend(bytes);
                     continue;
                 }
-                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } => self.pairing.accept(200),
-                PairingStep::Sign { bytes } => self.pairing.signed(sign_bytes(self.first_key, &bytes)),
+                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } => self.pairing().accept(200),
+                PairingStep::Sign { bytes } => self.pairing().signed(sign_bytes(self.first_key, &bytes)),
                 PairingStep::Save { secrets } => {
                     for secret in secrets {
                         assert_eq!(secret.number as usize, self.secrets.len());
                         self.secrets.push(secret.bytes);
                     }
-                    self.pairing.save(&self.store).unwrap()
+                    self.pairing().save(&self.store).unwrap()
                 }
                 PairingStep::Finished => {
                     self.finished = true;
@@ -108,6 +117,27 @@ impl App {
         }
         out
     }
+}
+
+/// Carries messages between the two until both have finished. The first one connects.
+fn talk(phone: &mut App, mac: &mut App) {
+    assert_eq!(mac.pairing().opened(1), []);
+    let mut to_mac = phone.carry_out(phone.pairing().opened(1));
+    while !to_mac.is_empty() {
+        let to_phone = mac.carry_out(mac.pairing().received(1, &to_mac));
+        to_mac = phone.carry_out(phone.pairing().received(1, &to_phone));
+    }
+    assert!(phone.finished && mac.finished);
+}
+
+/// Adds a new device by scanning its code.
+fn pair(phone: &mut App, new: &mut App, name: &str) {
+    let shown = Pairing::show_code(&PairingParty::new_device(keys(new.first_key), name.into()).unwrap()).unwrap();
+    let address = PairingAddress { ip: "192.168.1.5".into(), port: 4000 };
+    let text = shown.code_text(vec![address]).unwrap();
+    let scanned = Pairing::scanned(&PairingParty::existing(phone.identity()).unwrap(), &text).unwrap();
+    (phone.pairing, new.pairing) = (Some(scanned), Some(shown));
+    talk(phone, new);
 }
 
 #[test]
@@ -129,15 +159,9 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     assert_eq!(phone.nearby_addresses(at("192.168.1.9")), [address("192.168.1.5")]);
     assert_eq!(phone.nearby_addresses(at("192.168.2.9")), []);
 
-    let mut phone = App { first_key: 1, store: phones, secrets: vec![secret], pairing: phone, finished: false };
-    let mut mac = App { first_key: 4, store: macs, secrets: vec![], pairing: mac, finished: false };
-    assert_eq!(mac.pairing.opened(1), []);
-    let mut to_mac = phone.carry_out(phone.pairing.opened(1));
-    while !to_mac.is_empty() {
-        let to_phone = mac.carry_out(mac.pairing.received(1, &to_mac));
-        to_mac = phone.carry_out(phone.pairing.received(1, &to_phone));
-    }
-    assert!(phone.finished && mac.finished);
+    let mut phone = App { pairing: Some(phone), ..App::new(1, phones, vec![secret]) };
+    let mut mac = App { pairing: Some(mac), ..App::new(4, macs, vec![]) };
+    talk(&mut phone, &mut mac);
 
     let names = |app: &App| -> Vec<_> {
         let identity = app.store.identity(keys(app.first_key), app.secrets.clone()).unwrap().unwrap();
@@ -199,6 +223,10 @@ fn meet(one: (&Identity, u8, &BoundStore), two: (&Identity, u8, &BoundStore)) ->
                 assert_eq!(secrets, []);
                 waiting[from].extend(sides[from].save(stores[from]).unwrap());
             }
+            NearbyStep::Conflict => {
+                sides[from].note_conflict(stores[from]).unwrap();
+                told[from].push(NearbyStep::Conflict);
+            }
             other => {
                 sides[from].note_contact(stores[from], 500).unwrap();
                 told[from].push(other);
@@ -229,4 +257,52 @@ fn the_recovery_key_can_be_replaced_with_its_words() {
     assert_eq!(load().recovery_key_id(), replacement.key_id);
     assert_eq!(load().replace_recovery_key(&new.words.join(" "), 300).err(), Some(BoundError::WrongWords));
     assert!(load().replace_recovery_key(&replacement.words.join(" "), 300).is_ok());
+}
+
+#[test]
+fn changes_made_apart_are_settled_with_the_words() {
+    let (phones, _) = store("conflict-phone");
+    let (macs, _) = store("conflict-mac");
+    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let secrets = vec![new.change.new_secret().unwrap().bytes];
+    new.change.finish(&phones, sign(1, &new.change)).unwrap();
+    let words = new.words.join(" ");
+    let mut phone = App::new(1, phones, secrets.clone());
+    let mut mac = App::new(4, macs, vec![]);
+    pair(&mut phone, &mut mac, "My Mac");
+    let (tablets, _) = store("conflict-tablet");
+    pair(&mut phone, &mut App::new(7, tablets, vec![]), "Tablet");
+    meet((&phone.identity(), 1, &phone.store), (&mac.identity(), 4, &mac.store));
+    assert_eq!(mac.identity().devices().len(), 3);
+
+    // The phone removes the tablet while the Mac adds another device.
+    let id = phone.identity().devices().into_iter().find(|d| d.name.as_deref() == Some("Tablet")).unwrap().id;
+    let removal = phone.identity().remove_device(id, 300).unwrap();
+    phone.secrets.push(removal.new_secret().unwrap().bytes);
+    removal.finish(&phone.store, sign(1, &removal)).unwrap();
+    let (others, _) = store("conflict-other");
+    pair(&mut mac, &mut App::new(10, others, vec![]), "Studio");
+
+    let told = meet((&phone.identity(), 1, &phone.store), (&mac.identity(), 4, &mac.store));
+    assert_eq!(told, [[NearbyStep::Conflict, NearbyStep::Close], [NearbyStep::Conflict, NearbyStep::Close]]);
+    let conflict = phone.identity().conflict().unwrap();
+    let [removed] = conflict.this_device.changes.as_slice() else { panic!() };
+    let [added] = conflict.other.changes.as_slice() else { panic!() };
+    assert_eq!((removed.kind, removed.device.as_deref()), (ListChangeKind::Removed, Some("Tablet")));
+    assert_eq!((&removed.by, removed.time), (&ListChangeAuthor::ThisDevice, 300));
+    assert_eq!((added.kind, added.device.as_deref()), (ListChangeKind::Added, Some("Studio")));
+    assert_eq!(added.by, ListChangeAuthor::Other { name: Some("My Mac".into()) });
+    assert!(conflict.this_device.can_keep && conflict.other.can_keep);
+
+    let before = phone.identity();
+    assert_eq!(before.settle(true, "not my words").err(), Some(BoundError::WrongWords));
+    let settlement = before.settle(true, &words).unwrap();
+    assert_eq!(settlement.sealed_secrets(), []);
+    settlement.finish(&phone.store).unwrap();
+    assert_ne!(phone.identity().version(), before.version(), "so that the other devices are told");
+    assert_eq!(phone.identity().conflict(), None);
+
+    // The Mac would get the secret from the removal, if it chose the same.
+    let settlement = mac.identity().settle(false, &words).unwrap();
+    assert_eq!(settlement.sealed_secrets().iter().map(|s| s.number).collect::<Vec<_>>(), [1]);
 }

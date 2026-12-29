@@ -6,9 +6,11 @@
 //! An app must save a change's `new_secret` before it finishes the change. A secret nobody needs
 //! does no harm, but a log without its secret can't be read.
 
+mod conflict;
 mod nearby;
 mod pairing;
 
+pub use conflict::*;
 pub use nearby::*;
 pub use pairing::*;
 
@@ -142,8 +144,7 @@ impl BoundStore {
         let mut secrets = secrets.collect::<Result<Vec<_>, _>>()?;
         let Some(log) = log else { return Ok(None) };
         secrets.truncate(newest_secret(&log) + 1);
-        let contacts = self.lock().contacts()?.into_iter().collect();
-        Ok(Some(Arc::new(Identity { log, me, secrets, contacts })))
+        Ok(Some(Identity::with(self, log, me, secrets)?))
     }
 }
 
@@ -161,6 +162,8 @@ pub struct Identity {
     me: DeviceId,
     secrets: Vec<OwnerSecret>,
     contacts: BTreeMap<DeviceId, Contact>,
+    /// Another version of the log, if the owner must choose.
+    conflicting: Option<IdentityLog>,
 }
 
 #[uniffi::export]
@@ -176,8 +179,10 @@ impl Identity {
     }
 
     /// Changes whenever the identity does.
-    pub fn head(&self) -> Vec<u8> {
-        self.log.head().0.to_vec()
+    pub fn version(&self) -> Vec<u8> {
+        // Settling a conflict changes who signed, but not the hashes.
+        let settled = self.log.entries().iter().filter(|entry| entry.overrules()).count();
+        self.log.head().0.into_iter().chain((settled as u64).to_be_bytes()).collect()
     }
 
     /// The devices in it now: this one first, then the others in the order they were added.
@@ -200,10 +205,7 @@ impl Identity {
 
     /// Starts replacing the recovery key, given the current 24 words separated by spaces.
     pub fn replace_recovery_key(&self, words: &str, now: u64) -> Result<NewRecoveryKey, BoundError> {
-        let current = RecoveryKey::from_words(words).map_err(|_| BoundError::WrongWords)?;
-        if current.public()? != *self.log.recovery() {
-            return Err(BoundError::WrongWords);
-        }
+        let current = recovery_key(words, &self.log)?;
         let (change, new) = bound_client::replace_recovery_key(&self.log, self.me, &current, &self.secrets, now, &mut rng())?;
         let change = Arc::new(PendingChange {
             to_sign: change.to_sign().to_vec(),
@@ -229,16 +231,21 @@ impl Identity {
 }
 
 impl Identity {
+    fn with(store: &BoundStore, log: IdentityLog, me: DeviceId, secrets: Vec<OwnerSecret>) -> Result<Arc<Self>, BoundError> {
+        let store = store.lock();
+        let contacts = store.contacts()?.into_iter().collect();
+        let conflicting = bound_client::load_conflicting(&*store, &log)?;
+        Ok(Arc::new(Self { log, me, secrets, contacts, conflicting }))
+    }
+
     fn describe(&self, change: &Change) -> Option<DeviceInfo> {
         let (Change::Create { device, .. } | Change::Enroll { device, .. }) = change else { return None };
         let id = device.id();
         let record = self.log.active(&id)?;
         let contact = self.contacts.get(&id);
-        // Only the right secret opens it, so trying them all needs no order.
-        let name = self.secrets.iter().find_map(|secret| bound_client::open_name(secret, &id, &device.sealed_name).ok());
         Some(DeviceInfo {
             id: id.0.to_vec(),
-            name: name.map(|name| name.as_str().into()),
+            name: name_in(&self.log, &self.secrets, &id),
             added: record.claimed_added,
             in_hardware: device.protection == KeyProtection::Hardware,
             is_this_device: id == self.me,
@@ -291,8 +298,7 @@ impl PendingChange {
         let rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(BoundError::Finished)?;
         let log = rest.change.finish(signature)?;
         bound_client::save_identity(&mut *store.lock(), rest.before.as_ref(), &log)?;
-        let contacts = store.lock().contacts()?.into_iter().collect();
-        Ok(Arc::new(Identity { log, me: rest.me, secrets: rest.secrets, contacts }))
+        Identity::with(store, log, rest.me, rest.secrets)
     }
 }
 
@@ -341,6 +347,12 @@ pub fn is_usable_name(name: String) -> bool {
 
 fn key_id(keys: &RecoveryKeys) -> String {
     DeviceId::of(&keys.signing_key).0[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Reads the words, if they're the recovery key of this log.
+fn recovery_key(words: &str, log: &IdentityLog) -> Result<RecoveryKey, BoundError> {
+    let key = RecoveryKey::from_words(words).map_err(|_| BoundError::WrongWords)?;
+    if key.public()? == *log.recovery() { Ok(key) } else { Err(BoundError::WrongWords) }
 }
 
 fn newest_secret(log: &IdentityLog) -> usize {

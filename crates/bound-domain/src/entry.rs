@@ -197,7 +197,14 @@ impl Entry {
         EntryHash::of(&self.signed_bytes)
     }
 
-    pub(crate) fn is_recovery_signed(&self) -> bool {
+    /// Whether the recovery key signed it, alone or with a device.
+    pub fn is_recovery_signed(&self) -> bool {
         self.signatures.iter().any(|s| s.by == Signer::Recovery)
+    }
+
+    /// Whether the recovery key signed it where a device could have, which overrules what devices
+    /// did instead.
+    pub fn overrules(&self) -> bool {
+        self.is_recovery_signed() && !matches!(self.content.change, Change::Create { .. } | Change::ReplaceRecoveryKey { .. })
     }
 }

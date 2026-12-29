@@ -42,7 +42,7 @@ pub enum RejectedLog {
 pub enum MergeOutcome {
     /// The other copy had nothing newer.
     Unchanged,
-    /// Newer entries were added.
+    /// Newer entries were added, or the recovery key's word on ones already here.
     Extended,
     /// The recovery key overruled entries here, and they were replaced.
     Replaced,
@@ -152,9 +152,6 @@ impl IdentityLog {
             }
             Change::SetPolicy { device, policy } => {
                 let approver = self.sole_signer(&entry, None, true)?;
-                if approver.0 == Signer::Recovery {
-                    return Err(RejectedEntry::WrongSigners);
-                }
                 self.active(device).ok_or(RejectedEntry::NoSuchDevice)?;
                 check_signatures(&entry, &[approver])?;
                 if let Some(record) = self.devices.get_mut(device) {
@@ -170,9 +167,6 @@ impl IdentityLog {
             }
             Change::SetRelay { sealed_relay } => {
                 let approver = self.sole_signer(&entry, None, false)?;
-                if approver.0 == Signer::Recovery {
-                    return Err(RejectedEntry::WrongSigners);
-                }
                 check_signatures(&entry, &[approver])?;
                 self.sealed_relay = sealed_relay.clone();
             }
@@ -183,17 +177,17 @@ impl IdentityLog {
 
     /// Takes what's newer from another checked copy, following the rules for disagreements.
     pub fn merge(&mut self, other: &Self) -> MergeOutcome {
-        let shared = self.entries.iter().zip(&other.entries).take_while(|(a, b)| a.hash() == b.hash()).count();
+        let shared = self.shared_with(other);
         if shared == 0 {
             return MergeOutcome::DifferentIdentity;
         }
         let ours = self.entries.get(shared..).unwrap_or_default();
         let theirs = other.entries.get(shared..).unwrap_or_default();
         let Some(their_first) = theirs.first() else {
-            return MergeOutcome::Unchanged;
+            return if self.adopt_approvals(other) { MergeOutcome::Extended } else { MergeOutcome::Unchanged };
         };
         if ours.is_empty() {
-            *self = other.clone();
+            self.become_copy(other);
             return MergeOutcome::Extended;
         }
         // An accepted recovery key replacement is final, even against the old recovery key.
@@ -204,12 +198,36 @@ impl IdentityLog {
             // Only an entry right after the shared part overrules what follows it. Otherwise a
             // thief's entries could come along underneath a later recovery-signed one.
             (false, true) if their_first.is_recovery_signed() => {
-                *self = other.clone();
+                self.become_copy(other);
                 MergeOutcome::Replaced
             }
             (true, false) if ours.first().is_some_and(Entry::is_recovery_signed) => MergeOutcome::KeptOurs,
             _ => MergeOutcome::Conflict,
         }
+    }
+
+    /// How many entries this log and another have in common.
+    pub fn shared_with(&self, other: &Self) -> usize {
+        self.entries.iter().zip(&other.entries).take_while(|(a, b)| a.hash() == b.hash()).count()
+    }
+
+    fn become_copy(&mut self, other: &Self) {
+        let before = core::mem::replace(self, other.clone());
+        self.adopt_approvals(&before);
+    }
+
+    /// The same entry can be signed by a device in one copy and by the recovery key in another.
+    /// The recovery key's signature counts for more, so it's kept and passed on. Both copies are
+    /// checked, and equal up to here, so nothing else changes. Returns whether there was any.
+    fn adopt_approvals(&mut self, other: &Self) -> bool {
+        let mut adopted = false;
+        for (ours, theirs) in self.entries.iter_mut().zip(&other.entries).take_while(|(a, b)| a.hash() == b.hash()) {
+            if theirs.overrules() && !ours.overrules() {
+                *ours = theirs.clone();
+                adopted = true;
+            }
+        }
+        adopted
     }
 
     /// The identity's permanent ID.

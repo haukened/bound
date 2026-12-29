@@ -5,7 +5,7 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{Aead, KeyInit, Payload},
 };
-use bound_domain::{Change, DeviceId, DeviceName, EntryContent, OwnerSecret, PublicKey, Signer};
+use bound_domain::{Change, DeviceId, DeviceName, EntryContent, IdentityLog, OwnerSecret, PublicKey, Signer};
 use hkdf::Hkdf;
 use hpke::{
     Deserializable, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver,
@@ -58,6 +58,17 @@ pub fn open_relay(secret: &OwnerSecret, sealed: &[u8]) -> Result<Vec<u8>, Refuse
 pub fn secret_for(content: &EntryContent, device: DeviceId) -> Option<&[u8]> {
     let Change::Revoke { sealed_secrets, .. } = &content.change else { return None };
     sealed_secrets.iter().find(|s| s.to == Signer::Device(device)).map(|s| s.sealed.as_slice())
+}
+
+/// The secrets that came after number `known`, each with its number and sealed for this device.
+/// A device that isn't in the log gets none.
+pub fn sealed_secrets(log: &IdentityLog, device: DeviceId, known: usize) -> Result<Vec<(usize, Vec<u8>)>, Refused> {
+    if log.active(&device).is_none() {
+        return Ok(Vec::new());
+    }
+    let removals = log.entries().iter().filter(|e| matches!(e.content().change, Change::Revoke { .. }));
+    let sealed = removals.enumerate().map(|(at, entry)| (at + 1, secret_for(entry.content(), device)));
+    sealed.filter(|(number, _)| *number > known).map(|(number, sealed)| Ok((number, sealed.ok_or(Refused)?.to_vec()))).collect()
 }
 
 pub(crate) fn seal_secrets(secrets: &[OwnerSecret], to: &PublicKey, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {

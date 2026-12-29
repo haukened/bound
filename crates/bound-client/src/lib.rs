@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod channel;
+mod conflict;
 mod cpace;
 mod discovery;
 mod enrollment;
@@ -22,13 +23,17 @@ mod typed_code;
 
 pub use bound_wire::{UnreadableCode, read_device_code};
 pub use channel::{Channel, Refused};
+pub use conflict::{can_keep, settle};
 pub use discovery::{Advertisement, Greeting, PERIOD_SECONDS, recognize};
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use identity::{NewIdentity, PendingChange, recover, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use recovery::{RecoveryKey, WrongWords};
-pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, secret_for};
+pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
-pub use store::{Contact, ContactStore, IdentityStore, LoadError, SavedLog, StoreError, load_identity, may_miss_a_removal, save_identity};
+pub use store::{
+    ConflictStore, Contact, ContactStore, IdentityStore, LoadError, SavedLog, StoreError, load_conflicting, load_identity, may_miss_a_removal,
+    save_conflicting, save_identity,
+};
 pub use sync::{LogSync, Synced, SyncStep};
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};
