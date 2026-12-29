@@ -280,11 +280,9 @@ async fn damaged_parts_leave_nothing_behind() {
     let mut stream = TcpStream::connect(server.outside).await.unwrap();
     stream.write_all(head.as_bytes()).await.unwrap();
     stream.write_all(&file.bytes[..20_000]).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(folder.files(), 1, "being written");
+    folder.soon_has(1).await;
     drop(stream);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(folder.files(), 0);
+    folder.soon_has(0).await;
     assert_eq!(server.put(&file, 1, file.body(1)).await.status, 202);
     // The sender changes their mind.
     assert_eq!(server.signed(&log, 1, "DELETE", &file.path(), b"").await.status, 204);
