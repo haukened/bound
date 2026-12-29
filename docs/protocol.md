@@ -76,6 +76,13 @@ address    = 4 or 16 bytes of IP address, then 2 bytes of port, highest byte fir
 
 The longest code is 199 characters, which fits a version 8 QR code at error correction level M. It isn't a link. Anything else is refused, and the reader tells apart a code that isn't Bound's, one from a newer version, one for the other purpose and a damaged one.
 
+**Opening the channel.** HPKE uses DHKEM P-256, HKDF-SHA256 and AES-256-GCM in PSK mode. The PSK is the secret, and `psk_id` is `bound/v1/pairing/qr`. `info` is one of these labels followed by the session ID:
+
+- `bound/v1/pairing/device/existing` or `bound/v1/pairing/device/new`, naming the device that showed the code
+- `bound/v1/pairing/person`
+
+The scanning device's first message is the 65-byte HPKE key share, then its hello message sealed as HPKE message 0 with no associated data. The showing device tries the secrets that still work.
+
 ### With a typed code
 
 1. The showing device displays 8 digits. The first two find the session and are public. The other six are the secret.
@@ -90,7 +97,9 @@ The longest code is 199 characters, which fits a version 8 QR code at error corr
 4. E adds an enroll entry and N countersigns it. New devices are unrestricted unless the user chooses otherwise here.
 5. E sends the complete log, relay details and the discovery key.
 
-**A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned, because someone else has seen the code. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
+**Messages.** After the first one, each direction has its own AES-256-GCM key and base nonce, exported from the channel with these labels: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
+
+**A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned, because someone else has seen the code. For this check, the last two secrets count even after they stop working. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
 
 A session is single-use and expires after 5 minutes. Its key and secret are then erased.
 

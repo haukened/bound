@@ -15,7 +15,7 @@ Date: 2026-12-29 · Status: proposed
 - **Every dependency points inward.** The domain depends on no other Bound crate. Application crates define the ports they need, and adapters depend on the application, never the reverse.
 - **`bound-wire` is the anti-corruption layer.** It is the only code that turns bytes from outside into domain types, and domain types into bytes.
 - **Storage is a port.** SQLite and local disk are the first adapters. Each lives in one place and must pass the same contract tests as any replacement.
-- **The build enforces this.** `bound-domain` and `bound-wire` are `no_std`. CI checks the dependency table and blocks direct I/O in the application crates.
+- **The build enforces this.** `bound-domain`, `bound-wire` and `bound-client` are `no_std`. CI checks the dependency table and blocks direct I/O in `bound-relay-core`.
 
 ## Consequences
 

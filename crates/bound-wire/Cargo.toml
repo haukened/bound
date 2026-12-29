@@ -12,7 +12,7 @@ bound-domain = { path = "../bound-domain" }
 minicbor = { version = "2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 
 [lints]
 workspace = true

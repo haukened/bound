@@ -22,6 +22,21 @@ impl PublicKey {
         Ok(Self(bytes))
     }
 
+    /// Accepts the 65-byte uncompressed form that key agreement libraries use.
+    pub fn from_uncompressed(bytes: &[u8; 65]) -> Result<Self, InvalidKey> {
+        let point = VerifyingKey::from_sec1_bytes(bytes).map_err(|_| InvalidKey)?.to_sec1_point(true);
+        Self::from_compressed(point.as_bytes().try_into().map_err(|_| InvalidKey)?)
+    }
+
+    /// The 65-byte uncompressed form.
+    pub fn to_uncompressed(&self) -> [u8; 65] {
+        let mut bytes = [0; 65];
+        if let Ok(key) = VerifyingKey::from_sec1_bytes(&self.0) {
+            bytes.copy_from_slice(key.to_sec1_point(false).as_bytes());
+        }
+        bytes
+    }
+
     /// The 33-byte compressed form.
     pub fn as_bytes(&self) -> &[u8; 33] {
         &self.0

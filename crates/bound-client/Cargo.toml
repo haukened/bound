@@ -1,0 +1,22 @@
+[package]
+name = "bound-client"
+description = "What a Bound device does: pairing, transfers and the work it asks the platform to do. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bound-domain = { path = "../bound-domain" }
+bound-wire = { path = "../bound-wire" }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "nistp"] }
+rand_core = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+hpke = { version = "0.15", default-features = false, features = ["nistp"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+
+[lints]
+workspace = true

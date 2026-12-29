@@ -1,0 +1,12 @@
+//! What a Bound device does. It decides; the platform carries out network, disk and screen work.
+//!
+//! Time and randomness are always passed in, and `no_std` keeps files, sockets and clocks out.
+#![no_std]
+
+extern crate alloc;
+
+mod channel;
+mod pairing;
+
+pub use channel::{Channel, Refused};
+pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};

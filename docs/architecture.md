@@ -162,8 +162,8 @@ docs/
 
 CI fails if these are broken. Checking dependencies isn't enough, because Rust's standard library can open files and sockets and read the clock. So:
 
-- `bound-domain` and `bound-wire` are `no_std`, where those don't exist. CI also builds them for a target without a standard library, which catches a dependency that brings it back.
-- In `bound-client` and `bound-relay-core`, lint rules reject direct use of files, sockets, threads, processes, environment variables and the clock.
+- `bound-domain`, `bound-wire` and `bound-client` are `no_std`, where those don't exist. CI also builds them for a target without a standard library, which catches a dependency that brings it back.
+- In `bound-relay-core`, lint rules reject direct use of files, sockets, threads, processes, environment variables and the clock.
 
 ### Build and release
 
