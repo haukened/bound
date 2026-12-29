@@ -74,6 +74,23 @@ pub struct RelayUpload {
     pub path: String,
 }
 
+/// A part of a file to get from the relay, with `GET`. It can be asked for more than once. Don't
+/// follow redirects.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RelayDownload {
+    /// Which part it is.
+    pub part: u64,
+    /// How long it is.
+    pub bytes: u64,
+    /// The whole address.
+    pub url: String,
+    /// The value of the header `Bound-Fetch`.
+    pub proof: String,
+    /// Where to move the part once all of it is here and the status is 200, replacing what's there.
+    /// Move it in one go, as whatever is there counts as finished. Its folder exists.
+    pub path: String,
+}
+
 /// Why the relay doesn't take a file. It can still go directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum RelayRefusal {
@@ -151,7 +168,20 @@ pub enum RelayStep {
         /// When it's of no use any more.
         expires_at: u64,
     },
-    /// Have the system stop with all parts of this file.
+    /// Have the system download these, in this order, even while the app is closed. Call
+    /// `system_downloaded` for each. If there's less than `space` free on the disk, call
+    /// `no_space_for` instead.
+    HandOverDownloads {
+        /// The transfer.
+        transfer: Vec<u8>,
+        /// The parts that aren't here yet.
+        downloads: Vec<RelayDownload>,
+        /// The relay refuses them after this, in seconds since 1970. They're prepared again then.
+        valid_until: u64,
+        /// How much room they need until the file is put together, in bytes.
+        space: u64,
+    },
+    /// Have the system stop with all parts of this file, whether they're uploads or downloads.
     TakeBack {
         /// The transfer.
         transfer: Vec<u8>,
@@ -359,6 +389,52 @@ impl RelayConnection {
         let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
         let mut running = self.lock();
         running.system_finished(id, part, status, body, left).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// Leaves downloads to the system, which is busy with these transfers already. Call before
+    /// anything else, and only where the system can go on while the app is closed.
+    ///
+    /// - A file that the owner wants comes as one `HandOverDownloads`, never as `Download`. For each
+    ///   part that ends, move it to its `path` first, then call `system_downloaded`.
+    /// - The app can be closed in between. Moving the part is enough then. The next connection finds
+    ///   it in `update_transfers`, even without an answer from the relay, and asks for whatever is
+    ///   missing.
+    /// - Parts are decrypted in order as they come, and deleted. Then `PlaceFile` follows as usual.
+    ///   If the file can't be put in its place now, it's kept, and comes again on the next connection.
+    /// - There's no `Progress`, as only the system knows how far it is.
+    pub fn use_system_downloads(&self, busy_with: Vec<Vec<u8>>) {
+        let ids = busy_with.into_iter().filter_map(|id| Some(TransferId(id.try_into().ok()?)));
+        self.lock().incoming.by_system = Some(ids.collect());
+    }
+
+    /// The system is done with a part. `status` is missing if there was no answer. `left` is how many
+    /// parts of the same file it still has.
+    pub fn system_downloaded(&self, transfer: Vec<u8>, part: u64, status: Option<u16>, left: u32) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        let mut running = self.lock();
+        running.system_downloaded(id, part, status, left).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// There's too little room for a file. Deletes what's here of it, and leaves it at the relay. It
+    /// counts as failed, and is offered again after an hour or on the next connection.
+    pub fn no_space_for(&self, transfer: Vec<u8>) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        let mut running = self.lock();
+        running.no_space_for(id).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// What to do first if only one transfer matters, instead of `start`. For a process that has
+    /// little memory or time, such as the one that shows notifications, or one that the owner's
+    /// answer to a notification has woken.
+    ///
+    /// Call `use_system_downloads` before this. It asks for the offer, then come `OpenFileKey` and
+    /// `TransfersChanged`, and `Transfers::received` has the name, size and type. If the owner wants
+    /// the file, by `file_key_opened` or by `Transfers::accept` and then `update_transfers`,
+    /// `HandOverDownloads` follows. If it was declined, the relay hears of that. Nothing of the file
+    /// itself is read here. It's done when no request is open.
+    pub fn start_with(&self, transfer: Vec<u8>) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        vec![self.lock().ask_about(id)]
     }
 
     /// This much of a part has gone.

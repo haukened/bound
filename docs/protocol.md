@@ -427,6 +427,7 @@ signed      = "bound/v1/relay/fetch" || [relay address, identity ID, device ID, 
 - The relay refuses one that's valid for more than 24 hours and 5 minutes from now. It allows only `GET` of that part, only for the device that holds the claim, and may come more than once. Policy and the device's status are checked each time. One whose time is up gets `409`, like one without a claim, since the phone may just have been without a network.
 - The answer is the part exactly as it was uploaded. Part 0 is the offer, which is read with an ordinary request.
 - The app decrypts the parts in order and deletes each one afterwards. A part that fails its check is fetched once more.
+- When the transfer's time runs out, parts that are here are kept for another day, and a file that's complete and checked for 30 more, until it can be put in its place. A receipt still counts then.
 
 ### Push
 

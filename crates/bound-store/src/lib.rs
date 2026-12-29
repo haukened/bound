@@ -12,7 +12,7 @@ use bound_client::{
 use bound_domain::{DeviceId, EntryHash, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
-pub use files::{FileError, PartialFile, measure_part, part_of, place_file, read_sealed_chunk, seal_file};
+pub use files::{FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file};
 
 /// Tells Bound's files from other SQLite files: "Bnd1".
 const APPLICATION_ID: i32 = 0x426e_6431;

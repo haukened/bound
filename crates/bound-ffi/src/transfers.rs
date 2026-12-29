@@ -11,7 +11,7 @@ use bound_client::{
     AtRelay, CannotSend, Direction, FileInfo, Offer, Opened, PrekeySecret, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer,
 };
 use bound_domain::{DeviceId, IdentityLog, Outcome, Problem, Signature, TransferId, TransferState};
-use bound_store::{FileError, PartialFile, part_of};
+use bound_store::{FileError, PartialFile, part_of, parts_folder};
 
 use crate::{BoundError, BoundStore, DeviceSigner, Identity, SealedFileKey, rng};
 
@@ -126,6 +126,11 @@ pub struct SpentPrekey {
     pub prekey: Vec<u8>,
 }
 
+/// How much longer a file that the owner wants is kept once its time has run out: one whose parts are
+/// here and only have to be put together, and one that's checked and only has to be put in its place.
+const PARTS_SECONDS: u64 = 24 * 60 * 60;
+const CHECKED_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 /// A file without a record is only deleted when it's this old, since another process may be making it.
 const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -179,11 +184,19 @@ impl Transfers {
         }
         for transfer in &all {
             let is_arriving = transfer.direction == Direction::Receiving && self.is_claimed(transfer.id);
-            if transfer.state.needs_file() && !is_arriving && bound_client::has_expired(transfer.expires_at, now) {
+            if transfer.state.needs_file() && !is_arriving && self.has_expired(transfer, now) {
                 self.end(transfer, TransferState::Expired, None)?;
             }
         }
         Ok(self.store.lock().transfers()?.into_iter().map(|transfer| self.describe(transfer)).collect())
+    }
+
+    /// A file that another device sent, without looking through the whole list. For the process that
+    /// shows a notification about it.
+    pub fn received(&self, id: Vec<u8>) -> Result<Option<TransferInfo>, BoundError> {
+        let id = TransferId(id.try_into().map_err(|_| BoundError::Invalid)?);
+        let transfer = self.store.lock().transfer(Direction::Receiving, id)?;
+        Ok(transfer.map(|transfer| self.describe(transfer)))
     }
 
     /// Encrypts a file for one of the owner's other devices, and puts it in the outbox.
@@ -344,6 +357,31 @@ impl Transfers {
         self.claims().get(&id).is_some_and(Option::is_none)
     }
 
+    /// Whether a connection left this file halfway, so that the next one needs no key to go on.
+    pub(crate) fn is_open(&self, id: TransferId) -> bool {
+        self.claims().get(&id).is_some_and(Option::is_some)
+    }
+
+    /// Whether a system has begun to download the parts of this file.
+    pub(crate) fn has_parts(&self, id: TransferId) -> bool {
+        parts_folder(&self.file(Direction::Receiving, id)).exists()
+    }
+
+    /// Whether a file that the owner wants is all here, except for its place.
+    pub(crate) fn is_here(&self, transfer: &Transfer) -> bool {
+        bound_store::is_here(&self.file(Direction::Receiving, transfer.id), transfer.size)
+    }
+
+    /// Whether time has run out for a transfer. What's here already gets more of it.
+    pub(crate) fn has_expired(&self, transfer: &Transfer, now: u64) -> bool {
+        let more = match transfer.state {
+            TransferState::Accepted if self.is_here(transfer) => CHECKED_SECONDS,
+            TransferState::Accepted if self.has_parts(transfer.id) => PARTS_SECONDS,
+            _ => 0,
+        };
+        bound_client::has_expired(transfer.expires_at.saturating_add(more), now)
+    }
+
     /// Lets one connection receive a file. Two devices are often connected twice, and may offer the
     /// same file on both.
     pub(crate) fn claim(self: &Arc<Self>, id: TransferId) -> Option<Claim> {
@@ -419,11 +457,15 @@ impl Transfers {
         }
     }
 
-    fn delete_file(&self, direction: Direction, id: TransferId) {
+    pub(crate) fn delete_file(&self, direction: Direction, id: TransferId) {
         let path = self.file(direction, id);
         match direction {
             Direction::Sending => drop(fs::remove_dir_all(path)),
-            Direction::Receiving => PartialFile::delete(&path),
+            Direction::Receiving => {
+                // Or the next try would go on in the file that's deleted here.
+                self.claims().retain(|other, file| *other != id || file.is_none());
+                PartialFile::delete(&path);
+            }
         }
     }
 
@@ -479,9 +521,6 @@ impl Transfers {
             store.drop_offer(transfer.direction, transfer.id)?;
         }
         if !state.needs_file() {
-            if transfer.direction == Direction::Receiving {
-                self.claims().retain(|id, file| *id != transfer.id || file.is_none());
-            }
             self.delete_file(transfer.direction, transfer.id);
         }
         // Nobody needs to see again what they didn't want or never got.

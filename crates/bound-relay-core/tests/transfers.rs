@@ -265,7 +265,7 @@ fn nobody_sets_an_end_that_never_comes() {
 }
 
 /// Device `by` asks for a part, with a header that names device `n`.
-fn fetch(relay: &Tested, identity: EntryHash, n: u8, by: u8, upload: &Upload, part: u64, until: u64, now: u64) -> Result<Part, Refusal> {
+fn fetch(relay: &Tested, identity: EntryHash, (n, by): (u8, u8), upload: &Upload, part: u64, (until, now): (u64, u64)) -> Result<Part, Refusal> {
     let fetch = Fetch { identity, device: id(n), transfer: upload.id(), part, until };
     let header = encode_fetch(&fetch, &sign_with(3 * by, &fetch_to_sign(ADDRESS, &fetch)));
     relay.fetch(upload.id(), part, &header, now).map(|(session, part)| {
@@ -281,7 +281,7 @@ fn a_phone_downloads_parts_with_requests_from_before() {
     let upload = Upload::new(&log, 7, 130 * MIB);
     upload.send_all(&mut relay, &disk);
     let end = NOW + DAY;
-    let get = |relay: &Tested, part, until, now| fetch(relay, log.id(), 2, 2, &upload, part, until, now);
+    let get = |relay: &Tested, part, until, now| fetch(relay, log.id(), (2, 2), &upload, part, (until, now));
     assert_eq!(get(&relay, 1, end, NOW), Err(Refusal::Conflict), "not claimed");
     assert_eq!(relay.claim(&two, upload.id(), true, NOW), Ok(end));
     assert_eq!(relay.claim(&two, upload.id(), false, NOW + 5), Ok(end), "never shorter");
@@ -302,11 +302,11 @@ fn a_phone_downloads_parts_with_requests_from_before() {
     assert_eq!(get(&relay, 1, NOW + DAY + 301, NOW), Err(Refusal::WrongTime));
 
     // Nobody else, whatever they sign.
-    assert_eq!(fetch(&relay, log.id(), 2, 3, &upload, 1, end, NOW), Err(Refusal::Unauthorized), "signed by another device");
-    assert_eq!(fetch(&relay, log.id(), 3, 3, &upload, 1, end, NOW), Err(Refusal::NotFound), "for itself");
-    assert_eq!(fetch(&relay, log.id(), 1, 1, &upload, 1, end, NOW), Err(Refusal::NotFound), "the sender");
-    assert_eq!(fetch(&relay, log.id(), 9, 9, &upload, 1, end, NOW), Err(Refusal::Unauthorized), "unknown");
-    assert_eq!(fetch(&relay, EntryHash([9; 32]), 2, 2, &upload, 1, end, NOW), Err(Refusal::Unauthorized));
+    assert_eq!(fetch(&relay, log.id(), (2, 3), &upload, 1, (end, NOW)), Err(Refusal::Unauthorized), "signed by another device");
+    assert_eq!(fetch(&relay, log.id(), (3, 3), &upload, 1, (end, NOW)), Err(Refusal::NotFound), "for itself");
+    assert_eq!(fetch(&relay, log.id(), (1, 1), &upload, 1, (end, NOW)), Err(Refusal::NotFound), "the sender");
+    assert_eq!(fetch(&relay, log.id(), (9, 9), &upload, 1, (end, NOW)), Err(Refusal::Unauthorized), "unknown");
+    assert_eq!(fetch(&relay, EntryHash([9; 32]), (2, 2), &upload, 1, (end, NOW)), Err(Refusal::Unauthorized));
 
     // Only this part of this transfer, at this relay.
     let good = Fetch { identity: log.id(), device: id(2), transfer: upload.id(), part: 1, until: end };
@@ -337,11 +337,12 @@ fn a_phone_downloads_parts_with_requests_from_before() {
 
 #[test]
 fn parts_stop_when_a_device_may_no_longer_have_them() {
-    let all = Policy::UNRESTRICTED;
-    let changes: [(&dyn Fn(&IdentityLog) -> IdentityLog, Refusal); 3] = [
-        (&|log| revoke(log, 2, Some(1)), Refusal::Removed),
-        (&|log| and(log, Change::SetPolicy { device: id(2), policy: Policy { may_receive: false, ..all } }, &[Some(1)]), Refusal::Forbidden),
-        (&|log| and(log, Change::SetPolicy { device: id(2), policy: Policy { may_use_relay: false, ..all } }, &[Some(1)]), Refusal::Forbidden),
+    const ALL: Policy = Policy::UNRESTRICTED;
+    type Limit = fn(&IdentityLog) -> IdentityLog;
+    let changes: [(Limit, Refusal); 3] = [
+        (|log| revoke(log, 2, Some(1)), Refusal::Removed),
+        (|log| and(log, Change::SetPolicy { device: id(2), policy: Policy { may_receive: false, ..ALL } }, &[Some(1)]), Refusal::Forbidden),
+        (|log| and(log, Change::SetPolicy { device: id(2), policy: Policy { may_use_relay: false, ..ALL } }, &[Some(1)]), Refusal::Forbidden),
     ];
     for (change, refusal) in changes {
         let log = two_devices();
@@ -349,9 +350,9 @@ fn parts_stop_when_a_device_may_no_longer_have_them() {
         let upload = Upload::new(&log, 7, MIB);
         upload.send_all(&mut relay, &disk);
         relay.claim(&two, upload.id(), true, NOW).unwrap();
-        assert!(fetch(&relay, log.id(), 2, 2, &upload, 1, NOW + DAY, NOW).is_ok());
+        assert!(fetch(&relay, log.id(), (2, 2), &upload, 1, (NOW + DAY, NOW)).is_ok());
         relay.add_entries(log.id(), &entries(&change(&log), 2)).unwrap();
-        assert_eq!(fetch(&relay, log.id(), 2, 2, &upload, 1, NOW + DAY, NOW), Err(refusal));
+        assert_eq!(fetch(&relay, log.id(), (2, 2), &upload, 1, (NOW + DAY, NOW)), Err(refusal));
     }
 }
 
@@ -366,8 +367,8 @@ fn a_claim_for_the_background_ends_soon_after_the_transfer() {
     let end = NOW + HOUR + 600;
     assert_eq!(relay.claim(&two, upload.id(), true, NOW), Ok(end));
     assert_eq!(relay.clean_up(end - 1), Ok(0));
-    assert!(fetch(&relay, log.id(), 2, 2, &upload, 1, end, end - 1).is_ok());
+    assert!(fetch(&relay, log.id(), (2, 2), &upload, 1, (end, end - 1)).is_ok());
     assert_eq!(relay.claim(&two, upload.id(), true, NOW + HOUR), Err(Refusal::Gone), "no more time");
-    assert_eq!(fetch(&relay, log.id(), 2, 2, &upload, 1, end, end), Err(Refusal::Gone));
+    assert_eq!(fetch(&relay, log.id(), (2, 2), &upload, 1, (end, end)), Err(Refusal::Gone));
     assert_eq!(relay.clean_up(end), Ok(1));
 }

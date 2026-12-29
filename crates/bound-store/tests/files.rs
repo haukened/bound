@@ -8,7 +8,9 @@ use std::{
 };
 
 use bound_client::{Sealing, Unsealing, store_tests};
-use bound_store::{FileError, PartialFile, measure_part, part_of, place_file, read_sealed_chunk, seal_file};
+use bound_store::{
+    FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file,
+};
 use sha2::{Digest, Sha256};
 
 const MIB: usize = 1024 * 1024;
@@ -88,6 +90,76 @@ fn a_large_file_is_in_parts() {
     }
     partial.finish().unwrap();
     assert!(fs::read(folder.at("partial")).unwrap() == content);
+}
+
+#[test]
+fn downloaded_parts_become_the_file() {
+    let folder = Folder::new();
+    let content = content(65 * MIB + 3);
+    fs::write(folder.at("original"), &content).unwrap();
+    seal_file(&folder.at("original"), &folder.at("sealed"), &mut pair(&content).0, |_| true).unwrap();
+    let sealed = (65 * MIB + 3 + 66 * 16) as u64;
+    let parts: Vec<_> = parts_in(sealed).collect();
+    assert_eq!(parts, [(1, 64 * MIB as u64), (2, sealed - 64 * MIB as u64)]);
+    let (partial, downloads) = (folder.at("partial"), parts_folder(&folder.at("partial")));
+    fs::create_dir(&downloads).unwrap();
+    let arrive = |number| assert!(fs::copy(part_of(&folder.at("sealed"), number), part_of(&downloads, number)).is_ok());
+    let there = || (1..=2).filter(|number| part_of(&downloads, *number).exists()).collect::<Vec<_>>();
+    let open = || PartialFile::open(&partial, pair(&content).1).unwrap();
+    let numbers = |file: &PartialFile| file.missing_parts(sealed).iter().map(|part| part.0).collect::<Vec<_>>();
+
+    // The second one can't be used before the first.
+    let mut file = open();
+    arrive(2);
+    file.take_parts(sealed).unwrap();
+    assert_eq!((file.next_chunk(), numbers(&file), there()), (0, vec![1], vec![2]));
+    // Half a part doesn't count.
+    fs::write(part_of(&downloads, 1), [0; 9]).unwrap();
+    assert!(!has_part(&partial, sealed, 1) && has_part(&partial, sealed, 2) && !has_part(&partial, sealed, 3));
+    file.take_parts(sealed).unwrap();
+    assert_eq!(numbers(&file), [1]);
+    fs::remove_file(part_of(&downloads, 2)).unwrap();
+
+    // One chunk lies in both, so the first has to wait for the second.
+    arrive(1);
+    file.take_parts(sealed).unwrap();
+    assert_eq!((file.next_chunk(), numbers(&file), there()), (63, vec![2], vec![1]));
+    // After a restart it goes on there, and a damaged one is wanted again, with the one it's shared with.
+    let mut file = {
+        drop(file);
+        open()
+    };
+    let mut bad = fs::read(part_of(&folder.at("sealed"), 2)).unwrap();
+    bad[0] ^= 1;
+    fs::write(part_of(&downloads, 2), bad).unwrap();
+    assert_eq!(file.take_parts(sealed), Err(FileError::Damaged));
+    assert_eq!((file.next_chunk(), numbers(&file), there()), (63, vec![1, 2], vec![]));
+    arrive(1);
+    arrive(2);
+    assert!(!is_here(&partial, content.len() as u64));
+    file.take_parts(sealed).unwrap();
+    assert!(file.is_complete() && is_here(&partial, content.len() as u64) && !downloads.exists());
+    file.finish().unwrap();
+    assert!(fs::read(&partial).unwrap() == content);
+
+    // Deleting a file deletes its parts.
+    fs::create_dir(&downloads).unwrap();
+    arrive(1);
+    PartialFile::delete(&partial);
+    assert_eq!((partial.exists(), downloads.exists()), (false, false));
+}
+
+#[test]
+fn an_empty_file_has_a_part_too() {
+    let folder = Folder::new();
+    fs::write(folder.at("original"), []).unwrap();
+    seal_file(&folder.at("original"), &folder.at("sealed"), &mut pair(&[]).0, |_| true).unwrap();
+    let partial = folder.at("partial");
+    let mut file = PartialFile::open(&partial, pair(&[]).1).unwrap();
+    assert_eq!((file.missing_parts(16), is_here(&partial, 0)), (vec![(1, 16)], false));
+    fs::rename(folder.at("sealed"), parts_folder(&partial)).unwrap();
+    file.take_parts(16).unwrap();
+    assert!(file.is_complete() && is_here(&partial, 0));
 }
 
 #[test]

@@ -3,6 +3,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "relay/downloads.rs"]
+mod downloads;
 #[path = "relay/privacy.rs"]
 mod privacy;
 
@@ -73,6 +75,15 @@ impl TestRelay {
             sent = sent.header("range", format!("bytes={from}-"));
         }
         let sent = sent.body(Body::empty()).unwrap();
+        self.runtime.block_on(async {
+            let answer = self.router.clone().oneshot(sent).await.unwrap();
+            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
+        })
+    }
+    /// What the relay answers to the system, which sends only what it was given.
+    fn fetch(&self, download: &RelayDownload) -> (u16, Vec<u8>) {
+        let path = download.url.strip_prefix("https://relay.example").unwrap();
+        let sent = Request::builder().uri(path).header("bound-fetch", &download.proof).body(Body::empty()).unwrap();
         self.runtime.block_on(async {
             let answer = self.router.clone().oneshot(sent).await.unwrap();
             (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())

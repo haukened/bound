@@ -4,16 +4,18 @@ use std::{
     sync::Arc,
 };
 
-use bound_client::{AtRelay, Direction, Inbox, Offer, OnOffer, Opened, PrekeySecret, Transfer, TransferStore, decode_offer, transfer_path};
-use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Outcome, Problem, TransferId, TransferState};
-use bound_store::{FileError, PartialFile};
+use bound_client::{
+    AtRelay, Direction, Inbox, Offer, OnOffer, Opened, PartToFetch, PrekeySecret, Transfer, TransferStore, decode_offer, transfer_path,
+};
+use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Outcome, PART_BYTES, Problem, TransferId, TransferState};
+use bound_store::{FileError, part_of, parts_folder};
 
 use crate::{
-    PlaceResult, RelayProblem, RelayStep, Transfers,
+    PlaceResult, RelayDownload, RelayProblem, RelayStep, Transfers,
     nearby::unix_now,
     relay::{Purpose, Running, problem},
     relay_files::{is_soon_after, stored},
-    transfers::{Claim, TakenIn, sealed_key, write_receipt},
+    transfers::{Claim, TakenIn, sealed_key, sign, write_receipt},
 };
 
 /// The most offers that one connection keeps.
@@ -26,12 +28,18 @@ const MAX_DAMAGED: u32 = 2;
 const FULL_SECONDS: u64 = 60 * 60;
 /// When a file is asked for again after the relay refused it, or another device was getting it.
 const REFUSED_SECONDS: u64 = 10 * 60;
+/// How often in a row the system may come back without a part before a file waits as long.
+const MAX_TRIES: u32 = 3;
+/// The longest that a claim lasts, whatever the relay says.
+const LONGEST_CLAIM: u64 = 24 * 60 * 60;
 
 pub(crate) enum InboxPurpose {
     Offer(TransferId),
     /// It no longer waits at the relay. The answer tells whether it ended or was lost.
     Missing(TransferId),
     Claim(TransferId),
+    /// The same for downloads by the system: the parts that aren't here, and how long they are.
+    LongClaim(TransferId, Vec<(u64, u64)>),
     /// The download goes on, whatever the answer.
     Renew,
     Release,
@@ -55,6 +63,16 @@ pub(crate) struct Incoming {
     damaged: BTreeMap<TransferId, u32>,
     /// What's tried again on this connection: since when it waits, and for how many seconds.
     later: BTreeMap<TransferId, (u64, u64)>,
+    /// Files whose parts the system is downloading by itself. `None` if this device has no such
+    /// system, and the connection downloads them.
+    pub by_system: Option<BTreeSet<TransferId>>,
+    /// The only transfer that this connection is about, if it's one with little memory.
+    only: Option<TransferId>,
+    /// Files that are all here while another one is put in its place.
+    ready: BTreeSet<TransferId>,
+    /// How often a chunk in a downloaded part was damaged.
+    damaged_chunks: BTreeMap<(TransferId, u64), u32>,
+    tries: BTreeMap<TransferId, u32>,
 }
 
 struct Arriving {
@@ -89,6 +107,11 @@ impl Incoming {
             placing: None,
             damaged: BTreeMap::new(),
             later: BTreeMap::new(),
+            by_system: None,
+            only: None,
+            ready: BTreeSet::new(),
+            damaged_chunks: BTreeMap::new(),
+            tries: BTreeMap::new(),
         }
     }
 
@@ -149,12 +172,27 @@ impl Running {
     pub fn work_on_incoming(&mut self) -> Steps {
         let all = self.incoming.transfers.store.lock().transfers().map_err(stored)?;
         let mut steps = Vec::new();
+        let is_wanted = |id: &TransferId| {
+            all.iter().any(|other| other.id == *id && other.direction == Direction::Receiving && other.state == TransferState::Accepted)
+        };
+        let over: Vec<_> = self.incoming.by_system.iter().flatten().filter(|id| !is_wanted(id)).copied().collect();
+        steps.extend(over.into_iter().filter_map(|id| self.take_back_download(id)));
         for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Receiving) {
-            if !self.incoming.offers.contains_key(&transfer.id) {
+            if self.incoming.only.is_some_and(|only| only != transfer.id) {
                 continue;
             }
+            if !self.incoming.offers.contains_key(&transfer.id) {
+                // What's here needs no relay to be put together.
+                let is_started = transfer.state == TransferState::Accepted
+                    && (self.incoming.by_system.is_some() && self.incoming.transfers.has_parts(transfer.id)
+                        || self.incoming.transfers.is_here(transfer));
+                let Some(offer) = is_started.then(|| self.incoming.transfers.offer(transfer)).transpose().map_err(stored)?.flatten() else {
+                    continue;
+                };
+                self.incoming.offers.insert(transfer.id, offer);
+            }
             match transfer.state {
-                TransferState::Accepted if !bound_client::has_expired(transfer.expires_at, unix_now()) => steps.extend(self.open_offer(transfer.id)),
+                TransferState::Accepted if !self.incoming.transfers.has_expired(transfer, unix_now()) => steps.extend(self.go_on_with(transfer.id)?),
                 TransferState::Declined | TransferState::Delivered => {
                     self.incoming.offers.remove(&transfer.id);
                     self.incoming.queue.retain(|(queued, _)| *queued != transfer.id);
@@ -185,14 +223,25 @@ impl Running {
                     other => vec![other],
                 })
             }
+            (InboxPurpose::LongClaim(id, missing), 200) => {
+                let seconds = std::str::from_utf8(body).ok().and_then(|seconds| seconds.parse().ok()).ok_or(RelayProblem::Damaged)?;
+                self.hand_over_downloads(id, &missing, unix_now().saturating_add(LONGEST_CLAIM.min(seconds)))
+            }
             // The relay sent everything it wanted to, but not everything there is.
             (InboxPurpose::Download(id), 200 | 206) if self.is_arriving(id) => Err(RelayProblem::Offline),
-            (InboxPurpose::Offer(id) | InboxPurpose::Missing(id) | InboxPurpose::Claim(id) | InboxPurpose::Download(id), 404 | 410) => {
+            (
+                InboxPurpose::Offer(id)
+                | InboxPurpose::Missing(id)
+                | InboxPurpose::Claim(id)
+                | InboxPurpose::LongClaim(id, _)
+                | InboxPurpose::Download(id),
+                404 | 410,
+            ) => {
                 let steps = self.is_gone(id, status == 410)?;
                 Ok([steps, self.start_next()?].concat())
             }
             // Another device is getting it, or this one may no longer.
-            (InboxPurpose::Offer(id) | InboxPurpose::Claim(id) | InboxPurpose::Download(id), 403 | 409) => {
+            (InboxPurpose::Offer(id) | InboxPurpose::Claim(id) | InboxPurpose::LongClaim(id, _) | InboxPurpose::Download(id), 403 | 409) => {
                 self.incoming.arriving.take_if(|arriving| arriving.claim.id() == id);
                 self.incoming.later.insert(id, (unix_now(), REFUSED_SECONDS));
                 self.incoming.offers.remove(&id);
@@ -230,9 +279,24 @@ impl Running {
                     self.incoming.note(id, AtRelay::Something)?;
                 }
                 self.incoming.offers.insert(id, offer);
-                Ok(if answer == OnOffer::KeepAsking { Vec::new() } else { self.open_offer(id).into_iter().collect() })
+                if answer == OnOffer::KeepAsking { Ok(Vec::new()) } else { self.go_on_with(id) }
             }
         }
+    }
+
+    /// Takes the next step with a file that the owner wants, or may want.
+    fn go_on_with(&mut self, id: TransferId) -> Steps {
+        if let Some(by_system) = &self.incoming.by_system {
+            let (is_started, is_busy) = (self.incoming.transfers.has_parts(id), by_system.contains(&id));
+            // A process with little memory leaves it to the app once there's something to read.
+            if is_busy && !is_started || is_started && self.incoming.only.is_some() || self.is_claiming(id) {
+                return Ok(Vec::new());
+            }
+            if self.incoming.transfers.is_open(id) {
+                return self.gather(id, None);
+            }
+        }
+        Ok(self.open_offer(id).into_iter().collect())
     }
 
     /// Asks the app to open an offer, unless that's done or going on.
@@ -271,6 +335,9 @@ impl Running {
 
     /// Asks for the next file, if none is arriving.
     fn start_next(&mut self) -> Steps {
+        if self.incoming.by_system.is_some() {
+            return self.start_by_system();
+        }
         if self.incoming.arriving.is_some() || self.incoming.placing.is_some() || self.is_in_conflict()? {
             return Ok(Vec::new());
         }
@@ -293,6 +360,180 @@ impl Running {
             return Ok(vec![self.ask_to_claim(id, InboxPurpose::Claim(id))]);
         }
         Ok(Vec::new())
+    }
+
+    /// Asks about one transfer, and nothing else.
+    pub fn ask_about(&mut self, id: TransferId) -> RelayStep {
+        self.incoming.only = Some(id);
+        self.incoming.by_system.get_or_insert_default();
+        self.ask(Purpose::Incoming(InboxPurpose::Offer(id)), ("GET", format!("{}/offer", transfer_path(id)), Vec::new()), 0)
+    }
+
+    /// Goes on with files that were opened, all at once, as the system can download them while the app
+    /// is closed.
+    fn start_by_system(&mut self) -> Steps {
+        let mut steps = Vec::new();
+        while let Some((id, opened)) = self.incoming.queue.pop_front() {
+            steps.extend(self.gather(id, Some(opened))?);
+        }
+        while self.incoming.placing.is_none()
+            && let Some(id) = self.incoming.ready.pop_first()
+        {
+            steps.extend(self.go_on_with(id)?);
+        }
+        Ok(steps)
+    }
+
+    /// Puts together what's here of a file, and has the system get the rest.
+    fn gather(&mut self, id: TransferId, opened: Option<Opened>) -> Steps {
+        let Some(known) = self.incoming.find(id)?.filter(|known| known.state == TransferState::Accepted) else { return Ok(Vec::new()) };
+        let Some(sealed_bytes) = self.incoming.offers.get(&id).map(|offer| offer.preamble.payload_bytes) else { return Ok(Vec::new()) };
+        if self.is_in_conflict()? {
+            return Ok(Vec::new());
+        }
+        let missing = if self.incoming.only.is_some() {
+            // Putting it together is left to the app.
+            if self.incoming.transfers.is_here(&known) {
+                return Ok(Vec::new());
+            }
+            bound_store::parts_in(sealed_bytes).collect()
+        } else {
+            // It may be arriving directly. If that ends halfway, this goes on.
+            let Some(mut claim) = self.incoming.transfers.claim(id) else { return Ok(Vec::new()) };
+            let file = match opened {
+                // If the folder can't be used, the file waits until the next connection.
+                Some(opened) => claim.open(opened).ok(),
+                None => claim.file(),
+            };
+            let Some(file) = file else { return Ok(Vec::new()) };
+            match file.take_parts(sealed_bytes) {
+                Ok(()) => {}
+                Err(FileError::Damaged) => {
+                    let times = self.incoming.damaged_chunks.entry((id, file.next_chunk())).or_default();
+                    *times += 1;
+                    if *times >= MAX_DAMAGED {
+                        claim.take();
+                        drop(claim);
+                        self.incoming.damaged.insert(id, MAX_DAMAGED);
+                        return self.spoiled(id, FileError::Damaged);
+                    }
+                }
+                Err(error) => {
+                    // Some of a chunk may be there, so the file is checked again before it goes on.
+                    claim.take();
+                    drop(claim);
+                    return if error == FileError::NoSpace { self.spoiled(id, error) } else { Err(RelayProblem::Offline) };
+                }
+            }
+            if file.is_complete() {
+                // The rest came directly.
+                let mut steps: Vec<_> = self.take_back_download(id).into_iter().collect();
+                if self.incoming.placing.is_some() {
+                    self.incoming.ready.insert(id);
+                    return Ok(steps);
+                }
+                let name = bound_client::safe_file_name(&known.name);
+                self.incoming.arriving = Some(Arriving { claim, name, size: known.size, sealed_bytes, buffer: Vec::new(), claimed_at: 0 });
+                steps.extend(self.complete()?);
+                return Ok(steps);
+            }
+            file.missing_parts(sealed_bytes)
+        };
+        let is_busy = self.incoming.by_system.as_ref().is_some_and(|by_system| by_system.contains(&id));
+        let may_ask = (self.is_connected || self.incoming.only.is_some()) && known.at_relay == AtRelay::Something;
+        if is_busy || !may_ask || self.is_claiming(id) || self.incoming.later.contains_key(&id) {
+            return Ok(Vec::new());
+        }
+        let path = format!("{}/claim?for=background", transfer_path(id));
+        Ok(vec![self.ask(Purpose::Incoming(InboxPurpose::LongClaim(id, missing)), ("POST", path, Vec::new()), 0)])
+    }
+
+    fn is_claiming(&self, id: TransferId) -> bool {
+        self.asked.values().any(|purpose| matches!(purpose, Purpose::Incoming(InboxPurpose::LongClaim(other, _)) if *other == id))
+    }
+
+    /// Prepares a request for each part that's missing. They stay good for as long as the claim.
+    fn hand_over_downloads(&mut self, id: TransferId, missing: &[(u64, u64)], valid_until: u64) -> Steps {
+        if !self.incoming.find(id)?.is_some_and(|known| known.state == TransferState::Accepted) {
+            return Ok(vec![self.release(id)]);
+        }
+        let folder = parts_folder(&self.incoming.transfers.file(Direction::Receiving, id));
+        match std::fs::create_dir_all(&folder).map_err(FileError::from) {
+            Ok(()) => {}
+            Err(FileError::NoSpace) => return self.no_space_for(id),
+            Err(_) => return Err(RelayProblem::Offline),
+        }
+        let mut downloads = Vec::new();
+        for (part, bytes) in missing {
+            let fetch = PartToFetch::new(&self.relay, &self.log, self.me, id, *part, valid_until);
+            // The keys can't be used before the first unlock.
+            let signature = sign(&*self.signer, fetch.to_sign()).ok_or(RelayProblem::Offline)?;
+            downloads.push(RelayDownload {
+                part: *part,
+                bytes: *bytes,
+                url: format!("{}{}", self.relay, fetch.path()),
+                proof: fetch.header(&signature),
+                path: part_of(&folder, *part).to_string_lossy().into_owned(),
+            });
+        }
+        // A part is only deleted once what was in it is saved, with the chunk that lies across its end.
+        let space = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().saturating_add(PART_BYTES.get() + CHUNK_BYTES);
+        self.incoming.by_system.get_or_insert_default().insert(id);
+        Ok(vec![RelayStep::HandOverDownloads { transfer: id.0.into(), downloads, valid_until, space }])
+    }
+
+    /// The system is done with a part, which is in its place if it's here.
+    pub fn system_downloaded(&mut self, id: TransferId, part: u64, status: Option<u16>, left: u32) -> Steps {
+        if left == 0
+            && let Some(by_system) = &mut self.incoming.by_system
+        {
+            by_system.remove(&id);
+        }
+        let Some(known) = self.incoming.find(id)?.filter(|known| known.state == TransferState::Accepted) else { return Ok(Vec::new()) };
+        let mut steps = Vec::new();
+        match status {
+            Some(status @ (404 | 410)) => {
+                steps.extend(self.take_back_download(id));
+                steps.extend(self.is_gone(id, status == 410)?);
+                return Ok(steps);
+            }
+            // The claim lapsed, or this device may no longer have the file. The others would hear the same.
+            Some(403 | 409) => steps.extend(self.take_back_download(id)),
+            _ => {}
+        }
+        if !self.incoming.offers.contains_key(&id) {
+            let Some(offer) = self.incoming.transfers.offer(&known).map_err(stored)? else { return Ok(steps) };
+            self.incoming.offers.insert(id, offer);
+        }
+        let file = self.incoming.transfers.file(Direction::Receiving, id);
+        let sealed_bytes = self.incoming.offers.get(&id).map_or(0, |offer| offer.preamble.payload_bytes);
+        let is_busy = self.incoming.by_system.as_ref().is_some_and(|by_system| by_system.contains(&id));
+        if status == Some(200) && bound_store::has_part(&file, sealed_bytes, part) {
+            self.incoming.tries.remove(&id);
+        } else if !is_busy {
+            let tries = self.incoming.tries.entry(id).or_default();
+            *tries += 1;
+            if *tries >= MAX_TRIES {
+                self.incoming.tries.remove(&id);
+                self.incoming.later.insert(id, (unix_now(), REFUSED_SECONDS));
+                steps.push(self.release(id));
+                return Ok(steps);
+            }
+        }
+        steps.extend(self.go_on_with(id)?);
+        Ok(steps)
+    }
+
+    /// Has the system stop with a file, if it's busy with that.
+    fn take_back_download(&mut self, id: TransferId) -> Option<RelayStep> {
+        self.incoming.by_system.as_mut()?.remove(&id).then(|| RelayStep::TakeBack { transfer: id.0.into() })
+    }
+
+    pub fn no_space_for(&mut self, id: TransferId) -> Steps {
+        let mut steps: Vec<_> = self.take_back_download(id).into_iter().collect();
+        self.incoming.transfers.delete_file(Direction::Receiving, id);
+        steps.extend(self.is_full(id)?);
+        Ok(steps)
     }
 
     fn ask_to_claim(&mut self, id: TransferId, purpose: InboxPurpose) -> RelayStep {
@@ -377,7 +618,7 @@ impl Running {
             }
             PlaceResult::Unavailable => vec![self.release(id)],
             PlaceResult::DiskFull => {
-                PartialFile::delete(&self.incoming.transfers.file(Direction::Receiving, id));
+                self.incoming.transfers.delete_file(Direction::Receiving, id);
                 self.is_full(id)?
             }
         };
@@ -393,7 +634,8 @@ impl Running {
             arriving.claim.take();
         }
         let mut steps = self.stop_download();
-        PartialFile::delete(&self.incoming.transfers.file(Direction::Receiving, id));
+        steps.extend(self.take_back_download(id));
+        self.incoming.transfers.delete_file(Direction::Receiving, id);
         if error == FileError::NoSpace {
             steps.extend(self.is_full(id)?);
         } else {

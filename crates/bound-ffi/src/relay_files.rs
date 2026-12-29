@@ -148,10 +148,13 @@ impl Running {
         }
         let all = self.files.transfers.store.lock().transfers().map_err(stored)?;
         let mut steps = self.work_with_system(&all, now)?;
+        // What the system has downloaded can be put together without the relay.
+        if self.is_connected || self.incoming.by_system.is_some() {
+            steps.extend(self.work_on_incoming()?);
+        }
         if !self.is_connected {
             return Ok(steps);
         }
-        steps.extend(self.work_on_incoming()?);
         if let Some((number, id, _)) = self.files.uploading
             && !all.iter().any(|t| t.id == id && t.direction == Direction::Sending && t.state == TransferState::Waiting)
         {
