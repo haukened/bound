@@ -375,23 +375,47 @@ fn shared_vectors_match() {
     let restricted = with(&base, restrict(2), &[Dev(1)]);
     let lifted = next(&restricted, Change::SetPolicy { device: device(2).id(), policy: Policy::UNRESTRICTED }, &[Dev(2)]);
     let add = |log: &IdentityLog, e: Entry| [log.entries(), &[e]].concat();
-    let cases = [
-        ("every kind of entry", every_kind().entries().to_vec()),
+    let every = every_kind();
+    let mut swapped = every.entries().to_vec();
+    swapped.swap(1, 2);
+    let good = encode_log(base.entries());
+    // The log and its first entry are lists, and so is the entry's content, which starts with its version.
+    let mut newer = good.clone();
+    assert_eq!(newer[..4], [0x82, 0x82, 0x86, 1]);
+    newer[3] = 2;
+    let full = (3..=MAX_DEVICES as u8).fold(two_devices(), |log, n| with(&log, enroll(n), &[Dev(1), Dev(n)]));
+    let newcomer = MAX_DEVICES as u8 + 1;
+    let one_more = |by| add(&full, next(&full, enroll(newcomer), &[by, Dev(newcomer)]));
+    let short = base.readers_without(&device(2).id()).map(|to| SealedSecret { to, sealed: vec![9; 112] }).collect();
+    let short = next(&base, Change::Revoke { device: device(2).id(), sealed_secrets: short }, &[Dev(1)]);
+    let logs = [
+        ("every kind of entry", every.entries().to_vec()),
         ("enrollment nobody approved", add(&base, unapproved)),
         ("signed by the wrong recovery key", add(&base, forged)),
         ("restricted device lifts its own restriction", add(&restricted, lifted)),
         ("first entry missing", base.entries()[1..].to_vec()),
+        ("two entries swapped", swapped),
+        ("a device adds a 17th", one_more(Dev(1))),
+        ("the recovery key adds a 17th", one_more(Rec(REC))),
+        ("removal whose secrets are a byte short", add(&base, short)),
     ];
+    let mut cases = logs.map(|(name, entries)| (name, encode_log(&entries))).to_vec();
+    cases.extend([
+        ("newer version", newer),
+        ("last byte missing", good[..good.len() - 1].to_vec()),
+        ("another encoding of the same log", [&[0x98, 2], &good[1..]].concat()),
+    ]);
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut json = String::from("{\n  \"format\": \"identity-log\",\n  \"version\": 1,\n  \"cases\": [\n");
-    for (i, (name, entries)) in cases.iter().enumerate() {
-        let result = match IdentityLog::from_entries(entries.clone()) {
-            Ok(l) => format!("\"valid\": true, \"id\": \"{}\", \"head\": \"{}\"", hex(&l.id().0), hex(&l.head().0)),
-            Err(RejectedLog::Entry(at, why)) => format!("\"valid\": false, \"entry\": {at}, \"reason\": \"{why:?}\""),
-            Err(RejectedLog::Empty) => unreachable!(),
+    for (i, (name, bytes)) in cases.iter().enumerate() {
+        let result = match decode_log(bytes).map(IdentityLog::from_entries) {
+            Err(why) => format!("\"valid\": false, \"reason\": \"{why:?}\""),
+            Ok(Ok(l)) => format!("\"valid\": true, \"id\": \"{}\", \"head\": \"{}\"", hex(&l.id().0), hex(&l.head().0)),
+            Ok(Err(RejectedLog::Entry(at, why))) => format!("\"valid\": false, \"entry\": {at}, \"reason\": \"{why:?}\""),
+            Ok(Err(RejectedLog::Empty)) => unreachable!(),
         };
         let comma = if i + 1 < cases.len() { "," } else { "" };
-        json += &format!("    {{\"name\": \"{name}\", {result},\n     \"log\": \"{}\"}}{comma}\n", hex(&encode_log(entries)));
+        json += &format!("    {{\"name\": \"{name}\", {result},\n     \"log\": \"{}\"}}{comma}\n", hex(bytes));
     }
     json += "  ]\n}\n";
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/identity-log.json");

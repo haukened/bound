@@ -239,5 +239,13 @@ fn shared_vectors_match() {
         "    {{\"name\": \"new identity\", \"words\": \"{words}\", \"secret\": \"{secret}\",\n     \"log\": \"{}\"}}",
         hex(&bound_wire::encode_log(log.entries()))
     ));
+    let owner = Owner::with_mac();
+    let (removal, secret) = remove_device(&owner.log, id(PHONE), id(MAC), 300, &mut Counting(0)).unwrap();
+    let sealed = sealed_secrets(&finish(removal, PHONE).unwrap(), id(PHONE), 0).unwrap().remove(0).1;
+    assert_eq!(open_as(PHONE, &sealed).unwrap(), secret.0);
+    cases.push(format!(
+        "    {{\"name\": \"secret sealed for a device\", \"agreement_private_key\": \"{}\", \"secret\": \"{}\",\n     \"sealed\": \"{}\"}}",
+        hex(&[PHONE + 1; 32]), hex(&secret.0), hex(&sealed)
+    ));
     check_vectors("identity-secrets", &cases);
 }
