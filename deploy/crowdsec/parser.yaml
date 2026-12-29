@@ -1,0 +1,15 @@
+name: bound/relay-logs
+description: "Read security events from a Bound relay"
+filter: "evt.Parsed.program == 'bound-relay' && UnmarshalJSON(evt.Parsed.message, evt.Unmarshaled, 'bound') in ['', nil] && evt.Unmarshaled.bound.category == 'security'"
+onsuccess: next_stage
+statics:
+  - meta: service
+    value: bound-relay
+  - meta: log_type
+    expression: evt.Unmarshaled.bound.event
+  - meta: reason
+    expression: evt.Unmarshaled.bound.reason
+  - meta: source_ip
+    expression: evt.Unmarshaled.bound.client_ip
+  - target: evt.StrTime
+    expression: evt.Unmarshaled.bound.time

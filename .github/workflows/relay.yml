@@ -43,3 +43,4 @@ jobs:
           docker build -f crates/bound-relay/Dockerfile -t bound-relay .
           crates/bound-relay/container-check.sh bound-relay
           deploy/check.sh
+          deploy/crowdsec/check.sh bound-relay
