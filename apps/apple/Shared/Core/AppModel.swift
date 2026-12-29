@@ -75,7 +75,9 @@ final class AppModel {
     /// Whether a file's device can be reached now, and how.
     func reach(of file: TransferInfo) -> TransferInfo.Reach {
         if nearby.devices.contains(file.device) { return .nearby }
-        guard file.isSending, relay.address != nil, file.relayCopy != .over else { return .away }
+        // What this device receives has to be on the relay already.
+        let canUseRelay = file.isSending ? file.relayCopy != .over : file.relayCopy == .something
+        guard relay.address != nil, canUseRelay else { return .away }
         switch (relay.notTaken[file.id], relay.status) {
         case (.full, _): return .relayFull
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)

@@ -86,7 +86,7 @@ Three tabs: Home, History and You. People joins them in the next release.
 
 | Screen | Contents |
 |---|---|
-| Files | Waiting files first, with **Decline** and **Save**. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
+| Files | Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
 | Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay, help and "Debug logging" with **Share log** |
 
@@ -136,6 +136,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
+| Relay can't be reached while a file waits there | Not received, relay offline | |
 | Relay full | Not sent, relay full | **Retry** |
 | Receiving device full | Not delivered, storage full | **Retry** |
 | Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |

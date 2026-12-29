@@ -86,6 +86,7 @@ final class OtherDevice {
             identity: identity!, device: other.id, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
         )
         nearby?.updateTransfers()
+        relay?.updateTransfers()
         return sent
     }
 
@@ -103,6 +104,17 @@ final class OtherDevice {
         self.nearby = nearby
         try load()
         nearby.use(identity!, signer: Signer(key: keys), transfers: transfers)
+    }
+
+    /// Has the owner's devices use a relay, from its code.
+    func useRelay(_ text: String) async throws {
+        let code = try RelayCode.read(text: text)
+        let answer = try await RelayWeb.shared.send(code.registration(identity: identity!, signer: Signer(key: keys[0])))
+        precondition(registrationProblem(status: answer.status, body: answer.body) == nil)
+        let change = try code.useRelay(identity: identity!, now: UInt64(Date.now.timeIntervalSince1970))
+        _ = try change.finish(store: store, signature: sign(change.toSign()))
+        try load()
+        nearby?.use(identity!, signer: Signer(key: keys[0]), transfers: storage.kept)
     }
 
     /// Leaves the local network, and reaches the others only through the relay.
@@ -240,17 +252,26 @@ private final class Storage: NearbyStorage, RelayStorage {
     }
 
     func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) throws -> [NearbyStep] {
+        try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: savesAutomatically)
+    }
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) throws -> [RelayStep] {
+        try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: savesAutomatically)
+    }
+    private func open(_ key: SealedFileKey) throws -> OpenedFileKey {
         let found = prekeys.lazy.compactMap { batch in findPrekey(keys: batch, prekey: key.prekey).map { (batch, Int($0) * 32) } }.first
         let (batch, start) = found!
         var recipient = try HPKE.Recipient(
             privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/transfer/device".utf8), encapsulatedKey: key.encapsulatedKey
         )
-        let opened = OpenedFileKey(inner: try recipient.open(key.ciphertext, authenticating: key.context), prekey: Data(batch[start..<start + 32]))
-        return try connection.fileKeyOpened(transfer: key.transfer, opened: opened, saveAutomatically: savesAutomatically)
+        return OpenedFileKey(inner: try recipient.open(key.ciphertext, authenticating: key.context), prekey: Data(batch[start..<start + 32]))
     }
     func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
         _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
         return try connection.placed(result: .done)
+    }
+    func place(_ file: ArrivedFile, on connection: RelayConnection) throws -> [RelayStep] {
+        _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
+        return connection.placed(result: .done)
     }
 
     func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] { try connection.sayPrekeysLeft(store: store) }

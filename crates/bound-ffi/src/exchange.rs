@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 
-use bound_client::{AtRelay, Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore, encode_offer};
+use bound_client::{AtRelay, Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore};
 use bound_domain::{CHUNK_BYTES, DeviceId, Outcome, Problem, TransferId, TransferState, chunks};
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};
 
 use crate::{
     BoundError, DeviceSigner, NearbyStep, Transfers,
-    transfers::{Claim, write_receipt},
+    transfers::{Claim, TakenIn, sealed_key, write_receipt},
 };
 
 /// The most offers that one connection keeps.
@@ -199,49 +199,21 @@ impl Exchange {
         save_automatically: bool,
         now: u64,
     ) -> Result<Vec<NearbyStep>, BoundError> {
-        let (Some(other), true) = (session.other(), self.opening.remove(&id)) else { return Ok(Vec::new()) };
+        let (Some(_), true) = (session.other(), self.opening.remove(&id)) else { return Ok(Vec::new()) };
         let Some(offer) = self.offers.get(&id) else { return Ok(Vec::new()) };
-        // Opening it took a while, and the same file can have come over another connection.
-        let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
-        if let Some(known) = &known {
-            let is_same = self.transfers.is_same(known, offer)?;
-            let is_over = known.state.is_over() && !matches!(known.state, TransferState::Failed(_));
-            if !is_same || is_over {
-                self.offers.remove(&id);
-                let is_answered = is_same && matches!(known.state, TransferState::Delivered | TransferState::Declined);
-                return if is_answered { self.repeat_receipt(session, known, false) } else { Ok(Vec::new()) };
-            }
-        }
-        let opened = found.and_then(|(inner, prekey)| Opened::new(session.log(), offer, inner, &prekey).ok());
-        let Some(opened) = opened else { return self.fail(session, id, known, Problem::CannotOpen, now) };
         let wanted = if save_automatically { TransferState::Accepted } else { TransferState::Waiting };
-        let mut steps = Vec::new();
-        let state = match known {
-            None => {
-                let transfer = Transfer {
-                    id,
-                    direction: Direction::Receiving,
-                    other,
-                    name: opened.manifest.name.clone(),
-                    media_type: opened.manifest.media_type.clone(),
-                    size: opened.manifest.size,
-                    created_at: now,
-                    expires_at: offer.preamble.expires_at,
-                    state: wanted,
-                    at_relay: AtRelay::Nothing,
-                };
-                self.transfers.store.lock().add_transfer(&transfer, &encode_offer(offer))?;
-                self.transfers.keep_thumbnail(&transfer, opened.manifest.thumbnail.as_deref());
-                steps.push(NearbyStep::TransfersChanged);
-                wanted
+        let (state, is_new, opened) = match self.transfers.take_in(session.log(), offer, found, wanted, now)? {
+            TakenIn::Kept { state, is_new, opened } => (state, is_new, opened),
+            TakenIn::CannotOpen(known) => return self.fail(session, id, known, Problem::CannotOpen, now),
+            TakenIn::Over(answered) => {
+                self.offers.remove(&id);
+                return answered.map_or(Ok(Vec::new()), |known| self.repeat_receipt(session, &known, false));
             }
-            Some(known) if matches!(known.state, TransferState::Failed(_)) => {
-                self.transfers.store.lock().move_transfer(Direction::Receiving, id, known.state, wanted, None)?;
-                steps.push(NearbyStep::TransfersChanged);
-                wanted
-            }
-            Some(known) => known.state,
         };
+        let mut steps = Vec::new();
+        if is_new {
+            steps.push(NearbyStep::TransfersChanged);
+        }
         if state == TransferState::Accepted {
             self.queue.push_back((id, opened));
             steps.extend(self.start_next(session, now));
@@ -279,6 +251,15 @@ impl Exchange {
         {
             return Ok(Vec::new());
         }
+        let mut steps = Vec::new();
+        if let Some(known) = &known
+            && known.at_relay == AtRelay::Over
+            && !known.state.is_over()
+        {
+            // It's no longer at the relay, but it can still come this way.
+            self.transfers.store.lock().note_at_relay(Direction::Receiving, id, AtRelay::Nothing)?;
+            steps.push(NearbyStep::TransfersChanged);
+        }
         let answer = bound_client::on_offer(session.log(), self.me, other, &offer, known.as_ref().map(|known| known.state), now);
         match (answer, known) {
             (OnOffer::Ignore, _) => Ok(Vec::new()),
@@ -289,11 +270,12 @@ impl Exchange {
             (OnOffer::Repeat, Some(known)) => self.repeat_receipt(session, &known, false),
             (OnOffer::Open | OnOffer::Accept, _) => {
                 self.offers.insert(id, offer);
-                Ok(self.open(id).into_iter().collect())
+                steps.extend(self.open(id));
+                Ok(steps)
             }
             _ => {
                 self.offers.insert(id, offer);
-                Ok(Vec::new())
+                Ok(steps)
             }
         }
     }
@@ -302,16 +284,7 @@ impl Exchange {
     fn open(&mut self, id: TransferId) -> Option<NearbyStep> {
         let is_under_way = self.transfers.is_claimed(id) || self.queue.iter().any(|(queued, _)| *queued == id);
         let offer = self.offers.get(&id).filter(|_| !is_under_way)?;
-        let (prekey, sealed) = bound_client::wrapped_for(offer, self.me)?;
-        let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
-        let key = SealedFileKey {
-            transfer: id.0.into(),
-            sender: offer.preamble.sender.0.into(),
-            prekey: prekey.0.into(),
-            encapsulated_key: encapsulated_key.into(),
-            ciphertext: ciphertext.into(),
-            context: bound_client::wrapping_context(offer),
-        };
+        let key = sealed_key(offer, self.me)?;
         self.opening.insert(id).then_some(NearbyStep::OpenFileKey { key })
     }
 

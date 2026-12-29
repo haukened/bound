@@ -44,7 +44,7 @@ final class FilesModel {
     var problem: AppModel.Problem?
 
     /// What needs an answer from the owner.
-    var waiting: [TransferInfo] { all.filter { !$0.isSending && $0.status == .waiting } }
+    var waiting: [TransferInfo] { all.filter(\.asksOwner) }
     var isMoving: Bool { isPreparing || all.contains { !$0.status.isOver && moved[$0.id] != nil } }
 
     @ObservationIgnored private let vault: Vault
@@ -62,7 +62,7 @@ final class FilesModel {
             all = try await Task.detached { try transfers.list(now: now()) }.value
             for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
-            try await vault.destroySpentPrekeys()
+            try await vault.destroySpentPrekeys(alsoFallbacks: relay?.hasCheckedInbox ?? true)
         } catch {
             log.error("Files not listed: \(error.kind, privacy: .public)")
         }
@@ -193,6 +193,8 @@ extension TransferInfo {
 
     /// The relay has all of it, so this device can go offline.
     var isSent: Bool { isSending && status == .waiting && relayCopy == .everything }
+    /// It waits for the owner's answer, and can still be had.
+    var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over }
     /// The relay hasn't heard yet that it was cancelled.
     var isCancelling: Bool { isSending && status == .cancelled && (relayCopy == .something || relayCopy == .everything) }
 
@@ -209,8 +211,14 @@ extension TransferInfo {
             case .tooLarge(nil): "Not sent, too large"
             case .away: "Not sent, \(deviceName) not nearby"
             }
+        case .waiting where relayCopy == .over && !isNearby: "No longer available"
         case .waiting: "\(kind), \(shownSize)"
-        case .accepted: isNearby ? "Receiving" : "Not received, \(deviceName) not nearby"
+        case .accepted where relayCopy == .over && !isNearby: "Not received, no longer available"
+        case .accepted: switch reach {
+            case .nearby, .relay: "Receiving"
+            case .relayOffline: "Not received, relay offline"
+            case .away, .relayFull, .tooLarge: "Not received, \(deviceName) not nearby"
+            }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"
         case .expired: isSending ? "Not delivered, expired" : "Not received, expired"

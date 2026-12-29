@@ -39,7 +39,7 @@ jobs:
       - name: Test the Mac app
         run: |
           set -o pipefail
-          xcodebuild -project apps/apple/Bound.xcodeproj -scheme BoundMac \
+          ./apps/apple/with-relay.sh xcodebuild -project apps/apple/Bound.xcodeproj -scheme BoundMac \
             -destination 'platform=macOS,arch=arm64' CODE_SIGN_IDENTITY=- test \
             | grep --line-buffered -E 'error:|^Stack dump|^[0-9]+\.\s|Test Case .* (passed|failed)|\*\* TEST'
       - name: Wait for the simulator

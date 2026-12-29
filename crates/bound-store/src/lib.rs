@@ -243,8 +243,9 @@ impl TransferStore for SqliteStore {
         if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
     }
 
-    fn note_at_relay(&mut self, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError> {
-        self.0.execute("UPDATE transfer SET at_relay = ?1 WHERE id = ?2 AND is_sending", params![kept(at_relay), id.0]).map_err(failed)?;
+    fn note_at_relay(&mut self, direction: Direction, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError> {
+        let sql = "UPDATE transfer SET at_relay = ?1 WHERE id = ?2 AND is_sending = ?3";
+        self.0.execute(sql, params![kept(at_relay), id.0, is_sending(direction)]).map_err(failed)?;
         Ok(())
     }
 

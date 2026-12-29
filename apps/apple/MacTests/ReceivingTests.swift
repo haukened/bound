@@ -32,6 +32,7 @@ final class ReceivingTests: XCTestCase {
 
     override func tearDown() async throws {
         model.nearby.stop()
+        model.relay.stop()
         phone.stop()
         try FileManager.default.removeItem(at: folder)
         try await clear()
@@ -96,6 +97,45 @@ final class ReceivingTests: XCTestCase {
         await notices.choose("decline", for: id)
         XCTAssertEqual(phone.files[0].status, .delivered)
         XCTAssertTrue(exists("Lease.pdf"))
+    }
+
+    func testAFileIsSavedOnlyOnce() throws {
+        for _ in 0..<2 {
+            let file = try write(10, as: "arrived")
+            try deviceInbox.place(ArrivedFile(transfer: Data([1]), path: file.path, name: "Lease.pdf"))
+        }
+        XCTAssertTrue(exists("Lease.pdf"))
+        XCTAssertFalse(exists("Lease (2).pdf"))
+    }
+
+    /// The Mac sleeps while the iPhone sends, and the iPhone is gone when it wakes.
+    func testReceiveThroughTheRelay() async throws {
+        guard let code = ProcessInfo.processInfo.environment["RELAY_CODE"] else { throw XCTSkip("Run it with with-relay.sh.") }
+        try await phone.useRelay(code)
+        await wait(for: "the news of the relay") { self.model.relay.status == .online }
+        model.nearby.stop()
+        model.relay.stop()
+
+        let video = try write(70_000_000, as: "Holiday.mov")
+        try phone.useOnlyRelay()
+        _ = try phone.send(video, mediaType: "video/quicktime")
+        await wait(for: "the relay to have it") { self.phone.files[0].relayCopy == .everything }
+        phone.stop()
+
+        await model.load()
+        await wait(for: "the question") { self.model.files.waiting.count == 1 }
+        XCTAssertEqual(model.reach(of: model.files.waiting[0]), .relay)
+        await model.files.accept(model.files.waiting[0])
+        await wait(for: "the file") { self.model.files.all[0].status == .delivered }
+        XCTAssertEqual(try Data(contentsOf: saved("Holiday.mov")), try Data(contentsOf: video))
+        XCTAssertEqual(phone.files[0].status, .waiting)
+
+        // The iPhone learns of it later, and without the Mac.
+        await wait(for: "the receipt to go") { self.model.files.all[0].relayCopy == .over }
+        try await Task.sleep(for: .seconds(1))
+        model.relay.stop()
+        try phone.useOnlyRelay()
+        await wait(for: "the receipt") { self.phone.files[0].status == .delivered }
     }
 
     func testHearsThatItWasRemoved() async throws {

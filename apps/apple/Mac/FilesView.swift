@@ -44,7 +44,7 @@ struct ArrivingRow: View {
 
     var body: some View {
         let device = identity.name(of: file.device)
-        if file.status == .waiting {
+        if file.asksOwner {
             FileRow(file: file, deviceName: device, detail: "\(device), \(file.kind.lowercasedUnlessShort), \(file.shownSize)") {
                 Button("Decline") { Task { await model.files.decline(file) } }.buttonStyle(.boundSoft)
                 Button("Save") { Task { await model.files.accept(file) } }.buttonStyle(.boundSoft)
@@ -73,7 +73,7 @@ extension FilesModel {
     /// Files that need something first, then the others with the newest first.
     var inOrder: [TransferInfo] {
         let received = all.filter { !$0.isSending }
-        return received.filter { $0.status == .waiting } + received.filter { $0.status == .accepted } + received.filter(\.status.isOver)
+        return received.filter(\.asksOwner) + received.filter { $0.status == .accepted } + received.filter { !$0.asksOwner && $0.status != .accepted }
     }
 }
 

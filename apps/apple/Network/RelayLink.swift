@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import OSLog
+import Synchronization
 #if os(macOS)
 import AppKit
 #endif
@@ -16,6 +17,10 @@ protocol RelayStorage: Sendable {
     /// Saves the private halves first, so that nothing arrives that can't be opened.
     func publishPrekeys(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) async throws -> [RelayStep]
     func transfers() async throws -> Transfers
+    /// Returns nothing if this device doesn't receive files. Throws if its keys can't be used now.
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) async throws -> [RelayStep]
+    /// Moves a file that arrived to where the owner keeps them.
+    func place(_ file: ArrivedFile, on connection: RelayConnection) async throws -> [RelayStep]
 }
 
 /// Stays in touch with the owner's relay for as long as there is one.
@@ -51,6 +56,8 @@ final class RelayLink {
     @ObservationIgnored private var requests: [UInt32: Task<Void, Never>] = [:]
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
+    /// When the current connection began to work.
+    @ObservationIgnored private var onlineSince: Date?
     /// How often in a row it couldn't be reached.
     @ObservationIgnored private var failures = 0
 
@@ -93,6 +100,9 @@ final class RelayLink {
         (watch, identity, signer) = (nil, nil, nil)
     }
 
+    /// Whether any file that waited at the relay has been opened by now, or there's no relay.
+    var hasCheckedInbox: Bool { address == nil || onlineSince.map { $0 < .now - 600 } == true }
+
     /// Finds out how much of the relay is in use.
     func askUsage() {
         guard let connection else { return }
@@ -126,7 +136,7 @@ final class RelayLink {
 
     /// Other devices get a moment to be found first, as files go to them directly.
     private func connected() {
-        (status, failures, notTaken) = (.online, 0, [:])
+        (status, failures, notTaken, onlineSince) = (.online, 0, [:], .now)
         opening = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self else { return }
@@ -139,7 +149,9 @@ final class RelayLink {
         retry?.cancel()
         opening?.cancel()
         for request in requests.values { request.cancel() }
-        (connection, retry, opening, requests, isReady) = (nil, nil, nil, [:], false)
+        // It can be busy with a file. Closing it lets another connection go on with that.
+        if let connection { Task.detached { connection.close() } }
+        (connection, retry, opening, requests, isReady, onlineSince) = (nil, nil, nil, [:], false, nil)
     }
 
     /// Signing and reading answers take a moment, so they stay off the main thread.
@@ -160,8 +172,14 @@ final class RelayLink {
             case .usage(let used, let allowed, let largestFile):
                 usage = Usage(used: used, allowed: allowed, largestFile: largestFile)
             case .upload(let upload): send(upload, for: connection)
-            case .stopUpload(let number): requests.removeValue(forKey: number)?.cancel()
-            case .progress(let transfer, let bytes): moved(FileProgress(transfer: transfer, isSending: true, bytes: bytes))
+            case .download(let request, let start): receive(request, from: start, for: connection)
+            case .stop(let number): requests.removeValue(forKey: number)?.cancel()
+            case .progress(let transfer, let isSending, let bytes):
+                moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
+            case .openFileKey(let key): Task { await open(key, on: connection) }
+            case .placeFile(let transfer, let path, let name):
+                let file = ArrivedFile(transfer: transfer, path: path, name: name)
+                Task { await place(file, on: connection) }
             case .notTaken(let transfer, let refusal):
                 notTaken[transfer] = refusal
                 askUsage()
@@ -196,6 +214,48 @@ final class RelayLink {
                 return connection.answered(number: upload.number, status: answer.status, body: answer.body)
             }
         }
+    }
+
+    /// Hands over a file as it comes, in order. What isn't written yet holds up the rest.
+    private func receive(_ request: RelayRequest, from start: UInt64, for connection: RelayConnection) {
+        requests[request.number] = Task.detached { [weak self] in
+            var steps: [RelayStep]
+            do {
+                let answer = try await RelayWeb.shared.receive(request, from: start) { [weak self] bytes in
+                    let steps = connection.arrived(number: request.number, bytes: bytes)
+                    if !steps.isEmpty { await self?.carryOut(steps, for: connection) }
+                }
+                steps = connection.answered(number: request.number, status: answer.status, body: answer.body)
+            } catch {
+                steps = Task.isCancelled ? [] : connection.failed(number: request.number)
+            }
+            await self?.received(request.number, steps, for: connection)
+        }
+    }
+
+    private func received(_ number: UInt32, _ steps: [RelayStep], for connection: RelayConnection) {
+        if connection === self.connection { requests[number] = nil }
+        carryOut(steps, for: connection)
+    }
+
+    private func open(_ key: SealedFileKey, on connection: RelayConnection) async {
+        do {
+            carryOut(try await storage.openFileKey(key, on: connection), for: connection)
+        } catch {
+            // The Mac may be locked. The next connection asks for it again.
+            log.error("Not opened: \(error.kind, privacy: .public)")
+            if connection === self.connection, retry == nil { connectAgain(in: 60) }
+        }
+    }
+
+    /// The connection can end meanwhile, but the file is still put in its place once.
+    private func place(_ file: ArrivedFile, on connection: RelayConnection) async {
+        do {
+            carryOut(try await storage.place(file, on: connection), for: connection)
+        } catch {
+            log.error("Not placed: \(error.kind, privacy: .public)")
+        }
+        moved(nil)
     }
 
     private func publish(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) async {
@@ -271,7 +331,7 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
         let body: Data
     }
 
-    enum Failure: Error { case notHTTP, tooLarge }
+    enum Failure: Error { case notHTTP, tooLarge, wrongPart }
 
     static let shared = RelayWeb()
     /// More than any answer takes, apart from files.
@@ -310,9 +370,53 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
         // The time counts from the last byte that went. The relay then puts everything on its disk.
         var web = try Self.request("PUT", upload.url, timeout: 60)
         web.setValue(upload.proof, forHTTPHeaderField: "Bound-Part")
-        let (body, response) = try await session.upload(for: web, fromFile: URL(filePath: upload.path), delegate: UploadWatcher(progress: progress))
-        guard let http = response as? HTTPURLResponse, let status = UInt16(exactly: http.statusCode) else { throw Failure.notHTTP }
-        return Answer(status: status, body: body)
+        let watcher = Watcher(progress: progress)
+        return try await carry(session.uploadTask(with: web, fromFile: URL(filePath: upload.path)), watcher) { _, _ in false }
+    }
+
+    /// Gets a file from byte `start` on. `take` gets it in pieces, one after the other. The answer's
+    /// body is empty, unless the relay refused.
+    func receive(_ request: RelayRequest, from start: UInt64, take: @Sendable (Data) async -> Void) async throws -> Answer {
+        var web = try Self.request(request.method, request.url, timeout: 60)
+        web.setValue(request.proof, forHTTPHeaderField: "Bound-Request")
+        // Otherwise it could come compressed, and byte numbers would mean something else.
+        web.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if start > 0 { web.setValue("bytes=\(start)-", forHTTPHeaderField: "Range") }
+        return try await carry(session.dataTask(with: web), Watcher()) { status, bytes in
+            switch status {
+            case 200 where start == 0, 206 where start > 0: await take(bytes)
+            case 200, 206: throw Failure.wrongPart
+            default: return false
+            }
+            return true
+        }
+    }
+
+    /// Does a task to its end. `take` gets what arrives, and says whether that was a file. The rest is
+    /// the answer, which can't be long.
+    private func carry(
+        _ task: URLSessionTask, _ watcher: Watcher, take: @Sendable (UInt16, Data) async throws -> Bool
+    ) async throws -> Answer {
+        task.delegate = watcher
+        return try await withTaskCancellationHandler {
+            task.resume()
+            // Whatever ends this early ends the task too.
+            defer { task.cancel() }
+            var body = Data()
+            for try await bytes in watcher.pieces {
+                guard let status = watcher.status else { throw Failure.notHTTP }
+                if try await !take(status, bytes) {
+                    body.append(bytes)
+                    guard body.count < Self.largestAnswer else { throw Failure.tooLarge }
+                }
+                watcher.took(bytes.count, of: task)
+            }
+            try Task.checkCancellation()
+            guard let status = watcher.status else { throw Failure.notHTTP }
+            return Answer(status: status, body: body)
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     private static func request(_ method: String, _ url: String, timeout: TimeInterval) throws -> URLRequest {
@@ -339,17 +443,62 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-/// Hears how much of an upload has gone, and follows no redirects either.
-private final class UploadWatcher: NSObject, URLSessionTaskDelegate, Sendable {
+/// Hears how much of an upload has gone. Passes on what arrives, and has the relay wait while that's
+/// more than can be written. Follows no redirects.
+private final class Watcher: NSObject, URLSessionDataDelegate, Sendable {
+    let pieces: AsyncThrowingStream<Data, any Error>
+    var status: UInt16? { state.withLock { $0.status } }
+
+    private struct State {
+        var status: UInt16?
+        /// Bytes that arrived but weren't taken yet.
+        var waiting = 0
+        var isHeld = false
+    }
+    private static let most = 8 << 20
+    private let state = Mutex(State())
+    private let arriving: AsyncThrowingStream<Data, any Error>.Continuation
+
     private let progress: @Sendable (UInt64) -> Void
 
-    init(progress: @escaping @Sendable (UInt64) -> Void) { self.progress = progress }
+    init(progress: @escaping @Sendable (UInt64) -> Void = { _ in }) {
+        self.progress = progress
+        (pieces, arriving) = AsyncThrowingStream.makeStream()
+    }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64
     ) {
         progress(UInt64(clamping: totalBytesSent))
     }
+
+    func took(_ count: Int, of task: URLSessionTask) {
+        state.withLock { state in
+            state.waiting -= count
+            guard state.isHeld, state.waiting < Self.most / 4 else { return }
+            state.isHeld = false
+            task.resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse) async -> URLSession.ResponseDisposition {
+        let status = (response as? HTTPURLResponse).flatMap { UInt16(exactly: $0.statusCode) }
+        state.withLock { $0.status = status }
+        return status == nil ? .cancel : .allow
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        state.withLock { state in
+            state.waiting += data.count
+            if !state.isHeld, state.waiting > Self.most {
+                state.isHeld = true
+                dataTask.suspend()
+            }
+        }
+        arriving.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) { arriving.finish(throwing: error) }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest

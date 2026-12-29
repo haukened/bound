@@ -4,13 +4,14 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use bound_client::{Invite, LogAtRelay, LogFromRelay, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code};
-use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature};
+use bound_client::{Invite, LogAtRelay, LogFromRelay, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code};
+use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
 use crate::{
-    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, PendingChange, Rest, SealedOwnerSecret, Transfers,
+    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PlaceResult, Rest, SealedFileKey, SealedOwnerSecret, Transfers,
     nearby::{split, unix_now},
     relay_files::{FilePurpose, Files},
+    relay_inbox::{InboxPurpose, Incoming},
     rng,
 };
 
@@ -124,15 +125,26 @@ pub enum RelayStep {
         /// The part.
         upload: RelayUpload,
     },
-    /// Stop sending the part with this number.
-    StopUpload {
+    /// Get this file, from byte `from` on, with the header `Range: bytes=<from>-` if that's not 0.
+    /// Call `arrived` with what comes, in order, and `answered` with nothing at the end. If the status
+    /// isn't 200, or 206 with that header, call only `answered`.
+    Download {
+        /// The request.
+        request: RelayRequest,
+        /// Where to start.
+        from: u64,
+    },
+    /// Stop the upload or download with this number.
+    Stop {
         /// Its number.
         number: u32,
     },
-    /// More of a file is on the relay.
+    /// More of a file has gone or arrived.
     Progress {
         /// The transfer.
         transfer: Vec<u8>,
+        /// Whether this device sends it.
+        is_sending: bool,
         /// How much of the file.
         bytes: u64,
     },
@@ -146,6 +158,21 @@ pub enum RelayStep {
     },
     /// The list of transfers changed. Load it again.
     TransfersChanged,
+    /// Open this with the agreement key, find the prekey in the keychain, and call
+    /// `file_key_opened`. If the keys can't be used now, do nothing: the file waits.
+    OpenFileKey {
+        /// What to open.
+        key: SealedFileKey,
+    },
+    /// A file is here and genuine. Move it to its folder with `place_file`, then call `placed`.
+    PlaceFile {
+        /// The transfer.
+        transfer: Vec<u8>,
+        /// Where it is.
+        path: String,
+        /// The name to give it.
+        name: String,
+    },
     /// Save these in the keychain, then call `publish_prekeys`.
     SavePrekeys {
         /// The keys.
@@ -247,6 +274,7 @@ pub(crate) struct Running {
     /// The newest transfer that the relay has told of.
     newest: u64,
     pub files: Files,
+    pub incoming: Incoming,
 }
 
 pub(crate) enum Purpose {
@@ -257,6 +285,7 @@ pub(crate) enum Purpose {
     /// Entries for the relay, and those to send after them.
     SendLog(Vec<Vec<u8>>),
     File(FilePurpose),
+    Incoming(InboxPurpose),
 }
 
 #[uniffi::export]
@@ -282,7 +311,8 @@ impl RelayConnection {
             has_sent_log: false,
             is_connected: false,
             newest: 0,
-            files: Files::new(transfers),
+            files: Files::new(transfers.clone()),
+            incoming: Incoming::new(transfers),
         }))))
     }
 
@@ -315,6 +345,34 @@ impl RelayConnection {
     pub fn publish_prekeys(&self) -> Vec<RelayStep> {
         let mut running = self.lock();
         running.publish_prekeys().unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// Some of a file arrived.
+    pub fn arrived(&self, number: u32, bytes: &[u8]) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        running.arrived(number, bytes).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// The answer to `OpenFileKey`, as for a direct connection.
+    pub fn file_key_opened(&self, transfer: Vec<u8>, opened: Option<OpenedFileKey>, save_automatically: bool) -> Result<Vec<RelayStep>, BoundError> {
+        let id = TransferId(transfer.try_into().map_err(|_| BoundError::Invalid)?);
+        let prekey = opened.as_ref().map(|opened| opened.prekey.as_slice().try_into().map(PrekeySecret)).transpose();
+        let prekey = prekey.map_err(|_| BoundError::Invalid)?;
+        let found = opened.as_ref().map(|opened| opened.inner.as_slice()).zip(prekey);
+        let wanted = if save_automatically { TransferState::Accepted } else { TransferState::Waiting };
+        let mut running = self.lock();
+        Ok(running.opened(id, found, wanted).unwrap_or_else(|problem| running.end(problem)))
+    }
+
+    /// The answer to `PlaceFile`. Always give it, even if the connection is over.
+    pub fn placed(&self, result: PlaceResult) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        running.placed(result).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// Ends the connection, so that others can go on with what was arriving.
+    pub fn close(&self) {
+        self.lock().end(RelayProblem::Offline);
     }
 
     /// The relay answered a request or an upload.
@@ -356,6 +414,7 @@ impl Running {
     /// Ends it. Answers that still come are ignored.
     fn end(&mut self, problem: RelayProblem) -> Vec<RelayStep> {
         self.asked.clear();
+        self.incoming.stop();
         vec![RelayStep::Ended { problem }]
     }
 
@@ -395,6 +454,7 @@ impl Running {
     fn answered(&mut self, purpose: Purpose, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
         let purpose = match purpose {
             Purpose::File(purpose) => return self.file_answered(purpose, status, body),
+            Purpose::Incoming(purpose) => return self.inbox_answered(purpose, status, body),
             other => other,
         };
         if !(200..300).contains(&status) {
@@ -403,7 +463,7 @@ impl Running {
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
         }
         let step = match purpose {
-            Purpose::File(_) => return Ok(Vec::new()),
+            Purpose::File(_) | Purpose::Incoming(_) => return Ok(Vec::new()),
             Purpose::Usage => {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }

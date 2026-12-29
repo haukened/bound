@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use bound_ffi::*;
 use common::*;
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 
 #[test]
 fn setting_up_is_remembered() {
@@ -228,16 +227,6 @@ impl Peer {
     fn waiting_files(&self) -> usize {
         ["Outbox", "Arriving"].iter().map(|name| std::fs::read_dir(self.folder.join(name)).unwrap().count()).sum()
     }
-    fn open(&self, key: &SealedFileKey) -> Option<OpenedFileKey> {
-        type Kem = DhP256HkdfSha256;
-        let batch = self.prekeys.iter().find_map(|batch| Some((batch, find_prekey(&batch.keys, &key.prekey)? as usize)));
-        let (batch, place) = batch?;
-        let own = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[self.app.first_key + 1; 32]).unwrap();
-        let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&key.encapsulated_key).unwrap();
-        let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, b"bound/v1/transfer/device").unwrap();
-        let inner = receiver.open(&key.ciphertext, &key.context).unwrap();
-        Some(OpenedFileKey { inner, prekey: batch.keys[place * 32..][..32].to_vec() })
-    }
     fn carry_out(&mut self, connection: &NearbyConnection, step: NearbyStep) -> Vec<NearbyStep> {
         match step {
             NearbyStep::Ready { .. } => {
@@ -255,7 +244,7 @@ impl Peer {
                 if let Some(meanwhile) = self.meanwhile.take() {
                     meanwhile(self, &key);
                 }
-                connection.file_key_opened(key.transfer.clone(), self.open(&key), self.saves_automatically).unwrap()
+                connection.file_key_opened(key.transfer.clone(), open_file_key(self.app.first_key, &self.prekeys, &key), self.saves_automatically).unwrap()
             }
             NearbyStep::SendMore => connection.send_more(),
             NearbyStep::PlaceFile { path, name, .. } => {
@@ -366,6 +355,12 @@ fn a_file_waits_for_the_owner_and_arrives_whole() {
         assert_eq!(std::fs::read(offered.thumbnail.unwrap()).unwrap(), b"small");
         assert_eq!((offered.status, offered.name.as_str(), offered.size), (TransferStatus::Waiting, "_Photo.heic", file.len() as u64));
     }
+    // A relay had it too, and says that it's gone. It can still come directly.
+    let records = std::env::temp_dir().join(format!("bound-ffi-arrives-mac-{}.sqlite", std::process::id()));
+    rusqlite::Connection::open(records).unwrap().execute("UPDATE transfer SET at_relay = 3", []).unwrap();
+    assert_eq!(mac.transfers.list(now()).unwrap()[0].relay_copy, RelayCopy::Over);
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!(mac.transfers.list(now()).unwrap()[0].relay_copy, RelayCopy::Nothing);
     mac.transfers.accept(sent.id.clone()).unwrap();
     let [told, _] = exchange(&mut mac, &mut phone, nobody);
     assert!(told.contains(&NearbyStep::Progress { transfer: sent.id.clone(), is_sending: false, bytes: file.len() as u64 }));

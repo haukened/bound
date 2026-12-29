@@ -1,7 +1,7 @@
 //! What a connection to the relay does for files that this device sends.
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 use bound_client::{
@@ -22,6 +22,8 @@ use crate::{
 /// How long a file has to go directly to a device nearby before it goes to the relay as well. The
 /// owner may close the app before the other device's owner has answered.
 const HEAD_START_SECONDS: u64 = 120;
+/// How long a claim lasts at the relay.
+const END_AGAIN_SECONDS: u64 = 10 * 60;
 /// How long to wait before making more prekeys for the same device.
 const TOP_UP_SECONDS: u64 = 10 * 60;
 /// How often a connection tries a file that the relay keeps refusing without a good reason.
@@ -46,8 +48,8 @@ pub(crate) struct Files {
     missing: BTreeMap<TransferId, VecDeque<u64>>,
     /// What the relay was asked about since it last said that something ended.
     asked_about: BTreeSet<TransferId>,
-    /// Transfers that the relay needn't keep, and was told so.
-    ended: BTreeSet<TransferId>,
+    /// Transfers that the relay needn't keep, and when it was told so.
+    ended: BTreeMap<TransferId, u64>,
     tries: BTreeMap<TransferId, u32>,
     /// What isn't tried any more until something has ended.
     given_up: BTreeSet<TransferId>,
@@ -55,10 +57,19 @@ pub(crate) struct Files {
     over: Option<u64>,
     /// Prekeys to publish once they're saved.
     new_prekeys: Vec<NewPrekeys>,
-    topped_up: BTreeMap<DeviceId, u64>,
 }
 
 impl Files {
+    /// Whether to tell the relay that a transfer is over. It refuses while the other device is getting
+    /// it, which can stop halfway, so it's told again later.
+    fn may_end(&mut self, id: TransferId, now: u64) -> bool {
+        let is_soon = self.ended.get(&id).is_some_and(|told| is_soon_after(*told, now, END_AGAIN_SECONDS));
+        if !is_soon {
+            self.ended.insert(id, now);
+        }
+        !is_soon
+    }
+
     pub fn new(transfers: Arc<Transfers>) -> Self {
         Self {
             transfers,
@@ -66,12 +77,11 @@ impl Files {
             uploading: None,
             missing: BTreeMap::new(),
             asked_about: BTreeSet::new(),
-            ended: BTreeSet::new(),
+            ended: BTreeMap::new(),
             tries: BTreeMap::new(),
             given_up: BTreeSet::new(),
             over: None,
             new_prekeys: Vec::new(),
-            topped_up: BTreeMap::new(),
         }
     }
 
@@ -80,7 +90,7 @@ impl Files {
     }
 
     fn note(&self, id: TransferId, at_relay: AtRelay) -> Result<(), RelayProblem> {
-        self.transfers.store.lock().note_at_relay(id, at_relay).map_err(stored)
+        self.transfers.store.lock().note_at_relay(Direction::Sending, id, at_relay).map_err(stored)
     }
 
     /// Whether the relay should have more of this file, as far as the owner's rules go.
@@ -95,7 +105,12 @@ impl Files {
 }
 
 /// If this device's own records can't be used now, a later connection may help.
-fn stored<E>(_: E) -> RelayProblem {
+/// Whether less than this many seconds have passed. A clock that was set back doesn't count.
+pub(crate) fn is_soon_after(last: u64, now: u64, seconds: u64) -> bool {
+    now.checked_sub(last).is_some_and(|passed| passed < seconds)
+}
+
+pub(crate) fn stored<E>(_: E) -> RelayProblem {
     RelayProblem::Offline
 }
 
@@ -110,38 +125,48 @@ impl Running {
         }
         let mut steps = self.fetch_prekeys()?;
         steps.extend(self.make_prekeys(inbox)?);
+        if !self.is_in_conflict()? {
+            steps.extend(self.look_at_waiting(inbox)?);
+        }
         steps.extend(self.work()?);
         Ok(steps)
     }
 
-    /// Does whatever is next for each file that this device sends.
+    /// Until the owner has settled a conflict, it isn't sure which devices are theirs.
+    pub fn is_in_conflict(&self) -> Result<bool, RelayProblem> {
+        Ok(bound_client::load_conflicting(&*self.files.transfers.store.lock(), &self.log).map_err(stored)?.is_some())
+    }
+
+    /// Does whatever is next for each file.
     pub fn work(&mut self) -> Result<Vec<RelayStep>, RelayProblem> {
         let now = unix_now();
-        if !self.is_connected || bound_client::load_conflicting(&*self.files.transfers.store.lock(), &self.log).map_err(stored)?.is_some() {
+        if !self.is_connected || self.is_in_conflict()? {
             return Ok(Vec::new());
         }
         let all = self.files.transfers.store.lock().transfers().map_err(stored)?;
-        let mut steps = Vec::new();
+        let mut steps = self.work_on_incoming()?;
         if let Some((number, id, _)) = self.files.uploading
             && !all.iter().any(|t| t.id == id && t.direction == Direction::Sending && t.state == TransferState::Waiting)
         {
             self.files.uploading = None;
+            // Its answer no longer counts, so what the relay lacks isn't known.
+            self.files.missing.remove(&id);
             self.asked.remove(&number);
-            steps.push(RelayStep::StopUpload { number });
+            steps.push(RelayStep::Stop { number });
         }
         // Oldest first.
         for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
             let id = transfer.id;
-            if !matches!(transfer.at_relay, AtRelay::Something | AtRelay::Everything) || self.files.missing.contains_key(&id) {
+            if !matches!(transfer.at_relay, AtRelay::Something | AtRelay::Everything) {
                 continue;
             }
             match transfer.state {
                 // It came another way, or isn't wanted. The relay needn't keep it.
-                TransferState::Cancelled | TransferState::Delivered | TransferState::Declined if self.files.ended.insert(id) => {
+                TransferState::Cancelled | TransferState::Delivered | TransferState::Declined if self.files.may_end(id, now) => {
                     steps.push(self.ask(Purpose::File(FilePurpose::Cancel(id)), ("DELETE", transfer_path(id), Vec::new()), 0));
                 }
                 // A receipt still counts after the end.
-                TransferState::Waiting | TransferState::Expired if self.files.asked_about.insert(id) => steps.push(self.ask_status(id)),
+                TransferState::Waiting | TransferState::Expired if !self.files.missing.contains_key(&id) && self.files.asked_about.insert(id) => steps.push(self.ask_status(id)),
                 _ => {}
             }
         }
@@ -199,7 +224,7 @@ impl Running {
         let (_, id, part) = self.files.uploading.filter(|uploading| uploading.0 == number)?;
         let before = part.checked_sub(1)?.saturating_mul(PART_BYTES.get());
         let size = self.files.find(id).ok()??.size;
-        Some(RelayStep::Progress { transfer: id.0.into(), bytes: before.saturating_add(sent).min(size) })
+        Some(RelayStep::Progress { transfer: id.0.into(), is_sending: true, bytes: before.saturating_add(sent).min(size) })
     }
 
     pub fn file_answered(&mut self, purpose: FilePurpose, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
@@ -327,13 +352,13 @@ impl Running {
         let now = unix_now();
         let mut new = Vec::new();
         for (sender, left) in &inbox.prekeys {
-            let is_soon = self.files.topped_up.get(sender).is_some_and(|last| now < last.saturating_add(TOP_UP_SECONDS));
-            if is_soon || !may_use_relay(&self.log, *sender, self.me) {
+            let last = self.files.transfers.topped_up.lock().unwrap_or_else(PoisonError::into_inner).get(sender).copied();
+            if last.is_some_and(|last| is_soon_after(last, now, TOP_UP_SECONDS)) || !may_use_relay(&self.log, *sender, self.me) {
                 continue;
             }
             let more = bound_client::top_up(self.me, *sender, *left, now, &mut rng()).map_err(stored)?;
             if !more.is_empty() {
-                self.files.topped_up.insert(*sender, now);
+                self.files.transfers.topped_up.lock().unwrap_or_else(PoisonError::into_inner).insert(*sender, now);
                 new.extend(more.into_iter().map(|batch| (*sender, batch)));
             }
         }
