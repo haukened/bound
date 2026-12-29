@@ -144,6 +144,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Devices can't reach each other | Not added, My Mac not found | **Retry** |
 | Wi-Fi and Bluetooth both off or not allowed | Not added, Wi-Fi and Bluetooth off | **Settings** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
+| No relay, and Wi-Fi is off on this device | Not sent, Wi-Fi off, then "Turn on Wi-Fi. It will be sent when My Mac is nearby." | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
 | Relay can't be reached while a file waits there | Not received, relay offline | |

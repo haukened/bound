@@ -62,6 +62,8 @@ final class Nearby {
     @ObservationIgnored var devicesChanged: () -> Void = {}
     /// Whether the user lets Bound use the local network.
     private(set) var isAllowed = true
+    /// Whether Wi-Fi is off and there's no other network, so that no device can be near.
+    private(set) var isCutOff = false
 
     private struct Session {
         let connection: NearbyConnection
@@ -146,6 +148,7 @@ final class Nearby {
 
     private func start() {
         isAllowed = true
+        isCutOff = !mayReachNetwork()
         let link = makeLink { [weak self] in self?.handle($0) }
         do {
             guard let name = try newName() else { return }
@@ -175,6 +178,9 @@ final class Nearby {
     }
 
     private func tick() {
+        // Each change would redraw what's on screen.
+        let isCutOff = !mayReachNetwork()
+        if isCutOff != self.isCutOff { self.isCutOff = isCutOff }
         if now / 900 != period { advertise() }
         for (number, session) in sessions { add(on: number) { session.connection.tick() } }
     }
