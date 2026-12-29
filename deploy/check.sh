@@ -10,7 +10,14 @@ ok() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', 
 get() { curl -sk --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 trap 'compose down -v >/dev/null 2>&1' EXIT
 
-compose up -d --quiet-pull || exit 1
+# Something else on a build server can hold a port for a moment. Say what, and wait a little for it.
+for try in 1 2 3 4 5 6; do
+  compose up -d --quiet-pull && break
+  [ $try != 6 ] || { echo "FAIL  starts"; exit 1; }
+  command -v ss >/dev/null && sudo -n ss -tunap '( sport = :80 or sport = :443 )'
+  compose down >/dev/null 2>&1
+  sleep 5
+done
 for _ in $(seq 60); do [ "$(get https://localhost/healthz)" = 200 ] && break; sleep 1; done
 ok "answers over HTTPS" "$(get https://localhost/healthz)" 200
 ok "HTTP leads to HTTPS" "$(get http://localhost/healthz)" 308
