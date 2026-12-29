@@ -21,5 +21,5 @@ pub use pairing::{
 };
 pub use receipt::{Outcome, Problem, Receipt, TransferState};
 pub use transfer::{
-    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
+    PART_BYTES, CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
 };

@@ -186,7 +186,6 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 |---|---|---|
 | Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size |
 | Wrapped keys | Yes (cannot open) | For each device: recipient type, device ID, prekey ID, wrapped file key |
-| Upload authorization | Yes | Sender signature over the hash of the parts above |
 | Payload | No | File in 1 MiB chunks |
 | Manifest | No | Name, type, size, SHA-256 of the original, thumbnail, sender signature |
 
@@ -205,7 +204,7 @@ manifest     = [name, media type, size, SHA-256, thumbnail or null]
 
 - These use the same strict encoding as the [identity log](#identity-log). Suite 1 is the one described here. Lengths are of the encrypted sections. The number of parts follows from them.
 - Transfer and prekey IDs are 16 bytes. Wrapped keys are in order of their device IDs, 1 to 256 of them, with no device twice.
-- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The upload authorization signs `bound/v1/transfer/upload` and that hash. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
+- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
 - The manifest is encrypted as one AES-256-GCM message with an all-zero nonce, since its key is used once. Inside are its encoded length (4 bytes, big-endian), the signature, the encoded manifest, and zeros up to a multiple of 1,024 bytes, so its length doesn't give away the name's.
 - The HKDF labels are `bound/v1/transfer/payload` and `bound/v1/transfer/manifest`, with an empty salt.
 - A name is at most 1,024 bytes, a media type 255 and a thumbnail 64 KiB.
@@ -291,9 +290,20 @@ Two devices often have two connections, because both sides connect. The receiver
 
 ## Relay API
 
-HTTPS only. Requests carry a device signature over method, path, body hash, timestamp and nonce. The relay checks the key against the identity log. There are two exceptions:
+HTTPS only. Requests carry a device signature, in the header `Bound-Request`. The relay checks the key against the identity log.
 
-- **Uploads** use authorization prepared in advance, so iOS can send them without the app running.
+```text
+Bound-Request = base64url([1, identity ID, device ID, time, nonce, signature])
+signed        = "bound/v1/relay/request" || [relay address, method, path and query, SHA-256 of the body,
+                                             identity ID, device ID, time, nonce]
+```
+
+- The relay's address is the scheme and host the owner entered, such as `https://relay.example`. It stops one relay from repeating a request at another.
+- The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time.
+
+There are two exceptions:
+
+- **Uploads** use [their own header](#uploading-in-parts), prepared in advance, so iOS can send them without the app running. Repeating one is harmless.
 - **Log entries** are authorized by their own signatures, so a recovering device that isn't in the log yet can submit them. Size and rate are limited.
 
 | Request | Purpose |
@@ -315,9 +325,16 @@ HTTPS only. Requests carry a device signature over method, path, body hash, time
 
 Many proxies and hosts limit request size. Cloudflare's Free and Pro plans, for example, allow [100 MB](https://developers.cloudflare.com/workers/platform/limits/index.md). Bound therefore never sends more than one part per request.
 
-- **Part 0** holds the preamble, wrapped keys, upload authorization and manifest. It is at most 1 MiB.
+- **Part 0** holds the preamble, wrapped keys and manifest, as in the LAN's offer. It is at most 1 MiB.
 - **Parts 1 to n** are consecutive slices of the encrypted payload. Each is 64 MiB except the last. Relays must accept 64 MiB parts.
-- Every request carries the preamble and upload authorization in headers, plus the part's SHA-256 and a sender signature over transfer ID, part number and hash. All of this is prepared during encryption, so parts can arrive **in any order** with no earlier request needed.
+- Every part carries the header `Bound-Part`, prepared and signed during encryption, so parts can arrive **in any order** with no earlier request needed:
+
+```text
+Bound-Part = base64url([1, preamble, part number, length, SHA-256, signature])
+signed     = "bound/v1/relay/part" || [preamble, part number, length, SHA-256]
+```
+
+- The preamble in part 0 must be the one in its header. The wrapped keys and the manifest are covered by the sender's signature inside the manifest, which only the recipient can check.
 - The relay checks the signatures, sender status, policy and limits **before reading the body**. It checks the hash afterwards and discards a part that doesn't match.
 - Sending the same part twice is harmless. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
 - The transfer becomes **Stored** when every part is safely on disk. The response to whichever part completes it says so. If that response is lost, the sender asks for the status.

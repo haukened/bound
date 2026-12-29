@@ -161,5 +161,5 @@ pub fn can_retry(problem: Problem) -> bool {
 }
 
 fn receipt_to_sign(receipt: &[u8]) -> Vec<u8> {
-    [b"bound/v1/transfer/receipt".as_slice(), receipt].concat()
+    bound_wire::receipt_to_sign(receipt)
 }
