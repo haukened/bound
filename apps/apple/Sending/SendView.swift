@@ -7,7 +7,7 @@ struct SendView: View {
     let close: () -> Void
     @Environment(AppModel.self) private var model
     @State private var chosen: DeviceInfo?
-    @State private var lifetime = Lifetime.week
+    @State private var lifetime = Lifetime.usual
     @State private var sent: [Data] = []
     @State private var isUsed = false
 
@@ -49,16 +49,7 @@ struct SendView: View {
                     .accessibilityAddTraits(isChosen ? .isSelected : [])
                 }
             }
-            Card {
-                Menu {
-                    Picker("Expires", selection: $lifetime) {
-                        ForEach(Lifetime.allCases, id: \.self) { Text($0.name).tag($0) }
-                    }
-                } label: {
-                    Row(title: "Expires", value: lifetime.name) { Chevron() }
-                }
-                .buttonStyle(.plain)
-            }
+            Card { LifetimeRow(title: "Expires", lifetime: $lifetime) }
         } buttons: {
             Button("Send") { send() }.buttonStyle(.boundMain).disabled(chosen == nil || isUsed)
             Button("Cancel", action: close).buttonStyle(.boundSoft).disabled(isUsed)
@@ -82,7 +73,7 @@ struct SendView: View {
         Task {
             var done: [Data] = []
             for file in files {
-                guard let transfer = await model.files.send(file, to: chosen, for: lifetime.rawValue) else { break }
+                guard let transfer = await model.files.send(file, to: chosen, for: TimeInterval(lifetime.rawValue)) else { break }
                 done.append(transfer.key)
             }
             // If none could go, the reason shows. The files are gone, so they have to be picked again.
@@ -104,7 +95,7 @@ private struct FileThumbnail: View {
 }
 
 /// How long a file may take to arrive.
-private enum Lifetime: TimeInterval, CaseIterable {
+enum Lifetime: Int, CaseIterable {
     case hour = 3600
     case day = 86400
     case week = 604_800
@@ -117,6 +108,27 @@ private enum Lifetime: TimeInterval, CaseIterable {
         case .week: "7 days"
         case .month: "30 days"
         }
+    }
+
+    /// Where the owner's usual choice is kept. The share sheet uses it too.
+    static let setting = "lifetime" + (profile.map { "-\($0)" } ?? "")
+    nonisolated(unsafe) static let settings = UserDefaults(suiteName: appGroup)
+    static var usual: Self { (settings?.object(forKey: setting) as? Int).flatMap(Self.init) ?? .week }
+}
+
+struct LifetimeRow: View {
+    let title: String
+    @Binding var lifetime: Lifetime
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: $lifetime) {
+                ForEach(Lifetime.allCases, id: \.self) { Text($0.name).tag($0) }
+            }
+        } label: {
+            Row(title: title, value: lifetime.name) { Chevron() }
+        }
+        .buttonStyle(.plain)
     }
 }
 

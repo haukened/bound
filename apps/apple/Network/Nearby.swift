@@ -1,8 +1,7 @@
 import Foundation
 import Observation
-import OSLog
 
-private let log = Logger(subsystem: "us.hauken.bound", category: "nearby")
+private let log = Log("nearby")
 
 /// What `Nearby` needs from whatever keeps this device's data.
 protocol NearbyStorage: Sendable {
@@ -150,9 +149,10 @@ final class Nearby {
             guard let name = try newName() else { return }
             try link.start(as: name)
         } catch {
-            return log.error("Not looking for devices: \(error.kind, privacy: .public)")
+            return log.error("Not looking for devices", .error(error))
         }
         self.link = link
+        log.debug("Looking for devices")
         clock = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -180,6 +180,7 @@ final class Nearby {
     private func handle(_ event: NearbyLink.Event) {
         switch event {
         case .names(let names):
+            log.debug("Names nearby", .number(names.count))
             self.names = names
             tried = tried.filter { names.contains($0.key) }
             connect()
@@ -187,6 +188,7 @@ final class Nearby {
         case .connection(.opened(let number)):
             if sessions[number] == nil, let identity, let signer {
                 guard let transfers, let connection = try? NearbyConnection.accepting(identity: identity, signer: signer, transfers: transfers) else { return }
+                log.debug("Another device connected", .number(Int(number)))
                 sessions[number] = Session(connection: connection, worker: worker(for: number), name: nil)
             }
             if let session = sessions[number] { add(on: number) { session.connection.opened() } }
@@ -206,6 +208,7 @@ final class Nearby {
                 return []
             }
         case .connection(.notAllowed):
+            log.notice("Local Network is off")
             isAllowed = false
         }
     }
@@ -219,6 +222,7 @@ final class Nearby {
                   let connection = try? NearbyConnection.connecting(identity: identity, signer: signer, secret: secret, transfers: transfers),
                   let number = link.connect(to: name)
             else { continue }
+            log.debug("Connecting", .number(Int(number)))
             tried[name] = .some(nil)
             sessions[number] = Session(connection: connection, worker: worker(for: number), name: name)
         }
@@ -226,6 +230,7 @@ final class Nearby {
 
     private func ended(_ number: UInt64) {
         guard let session = sessions.removeValue(forKey: number) else { return }
+        log.debug("Connection ended", .number(Int(number)))
         session.worker.stop()
         update()
         if let device = session.device, session.hasMoved {
@@ -264,7 +269,7 @@ final class Nearby {
     private func add(on number: UInt64, _ work: @escaping @Sendable () async throws -> [NearbyStep]) {
         sessions[number]?.worker.add {
             do { return try await work() } catch {
-                log.error("Not done: \(error.kind, privacy: .public)")
+                log.error("Not done", .error(error))
                 return []
             }
         }
@@ -285,6 +290,7 @@ final class Nearby {
                 ended(number)
             case .save(let secrets): save(secrets, session.connection, number)
             case .ready(let device):
+                log.debug("Knows the device", .number(Int(number)), .device(device))
                 sessions[number]?.device = device
                 if let name = session.name { tried[name] = device }
                 update()
@@ -328,7 +334,7 @@ final class Nearby {
                 source = nil
             } catch {
                 // Usually another connection saved the same change first.
-                log.notice("Not saved: \(error.kind, privacy: .public)")
+                log.notice("Not saved", .error(error))
                 run(connection.close(), on: number)
             }
         }
@@ -340,7 +346,7 @@ final class Nearby {
                 if isConflict { try await storage.noteConflict(on: connection) } else { try await storage.noteContact(on: connection) }
                 await changed()
             } catch {
-                log.error("Not noted: \(error.kind, privacy: .public)")
+                log.error("Not noted", .error(error))
             }
         }
     }

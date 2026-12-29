@@ -1,0 +1,66 @@
+import SwiftUI
+
+struct SwitchRow: View {
+    let title: String
+    var detail: String?
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Row(title: title, detail: detail) {
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).tint(.boundCobalt)
+        }
+    }
+}
+
+/// Which Bound this is, and the log for finding out what's wrong with it. Needs a `NavigationStack`
+/// around it.
+struct HelpCard: View {
+    @State private var isOn = DebugLog.isOn
+    @State private var hasLog = DebugLog.file != nil
+
+    var body: some View {
+        Card {
+            SwitchRow(title: "Debug logging", detail: isOn ? "Off after 24 hours" : nil, isOn: Binding(get: { isOn }, set: turn))
+            if hasLog {
+                NavigationLink {
+                    DebugLogView()
+                } label: {
+                    Row(title: "Share log") { Chevron() }
+                }
+                .buttonStyle(.plain)
+            }
+            Row(title: "Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) {}
+                .accessibilityElement(children: .combine)
+        }
+        .onAppear(perform: look)
+    }
+
+    private func turn(on: Bool) {
+        // If it can't be written, the switch goes back.
+        if on { try? DebugLog.start() } else { try? DebugLog.stop() }
+        look()
+    }
+
+    private func look() { (isOn, hasLog) = (DebugLog.isOn, DebugLog.file != nil) }
+}
+
+/// All of the log, before any of it leaves this device.
+private struct DebugLogView: View {
+    @State private var lines: [Substring] = []
+
+    var body: some View {
+        Screen("Log") {
+            Text("It has no names, files or addresses. Anyone can read it once it's in a public report.")
+            LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach(lines.indices, id: \.self) { Text(lines[$0]).font(.caption.monospaced()) }
+            }
+            .textSelection(.enabled)
+        } buttons: {
+            if let file = DebugLog.file { ShareLink("Share", item: file).labelStyle(.titleOnly).buttonStyle(.boundMain) }
+        }
+        .task {
+            guard let file = DebugLog.file else { return }
+            lines = await Task.detached { ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(separator: "\n") }.value
+        }
+    }
+}

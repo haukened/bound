@@ -50,7 +50,8 @@ Three tabs: Home, History and You. People joins them in the next release.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
-- **Settings** has the default expiry, cellular limit, notifications, help, "Debug logging" with **Share log**, and the version.
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Files expire after" (iPhone), the cellular limit, notifications, help, "Debug logging" and the version.
+- **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)
 
