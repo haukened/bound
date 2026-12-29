@@ -1,0 +1,367 @@
+//! Adding a device. The app moves bytes and shows screens; [`Pairing`] says when.
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use bound_client::{Ending, PairingSession, Party, Step, UnreadableCode, read_device_code};
+use bound_domain::{Address, DeviceCode, DeviceName, IdentityLog, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
+
+use crate::{BoundError, BoundStore, DeviceKeys, Identity, NewSecret, number, rng};
+
+/// Why a scanned code can't be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
+pub enum CodeError {
+    /// Not one of Bound's. Keep scanning.
+    NotBound,
+    /// It needs a newer version of Bound.
+    NewerVersion,
+    /// It's for adding a person, not a device.
+    ForPerson,
+    /// It can't be read, or not all eight digits are there.
+    Damaged,
+    /// Both devices are already set up, so neither can join the other.
+    BothSetUp,
+    /// Neither device is set up, so there's nothing to join.
+    NeitherSetUp,
+}
+
+impl std::fmt::Display for CodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for CodeError {}
+
+/// What the app does next. Do these in order.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PairingStep {
+    /// Send these bytes.
+    Send {
+        /// Where to.
+        connection: u64,
+        /// What to send.
+        bytes: Vec<u8>,
+    },
+    /// Close this connection, once everything before is sent.
+    Close {
+        /// Which one.
+        connection: u64,
+    },
+    /// Stop showing the code, because a device has used it.
+    HideCode,
+    /// Ask whether to add this device. Then call `accept` or `cancel`.
+    AskToAdd {
+        /// What it calls itself.
+        name: String,
+        /// Whether it says its keys are in secure hardware.
+        in_hardware: bool,
+    },
+    /// Ask whether to join this device. Then call `accept` or `cancel`.
+    AskToJoin {
+        /// What it calls itself.
+        name: String,
+    },
+    /// Show that this device must approve.
+    WaitFor {
+        /// What it calls itself.
+        name: String,
+    },
+    /// Sign these bytes with the admin key. Then call `signed`, or `cancel` if the owner doesn't confirm.
+    Sign {
+        /// What to sign.
+        bytes: Vec<u8>,
+    },
+    /// Save these in the keychain, and this device's keys if it's new. Then call `save`.
+    Save {
+        /// Empty if there are no new ones.
+        secrets: Vec<NewSecret>,
+    },
+    /// The device is added. On the new device, keep the session until the connection closes.
+    Finished,
+    /// The session is over without success.
+    Ended {
+        /// Why.
+        ending: PairingEnding,
+    },
+}
+
+/// Why a session ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PairingEnding {
+    /// This device's user stopped it.
+    Cancelled,
+    /// The other device's user said no.
+    Declined,
+    /// The typed code was wrong, or two devices tried it.
+    WrongCode,
+    /// A second device knew the code. Show the full-screen warning.
+    CodeUsedTwice,
+    /// Five minutes passed.
+    Expired,
+    /// The other device stopped, or broke the rules.
+    Failed,
+    /// The new device is listed, but never said that it finished.
+    Unfinished,
+}
+
+/// An address to connect to.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PairingAddress {
+    /// An IPv4 or IPv6 address.
+    pub ip: String,
+    /// The port.
+    pub port: u16,
+}
+
+/// A Wi-Fi or wired network this device is directly attached to. Never a VPN or cellular one.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AttachedNetwork {
+    /// This device's address on it.
+    pub ip: String,
+    /// How many leading bits all its addresses share.
+    pub prefix: u8,
+}
+
+/// What this device brings to a pairing session.
+#[derive(uniffi::Object)]
+pub struct PairingParty(PartyData);
+
+#[derive(Clone)]
+enum PartyData {
+    Existing { identity: Arc<Identity>, name: DeviceName },
+    New { me: NewDevice, name: DeviceName },
+}
+
+#[uniffi::export]
+impl PairingParty {
+    /// This device is already in an identity.
+    #[uniffi::constructor]
+    pub fn existing(identity: Arc<Identity>) -> Result<Arc<Self>, BoundError> {
+        let name = identity.devices().into_iter().find(|device| device.is_this_device).and_then(|device| device.name);
+        let name = name.and_then(|name| DeviceName::new(&name)).ok_or(BoundError::Damaged)?;
+        Ok(Arc::new(Self(PartyData::Existing { identity, name })))
+    }
+
+    /// This device isn't set up yet.
+    #[uniffi::constructor]
+    pub fn new_device(keys: DeviceKeys, name: String) -> Result<Arc<Self>, BoundError> {
+        let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
+        Ok(Arc::new(Self(PartyData::New { me: keys.to_device()?, name })))
+    }
+}
+
+impl PairingParty {
+    fn party(&self) -> Party {
+        match self.0.clone() {
+            PartyData::Existing { identity, name } => {
+                Party::Existing { me: identity.me, name, log: identity.log.clone(), secrets: identity.secrets.clone() }
+            }
+            PartyData::New { me, name } => Party::New { me, name },
+        }
+    }
+
+    fn start(&self, session: PairingSession, code: Option<DeviceCode>, started: Instant) -> Arc<Pairing> {
+        let before = match &self.0 {
+            PartyData::Existing { identity, .. } => Some(identity.log.clone()),
+            PartyData::New { .. } => None,
+        };
+        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, to_save: None })))
+    }
+}
+
+/// One attempt to add a device.
+#[derive(uniffi::Object)]
+pub struct Pairing(Mutex<Running>);
+
+struct Running {
+    session: PairingSession,
+    /// The scanned code.
+    code: Option<DeviceCode>,
+    started: Instant,
+    /// The log this device had saved when the session started.
+    before: Option<IdentityLog>,
+    to_save: Option<IdentityLog>,
+}
+
+#[uniffi::export]
+impl Pairing {
+    /// Shows a QR code.
+    #[uniffi::constructor]
+    pub fn show_code(party: &PairingParty) -> Result<Arc<Self>, BoundError> {
+        let session = PairingSession::show_code(party.party(), &mut rng(), Duration::ZERO)?;
+        Ok(party.start(session, None, Instant::now()))
+    }
+
+    /// Shows eight digits.
+    #[uniffi::constructor]
+    pub fn show_digits(party: &PairingParty) -> Result<Arc<Self>, BoundError> {
+        let session = PairingSession::show_digits(party.party(), &mut rng(), Duration::ZERO)?;
+        Ok(party.start(session, None, Instant::now()))
+    }
+
+    /// Uses the text of a scanned QR code.
+    #[uniffi::constructor]
+    pub fn scanned(party: &PairingParty, text: &str) -> Result<Arc<Self>, CodeError> {
+        let code = read_device_code(text).map_err(|error| match error {
+            UnreadableCode::NotBound => CodeError::NotBound,
+            UnreadableCode::NewerVersion => CodeError::NewerVersion,
+            UnreadableCode::OtherPurpose => CodeError::ForPerson,
+            UnreadableCode::Damaged => CodeError::Damaged,
+        })?;
+        let session = PairingSession::scanned(party.party(), &code, &mut rng(), Duration::ZERO).map_err(|same| match same.0 {
+            Role::Existing => CodeError::BothSetUp,
+            Role::New => CodeError::NeitherSetUp,
+        })?;
+        Ok(party.start(session, Some(code), Instant::now()))
+    }
+
+    /// Uses eight digits someone typed.
+    #[uniffi::constructor]
+    pub fn typed(party: &PairingParty, digits: &str) -> Result<Arc<Self>, CodeError> {
+        let code = TypedCode::parse(digits).ok_or(CodeError::Damaged)?;
+        Ok(party.start(PairingSession::typed(party.party(), code, Duration::ZERO), None, Instant::now()))
+    }
+
+    /// The text for the QR code now, or `None` if there's nothing to show. It changes every five
+    /// seconds. `addresses` are where this device listens, best first. Unusable ones are left out.
+    pub fn code_text(&self, addresses: Vec<PairingAddress>) -> Option<String> {
+        let addresses: Vec<_> =
+            addresses.iter().filter_map(|a| Address::new(a.ip.parse::<IpAddr>().ok()?, a.port).ok()).collect();
+        let mut running = self.lock();
+        let now = running.now();
+        running.session.code_text(&addresses, &mut rng(), now)
+    }
+
+    /// The digits to show now, or `None` if there's nothing to show.
+    pub fn digits(&self) -> Option<String> {
+        let running = self.lock();
+        running.session.digits(running.now()).map(|code| code.digits().iter().copied().map(char::from).collect())
+    }
+
+    /// The name to advertise as a `_bound-pair._tcp` service while showing a code.
+    pub fn service_name(&self) -> Option<String> {
+        self.lock().session.service_name()
+    }
+
+    /// Whether to connect to a `_bound-pair._tcp` service with this name.
+    pub fn may_be_other(&self, service_name: &str) -> bool {
+        self.lock().session.may_be_other(service_name)
+    }
+
+    /// The addresses in the scanned code that are on one of these networks. Connect to no others.
+    pub fn nearby_addresses(&self, networks: Vec<AttachedNetwork>) -> Vec<PairingAddress> {
+        let networks: Vec<_> = networks.iter().filter_map(|n| Network::new(n.ip.parse().ok()?, n.prefix).ok()).collect();
+        let running = self.lock();
+        let nearby = running.code.iter().flat_map(|code| code.invitation.nearby(&networks));
+        nearby.map(|address| PairingAddress { ip: address.ip().to_string(), port: address.port() }).collect()
+    }
+
+    /// Call every second or so.
+    pub fn tick(&self) -> Vec<PairingStep> {
+        self.with(|session, now| session.tick(now))
+    }
+
+    /// A connection opened, in either direction. Give each its own number.
+    pub fn opened(&self, connection: u64) -> Vec<PairingStep> {
+        self.with(|session, _| session.opened(connection))
+    }
+
+    /// A connection closed or couldn't be used. Open another if the session isn't over.
+    pub fn closed(&self, connection: u64) {
+        self.lock().session.closed(connection);
+    }
+
+    /// Bytes arrived.
+    pub fn received(&self, connection: u64, bytes: &[u8]) -> Vec<PairingStep> {
+        self.with(|session, now| session.received(connection, bytes, &mut rng(), now))
+    }
+
+    /// The user agreed. `now` is in seconds since 1970.
+    pub fn accept(&self, now: u64) -> Vec<PairingStep> {
+        self.with(|session, _| session.accept(now, &mut rng()))
+    }
+
+    /// The bytes are signed, using ECDSA and SHA-256. Takes Apple's 64-byte `rawRepresentation`.
+    pub fn signed(&self, signature: Vec<u8>) -> Vec<PairingStep> {
+        self.with(|session, _| match signature.try_into() {
+            Ok(signature) => session.signed(Signature(signature)),
+            Err(_) => session.cancel(),
+        })
+    }
+
+    /// The keychain has everything from `Save`. Saves the log, which makes the change final here.
+    pub fn save(&self, store: &BoundStore) -> Result<Vec<PairingStep>, BoundError> {
+        let mut running = self.lock();
+        let log = running.to_save.take().ok_or(BoundError::Finished)?;
+        bound_client::save_identity(&mut *store.lock(), running.before.as_ref(), &log)?;
+        running.before = Some(log);
+        let steps = running.session.saved();
+        Ok(running.translate(steps))
+    }
+
+    /// The user said no, left, or didn't confirm that it's them, or saving failed.
+    pub fn cancel(&self) -> Vec<PairingStep> {
+        self.with(|session, _| session.cancel())
+    }
+}
+
+impl Pairing {
+    fn lock(&self) -> MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn with(&self, act: impl FnOnce(&mut PairingSession, Duration) -> Vec<Step>) -> Vec<PairingStep> {
+        let mut running = self.lock();
+        let now = running.now();
+        let steps = act(&mut running.session, now);
+        running.translate(steps)
+    }
+}
+
+impl Running {
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn translate(&mut self, steps: Vec<Step>) -> Vec<PairingStep> {
+        steps.into_iter().map(|step| self.translate_one(step)).collect()
+    }
+
+    fn translate_one(&mut self, step: Step) -> PairingStep {
+        match step {
+            Step::Send(connection, bytes) => PairingStep::Send { connection, bytes },
+            Step::Close(connection) => PairingStep::Close { connection },
+            Step::HideCode => PairingStep::HideCode,
+            Step::AskToAdd { name, protection } => {
+                PairingStep::AskToAdd { name: name.as_str().into(), in_hardware: protection == KeyProtection::Hardware }
+            }
+            Step::AskToJoin(name) => PairingStep::AskToJoin { name: name.as_str().into() },
+            Step::WaitFor(name) => PairingStep::WaitFor { name: name.as_str().into() },
+            Step::Sign(bytes) => PairingStep::Sign { bytes },
+            Step::SaveLog(log) => {
+                self.to_save = Some(log);
+                PairingStep::Save { secrets: Vec::new() }
+            }
+            Step::SaveIdentity { log, secrets } => {
+                self.to_save = Some(log);
+                let numbered = secrets.iter().enumerate();
+                PairingStep::Save { secrets: numbered.map(|(n, s)| NewSecret { number: number(n), bytes: s.0.to_vec() }).collect() }
+            }
+            Step::Finished => PairingStep::Finished,
+            Step::Ended(ending) => PairingStep::Ended {
+                ending: match ending {
+                    Ending::Cancelled => PairingEnding::Cancelled,
+                    Ending::Declined => PairingEnding::Declined,
+                    Ending::WrongCode => PairingEnding::WrongCode,
+                    Ending::CodeUsedTwice => PairingEnding::CodeUsedTwice,
+                    Ending::Expired => PairingEnding::Expired,
+                    Ending::Failed => PairingEnding::Failed,
+                    Ending::Unfinished => PairingEnding::Unfinished,
+                },
+            },
+        }
+    }
+}

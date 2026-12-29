@@ -132,6 +132,7 @@ Either side can decline until it has signed for good: N when it sends its signat
 4 welcome          [4, [owner secret, ...]]
 5 done             [5]
 6 declined         [6]
+7 code used twice  [7]
 ```
 
 These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 1 MiB. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
@@ -140,7 +141,7 @@ A new device gets all the [owner secrets](#identity-log), oldest first, so it ca
 
 **Messages.** Each side's hello is its first message inside the channel, except that a scanning device's hello is already in the message that opened it. Each direction has its own AES-256-GCM key and base nonce, derived with these labels, using the HPKE exporter after a QR code: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
 
-**A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned, because someone else has seen the code. For this check, the last two secrets count even after they stop working. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
+**A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned on every device that can still be reached, because someone else has seen the code. The showing device tells both others inside their own channels, so nobody who hasn't seen the code can cause the warning. For this check, the last two secrets count even after they stop working. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
 
 A session is single-use and expires after 5 minutes. Its key and secret are then erased.
 
@@ -148,9 +149,23 @@ A session is single-use and expires after 5 minutes. Its key and secret are then
 
 Both carry the same messages, framed as in [LAN](#lan). The connecting device tries both at once and uses the first that works.
 
-- **Wi-Fi:** the scanner uses the addresses in the QR code, or finds the session by Bonjour.
+- **Wi-Fi:** the showing device listens on TCP, and the other connects to an address in the QR code or finds the session by Bonjour. The service is `_bound-pair._tcp`. Its name is the session ID in hexadecimal for a QR code. For a typed code it is the two public digits, a hyphen and the first 4 bytes of the session ID in hexadecimal. The name only helps to find the device. It proves nothing.
 - **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service whose UUID is the session ID, or is derived from the two public digits of a typed code. It sends no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
 - Bluetooth is only for adding devices. Files don't travel over it.
+
+| Type | Message | From | Body |
+|---|---|---|---|
+| 16 | `pairing_first` | Scanning | The message that opens the channel |
+| 17 | `pairing_session` | Showing | Step 1 of the typed code |
+| 18 | `pairing_share` | Typing | Step 2 |
+| 19 | `pairing_answer` | Showing | Step 3 |
+| 20 | `pairing_proof` | Typing | Step 4, or empty if the code was wrong |
+| 21 | `pairing_sealed` | Either | A message in the channel |
+| 22 | `pairing_over` | Either | Empty. The sender ended the session |
+
+- Until a connection has proved that it saw the code, a body is at most 4 KiB. A showing device holds at most 8 connections.
+- A connection that sends anything unexpected is closed. The session goes on.
+- `pairing_over` isn't encrypted, so it's treated like a connection that won't come back, and is accepted only on the connection in use.
 
 ## Adding a person
 

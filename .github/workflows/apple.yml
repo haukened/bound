@@ -32,4 +32,10 @@ jobs:
       - name: Test the iPhone app
         run: |
           xcodebuild -quiet -project apps/apple/Bound.xcodeproj -scheme Bound \
-            -destination 'platform=iOS Simulator,name=iPhone 17' test
+            -destination 'platform=iOS Simulator,name=iPhone 17' \
+            -resultBundlePath "$RUNNER_TEMP/tests.xcresult" test
+      - name: Say which tests failed and why
+        if: failure()
+        run: |
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/tests.xcresult" \
+            | jq -r '.testFailures[]? | "\(.testIdentifierString): \(.failureText)"'

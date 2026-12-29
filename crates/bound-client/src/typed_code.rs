@@ -79,6 +79,11 @@ impl ShownDigits {
         (matches!(self.state, State::Waiting) && now < self.ends).then_some(&self.code)
     }
 
+    /// The two digits that anyone nearby may see.
+    pub fn public(&self) -> &[u8] {
+        self.code.public()
+    }
+
     /// The first thing to send on every new connection.
     pub fn session(&self) -> SessionId {
         self.session

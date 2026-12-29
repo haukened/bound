@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// The first launch: the logo, then a name for this device.
+/// The first launch: a new identity, or joining one that's on another device.
 struct SetupView: View {
-    @State private var naming = false
+    @State private var naming: Purpose?
+
+    fileprivate enum Purpose { case create, join }
 
     var body: some View {
         NavigationStack {
@@ -15,35 +17,43 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity)
                     .containerRelativeFrame(.vertical) { height, _ in height * 0.75 }
             } buttons: {
-                Button("Set up") { naming = true }
+                Button("Set up") { naming = .create }
                     .buttonStyle(.boundMain)
                     .keyboardShortcut(.defaultAction)
+                Button("Add this \(deviceKind)") { naming = .join }
+                    .buttonStyle(.boundSoft)
             }
-            .navigationDestination(isPresented: $naming) { NameView() }
+            .navigationDestination(item: $naming) { NameView(purpose: $0) }
         }
     }
 }
 
 private struct NameView: View {
+    let purpose: SetupView.Purpose
     @Environment(AppModel.self) private var model
     @State private var name = "My \(deviceKind)"
 
     var body: some View {
         Screen("Name this \(deviceKind)") {
             Field(label: "Name", text: $name)
-                .onSubmit(create)
+                .onSubmit(proceed)
         } buttons: {
-            Button("Continue", action: create)
+            Button("Continue", action: proceed)
                 .buttonStyle(.boundMain)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!canCreate)
+                .disabled(!canProceed)
         }
     }
 
-    private var canCreate: Bool { isUsableName(name: name) && !model.busy }
+    private var canProceed: Bool { isUsableName(name: name) && !model.busy }
 
-    private func create() {
-        guard canCreate else { return }
-        Task { await model.create(named: name) }
+    private func proceed() {
+        guard canProceed else { return }
+        Task {
+            switch purpose {
+            case .create: await model.create(named: name)
+            case .join: await model.join(named: name)
+            }
+        }
     }
 }

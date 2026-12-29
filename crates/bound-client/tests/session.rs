@@ -1,0 +1,341 @@
+//! Whole pairing sessions between two devices, over connections that split, drop and lie.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+mod common;
+
+use bound_client::*;
+use bound_domain::*;
+use bound_wire::{read_device_code, write_frame};
+use common::{at, device, name, public, rng, sign};
+
+const PHONE: usize = 0;
+const MAC: usize = 1;
+
+fn phones_log() -> (IdentityLog, OwnerSecret) {
+    let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut rng()).unwrap();
+    let signature = sign(3, new.pending.to_sign());
+    (new.pending.finish(signature).unwrap(), new.secret)
+}
+fn phone() -> Party {
+    let (log, secret) = phones_log();
+    Party::Existing { me: DeviceId::of(&public(1)), name: name("My iPhone"), log, secrets: vec![secret] }
+}
+fn mac() -> Party {
+    Party::New { me: device(4), name: name("My Mac") }
+}
+
+/// Two devices and what their users and disks saw. Users agree to everything.
+struct World {
+    devices: [PairingSession; 2],
+    /// Everything that isn't sending or closing.
+    seen: [Vec<String>; 2],
+    logs: [Option<IdentityLog>; 2],
+    /// Bytes on their way: from, connection, bytes.
+    wire: Vec<(usize, ConnectionId, Vec<u8>)>,
+    open: Vec<ConnectionId>,
+    connections: ConnectionId,
+    now: u64,
+}
+
+impl World {
+    fn new(phone: PairingSession, mac: PairingSession) -> Self {
+        Self { devices: [phone, mac], seen: Default::default(), logs: [None, None], wire: vec![], open: vec![], connections: 0, now: 1 }
+    }
+    /// The Mac shows a QR code and the phone scans it.
+    fn scan() -> Self {
+        let mut mac = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
+        let code = read_device_code(&mac.code_text(&[], &mut rng(), at(0)).unwrap()).unwrap();
+        Self::new(PairingSession::scanned(phone(), &code, &mut rng(), at(1)).unwrap(), mac)
+    }
+    /// The phone shows digits and the Mac types them.
+    fn digits(typed: impl Fn(&TypedCode) -> TypedCode) -> Self {
+        let phone = PairingSession::show_digits(phone(), &mut rng(), at(0)).unwrap();
+        let mac = PairingSession::typed(mac(), typed(phone.digits(at(1)).unwrap()), at(1));
+        Self::new(phone, mac)
+    }
+    fn connect(&mut self) -> ConnectionId {
+        self.connections += 1;
+        let id = self.connections;
+        self.open.push(id);
+        for side in [PHONE, MAC] {
+            let steps = self.devices[side].opened(id);
+            self.carry_out(side, steps);
+        }
+        id
+    }
+    fn carry_out(&mut self, side: usize, steps: Vec<Step>) {
+        for step in steps {
+            match step {
+                Step::Send(id, bytes) => self.wire.push((side, id, bytes)),
+                Step::Close(id) => self.wire.push((side, id, vec![])),
+                Step::AskToAdd { ref name, .. } | Step::AskToJoin(ref name) => {
+                    self.seen[side].push(format!("ask {}", name.as_str()));
+                    let more = self.devices[side].accept(200, &mut rng());
+                    self.carry_out(side, more);
+                }
+                Step::Sign(bytes) => {
+                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes));
+                    self.carry_out(side, more);
+                }
+                Step::SaveLog(log) | Step::SaveIdentity { log, .. } => {
+                    self.logs[side] = Some(log);
+                    let more = self.devices[side].saved();
+                    self.carry_out(side, more);
+                }
+                Step::WaitFor(name) => self.seen[side].push(format!("wait {}", name.as_str())),
+                Step::HideCode => self.seen[side].push("hide".into()),
+                Step::Finished => self.seen[side].push("finished".into()),
+                Step::Ended(ending) => self.seen[side].push(format!("{ending:?}")),
+            }
+        }
+    }
+    /// Moves the next bytes, in pieces of this size. An empty message closes the connection.
+    fn deliver_one(&mut self, size: usize) -> bool {
+        if self.wire.is_empty() {
+            return false;
+        }
+        let (from, id, bytes) = self.wire.remove(0);
+        if bytes.is_empty() {
+            self.drop_connection(id);
+        } else if self.open.contains(&id) {
+            for part in bytes.chunks(size) {
+                let steps = self.devices[1 - from].received(id, part, &mut rng(), at(self.now));
+                self.carry_out(1 - from, steps);
+            }
+        }
+        true
+    }
+    fn drop_connection(&mut self, id: ConnectionId) {
+        self.open.retain(|other| *other != id);
+        self.wire.retain(|(_, other, _)| *other != id);
+        self.devices.iter_mut().for_each(|device| device.closed(id));
+    }
+    fn run(&mut self) {
+        for _ in 0..1000 {
+            if !self.deliver_one(usize::MAX) {
+                return;
+            }
+        }
+        panic!("the devices never stopped talking");
+    }
+    fn assert_added(&self) {
+        let [Some(phone), Some(mac)] = &self.logs else { panic!("a log wasn't saved: {:?}", self.seen) };
+        assert_eq!(phone, mac);
+        assert_eq!(phone.entries().len(), 2);
+        assert!(self.seen.iter().all(|seen| seen.last().unwrap() == "finished"), "{:?}", self.seen);
+    }
+    fn assert_nothing_added(&self) {
+        assert!(self.logs.iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn a_scanned_code_adds_a_device() {
+    let mut world = World::scan();
+    world.connect();
+    world.run();
+    world.assert_added();
+    // Both agree, because the new device showed the code.
+    assert_eq!(world.seen[PHONE], ["ask My Mac", "finished"]);
+    assert_eq!(world.seen[MAC], ["hide", "ask My iPhone", "wait My iPhone", "finished"]);
+}
+
+#[test]
+fn typed_digits_add_a_device() {
+    let mut world = World::digits(Clone::clone);
+    world.connect();
+    world.run();
+    world.assert_added();
+    assert_eq!(world.seen[PHONE], ["hide", "ask My Mac", "finished"]);
+    assert_eq!(world.seen[MAC], ["wait My iPhone", "finished"]);
+}
+
+#[test]
+fn bytes_can_arrive_in_any_pieces() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        let mut world = make();
+        world.connect();
+        while world.deliver_one(3) {}
+        world.assert_added();
+    }
+}
+
+/// The connection drops after every possible number of messages, once or again and again.
+#[test]
+fn a_dropped_connection_changes_nothing() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        for messages in 1..12 {
+            let mut world = make();
+            let first = world.connect();
+            for _ in 0..messages {
+                world.deliver_one(usize::MAX);
+            }
+            if world.seen.iter().all(|seen| seen.last().is_some_and(|last| last == "finished")) {
+                continue;
+            }
+            world.drop_connection(first);
+            world.connect();
+            world.run();
+            world.assert_added();
+        }
+        // Each connection lasts a little longer than the one before.
+        let mut world = make();
+        for messages in 1..30 {
+            let id = world.connect();
+            for _ in 0..messages {
+                world.deliver_one(usize::MAX);
+            }
+            if world.seen.iter().all(|seen| seen.last().is_some_and(|last| last == "finished")) {
+                break;
+            }
+            world.drop_connection(id);
+        }
+        world.assert_added();
+    }
+}
+
+#[test]
+fn a_second_device_that_saw_the_code_ends_the_session() {
+    let mut mac = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
+    let code = read_device_code(&mac.code_text(&[], &mut rng(), at(0)).unwrap()).unwrap();
+    let mut thief = PairingSession::scanned(phone(), &code, &mut rng(), at(1)).unwrap();
+    let mut world = World::new(PairingSession::scanned(phone(), &code, &mut rng(), at(1)).unwrap(), mac);
+    world.connect();
+    // The first device got as far as asking its user.
+    world.deliver_one(usize::MAX);
+    assert_eq!(world.devices[MAC].opened(99), []);
+    let Step::Send(_, first) = thief.opened(99).remove(0) else { panic!() };
+    let steps = world.devices[MAC].received(99, &first, &mut rng(), at(2));
+    let to_thief: Vec<u8> = steps.iter().filter_map(|s| if let Step::Send(99, bytes) = s { Some(bytes.clone()) } else { None }).flatten().collect();
+    assert_eq!(thief.received(99, &to_thief, &mut rng(), at(2)).last(), Some(&Step::Ended(Ending::CodeUsedTwice)));
+    world.carry_out(MAC, steps);
+    world.run();
+    assert_eq!(world.seen[MAC].last().unwrap(), "CodeUsedTwice");
+    assert_eq!(world.seen[PHONE].last().unwrap(), "CodeUsedTwice");
+    world.assert_nothing_added();
+}
+
+#[test]
+fn wrong_digits_end_the_session_on_both_devices() {
+    let mut world = World::digits(|code| {
+        let mut digits = *code.digits();
+        digits[7] = if digits[7] == b'0' { b'1' } else { b'0' };
+        TypedCode::parse(core::str::from_utf8(&digits).unwrap()).unwrap()
+    });
+    world.connect();
+    world.run();
+    assert_eq!(world.seen, [vec!["WrongCode".to_string()], vec!["WrongCode".to_string()]]);
+    world.assert_nothing_added();
+}
+
+#[test]
+fn strangers_on_the_network_change_nothing() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        let mut world = make();
+        let showing = if world.devices[MAC].digits(at(1)).is_none() && world.devices[PHONE].digits(at(1)).is_none() { MAC } else { PHONE };
+        for (number, junk) in [
+            write_frame(16, &[1; 100]),
+            write_frame(18, &[4; 65]),
+            // A proof without a guess, which must not use up the only one.
+            write_frame(20, &[0; 32]),
+            write_frame(21, &[0; 40]),
+            write_frame(22, &[]),
+            write_frame(99, &[]),
+            vec![21, 0, 16, 0, 0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = 100 + number as u64;
+            world.devices[showing].opened(id);
+            assert_eq!(world.devices[showing].received(id, &junk, &mut rng(), at(1)), [Step::Close(id)], "{number}");
+        }
+        world.connect();
+        world.run();
+        world.assert_added();
+    }
+}
+
+#[test]
+fn many_connections_are_refused() {
+    let mut mac = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
+    assert!((0..8).all(|id| mac.opened(id).is_empty()));
+    assert_eq!(mac.opened(8), [Step::Close(8)]);
+    mac.closed(3);
+    assert_eq!(mac.opened(9), []);
+}
+
+#[test]
+fn either_user_can_say_no() {
+    for side in [PHONE, MAC] {
+        let mut world = World::scan();
+        world.connect();
+        // The Mac hears from the phone first, then the phone from the Mac.
+        let (from, id, bytes) = world.wire.remove(0);
+        assert_eq!(from, PHONE);
+        let steps = world.devices[MAC].received(id, &bytes, &mut rng(), at(1));
+        for step in steps {
+            if let Step::Send(id, bytes) = step {
+                world.wire.push((MAC, id, bytes));
+            }
+        }
+        let steps = world.devices[side].cancel();
+        world.carry_out(side, steps);
+        world.run();
+        assert_eq!(world.seen[side].last().unwrap(), "Cancelled");
+        assert_eq!(world.seen[1 - side].last().unwrap(), "Declined");
+        world.assert_nothing_added();
+    }
+}
+
+#[test]
+fn a_session_lasts_five_minutes() {
+    let mut mac = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
+    assert_eq!(mac.tick(at(299)), []);
+    assert!(mac.code_text(&[], &mut rng(), at(299)).is_some());
+    assert_eq!(mac.tick(at(300)), [Step::Ended(Ending::Expired)]);
+    assert_eq!(mac.code_text(&[], &mut rng(), at(300)), None);
+    assert_eq!(mac.tick(at(301)), []);
+}
+
+#[test]
+fn the_code_changes_every_five_seconds() {
+    let mut mac = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
+    let mut text = |now| mac.code_text(&[], &mut rng(), at(now)).unwrap();
+    let first = text(0);
+    assert_eq!(text(4), first);
+    assert_ne!(text(5), first);
+}
+
+#[test]
+fn a_device_that_vanishes_after_being_added_is_reported() {
+    let mut world = World::scan();
+    let id = world.connect();
+    while world.logs[PHONE].is_none() {
+        assert!(world.deliver_one(usize::MAX));
+    }
+    world.drop_connection(id);
+    let steps = world.devices[PHONE].tick(at(400));
+    world.carry_out(PHONE, steps);
+    assert_eq!(world.seen[PHONE].last().unwrap(), "Unfinished");
+}
+
+#[test]
+fn two_devices_with_the_same_role_cannot_pair() {
+    let mut other = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
+    let code = read_device_code(&other.code_text(&[], &mut rng(), at(0)).unwrap()).unwrap();
+    assert_eq!(PairingSession::scanned(mac(), &code, &mut rng(), at(0)).err(), Some(SameRole(Role::New)));
+}
+
+#[test]
+fn only_the_right_device_is_looked_for() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        let (world, other) = (make(), make());
+        let service = |world: &World| world.devices.iter().find_map(PairingSession::service_name).unwrap();
+        let looking = world.devices.iter().find(|device| device.service_name().is_none()).unwrap();
+        assert!(looking.may_be_other(&service(&world)));
+        assert!(!looking.may_be_other(""));
+        // Two typed codes can share their public digits, which is why the name proves nothing.
+        assert!(!looking.may_be_other(&service(&other)) || service(&other)[..3] == service(&world)[..3]);
+    }
+}

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import LocalAuthentication
 
@@ -12,6 +11,8 @@ actor Vault {
     private let folder: URL
     private let keychain: Keychain
     private var store: BoundStore?
+    /// This device's keys while it joins an identity. They're saved once it has.
+    private var joiningKeys: OwnKeys?
 
     init() {
         var name = "Bound"
@@ -28,7 +29,7 @@ actor Vault {
         // Without keys, any data came from another device and is of no use to this one.
         guard let keys = try savedKeys() else { return nil }
         let names = try keychain.names()
-        let secrets = try names.filter { $0.hasPrefix(Item.secret) }.compactMap { try keychain.read($0) }
+        let secrets = try names.filter { $0.hasPrefix(Item.secret) }.sorted().compactMap { try keychain.read($0) }
         guard let identity = try openStore().identity(keys: keys.publicKeys(), secrets: secrets) else { return nil }
         return Opened(identity: identity, recoveryKeySaved: !names.contains(Item.words))
     }
@@ -42,7 +43,7 @@ actor Vault {
 
         // The log comes last. If anything before it fails, this device isn't set up.
         try keychain.save(PropertyListEncoder().encode(keys), as: Item.keys)
-        try save(secretOf: new.change)
+        try new.change.newSecret().map(save)
         try keychain.save(Data(new.recoveryWords.joined(separator: " ").utf8), as: Item.words, presence: true)
         let identity = try new.change.finish(store: openStore(), signature: signature)
         return (Opened(identity: identity, recoveryKeySaved: false), new.recoveryWords)
@@ -57,10 +58,32 @@ actor Vault {
         try keychain.delete(Item.words)
     }
 
-    private func save(secretOf change: PendingChange) throws {
-        guard let secret = change.newSecret() else { return }
-        let name = SHA256.hash(data: secret).prefix(8).map { String(format: "%02x", $0) }.joined()
-        try keychain.save(secret, as: Item.secret + name)
+    /// Makes keys for a device that's about to join an identity.
+    func prepareToJoin() throws -> DeviceKeys {
+        try startOver()
+        let keys = try OwnKeys.make()
+        joiningKeys = keys
+        return try keys.publicKeys()
+    }
+
+    func signChange(_ bytes: Data, confirmed context: LAContext) throws -> Data {
+        guard let keys = try joiningKeys ?? savedKeys() else { throw BoundError.Unavailable }
+        return try keys.signChange(bytes, confirmed: context)
+    }
+
+    /// Saves what both devices agreed on, and returns what to do next.
+    func finish(_ pairing: Pairing, saving secrets: [NewSecret]) throws -> [PairingStep] {
+        // As in setup, the log comes last.
+        if let joiningKeys { try keychain.save(PropertyListEncoder().encode(joiningKeys), as: Item.keys) }
+        for secret in secrets { try save(secret) }
+        let steps = try pairing.save(store: openStore())
+        joiningKeys = nil
+        return steps
+    }
+
+    private func save(_ secret: NewSecret) throws {
+        // Zeros keep the names in order.
+        try keychain.save(secret.bytes, as: Item.secret + String(format: "%08d", secret.number))
     }
 
     private func savedKeys() throws -> OwnKeys? {

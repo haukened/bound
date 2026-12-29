@@ -14,7 +14,7 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 | `Shared/Core` | Keys, keychain, storage and app state |
 | `Shared/Views` | Bound's look, and the screens both apps use |
 | `iPhone`, `Mac` | What differs |
-| `UITests` | Tests that drive the iPhone app in the simulator |
+| `UITests` | Tests that drive the iPhone app in the simulator. For pairing, the test itself is the second device, on the real network |
 
 - Debug builds read `BOUND_PROFILE`. Each value has its own data and keychain items, so tests and several copies on one computer stay apart.
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there.

@@ -9,22 +9,7 @@ struct RootView<Main: View>: View {
     var body: some View {
         @Bindable var model = model
         Group {
-            switch model.stage {
-            case .loading: Color.boundBackground
-            case .new: SetupView()
-            case .ready(let identity):
-                if let words = model.words {
-                    RecoveryKeyView(words: words, identityID: identity.id())
-                } else {
-                    main(identity)
-                }
-            case .failed:
-                Screen("Bound can't open its data") {
-                    Text("Restart this \(deviceKind), then try again.")
-                } buttons: {
-                    Button("Retry") { Task { await model.load() } }.buttonStyle(.boundMain)
-                }
-            }
+            if let pairing = model.pairing { PairingView(pairing: pairing) } else { screen }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.boundBackground)
@@ -41,16 +26,44 @@ struct RootView<Main: View>: View {
             if let detail = problem.detail { Text(detail) }
         }
     }
+
+    @ViewBuilder private var screen: some View {
+        switch model.stage {
+        case .loading: Color.boundBackground
+        case .new: SetupView()
+        case .ready(let identity):
+            if let words = model.words {
+                RecoveryKeyView(words: words, identityID: identity.id())
+            } else {
+                main(identity)
+            }
+        case .failed:
+            Screen("Bound can't open its data") {
+                Text("Restart this \(deviceKind), then try again.")
+            } buttons: {
+                Button("Retry") { Task { await model.load() } }.buttonStyle(.boundMain)
+            }
+        }
+    }
 }
 
 /// This device, then the owner's others, then the recovery key.
 struct DeviceCards: View {
     let identity: Identity
-    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        DeviceList(devices: identity.devices())
+        RecoveryKeyCard()
+    }
+}
+
+/// One card with a row for each device.
+struct DeviceList: View {
+    let devices: [DeviceInfo]
 
     var body: some View {
         Card {
-            ForEach(identity.devices(), id: \.id) { device in
+            ForEach(devices, id: \.id) { device in
                 Row(
                     title: device.isThisDevice ? "This \(deviceKind)" : device.name ?? "Unknown device",
                     detail: device.inHardware ? nil : "Software keys",
@@ -59,7 +72,6 @@ struct DeviceCards: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        RecoveryKeyCard()
     }
 
     private func symbol(for device: DeviceInfo) -> String {
@@ -68,6 +80,15 @@ struct DeviceCards: View {
         #else
         device.isThisDevice ? "laptopcomputer" : "iphone"
         #endif
+    }
+}
+
+/// Opens "Add a device".
+struct AddDeviceButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button("Add a device") { model.addDevice() }.buttonStyle(.boundMain)
     }
 }
 

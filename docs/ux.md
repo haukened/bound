@@ -16,7 +16,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 
 | Screen | Text | Button |
 |---|---|---|
-| Welcome | Logo | **Set up**, and **Use recovery key** |
+| Welcome | Logo | **Set up**, **Add this iPhone** and **Use recovery key** |
 | Name | "Name this iPhone", with a field | **Continue**, then Face ID, Touch ID or passcode |
 | Recovery key | "Recovery key", then "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
 | Check | "Enter words 4, 11 and 19" | **Continue** |
@@ -27,9 +27,12 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 | Relay | "Add a relay", with the camera | **Skip** |
 
 - **Later** leaves "Recovery key not saved" on Home and in You, and blocks adding a relay. Viewing the words again needs Face ID, Touch ID or passcode.
+- **Add this iPhone** (or **Add this Mac**) joins an identity you already have. It asks for this device's name, then goes straight to "Add a device".
 - The device you already had always gives the approval. A new device that showed the code also asks, for example "Join My iPhone?", with **Join** and **Cancel**.
+- If the connection is lost after the new device was approved but before it finished, the first device says "Not finished", then "Remove My Mac, then add it again."
+- Leaving the app while adding a device stops it, and adds nothing.
 - After adding a relay, Bound offers **Print** for a sheet with the relay address.
-- Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**, which shows "Enter this code" and "On your other device.", with **Show a QR code** to go back.
+- Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**, which shows "Enter this code" and "On your other device.", with **Show a QR code** to go back and **Enter a code** for when the other computer is the one showing it.
 - Wi-Fi or Bluetooth is chosen automatically and never mentioned unless both are off.
 - The Mac also asks for the inbox folder (default `~/Downloads/Bound`) with **Change**, and has a switch, "Save automatically", which starts off.
 

@@ -77,8 +77,8 @@ pub enum Connected {
     },
     /// The same device again, after a dropped connection.
     Again,
-    /// A different device also saw the code. The session is over: add nothing, and warn.
-    CodeUsedTwice,
+    /// A different device also saw the code. The session is over: add nothing, and warn both.
+    CodeUsedTwice(Channel),
 }
 
 impl ShownCode {
@@ -112,6 +112,11 @@ impl ShownCode {
         }))
     }
 
+    /// The session this code opens.
+    pub fn session(&self) -> SessionId {
+        self.session
+    }
+
     /// When the secret must change next.
     pub fn next_change(&self) -> Duration {
         self.secrets.next_change()
@@ -138,9 +143,9 @@ impl ShownCode {
             State::Taken(first) if first == message => Ok(Connected::Again),
             // Expired secrets count here too: an old photo can't connect, but it means someone else saw the code.
             State::Taken(_) => {
-                self.secrets.last_two().find_map(|s| self.open(message, s)).ok_or(Refused)?;
+                let (channel, _) = self.secrets.last_two().find_map(|s| self.open(message, s)).ok_or(Refused)?;
                 self.state = State::Over;
-                Ok(Connected::CodeUsedTwice)
+                Ok(Connected::CodeUsedTwice(channel))
             }
             State::Over => Err(Refused),
         }

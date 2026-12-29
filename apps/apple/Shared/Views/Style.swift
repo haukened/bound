@@ -11,11 +11,13 @@ enum Space {
     static let button: CGFloat = 50
     static let field: CGFloat = 50
     static let row: CGFloat = 56
+    static let badge: CGFloat = 96
     #else
     static let edge: CGFloat = 32
     static let button: CGFloat = 32
     static let field: CGFloat = 36
     static let row: CGFloat = 40
+    static let badge: CGFloat = 72
     #endif
     static let corner: CGFloat = 12
     static let columnWidth: CGFloat = 560
@@ -23,7 +25,8 @@ enum Space {
 
 /// A fully round button. Use one `main` button per screen.
 struct BoundButtonStyle: ButtonStyle {
-    enum Kind { case main, soft }
+    /// `onWarning` is only for the full-screen warning.
+    enum Kind { case main, soft, onWarning }
 
     let kind: Kind
     @Environment(\.isEnabled) private var isEnabled
@@ -38,27 +41,43 @@ struct BoundButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             #endif
             .frame(minHeight: Space.button)
-            .foregroundStyle(kind == .main ? Color.white : Color.boundLink)
-            .background(kind == .main ? Color.boundCobalt : Color.boundSoft, in: .capsule)
+            .foregroundStyle(colors.text)
+            .background(colors.background, in: .capsule)
             .contentShape(.capsule)
             .opacity(!isEnabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
+    }
+
+    private var colors: (text: Color, background: Color) {
+        switch kind {
+        case .main: (.white, .boundCobalt)
+        case .soft: (.boundLink, .boundSoft)
+        case .onWarning: (.boundWarning, .white)
+        }
     }
 }
 
 extension ButtonStyle where Self == BoundButtonStyle {
     static var boundMain: BoundButtonStyle { BoundButtonStyle(kind: .main) }
     static var boundSoft: BoundButtonStyle { BoundButtonStyle(kind: .soft) }
+    static var boundOnWarning: BoundButtonStyle { BoundButtonStyle(kind: .onWarning) }
 }
 
 /// One screen: a title, one column of content, and its buttons. List the main button first. It's on
 /// top on iPhone and rightmost on Mac.
 struct Screen<Content: View, Buttons: View>: View {
     private let title: String?
+    private let subtitle: String?
+    private let symbol: String?
     private let content: Content
     private let buttons: Buttons
 
-    init(_ title: String?, @ViewBuilder content: () -> Content, @ViewBuilder buttons: () -> Buttons) {
+    init(
+        _ title: String?, subtitle: String? = nil, symbol: String? = nil,
+        @ViewBuilder content: () -> Content, @ViewBuilder buttons: () -> Buttons
+    ) {
         self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
         self.content = content()
         self.buttons = buttons()
     }
@@ -66,8 +85,18 @@ struct Screen<Content: View, Buttons: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.group) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: Space.badge * 0.4))
+                        .frame(width: Space.badge, height: Space.badge)
+                        .background(Color.boundSoft, in: .circle)
+                        .accessibilityHidden(true)
+                }
                 if let title {
-                    Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        if let subtitle { Text(subtitle).foregroundStyle(Color.boundTextSecondary) }
+                    }
                 }
                 content
             }
@@ -130,11 +159,12 @@ struct Row<Trailing: View>: View {
     var detail: String?
     var symbol: String?
     @ViewBuilder var trailing: Trailing
+    @ScaledMetric private var symbolWidth: CGFloat = 24
 
     var body: some View {
         HStack(spacing: Space.medium) {
             if let symbol {
-                Image(systemName: symbol).foregroundStyle(Color.boundText).frame(width: 24).accessibilityHidden(true)
+                Image(systemName: symbol).foregroundStyle(Color.boundText).frame(width: symbolWidth).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.semibold))
