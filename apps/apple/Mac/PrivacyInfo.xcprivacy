@@ -11,13 +11,14 @@
 	<array/>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
-		<!-- Sizes and ages of Bound's own files. -->
+		<!-- Sizes and ages of Bound's own files, and the size of a file that someone chose to send. -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>C617.1</string>
+				<string>3B52.1</string>
 			</array>
 		</dict>
 		<!-- Shared code that says if there isn't enough space to encrypt a file. -->

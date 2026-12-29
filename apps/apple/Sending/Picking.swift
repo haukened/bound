@@ -45,28 +45,31 @@ struct SendButton: View {
         // "Current" is the original, not a copy that's easier to open elsewhere.
         .photosPicker(isPresented: $picksPhoto, selection: $photo, preferredItemEncoding: .current)
         .fileImporter(isPresented: $picksFile, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result { Task { await open { await PickedFile.chosen(url) } } }
+            if case .success(let url) = result { Task { await open { try await PickedFile.chosen(url) } } }
         }
         .onChange(of: photo) {
             guard let item = photo else { return }
             photo = nil
-            Task { await open { await load(item) } }
+            Task { await open { try await load(item) } }
         }
         .sheet(item: $picked, onDismiss: { last?.discard() }) { file in
             SendView(files: [file], identity: identity, first: device) { picked = nil }
         }
     }
 
-    private func load(_ item: PhotosPickerItem) async -> PickedFile? {
-        guard let file = try? await item.loadTransferable(type: LibraryFile.self) else { return nil }
-        return await PickedFile.copied(file.url)
+    private func load(_ item: PhotosPickerItem) async throws -> PickedFile {
+        guard let file = try await item.loadTransferable(type: LibraryFile.self) else { throw PickFailure.unreadable }
+        return try await PickedFile.copied(file.url)
     }
 
-    private func open(_ load: () async -> PickedFile?) async {
+    private func open(_ load: () async throws -> PickedFile) async {
         isLoading = true
         defer { isLoading = false }
-        picked = await load()
-        last = picked
-        if picked == nil { model.files.problem = .init(title: "Not sent, file can't be read", detail: nil) }
+        do {
+            picked = try await load()
+            last = picked
+        } catch {
+            model.files.problem = (error as? PickFailure ?? .unreadable).problem
+        }
     }
 }

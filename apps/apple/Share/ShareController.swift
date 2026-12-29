@@ -89,6 +89,6 @@ private struct ShareView: View {
             _ = item.loadFileRepresentation(for: type) { file, _, _ in done.resume(returning: file.flatMap { try? PickedFile.copy($0) }) }
         }
         guard let copy else { return nil }
-        return await PickedFile.copied(copy)
+        return try? await PickedFile.copied(copy)
     }
 }
