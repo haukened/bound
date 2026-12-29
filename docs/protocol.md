@@ -314,6 +314,7 @@ There are two exceptions:
 | `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key |
 | `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
+| `GET /v1/usage` | Storage used and allowed, and the largest file accepted: `[1, used, allowed, largest file]`, in bytes |
 | `GET /v1/inbox?after=&wait=60` | What waits for this device; long-poll |
 | `GET /v1/transfers/{id}/offer` | Read part 0, before the owner decides |
 | `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease |
@@ -322,7 +323,7 @@ There are two exceptions:
 | `GET /v1/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v1/transfers/{id}` | Sender cancels |
 
-**Inbox.** The answer is `[1, newest, [transfer IDs], log head, [[device, prekeys left]]]`. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
+**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]]]`. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
 **Lease.** The answer to a claim is the number of seconds it lasts, as clocks can differ. A lease can't be renewed once the transfer has expired.
 

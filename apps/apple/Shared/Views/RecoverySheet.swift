@@ -27,7 +27,7 @@ private struct RecoverySheet: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Identity ID").font(.system(size: 12))
-                Text(groupedID).font(.system(size: 12, design: .monospaced))
+                Text(grouped(identityID)).font(.system(size: 12, design: .monospaced))
             }
             Spacer()
         }
@@ -37,23 +37,57 @@ private struct RecoverySheet: View {
         .background(.white)
         .environment(\.colorScheme, .light)
     }
+}
 
-    private var groupedID: String {
-        let digits = identityID.map { String(format: "%02x", $0) }.joined()
-        return stride(from: 0, to: digits.count, by: 4).map { start in
-            String(digits.dropFirst(start).prefix(4))
-        }.joined(separator: " ")
+/// The page to print after adding a relay. The words alone don't say where the relay is.
+private struct RelaySheet: View {
+    let address: String
+    let identityID: Data
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Text("Bound relay").font(.system(size: 28, weight: .bold))
+            Text("If you lose all your devices, you need this address and your recovery key. Keep both somewhere safe.")
+                .font(.system(size: 14))
+            Text(address).font(.system(size: 18, weight: .semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Identity ID").font(.system(size: 12))
+                Text(grouped(identityID)).font(.system(size: 12, design: .monospaced))
+            }
+            Spacer()
+        }
+        .foregroundStyle(.black)
+        .padding(54)
+        .frame(width: page.width, height: page.height, alignment: .topLeading)
+        .background(.white)
+        .environment(\.colorScheme, .light)
     }
+}
+
+private func grouped(_ id: Data) -> String {
+    let digits = id.map { String(format: "%02x", $0) }.joined()
+    return stride(from: 0, to: digits.count, by: 4).map { start in
+        String(digits.dropFirst(start).prefix(4))
+    }.joined(separator: " ")
 }
 
 /// Fits both A4 and US Letter.
 private let page = CGSize(width: 595, height: 792)
 
-/// Opens the system's print dialog. The page is never written to a file by Bound.
 @MainActor
 func printRecoverySheet(words: [String], identityID: Data) {
-    guard let data = recoverySheetPDF(words: words, identityID: identityID) else { return }
-    let job = "Bound recovery key"
+    print(recoverySheetPDF(words: words, identityID: identityID), as: "Bound recovery key")
+}
+
+@MainActor
+func printRelaySheet(address: String, identityID: Data) {
+    print(pdf(of: RelaySheet(address: address, identityID: identityID)), as: "Bound relay")
+}
+
+/// Opens the system's print dialog. The page is never written to a file by Bound.
+@MainActor
+private func print(_ data: Data?, as job: String) {
+    guard let data else { return }
     #if os(iOS)
     let info = UIPrintInfo.printInfo()
     info.jobName = job
@@ -75,11 +109,16 @@ func printRecoverySheet(words: [String], identityID: Data) {
 
 @MainActor
 func recoverySheetPDF(words: [String], identityID: Data) -> Data? {
+    pdf(of: RecoverySheet(words: words, identityID: identityID))
+}
+
+@MainActor
+private func pdf(of sheet: some View) -> Data? {
     let data = NSMutableData()
     var box = CGRect(origin: .zero, size: page)
     guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil)
     else { return nil }
-    ImageRenderer(content: RecoverySheet(words: words, identityID: identityID)).render { _, draw in
+    ImageRenderer(content: sheet).render { _, draw in
         context.beginPDFPage(nil)
         draw(context)
         context.endPDFPage()

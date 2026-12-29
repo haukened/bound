@@ -5,7 +5,7 @@ import OSLog
 private let log = Logger(subsystem: "us.hauken.bound", category: "storage")
 
 /// Everything Bound keeps on this device: keys and secrets in the keychain, the rest in SQLite.
-actor Vault: NearbyStorage {
+actor Vault: NearbyStorage, RelayStorage {
     struct Opened: Sendable {
         let identity: Identity
         let recoveryKeySaved: Bool
@@ -91,12 +91,27 @@ actor Vault: NearbyStorage {
 
     /// Removes one of the owner's other devices, and replaces the secret it knew.
     func remove(_ device: DeviceInfo, confirmed context: LAContext) throws -> Opened {
+        try change(confirmed: context) { try $0.removeDevice(device: device.id, now: $1) }
+    }
+
+    /// Tells all the owner's devices to use a relay that already let the owner in.
+    func useRelay(_ code: RelayCode, confirmed context: LAContext) throws -> Opened {
+        try change(confirmed: context) { try code.useRelay(identity: $0, now: $1) }
+    }
+
+    /// Tells all the owner's devices to stop using the relay.
+    func stopUsingRelay(confirmed context: LAContext) throws -> Opened {
+        try change(confirmed: context) { try $0.stopUsingRelay(now: $1) }
+    }
+
+    /// Makes a change to the owner's devices, given the identity and the time.
+    private func change(confirmed context: LAContext, _ make: (Identity, UInt64) throws -> PendingChange) throws -> Opened {
         let (keys, identity) = try current()
-        let change = try identity.removeDevice(device: device.id, now: UInt64(Date.now.timeIntervalSince1970))
+        let change = try make(identity, UInt64(Date.now.timeIntervalSince1970))
         let signature = try keys.signChange(change.toSign(), confirmed: context)
         try change.newSecret().map(save)
-        let removed = try change.finish(store: openStore(), signature: signature)
-        return try Opened(identity: removed, recoveryKeySaved: !keychain.names().contains(Item.words(removed.recoveryKeyId())))
+        let changed = try change.finish(store: openStore(), signature: signature)
+        return try Opened(identity: changed, recoveryKeySaved: !keychain.names().contains(Item.words(changed.recoveryKeyId())))
     }
 
     func identity() throws -> Identity { try current().identity }
@@ -110,6 +125,17 @@ actor Vault: NearbyStorage {
         guard let keys = try savedKeys() else { throw BoundError.Unavailable }
         for secret in secrets { try save(keys.open(secret)) }
         return try connection.save(store: openStore())
+    }
+
+    /// Saves what the relay knew and this device didn't.
+    func save(_ connection: RelayConnection, secrets: [SealedOwnerSecret]) throws {
+        guard let keys = try savedKeys() else { throw BoundError.Unavailable }
+        for secret in secrets { try save(keys.open(secret)) }
+        try connection.save(store: openStore())
+    }
+
+    func noteConflict(on connection: RelayConnection) throws {
+        try connection.noteConflict(store: openStore())
     }
 
     func noteContact(on connection: NearbyConnection) throws {

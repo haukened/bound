@@ -48,6 +48,6 @@ jobs:
       - name: Test the iPhone app
         run: |
           set -o pipefail
-          xcodebuild -project apps/apple/Bound.xcodeproj -scheme Bound \
+          ./apps/apple/with-relay.sh xcodebuild -project apps/apple/Bound.xcodeproj -scheme Bound \
             -destination "id=$SIMULATOR" test \
             | grep --line-buffered -E 'error:|^Stack dump|^[0-9]+\.\s|Test Case .* (passed|failed)|\*\* TEST'

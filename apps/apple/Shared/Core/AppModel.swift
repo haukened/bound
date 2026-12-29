@@ -37,6 +37,8 @@ final class AppModel {
 
     /// The owner's other devices on this network.
     let nearby: Nearby
+    /// The owner's relay, if there is one.
+    let relay: RelayLink
     /// Files on their way.
     let files: FilesModel
 
@@ -55,6 +57,7 @@ final class AppModel {
             moved: { progress in if let progress { files.note(progress) } else { Task { await files.refresh() } } },
             hasWork: { files.hasWork(with: $0) }, makeLink: makeLink
         )
+        relay = RelayLink(storage: vault) { await model?.load() }
         files.nearby = nearby
         model = self
     }
@@ -89,7 +92,7 @@ final class AppModel {
             await finishMoving()
             guard inBackground else { return }
             #endif
-            nearby.stop()
+            disconnect()
         } else if case .ready = stage {
             await load()
         }
@@ -105,7 +108,7 @@ final class AppModel {
             if isOver { time.end() } else { time.wait() }
         }
         while !time.isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }
-        if inBackground { nearby.stop() }
+        if inBackground { disconnect() }
         time.end()
     }
     #endif
@@ -165,10 +168,43 @@ final class AppModel {
     func leave() async {
         await run("Not changed") {
             _ = try await confirmOwner("set up this \(deviceKind) again")
-            self.nearby.stop()
+            self.disconnect()
             try await self.vault.leave()
             self.files.forgetAll()
             self.stage = .new
+        }
+    }
+
+    /// Asks a relay to let the owner in, and then has all the owner's devices use it. Returns whether
+    /// it worked.
+    func addRelay(_ code: RelayCode) async -> Bool {
+        var added = false
+        await run("Not added") {
+            let request = try await code.registration(identity: self.vault.identity(), signer: self.vault.signer())
+            let answer = try? await RelayWeb.shared.send(request)
+            if let problem = answer.map({ registrationProblem(status: $0.status, body: $0.body) }) ?? .offline {
+                return self.problem = Self.problem(problem)
+            }
+            let context = try await confirmOwner("use \(code.name())")
+            await self.show(try await self.vault.useRelay(code, confirmed: context))
+            added = true
+        }
+        return added
+    }
+
+    func removeRelay() async {
+        await run("Not removed") {
+            let context = try await confirmOwner("remove your relay")
+            await self.show(try await self.vault.stopUsingRelay(confirmed: context))
+        }
+    }
+
+    private static func problem(_ problem: RelayProblem) -> Problem {
+        switch problem {
+        case .offline: Problem(title: "Not added, relay offline", detail: nil)
+        case .codeUsed: Problem(title: "Not added, code expired", detail: "Get a new code from the relay.")
+        case .wrongTime: Problem(title: "Not added, clock is wrong", detail: "Check the date and time on this \(deviceKind).")
+        case .refused, .damaged: Problem(title: "Not added, relay refused", detail: nil)
         }
     }
 
@@ -221,14 +257,20 @@ final class AppModel {
         }
     }
 
+    private func disconnect() {
+        nearby.stop()
+        relay.stop()
+    }
+
     private func show(_ opened: Vault.Opened) async {
         recoveryKeySaved = opened.recoveryKeySaved
         guard !opened.identity.isRemoved() else {
-            nearby.stop()
+            disconnect()
             return stage = .removed
         }
         stage = .ready(opened.identity)
         await files.refresh()
+        if let signer = try? await vault.signer(), !inBackground { relay.use(opened.identity, signer: signer) }
         // With no other device ever, there's nobody to look for, and no reason to ask for Local
         // Network. A removed one still has to hear about it.
         guard opened.identity.hadOthers(), !inBackground else { return nearby.stop() }

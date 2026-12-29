@@ -8,7 +8,7 @@
 		<string>_bound._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Scans the code on your other device.</string>
+	<string>Scans the codes of your devices and your relay.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds your devices nearby.</string>
 </dict>

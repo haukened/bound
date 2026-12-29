@@ -18,6 +18,7 @@ final class OtherDevice {
     private var identity: Identity?
     private var secrets: [NewSecret] = []
     private var nearby: Nearby?
+    private var relay: RelayLink?
     private lazy var storage = Storage(store: store, folder: folder, agreement: agreement)
     private let folder: URL
     private var pairing: Pairing?
@@ -104,6 +105,23 @@ final class OtherDevice {
         nearby.use(identity!, signer: Signer(key: keys), transfers: transfers)
     }
 
+    /// Leaves the local network, and reaches the others only through the relay.
+    func useOnlyRelay() throws {
+        nearby?.stop()
+        nearby = nil
+        let signer = Signer(key: keys[0])
+        let relay = RelayLink(storage: storage) { [weak self] in
+            guard let self, (try? load()) != nil, let identity else { return }
+            self.relay?.use(identity, signer: signer)
+        }
+        self.relay = relay
+        try load()
+        relay.use(identity!, signer: signer)
+    }
+
+    var relayAddress: String? { identity?.relay() }
+    var isOnline: Bool { relay?.status == .online }
+
     var deviceCount: Int { identity?.devices().count ?? 0 }
     var isInConflict: Bool { identity?.conflict() != nil }
     var isRemoved: Bool { identity?.isRemoved() ?? false }
@@ -142,6 +160,7 @@ final class OtherDevice {
 
     func stop() {
         nearby?.stop()
+        relay?.stop()
         clock?.cancel()
         link?.stop()
     }
@@ -203,7 +222,7 @@ private final class Patient: SealingProgress {
 }
 
 @MainActor
-private final class Storage: NearbyStorage {
+private final class Storage: NearbyStorage, RelayStorage {
     let store: BoundStore
     /// How many batches of prekeys came.
     private(set) var batches = 0
@@ -248,6 +267,11 @@ private final class Storage: NearbyStorage {
         precondition(secrets.isEmpty)
         return try connection.save(store: store)
     }
+    func save(_ connection: RelayConnection, secrets: [SealedOwnerSecret]) throws {
+        precondition(secrets.isEmpty)
+        try connection.save(store: store)
+    }
+    func noteConflict(on connection: RelayConnection) throws { try connection.noteConflict(store: store) }
     func noteConflict(on connection: NearbyConnection) throws { try connection.noteConflict(store: store) }
     func noteContact(on connection: NearbyConnection) throws {
         try connection.noteContact(store: store, now: UInt64(Date.now.timeIntervalSince1970))

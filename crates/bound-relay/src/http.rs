@@ -21,7 +21,7 @@ use axum::{
 };
 use bound_domain::{DeviceId, EntryHash, Outcome, PART_BYTES, TransferId};
 use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, Refusal, Relay, Saved, Session};
-use bound_wire::{MAX_FIRST_PART_BYTES, encode_batches, encode_inbox, encode_relay_status, read_header};
+use bound_wire::{MAX_FIRST_PART_BYTES, encode_batches, encode_inbox, encode_relay_status, encode_relay_use, read_header};
 use futures_util::{StreamExt as _, stream};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -179,6 +179,7 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v1/identities/{id}/log", get(read_log).post(add_entries))
         .route("/v1/recovery/{hash}", get(recover))
         .route("/v1/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
+        .route("/v1/usage", get(usage))
         .route("/v1/inbox", get(inbox))
         .route("/v1/transfers/{id}/parts/{number}", put(upload))
         .route("/v1/transfers/{id}/offer", get(offer))
@@ -439,6 +440,11 @@ async fn fetch_prekeys(State(app): Shared, Path(device): Path<String>, request: 
     // The other device can now make more.
     app.tell();
     Ok(by(session, encode_batches(&batches)))
+}
+
+async fn usage(State(app): Shared, request: Request) -> Answer {
+    let (session, about) = signed(&app, request, 0, |relay, session, _| relay.usage(session)).await?;
+    Ok(by(session, encode_relay_use(&about)))
 }
 
 #[derive(serde::Deserialize)]

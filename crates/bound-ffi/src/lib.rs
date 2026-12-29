@@ -10,12 +10,14 @@ mod conflict;
 mod exchange;
 mod nearby;
 mod pairing;
+mod relay;
 mod transfers;
 
 pub use conflict::*;
 pub use exchange::{PlaceResult, SealedFileKey};
 pub use nearby::*;
 pub use pairing::*;
+pub use relay::*;
 pub use transfers::*;
 
 use std::{

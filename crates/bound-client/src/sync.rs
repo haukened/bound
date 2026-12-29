@@ -82,7 +82,7 @@ impl LogSync {
     pub fn receive_head(&mut self, bytes: &[u8]) -> Result<Vec<SyncStep>, Failed> {
         let head = decode_log_head(bytes).map_err(|_| Failed)?;
         if self.other_head.replace(head).is_none() {
-            return Ok(self.missing_after(head).into_iter().map(|run| SyncStep::SendEntries(encode_log_entries(&run))).collect());
+            return Ok(missing_after(&self.log, Some(self.other), Some(head)).into_iter().map(|run| SyncStep::SendEntries(encode_log_entries(&run))).collect());
         }
         // Later ones say that the other device has saved something.
         if self.done && self.is_current(head) { Ok(vec![SyncStep::OtherIsCurrent]) } else { Ok(Vec::new()) }
@@ -151,34 +151,38 @@ impl LogSync {
     fn is_current(&self, head: LogHead) -> bool {
         head.hash == self.log.head()
     }
+}
 
-    /// What the other device may lack. Always ends with a run marked last, even if it's empty.
-    fn missing_after(&self, head: LogHead) -> Vec<LogEntries> {
-        // A removed device learns that it was, and nothing that came later.
-        let removal = |entry: &Entry| matches!(&entry.content().change, Change::Revoke { device, .. } if *device == self.other);
-        let entries = self.log.entries();
-        let end = entries.iter().position(removal).map_or(entries.len(), |at| at + 1);
-        let known = usize::try_from(head.sequence).ok().filter(|at| entries.get(*at).is_some_and(|e| e.hash() == head.hash));
-        // A head doesn't tell whether the other device knows what the recovery key settled.
-        let settled = entries.iter().rposition(Entry::overrules).unwrap_or(end);
-        let start = known.map_or(0, |at| (at + 1).min(settled).min(end));
+/// What `other` may lack, given its newest entry. Always ends with a run marked last, even if it's
+/// empty. A relay is no device, so it gets everything.
+pub(crate) fn missing_after(log: &IdentityLog, other: Option<DeviceId>, head: Option<LogHead>) -> Vec<LogEntries> {
+    // A removed device learns that it was, and nothing that came later.
+    let removal = |entry: &Entry| matches!(&entry.content().change, Change::Revoke { device, .. } if Some(*device) == other);
+    let entries = log.entries();
+    let end = entries.iter().position(removal).map_or(entries.len(), |at| at + 1);
+    let known = head.and_then(|head| {
+        let at = usize::try_from(head.sequence).ok()?;
+        entries.get(at).is_some_and(|e| e.hash() == head.hash).then_some(at)
+    });
+    // A head doesn't tell whether the other device knows what the recovery key settled.
+    let settled = entries.iter().rposition(Entry::overrules).unwrap_or(end);
+    let start = known.map_or(0, |at| (at + 1).min(settled).min(end));
 
-        let mut runs = vec![LogEntries { first: start as u64, is_last: false, entries: Vec::new() }];
-        let mut size = 0;
-        for (at, entry) in entries.iter().enumerate().take(end).skip(start) {
-            let length = encode_entry(entry).len();
-            if size + length > RUN_BYTES {
-                runs.push(LogEntries { first: at as u64, is_last: false, entries: Vec::new() });
-                size = 0;
-            }
-            size += length;
-            if let Some(run) = runs.last_mut() {
-                run.entries.push(entry.clone());
-            }
+    let mut runs = vec![LogEntries { first: start as u64, is_last: false, entries: Vec::new() }];
+    let mut size = 0;
+    for (at, entry) in entries.iter().enumerate().take(end).skip(start) {
+        let length = encode_entry(entry).len();
+        if size + length > RUN_BYTES {
+            runs.push(LogEntries { first: at as u64, is_last: false, entries: Vec::new() });
+            size = 0;
         }
+        size += length;
         if let Some(run) = runs.last_mut() {
-            run.is_last = true;
+            run.entries.push(entry.clone());
         }
-        runs
     }
+    if let Some(run) = runs.last_mut() {
+        run.is_last = true;
+    }
+    runs
 }

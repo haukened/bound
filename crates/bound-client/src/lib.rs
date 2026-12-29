@@ -16,6 +16,7 @@ mod pairing;
 mod prekeys;
 mod receiving;
 mod recovery;
+mod relay;
 mod secrets;
 mod sending;
 mod session;
@@ -26,7 +27,10 @@ pub mod store_tests;
 mod transfer;
 mod typed_code;
 
-pub use bound_wire::{Offer, PrekeysLeft, UnreadableCode, decode_offer, encode_offer, encode_signed_receipt, read_device_code};
+pub use bound_wire::{
+    Inbox, Invite, Offer, PrekeysLeft, RelayUse, UnreadableCode, decode_inbox, decode_offer, decode_relay_use, encode_offer, encode_signed_receipt,
+    read_device_code, read_relay_code,
+};
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
 pub use discovery::{Advertisement, Greeting, PERIOD_SECONDS, recognize};
@@ -37,6 +41,7 @@ pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use prekeys::{BATCH_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up, unwrap_key, wrap_key};
 pub use receiving::{OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, read_receipt, wrapped_for, wrapping_context, write_receipt};
 pub use recovery::{RecoveryKey, WrongWords};
+pub use relay::{LogAtRelay, LogFromRelay, MergedLog, RelayRequest, compare_with_relay, log_path, relay_address, whole_log};
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};

@@ -65,7 +65,7 @@ struct PairingView: View {
         switch pairing.entry {
         case .scan:
             #if os(iOS)
-            ScanView(pairing: pairing) { cancel }
+            ScanView(title: "Add a device", place: "on your other device", found: pairing.scanned, enterCode: { pairing.start(.type) }) { cancel }
             #else
             EmptyView()
             #endif

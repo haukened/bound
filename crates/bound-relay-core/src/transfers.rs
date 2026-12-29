@@ -3,7 +3,7 @@ use alloc::{vec, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
 use bound_wire::{
-    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, UploadPart, decode_offer, decode_receipt, decode_signed_receipt, decode_upload_part, part_to_sign,
+    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_offer, decode_receipt, decode_signed_receipt, decode_upload_part, part_to_sign,
     receipt_to_sign,
 };
 
@@ -205,6 +205,14 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let newest = waiting.last().and_then(|t| t.stored).unwrap_or(0).max(after);
         let waiting = waiting.into_iter().map(|t| t.preamble.transfer).collect();
         Ok(Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)? })
+    }
+
+    /// `GET /v1/usage`. What the caller's identity uses.
+    pub fn usage(&self, session: &Session) -> Result<RelayUse, Refusal> {
+        self.log_of(session)?;
+        let ours = self.store.open_transfers()?.into_iter().filter(|t| t.preamble.recipient == session.identity);
+        let used = ours.map(|t| t.reserved()).sum();
+        Ok(RelayUse { used, allowed: self.limits.identity_bytes, largest_file: self.limits.file_bytes })
     }
 
     /// `GET /v1/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.

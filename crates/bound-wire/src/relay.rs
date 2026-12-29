@@ -181,6 +181,29 @@ pub fn decode_registration(bytes: &[u8]) -> Result<([u8; 16], &[u8]), Malformed>
     if encode_registration(&code, log) == bytes { Ok((code, log)) } else { Err(Malformed::NotCanonical) }
 }
 
+/// How much of a relay an identity uses. In bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelayUse {
+    /// What its transfers take.
+    pub used: u64,
+    /// What they may take.
+    pub allowed: u64,
+    /// The largest file that the relay takes.
+    pub largest_file: u64,
+}
+
+/// Encodes how much of a relay an identity uses.
+pub fn encode_relay_use(about: &RelayUse) -> Vec<u8> {
+    encode(|e| e.array(4)?.u8(VERSION)?.u64(about.used)?.u64(about.allowed)?.u64(about.largest_file)?.ok())
+}
+
+/// Decodes how much of a relay an identity uses.
+pub fn decode_relay_use(bytes: &[u8]) -> Result<RelayUse, Malformed> {
+    let d = &mut start(bytes, MAX_PROOF_BYTES, 4)?;
+    let about = RelayUse { used: d.u64()?, allowed: d.u64()?, largest_file: d.u64()? };
+    if encode_relay_use(&about) == bytes { Ok(about) } else { Err(Malformed::NotCanonical) }
+}
+
 /// What a relay has for a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inbox {
