@@ -121,7 +121,7 @@ fn a_second_device_with_the_code_ends_everything() {
         let first = join(&code).1;
         joined(shown.receive_first(&first, at(1)));
         // Even long after the secret stopped working for connecting.
-        assert!(matches!(shown.receive_first(&join(&code).1, at(later)), Ok(Connected::CodeUsedTwice)));
+        assert!(matches!(shown.receive_first(&join(&code).1, at(later)), Ok(Connected::CodeUsedTwice(_))));
         // The first device can't carry on either.
         assert!(is_refused(shown.receive_first(&first, at(later))));
         assert_eq!(shown.text(vec![], at(later)), Ok(None));

@@ -6,6 +6,10 @@
 //! An app must save a change's `new_secret` before it finishes the change. A secret nobody needs
 //! does no harm, but a log without its secret can't be read.
 
+mod pairing;
+
+pub use pairing::*;
+
 use std::{
     fmt,
     path::Path,
@@ -118,7 +122,7 @@ impl BoundStore {
     }
 
     /// The identity this device is in, or `None` if it isn't set up. `secrets` are the ones the
-    /// app saved, in any order.
+    /// app saved, in order of their numbers. Extra ones, from changes that never finished, are ignored.
     pub fn identity(&self, keys: DeviceKeys, secrets: Vec<Vec<u8>>) -> Result<Option<Arc<Identity>>, BoundError> {
         let log = bound_client::load_identity(&*self.lock()).map_err(|error| match error {
             LoadError::Store(error) => error.into(),
@@ -126,8 +130,11 @@ impl BoundStore {
         })?;
         let me = keys.to_device()?.with_sealed_name(Vec::new()).id();
         let secrets = secrets.into_iter().map(|s| s.try_into().map(OwnerSecret).map_err(|_| BoundError::Invalid));
-        let secrets = secrets.collect::<Result<Vec<_>, _>>()?;
-        Ok(log.map(|log| Arc::new(Identity { log, me, secrets })))
+        let mut secrets = secrets.collect::<Result<Vec<_>, _>>()?;
+        Ok(log.map(|log| {
+            secrets.truncate(newest_secret(&log) + 1);
+            Arc::new(Identity { log, me, secrets })
+        }))
     }
 }
 
@@ -169,7 +176,7 @@ impl Identity {
         secrets.push(secret.clone());
         Ok(Arc::new(PendingChange {
             to_sign: change.to_sign().to_vec(),
-            new_secret: Some(secret.0.to_vec()),
+            new_secret: Some(NewSecret { number: number(newest_secret(&self.log) + 1), bytes: secret.0.to_vec() }),
             rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets })),
         }))
     }
@@ -192,11 +199,21 @@ impl Identity {
     }
 }
 
+/// An owner secret to keep in the keychain. If one with this number is there already, replace it:
+/// it's from a change that never finished.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct NewSecret {
+    /// Its place among the owner's secrets, from 0.
+    pub number: u32,
+    /// The secret itself, 32 bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// A change waiting for this device's admin key. Dropping it changes nothing.
 #[derive(uniffi::Object)]
 pub struct PendingChange {
     to_sign: Vec<u8>,
-    new_secret: Option<Vec<u8>>,
+    new_secret: Option<NewSecret>,
     rest: Mutex<Option<Rest>>,
 }
 
@@ -215,7 +232,7 @@ impl PendingChange {
     }
 
     /// A secret to save before finishing, if there is one.
-    pub fn new_secret(&self) -> Option<Vec<u8>> {
+    pub fn new_secret(&self) -> Option<NewSecret> {
         self.new_secret.clone()
     }
 
@@ -246,7 +263,7 @@ pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewIdent
     let new = bound_client::NewIdentity::new(&device, &name, now, &mut rng())?;
     let change = PendingChange {
         to_sign: new.pending.to_sign().to_vec(),
-        new_secret: Some(new.secret.0.to_vec()),
+        new_secret: Some(NewSecret { number: 0, bytes: new.secret.0.to_vec() }),
         rest: Mutex::new(Some(Rest {
             change: new.pending,
             before: None,
@@ -261,6 +278,15 @@ pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewIdent
 #[uniffi::export]
 pub fn is_usable_name(name: String) -> bool {
     DeviceName::cleaned(&name).is_some()
+}
+
+fn newest_secret(log: &IdentityLog) -> usize {
+    log.secret_number(log.entries().len())
+}
+
+fn number(position: usize) -> u32 {
+    // A log can't hold anywhere near this many entries.
+    u32::try_from(position).unwrap_or(u32::MAX)
 }
 
 fn rng() -> UnwrapErr<SysRng> {

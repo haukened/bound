@@ -207,6 +207,7 @@ fn every_message() -> Vec<(&'static str, Message)> {
         ("welcome", Message::Welcome(secrets())),
         ("done", Message::Done),
         ("declined", Message::Declined),
+        ("code used twice", Message::CodeUsedTwice),
     ]
 }
 
@@ -221,7 +222,7 @@ fn messages_have_one_form() {
         assert!(decode_enrollment(&[bytes, vec![0]].concat()).is_err());
     }
     // Unknown type, number written longer than needed, and a name that could mislead.
-    for bad in [&[0x81, 7][..], &[0x81, 0x18, 5], &[0x82, 0, 0x62, b'a', b'\n']] {
+    for bad in [&[0x81, 8][..], &[0x81, 0x18, 5], &[0x82, 0, 0x62, b'a', b'\n']] {
         assert!(decode_enrollment(bad).is_err());
     }
     assert_eq!(decode_enrollment(&vec![0; MAX_ENROLLMENT_BYTES + 1]), Err(Malformed::TooLarge));

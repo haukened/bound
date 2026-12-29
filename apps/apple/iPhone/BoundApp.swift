@@ -26,9 +26,13 @@ private struct HomeView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Screen(identity.devices().count > 1 ? "Home" : "No devices") {
+        let others = identity.devices().filter { !$0.isThisDevice }
+        Screen(others.isEmpty ? "No devices" : "Home") {
+            if !others.isEmpty { DeviceList(devices: others) }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
-        } buttons: {}
+        } buttons: {
+            if others.isEmpty { AddDeviceButton() }
+        }
     }
 }
 
@@ -47,6 +51,6 @@ private struct YouView: View {
                 Text("Devices").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 DeviceCards(identity: identity)
             }
-        } buttons: {}
+        } buttons: { AddDeviceButton() }
     }
 }

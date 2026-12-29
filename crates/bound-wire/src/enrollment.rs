@@ -36,6 +36,8 @@ pub enum EnrollmentMessage {
     Done,
     /// Someone said no, or the sender gave up.
     Declined,
+    /// A second device used the same code, so nothing will be added. Warn the user.
+    CodeUsedTwice,
 }
 
 /// Encodes a message.
@@ -65,6 +67,7 @@ pub fn encode_enrollment(message: &EnrollmentMessage) -> Vec<u8> {
             }
             EnrollmentMessage::Done => e.array(1)?.u8(5)?,
             EnrollmentMessage::Declined => e.array(1)?.u8(6)?,
+            EnrollmentMessage::CodeUsedTwice => e.array(1)?.u8(7)?,
         };
         Ok(())
     })
@@ -100,6 +103,7 @@ pub fn decode_enrollment(bytes: &[u8]) -> Result<EnrollmentMessage, Malformed> {
         }
         (5, 1) => EnrollmentMessage::Done,
         (6, 1) => EnrollmentMessage::Declined,
+        (7, 1) => EnrollmentMessage::CodeUsedTwice,
         _ => return Err(Malformed::Invalid),
     };
     if encode_enrollment(&message) != bytes {

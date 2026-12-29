@@ -1,14 +1,7 @@
 import XCTest
 
 @MainActor
-final class SetupTests: XCTestCase {
-    private let app = XCUIApplication()
-
-    override func setUp() async throws {
-        continueAfterFailure = false
-        app.launchEnvironment["BOUND_PROFILE"] = UUID().uuidString
-    }
-
+final class SetupTests: AppTestCase {
     func testSetUpAndSaveTheRecoveryKey() {
         createIdentity()
         let words = shownWords()
@@ -66,29 +59,6 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
     }
 
-    private func createIdentity() {
-        app.launch()
-        XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 10))
-        capture("1-welcome")
-        app.buttons["Set up"].tap()
-        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 5))
-        capture("2-name")
-        app.buttons["Continue"].tap()
-        confirmIfAsked()
-        XCTAssertTrue(app.staticTexts["Recovery key"].waitForExistence(timeout: 10))
-        capture("3-words")
-    }
-
-    /// The simulator shows the system's passcode screen, and accepts any passcode.
-    private func confirmIfAsked() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let passcode = springboard.secureTextFields.firstMatch
-        if passcode.waitForExistence(timeout: 3) {
-            capture("passcode")
-            passcode.typeText("1\n")
-        }
-    }
-
     private func shownWords() -> [String] {
         (1...24).map { number in
             let word = app.descendants(matching: .any)["word-\(number)"].firstMatch
@@ -102,11 +72,5 @@ final class SetupTests: XCTestCase {
             field.tap()
             field.typeText(answer)
         }
-    }
-
-    /// Saves a screenshot for a person to look at, if `TEST_RUNNER_SCREENSHOTS` names a folder.
-    private func capture(_ name: String) {
-        guard let folder = ProcessInfo.processInfo.environment["SCREENSHOTS"] else { return }
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: folder).appending(path: "\(name).png"))
     }
 }

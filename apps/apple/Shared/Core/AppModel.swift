@@ -29,6 +29,9 @@ final class AppModel {
     private(set) var busy = false
     var problem: Problem?
 
+    /// Adding a device, while that's on screen.
+    private(set) var pairing: PairingModel?
+
     private let vault = Vault()
 
     func load() async {
@@ -47,6 +50,33 @@ final class AppModel {
             let (opened, words) = try await self.vault.create(named: name, confirmed: context)
             self.show(opened)
             self.words = words
+        }
+    }
+
+    /// Adds another device to this one's identity.
+    func addDevice() {
+        guard case .ready(let identity) = stage, let party = try? PairingParty.existing(identity: identity) else { return }
+        startPairing(party, isNew: false)
+    }
+
+    /// Adds this device to an identity on another one.
+    func join(named name: String) async {
+        await run("Not added") {
+            self.startPairing(try PairingParty.newDevice(keys: await self.vault.prepareToJoin(), name: name), isNew: true)
+        }
+    }
+
+    func stopPairing() {
+        pairing?.cancel()
+        pairing = nil
+    }
+
+    private func startPairing(_ party: PairingParty, isNew: Bool) {
+        pairing = PairingModel(party: party, isNew: isNew, vault: vault) { [weak self] in
+            Task {
+                await self?.load()
+                self?.pairing = nil
+            }
         }
     }
 
@@ -82,13 +112,21 @@ final class AppModel {
             try await work()
         } catch PresenceError.notConfirmed, Keychain.Failure.notConfirmed {
             // The owner cancelled, so there's nothing to tell them.
-        } catch PresenceError.noPasscode {
-            problem = Problem(title: "\(failure), no passcode", detail: "Set a passcode in Settings, then try again.")
-        } catch BoundError.DiskFull {
-            problem = Problem(title: "\(failure), storage full", detail: nil)
         } catch {
+            problem = Self.problem(failure, error, log)
+        }
+    }
+
+    /// Says what failed, and what to do about it if there's anything.
+    static func problem(_ failure: String, _ error: Error, _ log: Logger) -> Problem {
+        switch error {
+        case PresenceError.noPasscode:
+            return Problem(title: "\(failure), no passcode", detail: "Set a passcode in Settings, then try again.")
+        case BoundError.DiskFull:
+            return Problem(title: "\(failure), storage full", detail: nil)
+        default:
             log.error("\(failure, privacy: .public): \(error, privacy: .public)")
-            problem = Problem(title: failure, detail: "Restart this \(deviceKind), then try again.")
+            return Problem(title: failure, detail: "Restart this \(deviceKind), then try again.")
         }
     }
 }
