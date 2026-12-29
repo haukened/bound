@@ -1,0 +1,268 @@
+//! What the apps can call. It chooses the client's adapters and holds no rules of its own.
+//!
+//! Private keys never come through here. For each change the app gets bytes to sign, signs them
+//! with its own secure hardware, and hands back the signature.
+//!
+//! An app must save a change's `new_secret` before it finishes the change. A secret nobody needs
+//! does no harm, but a log without its secret can't be read.
+
+use std::{
+    fmt,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use bound_client::{LoadError, StoreError};
+use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, PublicKey, Signature};
+use bound_store::SqliteStore;
+use getrandom::SysRng;
+use rand_core::UnwrapErr;
+
+uniffi::setup_scaffolding!();
+
+/// Why a call failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
+pub enum BoundError {
+    /// Another process saved first. Load the identity again.
+    Changed,
+    /// The disk is full.
+    DiskFull,
+    /// The data can't be reached now, for example before the first unlock.
+    Unavailable,
+    /// The saved data is damaged, or belongs to a newer version of Bound.
+    Damaged,
+    /// Something passed in isn't valid, such as an empty name or a wrong signature.
+    Invalid,
+    /// This object has already done its one job.
+    Finished,
+}
+
+impl fmt::Display for BoundError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for BoundError {}
+
+impl From<StoreError> for BoundError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Changed => Self::Changed,
+            StoreError::Full => Self::DiskFull,
+            StoreError::Unavailable => Self::Unavailable,
+            StoreError::Damaged => Self::Damaged,
+        }
+    }
+}
+
+impl From<bound_client::Refused> for BoundError {
+    fn from(_: bound_client::Refused) -> Self {
+        Self::Invalid
+    }
+}
+
+/// This device's public keys, each as 65 uncompressed bytes (Apple's `x963Representation`).
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct DeviceKeys {
+    /// Signs transfers, receipts and requests.
+    pub signing: Vec<u8>,
+    /// Opens file keys and secrets.
+    pub agreement: Vec<u8>,
+    /// Signs changes, with the user present.
+    pub admin: Vec<u8>,
+    /// Whether the private keys are in secure hardware.
+    pub in_hardware: bool,
+}
+
+impl DeviceKeys {
+    fn to_device(&self) -> Result<NewDevice, BoundError> {
+        let key = |bytes: &[u8]| {
+            let bytes = bytes.try_into().map_err(|_| BoundError::Invalid)?;
+            PublicKey::from_uncompressed(bytes).map_err(|_| BoundError::Invalid)
+        };
+        Ok(NewDevice {
+            signing_key: key(&self.signing)?,
+            agreement_key: key(&self.agreement)?,
+            admin_key: key(&self.admin)?,
+            protection: if self.in_hardware { KeyProtection::Hardware } else { KeyProtection::Software },
+        })
+    }
+}
+
+/// A device in the owner's identity.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceInfo {
+    /// Its ID, 32 bytes.
+    pub id: Vec<u8>,
+    /// Its name, or `None` if this device lacks the secret that hides it.
+    pub name: Option<String>,
+    /// When it was added, in seconds since 1970, as the device that added it claimed.
+    pub added: u64,
+    /// Whether it says its keys are in secure hardware.
+    pub in_hardware: bool,
+    /// Whether it's the device this runs on.
+    pub is_this_device: bool,
+}
+
+/// Bound's data on this device. Make one per process.
+#[derive(uniffi::Object)]
+pub struct BoundStore(Mutex<SqliteStore>);
+
+#[uniffi::export]
+impl BoundStore {
+    /// Opens the file, or creates it. Its folder must exist.
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Arc<Self>, BoundError> {
+        Ok(Arc::new(Self(Mutex::new(SqliteStore::open(Path::new(&path))?))))
+    }
+
+    /// The identity this device is in, or `None` if it isn't set up. `secrets` are the ones the
+    /// app saved, in any order.
+    pub fn identity(&self, keys: DeviceKeys, secrets: Vec<Vec<u8>>) -> Result<Option<Arc<Identity>>, BoundError> {
+        let log = bound_client::load_identity(&*self.lock()).map_err(|error| match error {
+            LoadError::Store(error) => error.into(),
+            LoadError::Invalid => BoundError::Damaged,
+        })?;
+        let me = keys.to_device()?.with_sealed_name(Vec::new()).id();
+        let secrets = secrets.into_iter().map(|s| s.try_into().map(OwnerSecret).map_err(|_| BoundError::Invalid));
+        let secrets = secrets.collect::<Result<Vec<_>, _>>()?;
+        Ok(log.map(|log| Arc::new(Identity { log, me, secrets })))
+    }
+}
+
+impl BoundStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SqliteStore> {
+        // A panic elsewhere can't leave SQLite's data half changed.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The owner's devices, as this device knew them when this was loaded.
+#[derive(Debug, uniffi::Object)]
+pub struct Identity {
+    log: IdentityLog,
+    me: DeviceId,
+    secrets: Vec<OwnerSecret>,
+}
+
+#[uniffi::export]
+impl Identity {
+    /// The permanent ID, 32 bytes.
+    pub fn id(&self) -> Vec<u8> {
+        self.log.id().0.to_vec()
+    }
+
+    /// The devices in it now: this one first, then the others in the order they were added.
+    pub fn devices(&self) -> Vec<DeviceInfo> {
+        let mut devices: Vec<_> = self.log.entries().iter().filter_map(|entry| self.describe(&entry.content().change)).collect();
+        devices.sort_by_key(|device| !device.is_this_device);
+        devices
+    }
+
+    /// Starts removing a device.
+    pub fn remove_device(&self, device: Vec<u8>, now: u64) -> Result<Arc<PendingChange>, BoundError> {
+        let device = DeviceId(device.try_into().map_err(|_| BoundError::Invalid)?);
+        self.log.active(&device).ok_or(BoundError::Invalid)?;
+        let (change, secret) = bound_client::remove_device(&self.log, self.me, device, now, &mut rng())?;
+        let mut secrets = self.secrets.clone();
+        secrets.push(secret.clone());
+        Ok(Arc::new(PendingChange {
+            to_sign: change.to_sign().to_vec(),
+            new_secret: Some(secret.0.to_vec()),
+            rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets })),
+        }))
+    }
+}
+
+impl Identity {
+    fn describe(&self, change: &Change) -> Option<DeviceInfo> {
+        let (Change::Create { device, .. } | Change::Enroll { device, .. }) = change else { return None };
+        let id = device.id();
+        let record = self.log.active(&id)?;
+        // Only the right secret opens it, so trying them all needs no order.
+        let name = self.secrets.iter().find_map(|secret| bound_client::open_name(secret, &id, &device.sealed_name).ok());
+        Some(DeviceInfo {
+            id: id.0.to_vec(),
+            name: name.map(|name| name.as_str().into()),
+            added: record.claimed_added,
+            in_hardware: device.protection == KeyProtection::Hardware,
+            is_this_device: id == self.me,
+        })
+    }
+}
+
+/// A change waiting for this device's admin key. Dropping it changes nothing.
+#[derive(uniffi::Object)]
+pub struct PendingChange {
+    to_sign: Vec<u8>,
+    new_secret: Option<Vec<u8>>,
+    rest: Mutex<Option<Rest>>,
+}
+
+struct Rest {
+    change: bound_client::PendingChange,
+    before: Option<IdentityLog>,
+    me: DeviceId,
+    secrets: Vec<OwnerSecret>,
+}
+
+#[uniffi::export]
+impl PendingChange {
+    /// What to sign with the admin key, using ECDSA and SHA-256.
+    pub fn to_sign(&self) -> Vec<u8> {
+        self.to_sign.clone()
+    }
+
+    /// A secret to save before finishing, if there is one.
+    pub fn new_secret(&self) -> Option<Vec<u8>> {
+        self.new_secret.clone()
+    }
+
+    /// Checks the 64-byte signature (Apple's `rawRepresentation`) and saves. Works once.
+    pub fn finish(&self, store: &BoundStore, signature: Vec<u8>) -> Result<Arc<Identity>, BoundError> {
+        let signature = Signature(signature.try_into().map_err(|_| BoundError::Invalid)?);
+        let rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(BoundError::Finished)?;
+        let log = rest.change.finish(signature)?;
+        bound_client::save_identity(&mut *store.lock(), rest.before.as_ref(), &log)?;
+        Ok(Arc::new(Identity { log, me: rest.me, secrets: rest.secrets }))
+    }
+}
+
+/// A new identity, before this device signs it.
+#[derive(uniffi::Record)]
+pub struct NewIdentity {
+    /// Sign and finish this.
+    pub change: Arc<PendingChange>,
+    /// The 24 recovery words. Keep them only until the owner has saved them.
+    pub recovery_words: Vec<String>,
+}
+
+/// Starts an identity with this device as its first. Nothing is saved until the change is finished.
+#[uniffi::export]
+pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewIdentity, BoundError> {
+    let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
+    let device = keys.to_device()?;
+    let new = bound_client::NewIdentity::new(&device, &name, now, &mut rng())?;
+    let change = PendingChange {
+        to_sign: new.pending.to_sign().to_vec(),
+        new_secret: Some(new.secret.0.to_vec()),
+        rest: Mutex::new(Some(Rest {
+            change: new.pending,
+            before: None,
+            me: DeviceId::of(&device.signing_key),
+            secrets: vec![new.secret],
+        })),
+    };
+    Ok(NewIdentity { change: Arc::new(change), recovery_words: new.recovery.words().into_iter().map(Into::into).collect() })
+}
+
+/// Whether a name can be used, so that the button can wait until it can.
+#[uniffi::export]
+pub fn is_usable_name(name: String) -> bool {
+    DeviceName::cleaned(&name).is_some()
+}
+
+fn rng() -> UnwrapErr<SysRng> {
+    UnwrapErr(SysRng)
+}

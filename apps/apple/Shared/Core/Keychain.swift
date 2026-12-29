@@ -1,0 +1,94 @@
+import Foundation
+import LocalAuthentication
+import Security
+
+/// Bound's items in the keychain. They never leave this device or enter a backup.
+struct Keychain: Sendable {
+    enum Failure: Error {
+        /// The device hasn't been unlocked since it started.
+        case locked
+        /// The owner didn't confirm that it's them.
+        case notConfirmed
+        case other(OSStatus)
+    }
+
+    let service: String
+
+    /// Adds or replaces an item. With `presence`, reading it needs Face ID, Touch ID or the passcode.
+    func save(_ data: Data, as name: String, presence: Bool = false) throws {
+        var item = query(name)
+        SecItemDelete(item as CFDictionary)
+        item[kSecValueData] = data
+        if presence, usesDataProtection {
+            let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .userPresence, nil)
+            guard let access else { throw Failure.other(errSecParam) }
+            item[kSecAttrAccessControl] = access
+        } else {
+            item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+        try check(SecItemAdd(item as CFDictionary, nil))
+    }
+
+    /// The item, or `nil` if there is none.
+    func read(_ name: String, context: LAContext? = nil) throws -> Data? {
+        var item = query(name)
+        item[kSecReturnData] = true
+        if let context { item[kSecUseAuthenticationContext] = context }
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        return result as? Data
+    }
+
+    /// The names of all items. Never asks for the owner.
+    func names() throws -> [String] {
+        var item = query(nil)
+        item[kSecReturnAttributes] = true
+        item[kSecMatchLimit] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        try check(status)
+        return (result as? [[CFString: Any]] ?? []).compactMap { $0[kSecAttrAccount] as? String }
+    }
+
+    func delete(_ name: String) throws {
+        let status = SecItemDelete(query(name) as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
+    }
+
+    private func query(_ name: String?) -> [CFString: Any] {
+        var query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecUseDataProtectionKeychain: usesDataProtection,
+        ]
+        query[kSecAttrAccount] = name
+        return query
+    }
+
+    private func check(_ status: OSStatus) throws {
+        switch status {
+        case errSecSuccess: return
+        case errSecInteractionNotAllowed: throw Failure.locked
+        case errSecUserCanceled, errSecAuthFailed: throw Failure.notConfirmed
+        default: throw Failure.other(status)
+        }
+    }
+}
+
+/// A Mac app without a signing team can't use the device-only keychain, so such debug builds use
+/// the login keychain instead. Release builds never do: there, saving fails.
+private let usesDataProtection: Bool = {
+    #if DEBUG && os(macOS)
+    let probe: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: "us.hauken.bound.probe",
+        kSecUseDataProtectionKeychain: true,
+    ]
+    return SecItemCopyMatching(probe as CFDictionary, nil) != errSecMissingEntitlement
+    #else
+    return true
+    #endif
+}()

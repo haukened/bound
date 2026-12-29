@@ -70,7 +70,7 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 | [E8-02](e8-policy.md) | Set allowed directions | M | E1-04 |
 | [E8-03](e8-policy.md) | Enforce policy on every route | M | E8-01, E8-02 |
 
-## M4 (8 stories)
+## M4 (9 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -82,6 +82,7 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 | [E9-03](e9-release.md) | Use Bound with assistive technology | M | E1-06, E2-05, E5-02 |
 | [E9-05](e9-release.md) | Prove the relay can't read files | M | E4-06, E7-04 |
 | [E9-06](e9-release.md) | Complete a security review | L | E1-06, E3-05, E4-06, E8-03, E9-05 |
+| [E9-08](e9-release.md) | Share a debug log with a bug report | M | E3-02, E4-03 |
 
 ## Template
 

@@ -1,0 +1,21 @@
+# Bound for iPhone and Mac
+
+SwiftUI apps for iOS 26 and macOS 26, on top of the shared Rust core.
+
+```sh
+./build-core.sh        # builds the core and its Swift bindings into Generated/
+open Bound.xcodeproj   # schemes: Bound (iPhone) and BoundMac
+```
+
+Run `build-core.sh` again whenever something in `crates/` changes. Use `build-core.sh release` before archiving.
+
+| Folder | Contents |
+|---|---|
+| `Shared/Core` | Keys, keychain, storage and app state |
+| `Shared/Views` | Bound's look, and the screens both apps use |
+| `iPhone`, `Mac` | What differs |
+| `UITests` | Tests that drive the iPhone app in the simulator |
+
+- Debug builds read `BOUND_PROFILE`. Each value has its own data and keychain items, so tests and several copies on one computer stay apart.
+- The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there.
+- An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team.

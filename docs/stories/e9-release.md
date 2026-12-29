@@ -61,3 +61,14 @@ M1 · Size M · Depends on: none · Spec: [allowed dependencies](../architecture
 - Given file, socket or clock access added to the domain, wire or application crates, then CI fails.
 - Given the in-memory and SQLite versions of a port, then both pass its contract tests.
 - Given a deliberately faulty adapter that saves state without its effects, then the contract tests fail.
+
+## E9-08 Share a debug log with a bug report
+**As a** user with a problem **I want** to record a debug log and attach it to a GitHub issue **so that** someone can find the cause.
+
+M4 · Size M · Depends on: E3-02, E4-03 · Spec: [settings](../ux.md#main-screens-iphone), [relay logging rules](../relay.md#logging)
+
+- Given Settings, then "Debug logging" is off by default, and turning it on records more detail until I turn it off or 24 hours pass.
+- Given a recorded log, when I choose **Share log**, then I see its full text before anything leaves the device, and Bound never sends it by itself.
+- Given GitHub issues are public, then the log never contains filenames, file contents, device or person names, keys, secrets, codes, recovery words, relay addresses or network addresses. Devices and transfers appear as short labels that are different in each log.
+- Given a test with marked names, addresses, codes and secrets, then none of them appear in a debug log.
+- Given a log, then it includes the app and system versions, is limited to 5 MB, and is deleted 7 days after recording ends.

@@ -17,7 +17,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 | Screen | Text | Button |
 |---|---|---|
 | Welcome | Logo | **Set up**, and **Use recovery key** |
-| Name | "Name this iPhone", with a field | **Continue** |
+| Name | "Name this iPhone", with a field | **Continue**, then Face ID, Touch ID or passcode |
 | Recovery key | "Recovery key", then "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
 | Check | "Enter words 4, 11 and 19" | **Continue** |
 | Add a device | "Add a device", with the camera | None. Scanning continues by itself. **Enter code** if scanning isn't possible |
@@ -47,7 +47,7 @@ Three tabs: Home, History and You. People joins them in the next release.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** shows the address, "Online" or "Offline", and storage used, with **Remove**.
-- **Settings** has the default expiry, cellular limit, notifications, help and the version.
+- **Settings** has the default expiry, cellular limit, notifications, help, "Debug logging" with **Share log**, and the version.
 
 ## Sending (share sheet)
 
@@ -82,7 +82,7 @@ Three tabs: Home, History and You. People joins them in the next release.
 |---|---|
 | Files | Waiting files first, with **Decline** and **Save**. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
-| Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay and help |
+| Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay, help and "Debug logging" with **Share log** |
 
 ## Managing devices
 
