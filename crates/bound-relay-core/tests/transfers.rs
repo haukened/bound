@@ -42,8 +42,8 @@ fn a_file_goes_through_in_any_order() {
     assert_eq!(relay.cancel(&one, upload.id(), NOW), Err(Refusal::Conflict), "too late");
 
     let receipt = upload.receipt(Outcome::Delivered, 2);
-    relay.answer(&two, upload.id(), &receipt, NOW).unwrap();
-    relay.answer(&two, upload.id(), &receipt, NOW).unwrap();
+    assert_eq!(relay.answer(&two, upload.id(), &receipt, NOW), Ok(Some(Outcome::Delivered)));
+    assert_eq!(relay.answer(&two, upload.id(), &receipt, NOW), Ok(None), "sent again");
     assert_eq!(relay.status(&one, upload.id(), NOW), Ok(RelayStatus::Answered(receipt)));
     assert!(disk.0.borrow().1.is_empty(), "the file is gone");
     assert_eq!(upload.arrive(&mut relay, 1, NOW), Err(Refusal::Gone));
@@ -107,7 +107,7 @@ fn policy_counts_at_both_ends() {
 
     // The sender is removed during an upload.
     let log = two_devices();
-    let (mut relay, _, ..) = with_identity(&log, limits());
+    let (mut relay, ..) = with_identity(&log, limits());
     let Ok(Arrival::Read(ticket)) = upload.arrive(&mut relay, 1, NOW) else { panic!() };
     relay.add_entries(log.id(), &entries(&revoke(&log, 1, Some(2)), 2)).unwrap();
     assert_eq!(relay.part_saved(&ticket, None, NOW), Err(Refusal::Removed));
@@ -155,8 +155,8 @@ fn space_is_free_again_after_the_end() {
     relay.answer(&two, first.id(), &first.receipt(Outcome::Failed(Problem::NoSpace), 2), NOW).unwrap();
     second.send(&mut relay, &disk, 1, NOW).unwrap();
     assert_eq!(relay.cancel(&two, second.id(), NOW), Err(Refusal::NotFound), "only the sender can");
-    relay.cancel(&one, second.id(), NOW).unwrap();
-    relay.cancel(&one, second.id(), NOW).unwrap();
+    assert_eq!(relay.cancel(&one, second.id(), NOW), Ok(true));
+    assert_eq!(relay.cancel(&one, second.id(), NOW), Ok(false), "sent again");
     assert_eq!(relay.status(&one, second.id(), NOW), Ok(RelayStatus::Cancelled));
     assert_eq!(second.arrive(&mut relay, 2, NOW), Err(Refusal::Gone));
     assert_eq!(relay.totals(NOW), Ok(Totals::default()));

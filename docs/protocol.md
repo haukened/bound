@@ -309,17 +309,46 @@ There are two exceptions:
 | Request | Purpose |
 |---|---|
 | `POST /v1/identities` | Register an identity with a setup code |
-| `GET`, `POST /v1/identities/{id}/log` | Read or append log entries |
-| `GET /v1/recovery/{hash}` | Find a log by hash of the recovery public key |
+| `GET /v1/identities/{id}/log?from=` | Read log entries, from a position on |
+| `POST /v1/identities/{id}/log` | Append log entries |
+| `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key |
 | `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
-| `GET /v1/transfers/{id}/parts` | List the parts the relay already has |
-| `GET /v1/inbox?wait=60` | List waiting transfers; long-poll |
-| `GET /v1/transfers/{id}` | Download, with byte ranges |
+| `GET /v1/inbox?after=&wait=60` | What waits for this device; long-poll |
+| `GET /v1/transfers/{id}/offer` | Read part 0, before the owner decides |
 | `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease |
+| `GET /v1/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
 | `POST /v1/transfers/{id}/receipt` | Submit the receipt |
-| `GET /v1/transfers/{id}/status` | Sender checks progress |
+| `GET /v1/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v1/transfers/{id}` | Sender cancels |
+
+**Inbox.** The answer is `[1, newest, [transfer IDs], log head, [[device, prekeys left]]]`. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
+
+**Lease.** The answer to a claim is the number of seconds it lasts, as clocks can differ. A lease can't be renewed once the transfer has expired.
+
+**Ranges.** Only `Range: bytes=<first>-` is accepted. The relay checks the lease again before each stored part.
+
+**Prekeys.** For each pair of devices, the relay keeps the newest batch of one-time keys and the newest fallback key. It returns a batch again when asked again, as the first answer may have been lost, so the sender must remember which keys it has used.
+
+**Refusals** have a status and one word as plain text:
+
+| Response | Word | Meaning |
+|---|---|---|
+| `400` | `malformed` | Not a valid request |
+| `401` | `unauthorized`, `wrong_time`, `replayed` | The signature isn't an active device's, or the request is too old or came before |
+| `401` | `removed` | The device was removed from its identity |
+| `403` | `bad_invite`, `forbidden` | The setup code doesn't work, or policy forbids it |
+| `404` | `not_found` | It doesn't exist, or isn't for this device |
+| `409` | `conflict` | Something else is there already, or another device has the lease |
+| `410` | `gone` | The transfer is over |
+| `413`, `429`, `507` | `too_large`, `too_many`, `full` | A limit is reached. Only `429` and `507` can work later |
+| `500`, `503` | `broken`, `stopping` | The relay has a problem or is stopping; retry later |
+
+### Setup code
+
+A relay's setup code is `BOUND1R:` followed by `[1, relay address, 16 random bytes]` in base45, like a [pairing code](#with-a-qr-code). Apps refuse it where they expect a device or a person, and the reverse. It is valid for 24 hours and works once. The relay stores only its SHA-256.
+
+The body of `POST /v1/identities` is the code and the whole log. Registering an identity that the relay already has succeeds without a valid code, if one of its devices signed the request, because the first answer may have been lost.
 
 ### Uploading in parts
 
@@ -336,6 +365,7 @@ signed     = "bound/v1/relay/part" || [preamble, part number, length, SHA-256]
 
 - The preamble in part 0 must be the one in its header. The wrapped keys and the manifest are covered by the sender's signature inside the manifest, which only the recipient can check.
 - The relay checks the signatures, sender status, policy and limits **before reading the body**. It checks the hash afterwards and discards a part that doesn't match.
+- For a part with a valid signature, the relay reads the whole body even if it doesn't need it. Closing the connection early could keep the answer from the device, which would then send the part again and again.
 - Sending the same part twice is harmless. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
 - The transfer becomes **Stored** when every part is safely on disk. The response to whichever part completes it says so. If that response is lost, the sender asks for the status.
 
@@ -349,6 +379,7 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 | `401` | Device unknown, removed or signature invalid |
 | `403` | Blocked by policy |
 | `409` | Different content already exists for this part or transfer |
+| `410` | The transfer was cancelled, expired or answered |
 | `413` | Part or transfer too large |
 | `429` | Too many requests or unfinished uploads; retry later |
 | `507` | Inbox full |

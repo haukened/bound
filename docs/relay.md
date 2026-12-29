@@ -14,11 +14,11 @@ One container, one data volume, SQLite for records and plain files for transfers
 | `BOUND_TRUSTED_PROXIES` | Required; list of IP addresses or CIDR ranges |
 | `BOUND_LISTEN` | `0.0.0.0:8080`, plain HTTP |
 | `BOUND_INTERNAL_LISTEN` | `0.0.0.0:9090`, status and metrics; never public |
-| `BOUND_LOG_LEVEL` | `info` |
+| `BOUND_LOG_LEVEL` | `info`; with `warn`, ordinary requests aren't logged |
 | `BOUND_DATA_DIR` | `/data` |
 | `BOUND_MAX_FILE_SIZE` | 5 GB |
 | `BOUND_IDENTITY_QUOTA` | 20 GB |
-| `BOUND_MAX_LIFETIME` | 30 days |
+| `BOUND_MAX_LIFETIME_DAYS` | 30, which is also the most |
 | `BOUND_MIN_FREE_DISK` | 5 GB |
 | `BOUND_MAX_STORAGE` | None; total for all identities |
 | `BOUND_MAX_UNFINISHED` | 20 unfinished uploads per identity |
@@ -37,8 +37,8 @@ One container, one data volume, SQLite for records and plain files for transfers
 ## First-time setup
 
 1. The operator starts the container and runs `bound-relay invite`.
-2. The command prints a QR code and link containing the relay address and a single-use code, valid for 24 hours.
-3. The owner scans or opens it in the app. The app registers the identity.
+2. The command prints a QR code, and the same as text, containing the relay address and a single-use code, valid for 24 hours.
+3. The owner scans or pastes it in the app. The app registers the identity.
 
 There is no open registration. Without an invite, the relay answers only a health check, the log lookup for recovery, and valid new entries for identities it already holds.
 
@@ -126,7 +126,6 @@ The internal port is `BOUND_INTERNAL_LISTEN`, default `0.0.0.0:9090`. It has no 
 | `bound_transfers` | Gauge | `state`: uploading, stored, claimed |
 | `bound_stored_bytes` | Gauge | `state` |
 | `bound_reserved_bytes`, `bound_storage_limit_bytes`, `bound_disk_free_bytes` | Gauge | - |
-| `bound_oldest_transfer_age_seconds` | Gauge | - |
 | `bound_next_expiry_seconds` | Gauge | - |
 | `bound_identities`, `bound_devices` | Gauge | - |
 | `bound_transfers_finished_total` | Counter | `result`: delivered, declined, expired, cancelled, failed |

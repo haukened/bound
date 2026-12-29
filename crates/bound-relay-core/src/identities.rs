@@ -13,12 +13,18 @@ use crate::{PartStore, PrekeyKind, Prekeys, Refusal, Relay, RelayStore, Session,
 /// The most entry bytes in one answer.
 const RUN_BYTES: usize = 512 * 1024;
 /// How long an invite works.
-const INVITE_SECONDS: u64 = 24 * 60 * 60;
+/// How long an invite works.
+pub const INVITE_SECONDS: u64 = 24 * 60 * 60;
+
+/// What the relay keeps of an invite's code.
+pub fn hash_invite(code: &[u8; 16]) -> [u8; 32] {
+    Sha256::digest(code).into()
+}
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Lets one more identity in, whoever has this random code first. Only its hash is kept.
     pub fn invite(&mut self, code: &[u8; 16], now: u64) -> Result<(), StoreError> {
-        self.store.add_invite(Sha256::digest(code).into(), now.saturating_add(INVITE_SECONDS))
+        self.store.add_invite(hash_invite(code), now.saturating_add(INVITE_SECONDS))
     }
 
     /// `POST /v1/identities`. A device of the new identity makes the request. If the identity is

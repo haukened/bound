@@ -1,0 +1,43 @@
+# Builds the relay's image and checks it as it will be hosted. Publishes nothing. Uses no
+# third-party actions.
+name: Relay
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/bound-domain/**
+      - crates/bound-wire/**
+      - crates/bound-relay-core/**
+      - crates/bound-relay/**
+      - .github/workflows/relay.yml
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: /home/runner/work
+    steps:
+      - name: Get the code
+        env:
+          REF: ${{ github.ref }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git init -q src && cd src
+          git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - name: Build and check the image
+        working-directory: /home/runner/work/src
+        run: |
+          docker build -f crates/bound-relay/Dockerfile -t bound-relay .
+          crates/bound-relay/container-check.sh bound-relay

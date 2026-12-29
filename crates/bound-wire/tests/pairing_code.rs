@@ -179,3 +179,31 @@ fn shared_vectors_match() {
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), json);
 }
+
+#[test]
+fn a_relay_code_is_never_a_pairing_code() {
+    let invite = Invite { relay: "https://relay.example".into(), code: [7; 16] };
+    // An invite can't be printed, so that its code never ends up in a log.
+    let read = |text: &str| read_relay_code(text).map(|invite| encode_invite(&invite));
+    let text = write_relay_code(&invite);
+    assert_eq!(text, format!("BOUND1R:{}", base45(&encode_invite(&invite))));
+    assert_eq!(read(&text), Ok(encode_invite(&invite)));
+    assert_eq!(read_device_code(&text), Err(UnreadableCode::OtherPurpose));
+    assert_eq!(read_person_code(&text), Err(UnreadableCode::OtherPurpose));
+    assert_eq!(read(&write_person_code(&person(BOTH))), Err(UnreadableCode::OtherPurpose));
+    assert_eq!(read(&text.replace("BOUND1R", "BOUND2R")), Err(UnreadableCode::NewerVersion));
+    assert_eq!(read("https://relay.example"), Err(UnreadableCode::NotBound));
+    assert_eq!(read(&text[..text.len() - 3]), Err(UnreadableCode::Damaged));
+    let longest = Invite { relay: format!("https://{}", "a".repeat(MAX_RELAY_ADDRESS_BYTES - 8)), code: [7; 16] };
+    assert_eq!(read(&write_relay_code(&longest)), Ok(encode_invite(&longest)));
+}
+
+#[test]
+fn batches_of_prekeys_have_one_form() {
+    for batches in [vec![], vec![vec![1; 300]], vec![vec![1; 40_000], vec![2; 200]]] {
+        let bytes = encode_batches(&batches);
+        assert_eq!(decode_batches(&bytes), Ok(batches));
+        assert!(decode_batches(&bytes[..bytes.len() - 1]).is_err());
+    }
+    assert!(decode_batches(&encode_batches(&vec![vec![1]; 3])).is_err());
+}

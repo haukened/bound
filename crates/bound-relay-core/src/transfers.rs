@@ -248,8 +248,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
     }
 
-    /// `POST /v1/transfers/{id}/receipt`.
-    pub fn answer(&mut self, session: &Session, id: TransferId, body: &[u8], now: u64) -> Result<(), Refusal> {
+    /// `POST /v1/transfers/{id}/receipt`. Returns the outcome if this ended the transfer, and
+    /// nothing if it was over already.
+    pub fn answer(&mut self, session: &Session, id: TransferId, body: &[u8], now: u64) -> Result<Option<Outcome>, Refusal> {
         let log = self.log_of(session)?;
         let (bytes, signature) = decode_signed_receipt(body).map_err(|_| Refusal::Malformed)?;
         let receipt = decode_receipt(bytes).map_err(|_| Refusal::Malformed)?;
@@ -263,7 +264,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if let Some(End { how: How::Answered(before), .. }) = &transfer.end {
             let before = decode_signed_receipt(before).ok().and_then(|(bytes, _)| decode_receipt(bytes).ok());
             match before.map(|receipt| receipt.outcome) {
-                Some(outcome) if outcome == receipt.outcome => return Ok(()),
+                Some(outcome) if outcome == receipt.outcome => return Ok(None),
                 // It can have come another way after all.
                 Some(Outcome::Failed(_)) => {}
                 _ => return Err(Refusal::Conflict),
@@ -271,8 +272,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         } else if transfer.end.is_some() && receipt.outcome != Outcome::Delivered {
             return Err(Refusal::Gone);
         }
+        let is_first = transfer.end.is_none();
         transfer.end = Some(End { at: now, how: How::Answered(body.into()) });
-        self.finish(transfer)
+        self.finish(transfer)?;
+        Ok(is_first.then_some(receipt.outcome))
     }
 
     /// `GET /v1/transfers/{id}/status`, for the sender.
@@ -289,17 +292,18 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         })
     }
 
-    /// `DELETE /v1/transfers/{id}`, for the sender.
-    pub fn cancel(&mut self, session: &Session, id: TransferId, now: u64) -> Result<(), Refusal> {
+    /// `DELETE /v1/transfers/{id}`, for the sender. Returns whether this ended it.
+    pub fn cancel(&mut self, session: &Session, id: TransferId, now: u64) -> Result<bool, Refusal> {
         let mut transfer = self.sent_by(session, id)?;
         match &transfer.end {
             Some(End { how: How::Answered(_), .. }) => return Err(Refusal::Conflict),
-            Some(_) => return Ok(()),
+            Some(_) => return Ok(false),
             None if transfer.claimed_at(now).is_some() => return Err(Refusal::Conflict),
             None => {}
         }
         transfer.end = Some(End { at: now, how: How::Cancelled });
-        self.finish(transfer)
+        self.finish(transfer)?;
+        Ok(true)
     }
 
     /// Ends what has expired and forgets what ended long ago. Call it every minute. Returns how

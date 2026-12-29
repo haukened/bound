@@ -17,6 +17,7 @@ use alloc::string::String;
 use access::Nonces;
 
 pub use access::Session;
+pub use identities::{INVITE_SECONDS, hash_invite};
 pub use ports::{
     Claim, End, How, Part, PartStore, PrekeyKind, Prekeys, RelayStore, StoreError, Transfer,
 };

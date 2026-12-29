@@ -111,10 +111,9 @@ The relay is a separate application, not a client. It shares `bound-domain` and 
 | Port | Purpose | First adapter |
 |---|---|---|
 | `RelayStore` | Logs, transfer records, quotas, leases, receipts | SQLite |
-| `PartStore` | Write, read and delete encrypted parts | Local disk |
-| `Clock`, `Random` | Time and secure randomness | System |
+| `PartStore` | List and delete encrypted parts, and the free space | Local disk |
 
-HTTP is a driving adapter. Records and parts are separate ports so that parts could move to object storage alone.
+The time is passed in with each call, and the relay's rules need no randomness. HTTP is a driving adapter. Records and parts are separate ports so that parts could move to object storage alone.
 
 The two can't be saved in one transaction, so order matters. A part is written and flushed first, then recorded. When deleting, the record goes first. A crash can therefore leave an unused part, which cleanup removes, but never a record of a part that doesn't exist.
 

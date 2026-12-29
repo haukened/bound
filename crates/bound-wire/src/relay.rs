@@ -13,6 +13,7 @@ use crate::{
 
 const VERSION: u8 = 1;
 const MAX_PROOF_BYTES: usize = 1024;
+const MAX_BATCHES_BYTES: usize = 128 * 1024;
 /// The longest address of a relay.
 pub const MAX_RELAY_ADDRESS_BYTES: usize = 255;
 /// The first part holds everything except the encrypted file, and is at most this long.
@@ -134,6 +135,22 @@ pub struct Invite {
     pub relay: String,
     /// Works once.
     pub code: [u8; 16],
+}
+
+/// Encodes the signed batches of prekeys that a relay hands out: at most one of each kind.
+pub fn encode_batches(batches: &[Vec<u8>]) -> Vec<u8> {
+    encode(|e| {
+        e.array(2)?.u8(VERSION)?.array(batches.len() as u64)?;
+        batches.iter().try_for_each(|batch| e.bytes(batch)?.ok())
+    })
+}
+
+/// Decodes what [`encode_batches`] made. The batches themselves aren't checked.
+pub fn decode_batches(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Malformed> {
+    let d = &mut start(bytes, MAX_BATCHES_BYTES, 2)?;
+    let count = d.array()?.filter(|count| *count <= 2).ok_or(Malformed::Invalid)?;
+    let batches: Vec<Vec<u8>> = (0..count).map(|_| Ok(d.bytes()?.into())).collect::<Result<_, Malformed>>()?;
+    if encode_batches(&batches) == bytes { Ok(batches) } else { Err(Malformed::NotCanonical) }
 }
 
 /// Encodes an invite.
