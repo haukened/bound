@@ -1,0 +1,18 @@
+{
+	servers {
+		timeouts {
+			# The relay doesn't limit this itself. There's no limit for bodies, as phones can be slow.
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+{$BOUND_HOST} {
+	# Files come in parts of up to 64 MiB.
+	request_body {
+		max_size 70MB
+	}
+	# Caddy replaces any X-Forwarded-For that a client sends, and writes no access log.
+	reverse_proxy relay:8080
+}

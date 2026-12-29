@@ -26,6 +26,7 @@ Bound is an open-source alternative to AirDrop and Send Anywhere that you can ho
 |---|---|
 | [`docs/`](docs/plan.md) | Plan, architecture, protocol, threat model and user stories |
 | [`apps/apple/`](apps/apple) | The iPhone and Mac apps |
+| [`deploy/`](deploy) | A ready-made setup for [running a relay](docs/running-a-relay.md) |
 | [`prototypes/`](prototypes) | Throwaway experiments. They don't encrypt files, so use test files only |
 
 Good places to start: the [v0.1 plan](docs/plan.md), the [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md).
