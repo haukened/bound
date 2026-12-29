@@ -30,7 +30,9 @@ Status: draft, not independently reviewed
 |---|---|---|
 | Relay reads files | Encryption before upload; no keys on the relay | E4-01, E9-05 |
 | Relay lies about delivery | Sender checks the signed receipt | E6-02 |
-| QR interception | The QR code carries a fresh public key and a one-time secret; approval on the existing device; a second device using the code stops both | E1-03 |
+| QR interception | The QR code carries a fresh public key and a one-time secret; approval on the existing device; the secret changes every 5 seconds; a second device using the code stops both | E1-03 |
+| Pairing code sent by email or shown on a website | Connects only to nearby devices | E1-03 |
+| Code that asks for more than it says | Purpose is bound to the channel and shown before approval | E1-03 |
 | Guessing or overhearing a typed code | PAKE; one attempt per code | E1-10 |
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |

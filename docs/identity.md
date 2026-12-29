@@ -9,7 +9,7 @@ Status: draft
 - A **person** is an append-only, signed log. The identity ID is the hash of its first entry.
 - A **device** has its own P-256 keys, generated in Secure Enclave, Android Keystore or a TPM and never exported. Signing, key agreement and administration use separate keys ([architecture.md](architecture.md#device-keys)).
 - A **recovery key** is created with the identity, shown for the owner to print or write down, and erased from the device once they confirm it. If they postpone, it stays in the device-only keychain, viewable only with biometrics or passcode, until confirmed. It never reaches the relay.
-- A **contact** is a person whose identity ID was verified by scanning a QR code in person. Other verification methods are undecided.
+- A **contact** is a person whose identity ID was verified in person with a QR code or typed code ([steps](protocol.md#adding-a-person)). Other verification methods are undecided.
 
 ## Log entries
 

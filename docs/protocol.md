@@ -55,8 +55,16 @@ The device already in the identity is **E**, the new one **N**. Either can be th
 
 ### With a QR code
 
-1. The showing device makes a fresh key pair and a random 256-bit secret. The QR code carries the protocol version, the device's role (E or N), the fresh public key, the secret, a random 128-bit session ID and its local addresses.
-2. The scanning device connects and opens an HPKE channel to that public key in pre-shared key mode, using the secret. This proves to the scanner that it reached the device whose screen it saw, and to the other device that the scanner saw its screen. Keys for replies come from the HPKE exporter.
+1. The showing device makes a fresh key pair and a random 256-bit secret. The QR code carries the protocol version, its purpose (add a device or add a person), the device's role (E or N), the fresh public key, the secret, a random 128-bit session ID and its local addresses.
+2. **The secret changes every 5 seconds.** Only the current one and the one before it are accepted, so a photo is useless within about 10 seconds. The public key and session ID stay the same.
+3. The scanning device connects and opens an HPKE channel to that public key in pre-shared key mode, using the secret. This proves to the scanner that it reached the device whose screen it saw, and to the other device that the scanner saw its screen. Keys for replies come from the HPKE exporter.
+4. The QR code disappears once a device has connected.
+
+**Every code has one purpose.** Codes for adding a device and adding a person share a design and a scanner, but nothing else. Each is made for one session, with its own key, secret and session ID, and never reused for the other purpose. The purpose is in the prefix and in the HPKE `info`, so changing it breaks the channel. In the core they are separate types, so one can't be passed where the other is expected. A code for a person can never add a device, and the reverse. Typed codes work the same way: the purpose is an input to the PAKE.
+
+**Nearby only.** The scanner connects over Bluetooth, or to an address on a network it is directly attached to. It never connects through a router, VPN or the internet, so a code on a website or in an email leads nowhere.
+
+**Contents.** `BOUND1D:` for a device or `BOUND1P:` for a person, followed by the encoded fields in base45 ([RFC 9285](https://www.rfc-editor.org/rfc/rfc9285)), error correction level M. It isn't a link. Anything else is refused.
 
 ### With a typed code
 
@@ -87,7 +95,17 @@ Both carry the same messages, framed as in [LAN](#lan). The connecting device tr
 ### Undecided
 
 - Which PAKE: SPAKE2 ([RFC 9382](https://www.rfc-editor.org/rfc/rfc9382)) or CPace. It depends on which has a reviewed Rust library.
-- The visual style of the QR code.
+
+## Adding a person
+
+Next release. It uses the same steps to open a channel as [enrollment](#enrollment), with a separate code made for adding a person. Nothing is added to either device list.
+
+1. Each side sends its identity log and display name inside the channel.
+2. Each side checks the other's log, and that the device it's talking to is active in it.
+3. Each person confirms the other's name. If either declines, neither keeps anything.
+4. Each stores the other's identity ID as a contact and shares it with their own devices.
+
+One scan is enough for both sides. After that, the person's devices are trusted through their log, so nobody scans each device.
 
 ## Transfer file
 
