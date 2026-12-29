@@ -30,6 +30,10 @@ M1 · Size L · Depends on: E1-01 · Spec: [enrollment](../protocol.md#enrollmen
 - Given the new device showed the code, then it also asks me to confirm which device it's joining.
 - Given I don't approve or don't pass the presence check, then nothing is added on either device.
 - Given a session is over 5 minutes old or already used, then scanning it fails with "Not added, code expired".
+- Given a photo of the QR code taken more than 10 seconds ago, then it doesn't work.
+- Given a code whose address isn't on a directly attached network, then Bound doesn't connect to it.
+- Given a code for adding a person, then it can't add a device, even if its purpose is altered.
+- Given a physical iPhone and Mac, then the moving code scans within 2 seconds at arm's length, 20 of 20.
 - Given a second device uses the same QR code before I approve, then nothing is added and a [full-screen warning](../ux.md#code-used-twice) with no way to continue is shown.
 - Given the connection drops and the same device reconnects, then it continues without that warning.
 

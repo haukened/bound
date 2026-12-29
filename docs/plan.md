@@ -101,6 +101,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-28 | CLA version 1.0 is in effect. Every contributor accepts it before their first merge |
 | 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
 | 2026-12-29 | The Bound design system decides how the apps look and sound, over any other document |
+| 2026-12-29 | One moving QR design and scanner for adding devices, and later people. Each code is new and has one purpose. The system reads it; its secret changes every 5 seconds |
 | 2026-12-29 | P1 to P3 wait for the first TestFlight build of the real app |
 
 ## Risks

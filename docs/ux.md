@@ -123,6 +123,17 @@ This is the one loud warning in Bound. It appears when a second device uses the 
 
 The attempt ends at once. There's no way to continue anyway. The only button is **Start again**, which makes a new code.
 
+## The pairing code
+
+One design and one scanner, for adding a device and, from the next release, a person. The codes themselves are always separate: each is new and works for one purpose only. The moving code is Bound's one signature animation, used nowhere else.
+
+- **Look:** round dots and rounded corner markers in `#0a1440` on a white card, in dark mode too, because some scanners can't read light on dark. No logo inside, because it covers data.
+- **Motion:** a soft wave moves diagonally through the dots, from 70% to 95% of full size. Every 5 seconds a new code sweeps across in 0.7 seconds. Dots that are in both codes don't change.
+- **Reduce Motion:** no wave or sweep. The code still changes.
+- **Reading it:** the camera screen is Bound's, and the system's own reader finds the code. If phones struggle, soften the wave before anything else.
+- **Titles:** "Add a device" or "Add a person". Approval names the same thing: "Add My Mac?" with "It joins your devices.", or "Add Sam?" with "You can send each other files."
+- **Wrong kind of code:** "Not added, code is for a person" or "Not added, code is for a device".
+
 ## Accessibility
 
 Every status is read by VoiceOver, text follows the person's size and bold settings, and the layout scrolls instead of cutting text off. Color never carries meaning alone. Typing a code is always possible instead of scanning.
