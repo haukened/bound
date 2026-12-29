@@ -1,4 +1,4 @@
-# User stories for v0.1
+# User stories
 
 Index of the epic files. Each story has acceptance criteria that include at least one failure case.
 
@@ -115,6 +115,40 @@ Nobody outside the project has reviewed its security, so v0.1 is labelled experi
 | [E9-05](e9-release.md) | Prove the relay can't read files | M | E4-06, E7-04 |
 | [E9-06](e9-release.md) | Complete a security review | L | E1-06, E3-05, E4-06, E8-03, E9-05 |
 | [E9-08](e9-release.md) | Share a debug log with a bug report | M | E3-02, E4-03 |
+
+## M5 (3 stories, v0.2)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E13-01](e13-updates.md) | Update by itself | M | E9-01 |
+| [E13-02](e13-updates.md) | Control updates | S | E13-01 |
+| [E13-03](e13-updates.md) | Refuse false updates | M | E13-01 |
+
+## M6 (4 stories, v0.2)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E10-01](e10-sending-mac.md) | Send from the window | M | E2-08, E5-01 |
+| [E10-02](e10-sending-mac.md) | Send from Finder and other apps | M | E10-01 |
+| [E10-03](e10-sending-mac.md) | Follow sent files | S | E10-01, E6-01 |
+| [E10-04](e10-sending-mac.md) | Keep sending after sleep | S | E10-01, E4-01 |
+
+## M7 (3 stories, v0.2)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E11-01](e11-receiving-iphone.md) | Accept or decline on iPhone | M | E5-02 |
+| [E11-02](e11-receiving-iphone.md) | Find received files | M | E11-01, E5-04, E5-05 |
+| [E11-03](e11-receiving-iphone.md) | Receive over cellular with care | S | E11-01, E2-07 |
+
+## M8 (4 stories, v0.2)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E11-04](e11-receiving-iphone.md) | Download with Bound closed | L | E11-02, E4-06 |
+| [E12-01](e12-waking.md) | Hear about a file at once | L | E11-01, E12-02 |
+| [E12-02](e12-waking.md) | Send pushes from the relay | L | E7-02, E7-04 |
+| [E12-03](e12-waking.md) | Run a relay without push | S | E12-02 |
 
 ## Template
 

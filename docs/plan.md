@@ -1,6 +1,8 @@
-# Bound v0.1 plan
+# Bound plan
 
 Status: draft for review
+
+v0.2 has [its own section](#v02). Everything before it is about v0.1.
 
 ## Goal
 
@@ -55,7 +57,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | P6 | How soon after wake does the Mac fetch a file? | Within 30 seconds of having network, 20 of 20 | Adjust the promise in the UI |
 | P7 | Does the share sheet hand over the original photo? | Hash matches the unmodified original in Photos for HEIC, Live Photo and ProRAW | Add an in-app picker that reads originals with photo permission |
 | P8 | Can a Rust HPKE library use a Secure Enclave key? | Matches CryptoKit test vectors | Do wrapping in Swift |
-| P9 | Can iPhone and Android exchange a file with no shared network? | 100 MB over Wi-Fi Aware or an Android-hosted network | Doesn't block v0.1; record results for the next release |
+| P9 | Can iPhone and Android exchange a file with no shared network? | 100 MB over Wi-Fi Aware or an Android-hosted network | Doesn't block v0.1; record results for a later release |
 | P10 | Do local network records expose the device's hostname, and can we require proof of the discovery key before TLS? | A stranger's capture shows no name or lasting identifier | Use a different discovery or handshake design; otherwise document the exposure |
 | P11 | Can iPhone and Mac exchange the enrollment messages over Bluetooth after a QR scan, with no network, whichever one shows the code? | 20 of 20 in under 15 seconds | Try the opposite Bluetooth roles, then reconsider Bluetooth for v0.1 |
 
@@ -108,6 +110,38 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-29 | v0.1 builds the iPhone and Mac pages of the app designs. People and receiving on iPhone come later |
 | 2026-12-29 | P1 to P3 wait for the first TestFlight build of the real app |
 | 2026-12-29 | Background upload and Bluetooth are built before P1 to P3 and P11 have passed, so that the first TestFlight build can prove them. Until then they're unproven |
+
+## v0.2
+
+**Goal:** the owner's devices work in both directions. A file sent from the Mac reaches the iPhone in a pocket, and the Mac app keeps itself up to date.
+
+**In:** sending from the Mac, receiving on the iPhone, downloads and notifications while Bound is closed, push from relays that have a key, updates of the Mac app.
+
+**Out:** sending to other people, which is planned for v0.3. Android, Windows, NFC, sending folders, accepting on one of several devices.
+
+| Milestone | Done when |
+|---|---|
+| **M5 Updates** | One signed Mac version replaces another by itself, and changed ones are refused |
+| **M6 Sending from Mac** | A file from the Mac reaches another Mac directly and through the relay |
+| **M7 Receiving on iPhone** | A photo from the Mac is in Photos byte for byte, with Bound open |
+| **M8 In the pocket** | The Mac sends a video of over 1 GB while the iPhone is locked. The phone says so, and has it after one tap, or none with "Save automatically" |
+
+### v0.2 prototypes
+
+| # | Question | If it fails |
+|---|---|---|
+| P12 | Does the notification extension run on a locked iPhone, and after Bound was swiped away? | "A file is waiting" stays, and opening it shows the file |
+| P13 | Can the extension start a download that finishes while the phone is locked? | The download starts after **Save** |
+| P14 | Can Bound save to Photos while the phone is locked? | Keep the checked file, and save it at the next unlock |
+
+### v0.2 decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-29 | Sending to other people moves to v0.3 |
+| 2026-12-29 | The relay sends pushes itself, if its operator has a key ([0005](decisions/0005-push-in-the-relay.md)). Replaces the push gateway |
+| 2026-12-29 | On the iPhone, photos and videos are saved in Photos, and other files in Files |
+| 2026-12-29 | The Mac app updates itself unless that's turned off. Updates are on GitHub |
 
 ## Risks
 

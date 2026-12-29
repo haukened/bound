@@ -51,7 +51,7 @@ Changing the CLA later means asking contributors to accept the new version.
 - Lock files are committed. CI checks licenses and known vulnerabilities.
 - Cryptography comes from CryptoKit and established Rust libraries. No custom primitives.
 
-## Distribution for v0.1
+## Distribution
 
 | Component | Channel |
 |---|---|
@@ -100,9 +100,25 @@ In [App Store Connect](https://appstoreconnect.apple.com):
 
 Tried with a real account on 2026-12-29: with an Admin key, Xcode makes the iPhone app's certificate and profiles by itself. For the Mac app, Apple refuses to sign in the cloud with an API key, so `release.sh` uses the certificate and the profile above.
 
+### Mac updates
+
+From v0.2, the Mac app updates itself with [Sparkle](https://sparkle-project.org/documentation/).
+
+| Item | Place |
+|---|---|
+| The app, notarized | The GitHub release for its tag |
+| The list of versions, `appcast.xml` | A GitHub release named `mac-updates`, which never moves. "Latest release" wouldn't do, because it skips pre-releases and the relay's releases are in the same repository |
+| The key that signs both | The keychain of the Mac that releases, and a backup. Never GitHub |
+
+- The app refuses an update or a list without a valid signature. Updates also have to be signed with the same Developer ID.
+- Bound asks once a day, and sends nothing about the owner or the Mac. GitHub sees the IP address and the time. With "Update automatically" off, it asks only when told to.
+- Test versions are marked `beta` in the list. Only Macs that already run a test version are offered them.
+- **If the signing key is lost,** Sparkle accepts a new one only in an update that's still signed with the same Developer ID. *Unconfirmed* together with a signed list, so keep the backup.
+- **If the place has to change,** one last version at the old place names the new one.
+
 ### App privacy
 
-Apple [counts data as collected](https://developer.apple.com/app-store/app-privacy-details/) if the publisher or its partners can read it later. Bound sends nothing to its publisher. Files go to the owner's devices, or encrypted to a relay that the owner chose. The privacy manifests in the apps say the same. This changes if the project ever hosts relays or a push gateway.
+Apple [counts data as collected](https://developer.apple.com/app-store/app-privacy-details/) if the publisher or its partners can read it later. Bound sends nothing to its publisher. Files go to the owner's devices, or encrypted to a relay that the owner chose. The privacy manifests in the apps say the same. This has to be answered again before the publisher's relay is offered to others, and before push is released, because that relay then has push tokens.
 
 ### Encryption export rules
 

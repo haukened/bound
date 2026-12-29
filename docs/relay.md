@@ -22,6 +22,7 @@ One container, one data volume, SQLite for records and plain files for transfers
 | `BOUND_MIN_FREE_DISK` | 5 GB |
 | `BOUND_MAX_STORAGE` | None; total for all identities |
 | `BOUND_MAX_UNFINISHED` | 20 unfinished uploads per identity |
+| `BOUND_APNS_KEY_FILE`, `BOUND_APNS_KEY_ID`, `BOUND_APNS_TEAM_ID`, `BOUND_APNS_TOPIC` | None: no [push](#push) (from v0.2) |
 | `BOUND_MAX_CONCURRENT` | 32 file parts arriving at once, half of them for one identity |
 
 **TLS:** the relay sits behind a reverse proxy that provides a certificate the phone already trusts. [Running a relay](running-a-relay.md) has a complete example with automatic certificates. Proxies must also limit how long a client may take to send its headers, and how many connections it may have, because the relay doesn't. Proxies must allow 64 MiB request bodies, slow uploads and 60-second waiting requests. No proxy login page may sit in front, because iOS can't complete one in the background.
@@ -145,6 +146,21 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 - **Remove an identity:** `bound-relay identities` lists who may use the relay. `bound-relay remove <ID>` deletes an identity's log, transfers and status records, and the copy from before the last upgrade. It works at once, also while the relay runs. Your own backups still have the log.
 - **Moving relays:** an owner registers with the new relay and adds a "change inbox relay" entry. Waiting transfers aren't moved.
 
-## Push gateway (not in v0.1)
+## Push
 
-A self-hosted relay can't wake phones, because iOS push requires the app publisher's credentials. Phones receiving in the background will later need a small publisher-run service that sends "check your inbox" with no other content. It isn't needed in v0.1, because the Mac is the background receiver.
+From v0.2. Push tells an iPhone about a file while Bound is closed. **It's optional, and most relays won't have it.** Apple accepts pushes only with a key that belongs to the app's publisher, so an operator needs a developer account and an app of their own ([decision 0005](decisions/0005-push-in-the-relay.md)).
+
+**Settings.** All four `BOUND_APNS_` settings turn it on: the path of the key file that Apple provides, its ID, the team ID, and the app's bundle ID as the topic. With none, the relay makes no outgoing connections. With only some, or a key that can't be read, it doesn't start.
+
+**What causes a push.** A transfer became **Stored**, and the device it's for saved a push token. Nothing else does, and no request asks for one.
+
+- There's one push for each transfer. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
+- A device gets at most 60 in an hour. Beyond that, files wait without one.
+- The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends. Uploads never wait for it.
+- If Apple says that the token isn't valid, the relay deletes it. It also deletes the token of a removed device, and one that the app hasn't renewed for 90 days.
+
+**What Apple gets.** The device's token, "A file is waiting", the transfer's random ID, and when to give up. No name, size, sender or relay address.
+
+**How Apple knows the relay.** Each request has a token signed with the key (ES256), which the relay renews every 40 minutes. The relay connects only to `api.push.apple.com` on port 443, checks Apple's certificate, and follows no redirects.
+
+**Logs and metrics.** `push_failed` has Apple's reason. `bound_pushes_total` counts by `result`: sent, refused, failed. Neither has tokens, the key or transfer IDs. If Apple refuses the key itself, `/readyz?verbose` says so, and the relay goes on without push.

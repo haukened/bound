@@ -196,11 +196,19 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 - Large files: if the extension cannot encrypt within its limits, it copies the file to the shared container and asks the user to continue in the app. The app can use a [continued processing task](https://developer.apple.com/documentation/backgroundtasks/bgcontinuedprocessingtask), which shows progress and can be cancelled by the user or system.
 - Encrypting before upload temporarily needs free space about equal to the file size.
 
+**From v0.2, for receiving:**
+
+- A push starts Bound's notification extension for about 30 seconds. It reads the offer, shows what the file is and, with "Save automatically" on, starts the download. It shares the app's data in the same way as the share extension.
+- Downloads use background sessions too, [one request for each part](protocol.md#downloading-in-parts). When they're done, iOS wakes the app, which checks and saves the file and sends the receipt.
+- **None of this is proven on a real iPhone yet** (P12 to P14 in [plan.md](plan.md#v02-prototypes)).
+
 ## macOS behaviour
 
 - The app registers as a login item with `SMAppService` and lives in the menu bar.
 - It checks the relay on launch, on wake ([`didWakeNotification`](https://developer.apple.com/documentation/appkit/nsworkspace/didwakenotification)), on network change, and holds a long-poll request while awake.
 - It does not wake a sleeping Mac.
+- From v0.2 it [updates itself](licensing-and-release.md#mac-updates) with [Sparkle](https://sparkle-project.org), which only the Mac app contains.
+- From v0.2 it also sends. Uploads need Bound running. After sleep, or when it's opened again, they go on where they stopped.
 
 ## Local network permission
 

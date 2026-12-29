@@ -2,7 +2,7 @@
 
 Status: draft
 
-**v0.1 scope:** sending between the owner's own devices, over LAN or relay. Sending to contacts is specified here but built in the next release. Exact formats are in [protocol.md](protocol.md).
+**Scope:** v0.1 sends from an iPhone to a Mac of the same owner, and v0.2 between all of the owner's devices, over LAN or relay. Sending to contacts is specified here but built in v0.3. Exact formats are in [protocol.md](protocol.md).
 
 ## Model
 
@@ -31,14 +31,14 @@ Use reviewed constructions (HPKE is the leading candidate). Reserve algorithm id
 ### Consequences
 
 - Contacts can see how many devices a person has, though not their names.
-- A device enrolled after a file was sent cannot open it by default. In the next release, an existing eligible device will be able to grant it access with the owner's approval, using a separate signed object so the original signatures stay valid. New devices never silently gain access. Transfers the sender targeted at one device can't be granted to another.
+- A device enrolled after a file was sent cannot open it by default. In a later release, an existing eligible device will be able to grant it access with the owner's approval, using a separate signed object so the original signatures stay valid. New devices never silently gain access. Transfers the sender targeted at one device can't be granted to another.
 - If every device is lost, waiting files cannot be recovered, even with the recovery key.
 
 ## Accepting
 
 1. Every eligible device can decrypt the manifest and show sender, name, type and size.
 2. The person accepts on one device, which claims the transfer from the relay on a renewable lease.
-3. (Next release; v0.1 always targets one device.) Other devices show "Accepted on My Mac". If the lease lapses, any of them can accept.
+3. (v0.3; until then a file is always for one device.) Other devices show "Accepted on My Mac". If the lease lapses, any of them can accept.
 4. The device downloads, verifies, saves, and then sends a signed receipt.
 
 Automatic saving is available only for files from the owner's own devices. It is off until the owner enables it on the receiving device.
@@ -79,7 +79,7 @@ Every limit is configurable. These are the defaults:
 | Largest file through a relay | 5 GB | Relay operator |
 | Storage per identity | 20 GB | Relay operator |
 | Largest file over LAN | None | - |
-| Cellular upload without asking | 200 MB | Sender, in app settings |
+| Cellular use without asking, for sending and receiving | 200 MB | The owner of the phone, in app settings |
 | Expiry | 7 days | Sender: a default in app settings, changeable per transfer |
 
 - **Full inbox:** the relay refuses the upload. The transfer returns to **Queued** with the reason, and the app retries when it next runs.
@@ -88,14 +88,14 @@ Every limit is configurable. These are the defaults:
 ## Cancelling
 
 - **Queued or Sending:** the transfer stops and partial data is deleted.
-- **Stored:** the relay is asked to delete it. If a device has already claimed it, cancelling is refused.
+- **Stored:** the relay is asked to delete it. If a device has already claimed it, cancelling is refused. An iPhone that downloads in the background can hold its claim for up to a day.
 - **Delivered:** cannot be cancelled. The app never claims to remove a file from another device.
 
 ## Transport constraints
 
 - Relay uploads are HTTPS requests of at most 64 MiB each, from already encrypted files on disk, so iOS can continue them after the share sheet closes. Force-quitting the app cancels them ([architecture.md](architecture.md#ios-behaviour)).
 - Policy is checked before a route is chosen. A blocked transfer is blocked on every route.
-- v0.1 uses LAN and relay only. Offline radio paths are prototyped alongside it.
+- Bound uses LAN and relay only. Offline radio paths are prototyped alongside it.
 
 ## Open questions
 
