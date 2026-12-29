@@ -14,7 +14,9 @@ permissions:
 
 jobs:
   apps:
-    runs-on: xcode-27
+    # The owner's branches run on the owner's Mac, which turns everything else away.
+    # Everyone else's run on GitHub's.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'bound-mac' || 'xcode-27' }}
     timeout-minutes: 45
     env:
       # The version that the apps are developed with. Others can fail to compile them.
@@ -25,12 +27,12 @@ jobs:
           REF: ${{ github.ref }}
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+          git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -qf FETCH_HEAD && git clean -ffdq
       # Its first start takes minutes, so that goes on during the builds.
       - name: Start the simulator
         run: |
           id=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"][] | select(.name == "iPhone 17") | .udid' | head -1)
-          xcrun simctl boot "$id"
+          xcrun simctl boot "$id" || xcrun simctl list devices booted | grep -q "$id"
           echo "SIMULATOR=$id" >> "$GITHUB_ENV"
       - name: Build the core
         run: ./apps/apple/build-core.sh
