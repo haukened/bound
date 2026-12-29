@@ -26,7 +26,7 @@ M1 · Size M · Depends on: E1-01 · Spec: [recovery](../identity.md#recovery)
 M1 · Size L · Depends on: E1-01 · Spec: [enrollment](../protocol.md#enrollment)
 
 - Given both devices are on the same network with internet off, when I scan, compare codes and confirm, then both list each other.
-- Given the codes differ and I reject, then nothing is added on either device.
+- Given the codes differ and I reject, then nothing is added on either device, and I'm told someone may be interfering.
 - Given a session is over 5 minutes old or already used, then scanning it fails with "Not added, code expired".
 - Given someone else scans a photo of the QR code, then the attempt can't finish without my confirmation on both devices.
 - Given I don't pass Face ID, Touch ID or passcode, then the device isn't added.
@@ -52,7 +52,7 @@ M1 · Size M · Depends on: E1-04 · Spec: [revocation limits](../identity.md#re
 - Given another device hasn't synced, then I see that it doesn't know yet, and it can still find my other devices and learn of the removal.
 - Given I fail or cancel the presence check, then nothing changes.
 - Given a third device was added elsewhere, when it connects before this one knows it, then only log entries are exchanged until it's verified.
-- Given I want to know what removal does, then [help](../help.md#removing-a-device) says that files already saved stay on the device.
+- Given I'm removing a device, then the confirmation says that files it already saved stay on it.
 
 ## E1-06 Recover after losing every device
 **As an** owner **I want** to restore my identity on a new device **so that** I can remove the lost ones.
@@ -62,7 +62,7 @@ M3 · Size L · Depends on: E1-02, E1-05, E7-02 · Spec: [recovery](../identity.
 - Given my 24 words and relay address, when I recover, then the new device joins the same identity, and I see the old devices' names and can remove them in the same step.
 - Given a mistyped word, then the checksum error is caught before contacting the relay.
 - Given a removed device had made changes, then my recovery-signed entry overrides them.
-- Given files were waiting, then [help](../help.md#your-recovery-key) says they can't be recovered.
+- Given files were waiting, then I'm told they can't be recovered.
 - Given there's no copy of my log, then I'm told that I need a new identity.
 
 ## E1-07 Resolve a device-list conflict

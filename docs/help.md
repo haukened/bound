@@ -1,6 +1,6 @@
 # Help
 
-Status: draft for v0.1, which isn't released yet. The app keeps its words short; the explanations are here.
+Status: draft for v0.1, which isn't released yet. The app explains briefly; there's more here.
 
 ## When can I turn off my phone?
 

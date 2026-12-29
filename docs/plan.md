@@ -25,7 +25,7 @@ Take a photo on a walk, share it to your Mac, and put your phone away. The Mac i
 | [transports.md](transports.md) | Route selection, future offline paths |
 | [relay.md](relay.md) | Running a relay |
 | [ux.md](ux.md) | Screens and wording. Follows the Bound design system |
-| [help.md](help.md) | Explanations for users, kept out of the app |
+| [help.md](help.md) | Longer explanations for users |
 | [threat-model.md](threat-model.md) | Adversaries, controls, limits |
 | [licensing-and-release.md](licensing-and-release.md) | License exception, contributions, distribution |
 | [stories/](stories/README.md) | User stories |
@@ -109,7 +109,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 |---|---|
 | iOS limits background uploads more than documented | P1 to P3 in the first TestFlight build, before relay sending is built |
 | A design mistake in the custom parts of the protocol | Reviewed building blocks, test vectors, outside review (E9-06) |
-| Users swipe the app away before "Sent" | Help explains it; detect and resume |
+| Users swipe the app away before "Sent" | The file's screen and help explain it; detect and resume |
 | Home users can't make a relay reachable | Say so early; provide a hosted-server guide |
 | App Store rejects the license or design | Early TestFlight submission; legal review if one becomes available |
 | Name conflict | Check before public TestFlight |
