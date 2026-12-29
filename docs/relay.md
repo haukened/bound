@@ -28,7 +28,7 @@ One container, one data volume, SQLite for records and plain files for transfers
 
 **Trusted proxies:** the relay won't start if `BOUND_TRUSTED_PROXIES` is missing, invalid, or covers every address. It believes `X-Forwarded-For` only when the direct connection comes from a listed address. It then reads `X-Forwarded-For` from right to left and uses the first address that isn't a listed proxy. Otherwise it ignores the header. The proxy must overwrite, not append to, values sent by clients. The result is used for rate limits and security events.
 
-**Builds:** one image with separate native builds for `linux/amd64` and `linux/arm64`. Each is a single static binary (musl) in an otherwise empty image. Builds target any 64-bit CPU of that type; encryption and hashing detect faster CPU instructions when they run, so there is no build per CPU model.
+**Builds:** one image with separate native builds for `linux/amd64` and `linux/arm64`. Each is a single static binary (musl) in an otherwise empty image. Builds target any 64-bit CPU of that type; encryption and hashing detect faster CPU instructions when they run, so there is no build per CPU model. Releases are signed, and [operators can verify them](running-a-relay.md#use-a-released-image).
 
 **Container:** runs as non-root user `10001` with a read-only root filesystem, no added capabilities, the data volume, and a small `/tmp`. On `SIGTERM` it stops accepting work, finishes or drops requests within 10 seconds, and exits. Interrupted parts are sent again.
 

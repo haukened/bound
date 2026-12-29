@@ -1,4 +1,5 @@
 /target
 /apps/apple/Generated
+/apps/apple/Release
 xcuserdata
 deploy/.env

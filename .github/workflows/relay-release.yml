@@ -1,0 +1,154 @@
+# Publishes the relay's image when a tag such as relay-v0.1.0 is pushed. Builds and checks it like
+# the Relay workflow, then signs it. The version's tag appears last, so a release that failed
+# anywhere can't be pulled by its version. docs/running-a-relay.md says how to verify one.
+#
+# Uses one action, GitHub's own actions/attest, pinned by commit. It signs with a certificate that
+# GitHub gives this run only, so there's no signing key to keep. Without it, we'd have to download
+# another signing tool and trust that instead.
+name: Relay release
+
+on:
+  push:
+    tags: ["relay-v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: /home/runner/work
+
+env:
+  IMAGE: ghcr.io/haukened/bound-relay
+  REPO: ${{ github.server_url }}/${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  image:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      amd64: ${{ steps.push.outputs.amd64 }}
+      arm64: ${{ steps.push.outputs.arm64 }}
+    steps:
+      # By commit, so that every job uses the same one even if the tag moves.
+      - name: Get the code
+        run: |
+          git init -q src && cd src
+          git fetch -q --depth 1 "$REPO" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+      - name: The tag matches the version
+        working-directory: /home/runner/work/src
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "bound-relay").version')
+          [ "$TAG" = "relay-v$version" ] || { echo "The tag is $TAG, but Cargo.toml says $version"; exit 1; }
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "$version can't be an image's tag"; exit 1; }
+      # Docker's own provenance is off. It isn't signed, and would turn each image into a list.
+      - name: Build and check the image
+        working-directory: /home/runner/work/src
+        run: |
+          docker build --provenance=false -f crates/bound-relay/Dockerfile -t bound-relay \
+            --label "org.opencontainers.image.source=$REPO" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${TAG#relay-v}" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
+            --label "org.opencontainers.image.description=A Bound relay. It keeps encrypted files until your devices get them." .
+          crates/bound-relay/container-check.sh bound-relay
+          deploy/check.sh
+          deploy/crowdsec/check.sh bound-relay
+      - name: Push the image that was checked
+        id: push
+        env:
+          ARCH: ${{ matrix.arch }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          image=$IMAGE:${TAG#relay-v}-$ARCH
+          docker tag bound-relay "$image"
+          docker login ghcr.io -u "$ACTOR" --password-stdin <<< "$TOKEN"
+          docker push "$image"
+          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | sed -n "s|^$IMAGE@||p")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$ARCH=$digest" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      # These two are for signing.
+      id-token: write
+      attestations: write
+    steps:
+      - name: Get the code
+        run: |
+          git init -q src && cd src
+          git fetch -q --depth 1 "$REPO" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+      - name: List what's inside
+        working-directory: /home/runner/work/src
+        run: python3 scripts/relay-sbom.py > "$RUNNER_TEMP/sbom.spdx.json"
+      - name: Combine the images
+        id: combine
+        env:
+          AMD64: ${{ needs.image.outputs.amd64 }}
+          ARM64: ${{ needs.image.outputs.arm64 }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          version=${TAG#relay-v}
+          docker login ghcr.io -u "$ACTOR" --password-stdin <<< "$TOKEN"
+          # A published version never changes. Any answer but "not found" stops the release.
+          if answer=$(docker buildx imagetools inspect "$IMAGE:$version" 2>&1); then echo "$version is already published"; exit 1; fi
+          grep -qi 'not found' <<< "$answer" || { echo "$answer"; exit 1; }
+          docker buildx imagetools create -t "$IMAGE:$version-unsigned" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          list=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:$version-unsigned")
+          [ "$(jq -r '[.manifests[] | "\(.platform.architecture) \(.digest)"] | sort | join(",")' <<< "$list")" = "amd64 $AMD64,arm64 $ARM64" ]
+          digest=$(jq -r .digest <<< "$list")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign where the image came from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.combine.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Sign what's inside
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.combine.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Verify it like an operator, then publish the version
+        env:
+          DIGEST: ${{ steps.combine.outputs.digest }}
+          AMD64: ${{ needs.image.outputs.amd64 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=${TAG#relay-v}
+          verify() {
+            gh attestation verify "oci://$IMAGE@$1" --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/relay-release.yml" "${@:2}"
+          }
+          verify "$DIGEST" --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA"
+          verify "$DIGEST" --source-ref "refs/tags/$TAG" --predicate-type https://spdx.dev/Document/v2.3
+          # The command must also refuse: another release's tag, and an image that wasn't signed.
+          if verify "$DIGEST" --source-ref "refs/tags/$TAG-other"; then echo "Accepted the wrong tag"; exit 1; fi
+          if verify "$AMD64" --source-ref "refs/tags/$TAG"; then echo "Accepted an unsigned image"; exit 1; fi
+          docker buildx imagetools create -t "$IMAGE:$version" "$IMAGE@$DIGEST"
+          [ "$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:$version" | jq -r .digest)" = "$DIGEST" ]
+          echo "Published \`$IMAGE:$version@$DIGEST\`" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -43,6 +43,7 @@ An unlocked stolen device could enroll an attacker's device or revoke the owner'
 - The recovery key outranks devices. An entry signed by it can undo earlier device-signed entries.
 - If a contact sees two different entries with the same sequence number, sending to that person pauses until a recovery-signed entry resolves it.
 - Contacts are told when a person's devices change.
+- Contacts see each other when they're nearby, once both have added the other. Nobody else nearby is ever shown, and strangers can't tell whose device it is. How contacts recognize each other nearby has yet to be specified.
 - Conflicts can also happen innocently, when two devices make changes while apart. The owner resolves either kind with the recovery key.
 
 **Settling a conflict.** The device shows both versions from where they part, and the owner chooses one and enters the 24 words. The recovery key then signs the first entry of that version, in place of the device that did. Its hash stays the same, so the changes after it remain valid, and every other device adopts that version when it next connects.
