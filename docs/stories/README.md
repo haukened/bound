@@ -14,6 +14,8 @@ No story is done until its part of this list has passed on a real iPhone and Mac
 
 Passed on 2026-12-29 with the first signed builds: the Mac app opened, a Mac was set up and an iPhone was added to it, and a photo went over directly, both on a shared Wi-Fi and after the iPhone had left it. With Wi-Fi off, the photo waited, and it arrived once Wi-Fi was on again. The Mac asked for a fingerprint about a dozen times during setup, because listing keychain items asks for it while the recovery words are among them. Bound no longer lists that one. Check again that setup asks once.
 
+Also passed that day: a relay added on the iPhone reached the Mac by itself, a file sent over cellular arrived through the relay, and the "Delivered" notification came while the iPhone was locked, with the filename hidden until Face ID unlocked it.
+
 Still to check:
 
 | Check | Stories |
@@ -26,7 +28,6 @@ Still to check:
 | Refusing Local Network, camera, Bluetooth and notifications | E1-10, E1-11, E3-01, E6-03 |
 | Sharing from Photos and Files: one item, several, and one too large for the extension | E2-01, E2-04 |
 | An upload finishes with the phone locked and Bound closed, also after the network drops and through a proxy that limits requests to 100 MB | E4-01, E3-05 |
-| The "Sent" notification comes, without a filename on the lock screen | E6-03 |
 | The cellular limit, "Send now", and cellular turned off | E2-07 |
 | The Mac fetches files within 30 seconds of waking, and after a restart and first unlock | E4-03 |
 | Bound opens at login, and says so when that's turned off in System Settings | E5-06 |
