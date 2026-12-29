@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Fails if a crate depends on something docs/architecture.md doesn't allow."""
+import json
+import subprocess
+import sys
+
+# Crates not listed here are refused until they're added on purpose.
+ALLOWED = {
+    "bound-domain": {"p256", "sha2"},
+    "bound-wire": {"bound-domain", "minicbor"},
+}
+
+metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+problems = []
+for package in metadata["packages"]:
+    name = package["name"]
+    if name not in ALLOWED:
+        problems.append(f"{name}: not listed in scripts/check-dependencies.py")
+        continue
+    # Test-only dependencies don't ship.
+    used = {d["name"] for d in package["dependencies"] if d["kind"] != "dev"}
+    problems += [f"{name} may not depend on {d}" for d in sorted(used - ALLOWED[name])]
+print("\n".join(problems) or "Dependencies point the right way.")
+sys.exit(bool(problems))

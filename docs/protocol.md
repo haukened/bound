@@ -6,17 +6,44 @@ All structures are deterministic CBOR. Signatures are ECDSA P-256 with SHA-256 o
 
 ## Identity log
 
-Each entry contains: `version`, `sequence`, `previous_hash`, `type`, `body`, and one or more signatures. The identity ID is the SHA-256 hash of entry 0. Entry types and required signers are listed in [identity.md](identity.md).
+Each entry contains: `version`, `sequence`, `previous_hash`, `time`, `type`, `body`, and one or more signatures. Entry types and required signers are listed in [identity.md](identity.md).
+
+- **Hash:** SHA-256 over the label `bound/v1/log-entry` and the encoded entry **without** its signatures. Signing the same entry again therefore doesn't create a conflict. The identity ID is the hash of entry 0.
+- **Signatures** cover the same bytes. An entry has exactly the signatures its type requires, and no others.
+- **`time`** is what the signing device claims. It's only for display and never decides anything.
+- **A device** is listed with its signing, agreement and admin public keys and whether it says they are in secure hardware. Its ID is the SHA-256 hash of its signing key. No key may appear twice in a log, so a removed device returns only with new keys.
 
 Rules for accepting a log:
 
 1. Sequence numbers are continuous and hashes link.
 2. Every signer was active immediately before the entry. A new device also signs its own enrollment.
 3. If two valid entries share a sequence number, stop using the log for new transfers.
-4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. Between two recovery-signed branches, treat as conflict and stop.
+4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop.
 5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
 6. A device with any restriction can't sign log entries that change devices or policy. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
+
+**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, and a log at most 4,096 entries.
+
+```text
+log        = [entry, ...]
+entry      = [content, [[signer, signature], ...]]
+content    = [1, sequence, previous_hash, time, type, body]
+signer     = device ID, or null for the recovery key
+device     = [signing_key, agreement_key, admin_key, protection, sealed_name]
+policy     = [may_send, may_receive, may_use_relay]
+```
+
+| Type | Body |
+|---|---|
+| 0 Create | `[device, recovery_key]` |
+| 1 Enroll | `[device, policy]` |
+| 2 Revoke | `[device ID, sealed_discovery_key]` |
+| 3 Set policy | `[device ID, policy]` |
+| 4 Replace recovery key | `[recovery_key]` |
+| 5 Set relay | `[sealed_relay or null]` |
+
+Public keys are 33-byte compressed points, signatures are 64 bytes (`r` then `s`), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software.
 
 Two devices that change the log while apart create a conflict. To make this rare, a device fetches the latest log from the relay, if one is reachable, before signing a change. A conflict is resolved with the recovery key.
 
