@@ -7,15 +7,13 @@ struct DeviceView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var asking = false
 
+    private var added: Date { Date(timeIntervalSince1970: TimeInterval(device.added)) }
+
     var body: some View {
         Screen(device.shownName) {
             Card {
-                Row(title: "Added") {
-                    Text(Date(timeIntervalSince1970: TimeInterval(device.added)), format: .dateTime.month().day().year())
-                        .font(.subheadline)
-                        .foregroundStyle(Color.boundTextSecondary)
-                }
-                .accessibilityElement(children: .combine)
+                Row(title: "Added", value: added.formatted(.dateTime.month().day().year())) {}
+                    .accessibilityElement(children: .combine)
                 if !device.inHardware { Row(title: "Software keys") {} }
             }
         } buttons: {

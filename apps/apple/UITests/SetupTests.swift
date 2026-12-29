@@ -36,6 +36,8 @@ final class SetupTests: AppTestCase {
         saved.tap()
         let current = app.descendants(matching: .any)["Current 24 words"].firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 5))
+        // Very large text pushes the field below the button.
+        if current.frame.midY > app.buttons["Replace"].frame.minY { app.swipeUp() }
         current.tap()
         current.typeText((["wrong"] + words.dropFirst()).joined(separator: " "))
         app.buttons["Replace"].tap()

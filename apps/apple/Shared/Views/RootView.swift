@@ -100,21 +100,14 @@ struct AddDeviceButton: View {
 /// Whether the recovery key is saved. If it isn't, it opens the words.
 struct RecoveryKeyCard: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Card {
             if model.recoveryKeySaved {
-                // Side by side, unless the text is so large that they need a line each.
                 NavigationLink {
                     ReplaceKeyView()
                 } label: {
-                    Row(title: "Recovery key", detail: textSize.isAccessibilitySize ? "Saved" : nil) {
-                        if !textSize.isAccessibilitySize {
-                            Text("Saved").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
-                        }
-                        Chevron()
-                    }
+                    Row(title: "Recovery key", value: "Saved") { Chevron() }
                 }
                 .buttonStyle(.plain)
             } else {

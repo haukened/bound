@@ -159,9 +159,12 @@ struct Card<Content: View>: View {
 struct Row<Trailing: View>: View {
     let title: String
     var detail: String?
+    /// Goes at the end of the line, or below the title if the text is very large.
+    var value: String?
     var symbol: String?
     @ViewBuilder var trailing: Trailing
     @ScaledMetric private var symbolWidth: CGFloat = 24
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         HStack(spacing: Space.medium) {
@@ -170,15 +173,21 @@ struct Row<Trailing: View>: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.semibold))
-                if let detail { Text(detail).font(.subheadline).foregroundStyle(Color.boundTextSecondary) }
+                if let detail { secondary(detail) }
+                if let value, textSize.isAccessibilitySize { secondary(value) }
             }
             Spacer(minLength: 0)
+            if let value, !textSize.isAccessibilitySize { secondary(value) }
             trailing
         }
         .padding(.horizontal, Space.medium)
         .padding(.vertical, Space.small)
         .frame(minHeight: Space.row)
         .contentShape(.rect)
+    }
+
+    private func secondary(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(Color.boundTextSecondary)
     }
 }
 
