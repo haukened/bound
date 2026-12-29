@@ -53,6 +53,11 @@ impl DiskParts {
         Ok(Self { folder: folder.into() })
     }
 
+    /// Uses this folder while a relay may be writing to it.
+    pub fn open_beside(folder: &Path) -> Self {
+        Self { folder: folder.into() }
+    }
+
     fn of(&self, transfer: TransferId) -> PathBuf {
         self.folder.join(hex(&transfer.0))
     }

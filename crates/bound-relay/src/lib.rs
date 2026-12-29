@@ -1,5 +1,6 @@
 //! A Bound relay: HTTP, SQLite and disk around the rules in `bound-relay-core`.
 
+pub mod care;
 mod client_ip;
 pub mod config;
 mod gate;
