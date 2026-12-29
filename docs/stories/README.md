@@ -23,7 +23,7 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 | [E9-04](e9-release.md) | Share protocol test vectors | M | none |
 | [E9-07](e9-release.md) | Keep the core free of I/O and storage replaceable | M | none |
 
-## M2 (16 stories)
+## M2 (17 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -32,6 +32,7 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 | [E2-03](e2-sending.md) | See details before sending | S | E2-02 |
 | [E2-04](e2-sending.md) | Encrypt without altering the file | L | E1-01, E9-04 |
 | [E2-05](e2-sending.md) | Manage the outbox | M | E2-04, E6-01 |
+| [E2-08](e2-sending.md) | Send from the app | M | E2-01, E2-02 |
 | [E3-02](e3-lan.md) | Transfer directly | L | E1-03, E2-04, E3-01 |
 | [E3-03](e3-lan.md) | Work with no internet and no relay | S | E3-02 |
 | [E3-04](e3-lan.md) | Resume an interrupted transfer | M | E3-02 |

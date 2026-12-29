@@ -70,3 +70,14 @@ M3 · Size S · Depends on: E4-01 · Spec: [limits](../delivery.md#limits)
 - Given a larger file, then it waits for Wi-Fi and offers **Send now**.
 - Given I change the 200 MB threshold in settings, then the new value applies to later transfers.
 - Given I turn cellular uploads off, then nothing uploads on cellular.
+
+## E2-08 Send from the app
+**As a** sender **I want** to pick a file inside Bound **so that** I don't have to find it in another app first.
+
+M2 · Size M · Depends on: E2-01, E2-02 · Spec: [main screens](../ux.md#main-screens-iphone)
+
+- Given Home, when I tap Send and pick a photo or file, then "Send to" opens with it.
+- Given I tap a nearby device first, then it's already selected.
+- Given a photo, then the original is sent, as from the share sheet.
+- Given I pick something that can't be read, then I'm told and nothing is sent.
+- Given I send from the app, then the transfer behaves exactly like one from the share sheet.
