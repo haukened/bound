@@ -1,10 +1,10 @@
 //! What a device says to its owner's relay.
 use alloc::{format, string::String, vec::Vec};
 
-use bound_domain::{Entry, IdentityLog, MergeOutcome, OwnerSecret, DeviceId, Signature};
+use bound_domain::{DeviceId, Entry, IdentityLog, MergeOutcome, OwnerSecret, Signature, TransferId};
 use bound_wire::{
-    Caller, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, Request, decode_log_entries, encode_caller, encode_log, encode_log_entries,
-    encode_registration, request_to_sign, write_header,
+    Caller, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, Offer, Request, UploadPart, decode_log_entries, encode_caller, encode_log, encode_log_entries,
+    encode_registration, encode_upload_part, part_to_sign, request_to_sign, write_header,
 };
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -13,6 +13,7 @@ use crate::{
     channel::Refused,
     pairing::random,
     secrets::{open_relay, sealed_secrets},
+    sending::may_transfer,
     sync::missing_after,
 };
 
@@ -60,10 +61,57 @@ impl RelayRequest {
     }
 }
 
+/// One part of a transfer to upload, before this device has signed it. It names no relay and no
+/// time, so it can be prepared long before.
+pub struct PartToUpload(UploadPart);
+
+impl PartToUpload {
+    /// Part 0 is the encoded offer. The others are the encrypted file. `None` if there's no such part,
+    /// or if it has another length.
+    pub fn new(offer: &Offer, number: u64, bytes: u64, hash: [u8; 32]) -> Option<Self> {
+        let part = UploadPart { preamble: offer.preamble.clone(), number, bytes, hash };
+        part.fits().then_some(Self(part))
+    }
+
+    /// The path to put it at.
+    pub fn path(&self) -> String {
+        format!("{}/parts/{}", transfer_path(self.0.preamble.transfer), self.0.number)
+    }
+
+    /// What this device's signing key must sign.
+    pub fn to_sign(&self) -> Vec<u8> {
+        part_to_sign(&self.0)
+    }
+
+    /// The value of the header `Bound-Part`.
+    pub fn header(&self, signature: &Signature) -> String {
+        write_header(&encode_upload_part(&self.0, signature))
+    }
+}
+
+/// The path of a transfer at a relay.
+pub fn transfer_path(id: TransferId) -> String {
+    format!("/v1/transfers/{}", hex(&id.0))
+}
+
+/// The path of the prekeys that a device made.
+pub fn prekeys_path(device: DeviceId) -> String {
+    format!("/v1/devices/{}/prekeys", hex(&device.0))
+}
+
+/// Whether this device may send to that one through the relay.
+pub fn may_use_relay(log: &IdentityLog, me: DeviceId, to: DeviceId) -> bool {
+    let may = |id| log.active(&id).is_some_and(|device| device.policy.may_use_relay);
+    may_transfer(log, me, to).is_some() && may(me) && may(to)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The path of an identity's log at a relay.
 pub fn log_path(log: &IdentityLog) -> String {
-    let id: String = log.id().0.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("/v1/identities/{id}/log")
+    format!("/v1/identities/{}/log", hex(&log.id().0))
 }
 
 /// The address of the relay in use, or `None` if there's none or this device can't read it.

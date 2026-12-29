@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use bound_client::{Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore, encode_offer};
+use bound_client::{AtRelay, Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore, encode_offer};
 use bound_domain::{CHUNK_BYTES, DeviceId, Outcome, Problem, TransferId, TransferState, chunks};
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};
@@ -228,6 +228,7 @@ impl Exchange {
                     created_at: now,
                     expires_at: offer.preamble.expires_at,
                     state: wanted,
+                    at_relay: AtRelay::Nothing,
                 };
                 self.transfers.store.lock().add_transfer(&transfer, &encode_offer(offer))?;
                 self.transfers.keep_thumbnail(&transfer, opened.manifest.thumbnail.as_deref());

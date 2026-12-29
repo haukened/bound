@@ -52,6 +52,9 @@ impl RelayStore for Memory {
     fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError> {
         Ok(self.transfers.values().filter(|t| t.end.is_none()).cloned().collect())
     }
+    fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError> {
+        Ok(self.transfers.values().filter(|t| t.preamble.sender == sender && t.end.is_some()).count() as u64)
+    }
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
         self.transfers.remove(&id);
         Ok(())

@@ -6,7 +6,7 @@ use std::{
 };
 
 use bound_client::{Sealing, Unsealing, numbered_file_name};
-use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD};
+use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, PART_BYTES};
 use sha2::{Digest, Sha256};
 
 /// Why a file couldn't be read, written or checked.
@@ -29,18 +29,57 @@ impl From<io::Error> for FileError {
     }
 }
 
-/// Encrypts a whole file into another. If anything goes wrong, nothing is left of the second.
-/// `progress` hears how many bytes are done, and returns whether to go on.
+/// Where a part of an encrypted file is. Part 0 is the offer, and the file itself starts at part 1.
+/// Each part is a file, as iOS only uploads whole files while an app isn't running.
+pub fn part_of(folder: &Path, number: u64) -> PathBuf {
+    folder.join(number.to_string())
+}
+
+/// Writes encrypted chunks to the parts of a new folder.
+struct Parts<'a> {
+    folder: &'a Path,
+    number: u64,
+    open: Option<File>,
+    left: u64,
+}
+
+impl Parts<'_> {
+    fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let file = match &mut self.open {
+                Some(file) if self.left > 0 => file,
+                open => {
+                    if let Some(full) = open.take() {
+                        full.sync_all()?;
+                    }
+                    self.number += 1;
+                    self.left = PART_BYTES.get();
+                    open.insert(File::create(part_of(self.folder, self.number))?)
+                }
+            };
+            let fits = usize::try_from(self.left).unwrap_or(usize::MAX).min(bytes.len());
+            let (now, later) = bytes.split_at(fits);
+            file.write_all(now)?;
+            self.left -= now.len() as u64;
+            bytes = later;
+        }
+        Ok(())
+    }
+}
+
+/// Encrypts a whole file into the parts of a new folder. If anything goes wrong, nothing is left of
+/// the folder. `progress` hears how many bytes are done, and returns whether to go on.
 pub fn seal_file(from: &Path, to: &Path, sealing: &mut Sealing, mut progress: impl FnMut(u64) -> bool) -> Result<(), FileError> {
     let mut write = || {
         let mut source = File::open(from)?;
-        let mut sealed = File::create(to)?;
+        fs::create_dir(to)?;
+        let mut parts = Parts { folder: to, number: 0, open: None, left: 0 };
         let mut done = 0;
         while sealing.chunks_left() > 0 {
             let mut plain = Vec::new();
             Read::by_ref(&mut source).take(CHUNK_BYTES).read_to_end(&mut plain)?;
             // A chunk of the wrong length means that the file changed.
-            sealed.write_all(&sealing.seal(&plain).map_err(|_| FileError::Damaged)?)?;
+            parts.write(&sealing.seal(&plain).map_err(|_| FileError::Damaged)?)?;
             done += plain.len() as u64;
             if !progress(done) {
                 return Err(FileError::Unavailable);
@@ -49,23 +88,46 @@ pub fn seal_file(from: &Path, to: &Path, sealing: &mut Sealing, mut progress: im
         if source.read(&mut [0])? > 0 {
             return Err(FileError::Damaged);
         }
-        Ok(sealed.sync_all()?)
+        Ok(parts.open.map_or(Ok(()), |last| last.sync_all())?)
     };
     let result = write();
     if result.is_err() {
-        let _ = fs::remove_file(to);
+        let _ = fs::remove_dir_all(to);
     }
     result
 }
 
-/// Reads one chunk of an encrypted file.
-pub fn read_sealed_chunk(path: &Path, number: u64) -> Result<Vec<u8>, FileError> {
-    let mut file = File::open(path)?;
+/// Reads one chunk of an encrypted file, which can lie in two parts.
+pub fn read_sealed_chunk(folder: &Path, number: u64) -> Result<Vec<u8>, FileError> {
     let length = CHUNK_BYTES + CHUNK_OVERHEAD;
-    file.seek(SeekFrom::Start(number.checked_mul(length).ok_or(FileError::Damaged)?))?;
+    let start = number.checked_mul(length).ok_or(FileError::Damaged)?;
     let mut chunk = Vec::new();
-    file.take(length).read_to_end(&mut chunk)?;
+    while (chunk.len() as u64) < length {
+        let at = start + chunk.len() as u64;
+        let mut file = match File::open(part_of(folder, at / PART_BYTES + 1)) {
+            // The part before was the last.
+            Err(error) if error.kind() == ErrorKind::NotFound && !chunk.is_empty() => break,
+            file => file?,
+        };
+        file.seek(SeekFrom::Start(at % PART_BYTES))?;
+        if file.take(length - chunk.len() as u64).read_to_end(&mut chunk)? == 0 {
+            break;
+        }
+    }
     if chunk.is_empty() { Err(FileError::Damaged) } else { Ok(chunk) }
+}
+
+/// The length and SHA-256 hash of a part.
+pub fn measure_part(folder: &Path, number: u64) -> Result<(u64, [u8; 32]), FileError> {
+    let (mut file, mut hasher, mut bytes) = (File::open(part_of(folder, number))?, Sha256::new(), 0);
+    loop {
+        let mut some = Vec::new();
+        if Read::by_ref(&mut file).take(CHUNK_BYTES).read_to_end(&mut some)? == 0 {
+            return Ok((bytes, hasher.finalize().into()));
+        }
+        hasher.update(&some);
+        bytes += some.len() as u64;
+    }
 }
 
 /// A file that's arriving. Next to it is a list of its chunks' hashes, so that after a break only

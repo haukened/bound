@@ -6,13 +6,13 @@ mod files;
 use std::{path::Path, time::Duration};
 
 use bound_client::{
-    ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
     TransferStore,
 };
 use bound_domain::{DeviceId, EntryHash, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
-pub use files::{FileError, PartialFile, place_file, read_sealed_chunk, seal_file};
+pub use files::{FileError, PartialFile, measure_part, part_of, place_file, read_sealed_chunk, seal_file};
 
 /// Tells Bound's files from other SQLite files: "Bnd1".
 const APPLICATION_ID: i32 = 0x426e_6431;
@@ -53,6 +53,12 @@ const UPGRADES: &[&str] = &[
         offer BLOB,
         receipt BLOB,
         PRIMARY KEY (id, is_sending)
+    ) STRICT;",
+    "ALTER TABLE transfer ADD COLUMN at_relay INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE prekey_batch (
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        first_key BLOB NOT NULL CHECK (length(first_key) = 33),
+        PRIMARY KEY (device, first_key)
     ) STRICT;",
 ];
 
@@ -157,10 +163,16 @@ impl PrekeyStore for SqliteStore {
 
     fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
         let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let time = i64::try_from(batch.time).unwrap_or(i64::MAX);
+        // Not by its time, since the other device's clock can be set back.
+        let Some(first) = batch.prekeys.first() else { return Ok(()) };
+        let note = "INSERT INTO prekey_batch (device, first_key) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+        if change.execute(note, params![device.0, first.0.as_bytes()]).map_err(failed)? == 0 {
+            return Ok(());
+        }
         if batch.is_fallback {
             change.execute("DELETE FROM prekey WHERE device = ?1 AND is_fallback", params![device.0]).map_err(failed)?;
         }
-        let time = i64::try_from(batch.time).unwrap_or(i64::MAX);
         for prekey in &batch.prekeys {
             let sql = "INSERT INTO prekey (device, key, time, is_fallback) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING";
             change.execute(sql, params![device.0, prekey.0.as_bytes(), time, batch.is_fallback]).map_err(failed)?;
@@ -194,11 +206,13 @@ impl TransferStore for SqliteStore {
     }
 
     fn add_transfer(&mut self, transfer: &Transfer, offer: &[u8]) -> Result<(), StoreError> {
-        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state } = transfer;
-        let sql = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT DO NOTHING";
+        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state, at_relay } = transfer;
+        let sql = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer, at_relay)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT DO NOTHING";
         let [size, created_at, expires_at] = [size, created_at, expires_at].map(|number| i64::try_from(*number).unwrap_or(i64::MAX));
-        let values = params![id.0, is_sending(*direction), other.0, name, media_type, size, created_at, expires_at, number(*state), offer];
+        let state = number(*state);
+        let kept = kept(*at_relay);
+        let values = params![id.0, is_sending(*direction), other.0, name, media_type, size, created_at, expires_at, state, offer, kept];
         if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
     }
 
@@ -229,6 +243,11 @@ impl TransferStore for SqliteStore {
         if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
     }
 
+    fn note_at_relay(&mut self, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError> {
+        self.0.execute("UPDATE transfer SET at_relay = ?1 WHERE id = ?2 AND is_sending", params![kept(at_relay), id.0]).map_err(failed)?;
+        Ok(())
+    }
+
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         let Some(transfer) = self.transfer(direction, id)?.filter(|transfer| transfer.state.is_over()) else { return Ok(()) };
         let sql = "UPDATE transfer SET offer = NULL WHERE id = ?1 AND is_sending = ?2 AND state = ?3";
@@ -244,7 +263,7 @@ impl TransferStore for SqliteStore {
     }
 }
 
-const TRANSFER: &str = "id, is_sending, other, name, media_type, size, created_at, expires_at, state";
+const TRANSFER: &str = "id, is_sending, other, name, media_type, size, created_at, expires_at, state, at_relay";
 
 /// Every state and its number in the file. Never change one that has shipped.
 const STATES: &[(i64, TransferState)] = &[
@@ -262,6 +281,15 @@ const STATES: &[(i64, TransferState)] = &[
 fn number(state: TransferState) -> Option<i64> {
     // A state without a number is refused by the file, which allows no empty ones.
     STATES.iter().find(|(_, known)| *known == state).map(|(number, _)| *number)
+}
+
+fn kept(at_relay: AtRelay) -> i64 {
+    match at_relay {
+        AtRelay::Nothing => 0,
+        AtRelay::Something => 1,
+        AtRelay::Everything => 2,
+        AtRelay::Over => 3,
+    }
 }
 
 fn is_sending(direction: Direction) -> bool {
@@ -282,6 +310,13 @@ fn read_transfer(row: &rusqlite::Row) -> rusqlite::Result<Transfer> {
         created_at: unsigned(6)?,
         expires_at: unsigned(7)?,
         state,
+        at_relay: match row.get(9)? {
+            0 => AtRelay::Nothing,
+            1 => AtRelay::Something,
+            2 => AtRelay::Everything,
+            3 => AtRelay::Over,
+            other => return Err(rusqlite::Error::IntegralValueOutOfRange(9, other)),
+        },
     })
 }
 

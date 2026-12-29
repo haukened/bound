@@ -215,22 +215,25 @@ pub struct Inbox {
     pub log: LogHead,
     /// The caller's prekeys that each other device could still pick up here.
     pub prekeys: Vec<(DeviceId, PrekeysLeft)>,
+    /// How many of the transfers that the caller sent are over. When it changes, ask about them.
+    pub over: u64,
 }
 
 /// Encodes what a relay has for a device.
 pub fn encode_inbox(inbox: &Inbox) -> Vec<u8> {
     encode(|e| {
-        e.array(4)?.u64(inbox.newest)?.array(inbox.waiting.len() as u64)?;
+        e.array(5)?.u64(inbox.newest)?.array(inbox.waiting.len() as u64)?;
         inbox.waiting.iter().try_for_each(|id| e.bytes(&id.0)?.ok())?;
         e.bytes(&encode_log_head(&inbox.log))?.array(inbox.prekeys.len() as u64)?;
-        inbox.prekeys.iter().try_for_each(|(device, left)| e.array(2)?.bytes(&device.0)?.bytes(&encode_prekeys_left(left))?.ok())
+        inbox.prekeys.iter().try_for_each(|(device, left)| e.array(2)?.bytes(&device.0)?.bytes(&encode_prekeys_left(left))?.ok())?;
+        e.u64(inbox.over)?.ok()
     })
 }
 
 /// Decodes what a relay has for a device.
 pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
     let d = &mut Decoder::new(bytes);
-    expect_array(d, 4)?;
+    expect_array(d, 5)?;
     let newest = d.u64()?;
     let waiting = list(d, |d| Ok(TransferId(exact(d.bytes()?)?)))?;
     let log = decode_log_head(d.bytes()?)?;
@@ -238,7 +241,7 @@ pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
         expect_array(d, 2)?;
         Ok((DeviceId(exact(d.bytes()?)?), decode_prekeys_left(d.bytes()?)?))
     })?;
-    let inbox = Inbox { newest, waiting, log, prekeys };
+    let inbox = Inbox { newest, waiting, log, prekeys, over: d.u64()? };
     if encode_inbox(&inbox) == bytes { Ok(inbox) } else { Err(Malformed::NotCanonical) }
 }
 

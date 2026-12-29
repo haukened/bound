@@ -8,7 +8,7 @@ use std::{
 };
 
 use bound_client::{Sealing, Unsealing, store_tests};
-use bound_store::{FileError, PartialFile, place_file, read_sealed_chunk, seal_file};
+use bound_store::{FileError, PartialFile, measure_part, part_of, place_file, read_sealed_chunk, seal_file};
 use sha2::{Digest, Sha256};
 
 const MIB: usize = 1024 * 1024;
@@ -65,7 +65,29 @@ fn files_of_every_length_arrive_whole() {
         assert!(fs::read(folder.at("partial")).unwrap() == content);
         PartialFile::delete(&folder.at("partial"));
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2, "nothing else is left");
+        fs::remove_dir_all(folder.at("sealed")).unwrap();
     }
+}
+
+#[test]
+fn a_large_file_is_in_parts() {
+    let folder = Folder::new();
+    let content = content(70 * MIB + 3);
+    fs::write(folder.at("original"), &content).unwrap();
+    let (mut sealing, unsealing) = pair(&content);
+    seal_file(&folder.at("original"), &folder.at("sealed"), &mut sealing, |_| true).unwrap();
+    let parts = [1, 2].map(|number| fs::read(part_of(&folder.at("sealed"), number)).unwrap());
+    assert_eq!(parts.each_ref().map(Vec::len), [64 * MIB, 6 * MIB + 3 + 71 * 16]);
+    assert_eq!(measure_part(&folder.at("sealed"), 2), Ok((parts[1].len() as u64, Sha256::digest(&parts[1]).into())));
+    assert_eq!(fs::read_dir(folder.at("sealed")).unwrap().count(), 2);
+
+    let mut partial = PartialFile::open(&folder.at("partial"), unsealing).unwrap();
+    while !partial.is_complete() {
+        // One of them lies in both parts.
+        partial.append(&read_sealed_chunk(&folder.at("sealed"), partial.next_chunk()).unwrap()).unwrap();
+    }
+    partial.finish().unwrap();
+    assert!(fs::read(folder.at("partial")).unwrap() == content);
 }
 
 #[test]

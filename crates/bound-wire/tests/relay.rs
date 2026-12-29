@@ -86,7 +86,7 @@ fn everything_reads_back_and_has_one_encoding() {
 
     let left = PrekeysLeft { one_time: 100, fallback: None };
     let log = LogHead { sequence: 3, hash: EntryHash([7; 32]) };
-    let inbox = Inbox { newest: 9, waiting: vec![TransferId([8; 16])], log, prekeys: vec![(DeviceId([2; 32]), left)] };
+    let inbox = Inbox { newest: 9, waiting: vec![TransferId([8; 16])], log, prekeys: vec![(DeviceId([2; 32]), left)], over: 4 };
     assert_eq!(decode_inbox(&encode_inbox(&inbox)), Ok(inbox));
 
     use RelayStatus::*;

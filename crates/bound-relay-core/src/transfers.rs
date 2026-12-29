@@ -204,7 +204,8 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         waiting.sort_unstable_by_key(|t| t.stored);
         let newest = waiting.last().and_then(|t| t.stored).unwrap_or(0).max(after);
         let waiting = waiting.into_iter().map(|t| t.preamble.transfer).collect();
-        Ok(Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)? })
+        let over = self.store.ended_of(session.device)?;
+        Ok(Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)?, over })
     }
 
     /// `GET /v1/usage`. What the caller's identity uses.

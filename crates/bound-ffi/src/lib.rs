@@ -11,6 +11,7 @@ mod exchange;
 mod nearby;
 mod pairing;
 mod relay;
+mod relay_files;
 mod transfers;
 
 pub use conflict::*;

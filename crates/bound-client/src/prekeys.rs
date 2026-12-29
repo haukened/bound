@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// A device with fewer of another's one-time prekeys than this gets more.
-const FEW: u64 = 50;
+pub const FEW_PREKEYS: u64 = 50;
 /// How long a fallback is given out before a new one replaces it.
 const FALLBACK_SECONDS: u64 = 7 * 24 * 60 * 60;
 
@@ -71,7 +71,7 @@ impl core::fmt::Debug for PrekeySecret {
 /// Makes whatever another device needs more of, given what it has left.
 pub fn top_up(me: DeviceId, sender: DeviceId, left: PrekeysLeft, now: u64, rng: &mut impl CryptoRng) -> Result<Vec<NewPrekeys>, Refused> {
     let mut new = Vec::new();
-    if left.one_time < FEW {
+    if left.one_time < FEW_PREKEYS {
         new.push(NewPrekeys::one_time(me, sender, now, rng)?);
     }
     if left.fallback.is_none_or(|made| now.saturating_sub(made) >= FALLBACK_SECONDS) {

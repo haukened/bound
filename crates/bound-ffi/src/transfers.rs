@@ -7,9 +7,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use bound_client::{CannotSend, Direction, FileInfo, Offer, Opened, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
+use bound_client::{AtRelay, CannotSend, Direction, FileInfo, Offer, Opened, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
 use bound_domain::{DeviceId, Outcome, Problem, Signature, TransferId, TransferState};
-use bound_store::{FileError, PartialFile};
+use bound_store::{FileError, PartialFile, part_of};
 
 use crate::{BoundError, BoundStore, DeviceSigner, Identity, rng};
 
@@ -46,6 +46,19 @@ pub enum TransferStatus {
     },
 }
 
+/// What the owner's relay has of a transfer that this device sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayCopy {
+    /// Nothing.
+    Nothing,
+    /// Some of it. If the transfer was cancelled, the relay hasn't heard of that yet.
+    Something,
+    /// Everything, so this device can go offline.
+    Everything,
+    /// It's over there, and the relay takes nothing more of it.
+    Over,
+}
+
 /// A transfer, as the app shows it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TransferInfo {
@@ -67,6 +80,8 @@ pub struct TransferInfo {
     pub expires_at: u64,
     /// Where it is.
     pub status: TransferStatus,
+    /// What the relay has of it, if this device sends it.
+    pub relay_copy: RelayCopy,
     /// Where a small JPEG of it is, if there's one. The other device made it, so it may be anything.
     pub thumbnail: Option<String>,
 }
@@ -189,14 +204,17 @@ impl Transfers {
             created_at: now,
             expires_at,
             state: TransferState::Waiting,
+            at_relay: AtRelay::Nothing,
         };
         let finish = || {
             let signature = sign(&*signer, sealing.to_sign()?).ok_or(BoundError::Unavailable)?;
             let offer = sealing.finish(&signature)?;
-            Ok(self.store.lock().add_transfer(&transfer, &encode_offer(&offer))?)
+            let offer = encode_offer(&offer);
+            fs::write(part_of(&sealed, 0), &offer).map_err(FileError::from)?;
+            Ok(self.store.lock().add_transfer(&transfer, &offer)?)
         };
         // Without its record, nobody would ever delete the file.
-        finish().inspect_err(|_: &BoundError| PartialFile::delete(&sealed))?;
+        finish().inspect_err(|_: &BoundError| self.delete_file(Direction::Sending, id))?;
         self.keep_thumbnail(&transfer, thumbnail.as_deref());
         Ok(self.describe(transfer))
     }
@@ -226,12 +244,16 @@ impl Transfers {
         self.end(&transfer, TransferState::Declined, Some(&receipt))
     }
 
-    /// Forgets a transfer that's over.
+    /// Forgets a transfer that's over. Fails with `NotAllowed` for one that was cancelled as long as
+    /// the relay has something of it, or the other device would still get it.
     pub fn forget(&self, id: Vec<u8>, is_sending: bool) -> Result<(), BoundError> {
         let direction = if is_sending { Direction::Sending } else { Direction::Receiving };
         let transfer = self.find(direction, id)?;
+        if transfer.state == TransferState::Cancelled && matches!(transfer.at_relay, AtRelay::Something | AtRelay::Everything) {
+            return Err(BoundError::NotAllowed);
+        }
         if transfer.state.is_over() {
-            PartialFile::delete(&self.file(direction, transfer.id));
+            self.delete_file(direction, transfer.id);
             let _ = fs::remove_file(self.thumbnail(direction, transfer.id));
         }
         Ok(self.store.lock().forget_transfer(direction, transfer.id)?)
@@ -271,7 +293,8 @@ impl Transfers {
                 let is_known = all.iter().any(|t| t.direction == direction && name.to_string_lossy().starts_with(&hex(t.id)));
                 let changed = file.metadata().and_then(|about| about.modified()).unwrap_or_else(|_| SystemTime::now());
                 if !is_known && changed.elapsed().is_ok_and(|age| age > LEFT_BEHIND) {
-                    let _ = fs::remove_file(file.path());
+                    let path = file.path();
+                    let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
                 }
             }
         }
@@ -315,7 +338,16 @@ impl Transfers {
         bytes.map(|bytes| decode_offer(&bytes).map_err(|_| BoundError::Damaged)).transpose()
     }
 
-    /// Where a transfer's file is: encrypted if it's sent, and as far as it's here if it's received.
+    fn delete_file(&self, direction: Direction, id: TransferId) {
+        let path = self.file(direction, id);
+        match direction {
+            Direction::Sending => drop(fs::remove_dir_all(path)),
+            Direction::Receiving => PartialFile::delete(&path),
+        }
+    }
+
+    /// Where a transfer's file is: the folder with its encrypted parts if it's sent, and as far as
+    /// it's here if it's received.
     pub(crate) fn file(&self, direction: Direction, id: TransferId) -> PathBuf {
         match direction {
             Direction::Sending => self.outbox.join(hex(id)),
@@ -336,7 +368,7 @@ impl Transfers {
     }
 
     fn describe(&self, transfer: Transfer) -> TransferInfo {
-        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state } = transfer;
+        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state, at_relay } = transfer;
         let is_sending = direction == Direction::Sending;
         TransferInfo {
             id: id.0.into(),
@@ -348,6 +380,12 @@ impl Transfers {
             created_at,
             expires_at,
             status: state.into(),
+            relay_copy: match at_relay {
+                AtRelay::Nothing => RelayCopy::Nothing,
+                AtRelay::Something => RelayCopy::Something,
+                AtRelay::Everything => RelayCopy::Everything,
+                AtRelay::Over => RelayCopy::Over,
+            },
             thumbnail: Some(self.thumbnail(direction, id)).filter(|path| path.exists()).map(|path| path.to_string_lossy().into_owned()),
         }
     }
@@ -363,7 +401,7 @@ impl Transfers {
             if transfer.direction == Direction::Receiving {
                 self.claims().retain(|id, file| *id != transfer.id || file.is_none());
             }
-            PartialFile::delete(&self.file(transfer.direction, transfer.id));
+            self.delete_file(transfer.direction, transfer.id);
         }
         // Nobody needs to see again what they didn't want or never got.
         if matches!(state, TransferState::Declined | TransferState::Expired | TransferState::Cancelled) {
@@ -445,7 +483,7 @@ fn hex(id: TransferId) -> String {
     id.0.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn sign(signer: &dyn DeviceSigner, message: Vec<u8>) -> Option<Signature> {
+pub(crate) fn sign(signer: &dyn DeviceSigner, message: Vec<u8>) -> Option<Signature> {
     Some(Signature(signer.sign(message)?.try_into().ok()?))
 }
 

@@ -5,9 +5,9 @@ use std::{
 };
 
 use bound_client::{
-    Advertisement, Contact, ContactStore, PrekeyBatch, PrekeySecret, PrekeyStore, Synced,
+    Advertisement, Contact, ContactStore, NewPrekeys, PrekeyBatch, PrekeySecret, PrekeyStore, Synced,
 };
-use bound_domain::{IdentityLog, PublicKey, Signature, TransferId};
+use bound_domain::{DeviceId, IdentityLog, PublicKey, Signature, TransferId};
 use bound_lan::{Me, Role, Session, Step};
 
 use crate::{
@@ -55,6 +55,13 @@ pub struct NewPrekeySecrets {
     pub is_fallback: bool,
     /// The keys, 32 bytes each, one after the other.
     pub keys: Vec<u8>,
+}
+
+impl NewPrekeySecrets {
+    pub(crate) fn of(sender: DeviceId, new: &NewPrekeys) -> Self {
+        let keys = new.secrets.iter().flat_map(|secret| secret.0).collect();
+        Self { sender: sender.0.into(), time: new.time(), is_fallback: new.is_fallback(), keys }
+    }
 }
 
 /// What the app should do next, in order.
@@ -432,12 +439,7 @@ impl Running {
             .session
             .make_prekeys(unix_now(), &mut rng())
             .iter()
-            .map(|new| NewPrekeySecrets {
-                sender: other.0.to_vec(),
-                time: new.time(),
-                is_fallback: new.is_fallback(),
-                keys: new.secrets.iter().flat_map(|secret| secret.0).collect(),
-            });
+            .map(|new| NewPrekeySecrets::of(other, new));
         new.collect()
     }
 }
