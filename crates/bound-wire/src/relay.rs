@@ -147,6 +147,57 @@ pub fn decode_upload_part(bytes: &[u8]) -> Result<(UploadPart, Signature), Malfo
     if encode_upload_part(&part, &signature) == bytes { Ok((part, signature)) } else { Err(Malformed::NotCanonical) }
 }
 
+/// Permission to download one part of a transfer until some time, any number of times.
+///
+/// It's signed ahead, so that iOS can send it when the app isn't running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fetch {
+    /// The identity that the device belongs to.
+    pub identity: EntryHash,
+    /// The device that has claimed the transfer.
+    pub device: DeviceId,
+    /// The transfer.
+    pub transfer: TransferId,
+    /// The part's number, from 1 on. The offer is read with an ordinary request.
+    pub part: u64,
+    /// The last moment that it's good for, in seconds since 1970.
+    pub until: u64,
+}
+
+/// What the receiving device signs to download a part from the relay at this address.
+pub fn fetch_to_sign(relay: &str, fetch: &Fetch) -> Vec<u8> {
+    let fields = encode(|e| {
+        e.array(6)?.str(relay)?.bytes(&fetch.identity.0)?.bytes(&fetch.device.0)?;
+        e.bytes(&fetch.transfer.0)?.u64(fetch.part)?.u64(fetch.until)?.ok()
+    });
+    [b"bound/v1/relay/fetch".as_slice(), &fields].concat()
+}
+
+/// Encodes the permission to download a part, for its header.
+pub fn encode_fetch(fetch: &Fetch, signature: &Signature) -> Vec<u8> {
+    encode(|e| {
+        e.array(7)?.u8(VERSION)?.bytes(&fetch.identity.0)?.bytes(&fetch.device.0)?;
+        e.bytes(&fetch.transfer.0)?.u64(fetch.part)?.u64(fetch.until)?.bytes(&signature.0)?.ok()
+    })
+}
+
+/// Decodes the permission to download a part. The signature is checked elsewhere.
+pub fn decode_fetch(bytes: &[u8]) -> Result<(Fetch, Signature), Malformed> {
+    let d = &mut start(bytes, MAX_PROOF_BYTES, 7)?;
+    let fetch = Fetch {
+        identity: EntryHash(exact(d.bytes()?)?),
+        device: DeviceId(exact(d.bytes()?)?),
+        transfer: TransferId(exact(d.bytes()?)?),
+        part: d.u64()?,
+        until: d.u64()?,
+    };
+    let signature = Signature(exact(d.bytes()?)?);
+    if fetch.part == 0 {
+        return Err(Malformed::Invalid);
+    }
+    if encode_fetch(&fetch, &signature) == bytes { Ok((fetch, signature)) } else { Err(Malformed::NotCanonical) }
+}
+
 /// Lets one identity use a relay.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Invite {

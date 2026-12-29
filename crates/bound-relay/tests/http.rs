@@ -143,6 +143,13 @@ impl Server {
         ask(self.outside, "PUT", &path, &[("Bound-Part", header)], body).await
     }
 
+    /// Asks for a part with a header that was signed ahead.
+    async fn fetch(&self, log: &IdentityLog, by: u8, file: &File, part: u64) -> Reply {
+        let fetch = Fetch { identity: log.id(), device: common::id(by), transfer: file.upload.id(), part, until: now() + 3600 };
+        let header = write_header(&encode_fetch(&fetch, &sign_with(3 * by, &fetch_to_sign(ADDRESS, &fetch))));
+        ask(self.outside, "GET", &format!("{}/parts/{part}", file.path()), &[("Bound-Fetch", header)], b"").await
+    }
+
     async fn inbox(&self, log: &IdentityLog, by: u8, after: u64, wait: u64) -> Inbox {
         let reply = self.signed(log, by, "GET", &format!("/v1/inbox?after={after}&wait={wait}"), b"").await;
         assert_eq!(reply.status, 200);
@@ -261,6 +268,37 @@ async fn a_download_goes_on_from_any_byte() {
         let reply = server.signed_with(&log, 2, "GET", &format!("{}/payload", file.path()), b"", vec![("Range", range)]).await;
         assert_eq!(reply.status, status);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parts_download_without_the_app() {
+    let folder = Folder::new("fetch");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 8, PART_BYTES.get() as usize + 1000);
+    for number in 0..=2 {
+        assert!(server.put(&file, number, file.body(number)).await.status < 300);
+    }
+    server.fetch(&log, 2, &file, 1).await.is(409, "conflict");
+    let claim = format!("{}/claim", file.path());
+    server.signed(&log, 2, "POST", &format!("{claim}?for=ever"), b"").await.is(400, "malformed");
+    let lasts: u64 = server.signed(&log, 2, "POST", &format!("{claim}?for=background"), b"").await.text().parse().unwrap();
+    assert!((4190..=4200).contains(&lasts), "an hour until it expires, and ten minutes: {lasts}");
+    for number in [2, 1, 1] {
+        let reply = server.fetch(&log, 2, &file, number).await;
+        assert_eq!(reply.status, 200);
+        assert!(reply.head.contains(&format!("content-length: {}", file.body(number).len())), "{}", reply.head);
+        assert!(reply.body == file.body(number));
+    }
+    let path = format!("{}/parts/1", file.path());
+    ask(server.outside, "GET", &path, &[], b"").await.is(401, "unauthorized");
+    server.signed(&log, 2, "GET", &path, b"").await.is(401, "unauthorized");
+    server.fetch(&log, 1, &file, 1).await.is(404, "not_found");
+    server.fetch(&log, 5, &file, 1).await.is(401, "unauthorized");
+    server.fetch(&log, 2, &file, 3).await.is(404, "not_found");
+
+    let entries = common::entries(&common::revoke(&log, 2, Some(1)), 2);
+    ask(server.outside, "POST", &format!("/v1/identities/{}/log", hex(&log.id().0)), &[], &entries).await;
+    server.fetch(&log, 2, &file, 1).await.is(401, "removed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

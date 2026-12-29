@@ -38,6 +38,10 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
         assert_eq!(decode_upload_part(&header).unwrap().0.hash, <[u8; 32]>::from(Sha256::digest(&body)));
         return relay.part_saved(&ticket, (number == 0).then_some(&body), NOW).map(drop);
     }
+    if text(case, "header") == "Bound-Fetch" {
+        let number = path.rsplit('/').next().unwrap().parse().unwrap();
+        return relay.fetch(transfer.unwrap(), number, &header, NOW).map(|(_, part)| assert_eq!(part.number, number));
+    }
     if path == "/v1/identities" {
         return relay.register(&header, path, &body, NOW).map(drop);
     }
@@ -48,6 +52,7 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
     let session = relay.check(&header, method, path, &body, NOW)?;
     match path.rsplit('/').next().unwrap() {
         "prekeys" => relay.publish_prekeys(&session, &body),
+        "claim?for=background" => relay.claim(&session, transfer.unwrap(), true, NOW).map(|until| assert_eq!(until, NOW + 86400)),
         "receipt" => relay.answer(&session, transfer.unwrap(), &body, NOW).map(|outcome| assert_eq!(outcome, Some(Outcome::Delivered))),
         _ => Ok(()),
     }
@@ -67,6 +72,8 @@ fn a_relay_answers_requests_as_the_vectors_say() {
             "unauthorized" => Err(Refusal::Unauthorized),
             "wrong_time" => Err(Refusal::WrongTime),
             "not_found" => Err(Refusal::NotFound),
+            "conflict" => Err(Refusal::Conflict),
+            "gone" => Err(Refusal::Gone),
             "replayed" => Err(Refusal::Replayed),
             other => panic!("{other}"),
         };

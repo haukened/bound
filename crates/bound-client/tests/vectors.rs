@@ -371,10 +371,38 @@ fn relay_requests_match() {
     let (path, header) = upload(0, &encoded, PHONE);
     put("part 0", header, &path, &encoded, "ok");
 
-    let path = format!("{}/receipt", transfer_path(sent.offer.preamble.transfer));
+    let id_of = sent.offer.preamble.transfer;
+    let claim = format!("{}/claim?for=background", transfer_path(id_of));
+    let again = ask(RELAY, MAC, MAC, "POST", &claim, &[], NOW);
+    let end = NOW + 86400;
+    let fetch = |relay: &str, part, until, by| {
+        let part = PartToFetch::new(relay, &log, id(MAC), id_of, part, until);
+        (part.path(), ("Bound-Fetch", part.header(&sign(by, &part.to_sign()))))
+    };
+    let (path, header) = fetch(RELAY, 1, end, MAC);
+    let mut get = |name: &str, header, path: &str, answer: &str| cases.push(case(name, header, "GET", path, &[], answer));
+    get("download before the claim", header.clone(), &path, "conflict");
+    cases.push(case("claim for the background", again, "POST", &claim, &[], "ok"));
+    let mut get = |name: &str, header, path: &str, answer: &str| cases.push(case(name, header, "GET", path, &[], answer));
+    get("download", header.clone(), &path, "ok");
+    get("the same download again", header.clone(), &path, "ok");
+    get("download of a newer version", edit(&header, newer), &path, "malformed");
+    get("download whose last byte is missing", edit(&header, shorter), &path, "malformed");
+    get("download of another part", header, &path.replace("parts/1", "parts/2"), "malformed");
+    get("download of a part that isn't there", fetch(RELAY, 2, end, MAC).1, &path.replace("parts/1", "parts/2"), "not_found");
+    get("download of the offer", fetch(RELAY, 0, end, MAC).1, &path.replace("parts/1", "parts/0"), "malformed");
+    get("download signed by another device", fetch(RELAY, 1, end, PHONE).1, &path, "unauthorized");
+    get("download from another relay", fetch("https://other.example", 1, end, MAC).1, &path, "unauthorized");
+    get("download that's good for 24 hours and 5 minutes", fetch(RELAY, 1, end + 300, MAC).1, &path, "ok");
+    get("download that's good for a second longer", fetch(RELAY, 1, end + 301, MAC).1, &path, "wrong_time");
+    get("download that was good until a second ago", fetch(RELAY, 1, NOW - 1, MAC).1, &path, "conflict");
+
+    let path = format!("{}/receipt", transfer_path(id_of));
     let receipt = write_receipt(&sent.offer, id(MAC), Outcome::Delivered, NOW).0;
     let [forged, right] = [PHONE, MAC].map(|by| encode_signed_receipt(&receipt, &sign(by, &receipt_to_sign(&receipt))));
     cases.push(case("receipt signed by the sender", ask(RELAY, MAC, MAC, "POST", &path, &forged, NOW), "POST", &path, &forged, "unauthorized"));
     cases.push(case("receipt", ask(RELAY, MAC, MAC, "POST", &path, &right, NOW), "POST", &path, &right, "ok"));
+    let (path, header) = fetch(RELAY, 1, end, MAC);
+    cases.push(case("download after the receipt", header, "GET", &path, &[], "gone"));
     check_vectors("relay", &cases);
 }

@@ -49,6 +49,9 @@ pub const REQUEST: HeaderName = HeaderName::from_static("bound-request");
 /// What an uploaded part is, and the sender's signature.
 pub const PART: HeaderName = HeaderName::from_static("bound-part");
 
+/// Permission to download a part, signed ahead by the receiving device.
+pub const FETCH: HeaderName = HeaderName::from_static("bound-fetch");
+
 /// How long a part may stand still, and how fast it must be on the whole, in bytes per second.
 const IDLE_PART: Duration = Duration::from_secs(120);
 const SLOWEST_PART: u64 = 16 * 1024;
@@ -181,7 +184,7 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v1/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
         .route("/v1/usage", get(usage))
         .route("/v1/inbox", get(inbox))
-        .route("/v1/transfers/{id}/parts/{number}", put(upload))
+        .route("/v1/transfers/{id}/parts/{number}", put(upload).get(fetch))
         .route("/v1/transfers/{id}/offer", get(offer))
         .route("/v1/transfers/{id}/payload", get(payload))
         .route("/v1/transfers/{id}/claim", post(claim).delete(release))
@@ -622,10 +625,7 @@ async fn payload(State(app): Shared, Path(transfer): Path<String>, request: Requ
         }
         before = end;
     }
-    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now() };
-    let body = Body::from_stream(stream::try_unfold(reading, |mut reading| async {
-        Ok::<_, std::io::Error>(reading.next().await?.map(|bytes| (bytes, reading)))
-    }));
+    let body = send(&app, session, transfer, needed);
     let about = |value: &dyn Display| value.to_string();
     let length = (header::CONTENT_LENGTH, about(&(size - start)));
     Ok(match range {
@@ -635,6 +635,23 @@ async fn payload(State(app): Shared, Path(transfer): Path<String>, request: Requ
             by(session, (StatusCode::PARTIAL_CONTENT, [length, range], body))
         }
     })
+}
+
+/// One part, for a device whose system downloads by itself.
+async fn fetch(State(app): Shared, Path((transfer, number)): Path<(String, u64)>, request: Request) -> Answer {
+    let transfer = TransferId(id(&transfer)?);
+    let header = proof(request.headers(), FETCH)?;
+    let (session, part) = app.relay(|relay| relay.fetch(transfer, number, &header, now())).map_err(refuse)?;
+    let length = [(header::CONTENT_LENGTH, part.bytes.to_string())];
+    Ok(by(session, (length, send(&app, session, transfer, vec![(part, 0)]))))
+}
+
+/// These parts as a body, each from some byte on.
+fn send(app: &Arc<App>, session: Session, transfer: TransferId, needed: Vec<(Part, u64)>) -> Body {
+    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now() };
+    Body::from_stream(stream::try_unfold(reading, |mut reading| async {
+        Ok::<_, std::io::Error>(reading.next().await?.map(|bytes| (bytes, reading)))
+    }))
 }
 
 /// A download that's going on.
@@ -673,11 +690,21 @@ impl Reading {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Claiming {
+    r#for: Option<String>,
+}
+
 /// Answers with how many seconds the claim lasts, as clocks can differ.
-async fn claim(State(app): Shared, Path(transfer): Path<String>, request: Request) -> Answer {
+async fn claim(State(app): Shared, Path(transfer): Path<String>, Query(claiming): Query<Claiming>, request: Request) -> Answer {
     let transfer = TransferId(id(&transfer)?);
+    let in_background = match claiming.r#for.as_deref() {
+        None => false,
+        Some("background") => true,
+        Some(_) => return Err(refuse(Refusal::Malformed)),
+    };
     let start = now();
-    let (session, until) = signed(&app, request, 0, |relay, session, _| relay.claim(session, transfer, start)).await?;
+    let (session, until) = signed(&app, request, 0, |relay, session, _| relay.claim(session, transfer, in_background, start)).await?;
     Ok(by(session, until.saturating_sub(start).to_string()))
 }
 

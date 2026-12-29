@@ -65,6 +65,34 @@ fn each_field_of_a_request_changes_what_is_signed() {
 }
 
 #[test]
+fn each_field_of_a_fetch_counts() {
+    let fetch = Fetch { identity: EntryHash([1; 32]), device: DeviceId([2; 32]), transfer: TransferId([3; 16]), part: 4, until: 5 };
+    let fetches = [
+        fetch,
+        Fetch { identity: EntryHash([9; 32]), ..fetch },
+        Fetch { device: DeviceId([9; 32]), ..fetch },
+        Fetch { transfer: TransferId([9; 16]), ..fetch },
+        Fetch { part: 5, ..fetch },
+        Fetch { until: 6, ..fetch },
+    ];
+    let mut signed: Vec<_> = fetches.iter().map(|fetch| fetch_to_sign("https://a.example", fetch)).collect();
+    signed.push(fetch_to_sign("https://b.example", &fetch));
+    for (i, a) in signed.iter().enumerate() {
+        assert!(signed[i + 1..].iter().all(|b| a != b), "variant {i}");
+    }
+
+    let signature = Signature([5; 64]);
+    let bytes = encode_fetch(&fetch, &signature);
+    assert_eq!(decode_fetch(&bytes), Ok((fetch, signature)));
+    assert_eq!(decode_fetch(&[bytes.clone(), vec![0]].concat()), Err(Malformed::NotCanonical));
+    assert_eq!(decode_fetch(&bytes[..bytes.len() - 1]), Err(Malformed::Invalid));
+    assert_eq!(decode_fetch(&encode_fetch(&Fetch { part: 0, ..fetch }, &signature)), Err(Malformed::Invalid), "the offer");
+    let mut newer = bytes;
+    newer[1] = 2;
+    assert_eq!(decode_fetch(&newer), Err(Malformed::UnknownVersion));
+}
+
+#[test]
 fn everything_reads_back_and_has_one_encoding() {
     let signature = Signature([5; 64]);
     let caller = Caller { identity: EntryHash([1; 32]), device: DeviceId([2; 32]), time: 7, nonce: [3; 16] };
