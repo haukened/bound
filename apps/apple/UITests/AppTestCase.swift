@@ -45,10 +45,27 @@ class AppTestCase: XCTestCase {
     func confirmIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let passcode = springboard.secureTextFields.firstMatch
-        if passcode.waitForExistence(timeout: 20) {
-            capture("passcode")
+        // Build servers can take long to show it, and can lose what's typed.
+        guard passcode.waitForExistence(timeout: 60) else { return }
+        capture("passcode")
+        for _ in 0..<3 {
             passcode.typeText("1\n")
+            if passcode.waitForNonExistence(timeout: 10) { return }
         }
+        XCTFail("The passcode wasn't accepted.")
+    }
+
+    /// Types recovery words, in place of any before. A slow computer can lose some of so many letters.
+    func enter(_ words: [String], into label: String) {
+        // Its label also says if the words before were wrong.
+        let field = app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        let text = words.joined(separator: " ")
+        for _ in 0..<3 {
+            let before = field.value as? String ?? ""
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(before.count, 1)) + text)
+            if field.value as? String == text { return }
+        }
+        XCTFail("The words didn't arrive as typed.")
     }
 
     /// Saves a screenshot for a person to look at, if `TEST_RUNNER_SCREENSHOTS` names a folder.

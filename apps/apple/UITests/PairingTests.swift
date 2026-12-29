@@ -109,11 +109,12 @@ final class PairingTests: AppTestCase {
         let field = app.descendants(matching: .any)["Recovery key"].firstMatch
         XCTAssertTrue(app.staticTexts["Enter your 24 words"].waitForExistence(timeout: 30))
         field.tap()
-        field.typeText((["wrong"] + words.dropFirst()).joined(separator: " "))
+        enter(["wrong"] + words.dropFirst(), into: "Recovery key")
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.staticTexts["Wrong words"].waitForExistence(timeout: 30))
         let wrong = app.descendants(matching: .any)["Recovery key, Wrong words"].firstMatch
-        wrong.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 250) + words.joined(separator: " "))
+        XCTAssertTrue(wrong.exists)
+        enter(words, into: "Recovery key")
         capture("36-conflict-key")
         app.buttons["Continue"].tap()
 
