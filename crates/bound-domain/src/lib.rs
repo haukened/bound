@@ -7,7 +7,11 @@ extern crate alloc;
 mod entry;
 mod keys;
 mod log;
+mod pairing;
 
 pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, Signed, Signer};
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MergeOutcome, RejectedEntry, RejectedLog};
+pub use pairing::{
+    Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses,
+};
