@@ -105,11 +105,29 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 
 ### Then, either way
 
-1. Each side sends its device name, and N its device public keys, inside the channel.
+1. Each side sends its device name, and N its device public keys and where they're kept, inside the channel.
 2. The scanning or typing device shows that it's waiting for approval.
 3. E shows N's name and asks for approval with user presence. If N is the one that showed the code, N's user must also confirm E's name, so that someone who photographed the code can't pull N into another identity.
-4. E adds an enroll entry and N countersigns it. New devices are unrestricted unless the user chooses otherwise here.
-5. E sends the complete log, relay details and the discovery key.
+4. E sends its complete log and an enroll entry it has signed. New devices are unrestricted unless the user chooses otherwise here.
+5. N checks the log, that the entry describes N exactly, and that E's signature is valid. If N's user must confirm, it waits for that. Then N signs the entry and sends its signature.
+6. E checks the signature, adds the entry and saves its log. Then it sends the owner secrets.
+7. N saves the log and the secrets, and says it's done.
+
+Either side can decline until it has signed for good: N when it sends its signature, E when it adds the entry. If the log changed meanwhile, or anything is out of order, the attempt fails and nothing is added. If the connection is lost for good between steps 6 and 7, E lists a device that never finished, and the user removes it and starts again.
+
+```text
+0 existing hello   [0, name]
+1 new hello        [1, name, signing_key, agreement_key, admin_key, protection]
+2 offer            [2, log, entry]
+3 accepted         [3, signature]
+4 welcome          [4, [owner secret, ...]]
+5 done             [5]
+6 declined         [6]
+```
+
+These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 1 MiB. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
+
+**Owner secrets** are 32 random bytes shared by all the owner's devices. The [discovery key](#lan) and the key for names and relay details in the log come from them. A new one is made whenever a device is removed. A new device gets all of them, oldest first, so it can read the whole log.
 
 **Messages.** Each side's hello is its first message inside the channel, except that a scanning device's hello is already in the message that opened it. Each direction has its own AES-256-GCM key and base nonce, derived with these labels, using the HPKE exporter after a QR code: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
 

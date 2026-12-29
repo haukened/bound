@@ -1,5 +1,6 @@
 //! Shared by the tests.
-#![allow(clippy::unwrap_used)]
+// Each test file uses only some of these.
+#![allow(clippy::unwrap_used, dead_code)]
 
 use core::time::Duration;
 

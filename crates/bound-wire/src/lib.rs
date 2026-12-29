@@ -8,9 +8,11 @@ extern crate alloc;
 
 mod base45;
 mod cbor;
+mod enrollment;
 mod log;
 mod pairing;
 
 pub use cbor::Malformed;
+pub use enrollment::{EnrollmentMessage, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment};
 pub use log::{MAX_ENTRY_BYTES, MAX_LOG_ENTRIES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
 pub use pairing::{MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, write_device_code, write_person_code};
