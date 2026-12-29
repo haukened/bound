@@ -8,6 +8,7 @@ import sys
 ALLOWED = {
     "bound-domain": {"p256", "sha2"},
     "bound-wire": {"bound-domain", "minicbor"},
+    "bound-client": {"bound-domain", "bound-wire", "aes-gcm", "hpke", "rand_core"},
 }
 
 metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))

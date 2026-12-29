@@ -188,4 +188,14 @@ impl ShownSecrets {
             .filter(move |(_, shown)| now.checked_sub(*shown).is_some_and(|age| age < Self::VALID_FOR))
             .map(|(secret, _)| secret)
     }
+
+    /// The last two, whether they still work or not. Only for noticing that someone else saw the code.
+    pub fn last_two(&self) -> impl Iterator<Item = &Secret> {
+        core::iter::once(&self.current).chain(&self.previous).map(|(secret, _)| secret)
+    }
+
+    /// The one on the screen.
+    pub fn current(&self) -> &Secret {
+        &self.current.0
+    }
 }

@@ -31,8 +31,8 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
-      - name: Domain and wire build without the standard library
+      - name: The core builds without the standard library
         working-directory: /home/runner/work/src
         run: |
           rustup target add aarch64-unknown-none
-          cargo build --locked -p bound-domain -p bound-wire --target aarch64-unknown-none
+          cargo build --locked -p bound-domain -p bound-wire -p bound-client --target aarch64-unknown-none

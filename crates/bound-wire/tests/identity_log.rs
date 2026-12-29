@@ -12,7 +12,7 @@ impl Key {
         Self(SigningKey::from_slice(&[n; 32]).unwrap())
     }
     fn public(&self) -> PublicKey {
-        PublicKey::from_compressed(self.0.verifying_key().to_encoded_point(true).as_bytes().try_into().unwrap()).unwrap()
+        PublicKey::from_compressed(self.0.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
     }
 }
 

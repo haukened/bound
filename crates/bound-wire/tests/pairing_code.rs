@@ -9,7 +9,7 @@ const BOTH: &[&str] = &["fe80::1c2d:3e4f:5a6b:7c8d", "192.168.1.20"];
 
 fn invitation(ips: &[&str]) -> Invitation {
     let key = SigningKey::from_slice(&[7; 32]).unwrap();
-    let key = key.verifying_key().to_encoded_point(true).as_bytes().try_into().unwrap();
+    let key = key.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap();
     let addresses = ips.iter().map(|ip| Address::new(ip.parse().unwrap(), 50_123).unwrap()).collect();
     Invitation::new(PublicKey::from_compressed(key).unwrap(), Secret([8; 32]), SessionId([9; 16]), addresses).unwrap()
 }
