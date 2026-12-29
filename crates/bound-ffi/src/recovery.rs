@@ -20,6 +20,8 @@ pub enum RecoveryError {
     NotFound,
     /// The relay can't be reached, or has a problem of its own. Try again later.
     Offline,
+    /// This device's clock is wrong, or the relay's.
+    WrongTime,
     /// The relay said something that makes no sense.
     Damaged,
 }
@@ -57,13 +59,13 @@ impl Recovery {
         Ok(Arc::new(Self { key, relay, arriving: Mutex::default() }))
     }
 
-    /// What to ask the relay next. It has no proof, as this device isn't known yet. Call `answered`
-    /// with the answer.
-    pub fn request(&self) -> Result<RelayRequest, RecoveryError> {
+    /// What to ask the relay next. The recovery key signs it, as this device isn't known yet. Call
+    /// `answered` with the answer.
+    pub fn request(&self, now: u64) -> Result<RelayRequest, RecoveryError> {
         let from = self.arriving.lock().unwrap_or_else(PoisonError::into_inner).next();
-        let path = bound_client::recovery_path(&self.key).map_err(|_| RecoveryError::WrongWords)?;
-        let url = format!("{}{path}?from={from}", self.relay);
-        Ok(RelayRequest { number: 0, method: "GET".into(), url, proof: String::new(), body: Vec::new(), waits: 0 })
+        let (path, proof) = bound_client::recovery_request(&self.key, &self.relay, from as u64, now).map_err(|_| RecoveryError::WrongWords)?;
+        let url = format!("{}{path}", self.relay);
+        Ok(RelayRequest { number: 0, method: "GET".into(), url, proof, body: Vec::new(), waits: 0 })
     }
 
     /// Takes the relay's answer. Returns `None` if there's more to ask for.
@@ -72,6 +74,7 @@ impl Recovery {
             return Err(match (status, problem(status, body)) {
                 (404, _) => RecoveryError::NotFound,
                 (_, RelayProblem::Offline) => RecoveryError::Offline,
+                (_, RelayProblem::WrongTime) => RecoveryError::WrongTime,
                 _ => RecoveryError::Damaged,
             });
         }
@@ -81,7 +84,7 @@ impl Recovery {
         }
         let log = core::mem::take(&mut *arriving).into_log().map_err(|_| RecoveryError::Damaged)?;
         // This also checks that the log belongs to this key.
-        let secrets = bound_client::recovered_secrets(&log, &self.key).map_err(|_| RecoveryError::Damaged)?;
+        let secrets = bound_client::recovered_secrets(&log, &self.key, &mut rng()).map_err(|_| RecoveryError::Damaged)?;
         Ok(Some(Arc::new(FoundIdentity { key: self.key.clone(), log, secrets })))
     }
 }

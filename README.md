@@ -4,7 +4,7 @@ Send files between your own devices, encrypted so that only those devices can op
 
 Bound is an open-source alternative to AirDrop and Send Anywhere that you can host yourself. It sends directly when your devices are on the same network, and otherwise through a relay that stores the files but can't read them.
 
-> **Status: early development.** There's nothing to install yet. The design is written and the first prototypes are being tested.
+> **Status: experimental.** v0.1 is being finished and there's nothing to install yet. Nobody outside the project has reviewed its security, so don't rely on it for files that must stay secret.
 
 ## How it will work
 

@@ -1,20 +1,21 @@
 //! Identities, their logs and their devices' prekeys.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry};
+use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, is_signed_by};
 use bound_wire::{
-    LogEntries, LogHead, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_registration,
-    decode_signed_prekeys, encode_entry, encode_log, encode_log_entries, prekeys_to_sign,
+    LogEntries, LogHead, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery, decode_registration,
+    decode_signed_prekeys, encode_entry, encode_log, encode_log_entries, prekeys_to_sign, recovery_to_sign,
 };
 use sha2::{Digest, Sha256};
 
-use crate::{PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError, access::signed_by_active};
+use crate::{PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError, access::{CLOCK_SECONDS, signed_by_active}};
 
 /// The most entry bytes in one answer.
 const RUN_BYTES: usize = 256 * 1024;
 /// The largest log. Logs don't count towards what an identity may keep here, and one with ten
-/// devices takes about 5 KB.
-pub const MAX_LOG_BYTES: usize = 1024 * 1024;
+/// devices takes about 5 KB. A thief who adds and removes devices all day gets to about 1 MB, which
+/// must leave room for removing the thief.
+pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 /// How long an invite works.
 pub const INVITE_SECONDS: u64 = 24 * 60 * 60;
 
@@ -59,10 +60,18 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         run(&log, from)
     }
 
-    /// `GET /v1/recovery/{hash}?from=`. The same for someone who has only the recovery key.
-    pub fn recover(&self, recovery: [u8; 32], from: u64) -> Result<Vec<u8>, Refusal> {
+    /// `GET /v1/recovery/{hash}?from=`. The same for someone who has only the recovery key. It has to
+    /// sign, as every device that was ever removed knows the hash.
+    pub fn recover(&self, recovery: [u8; 32], from: u64, proof: &[u8], now: u64) -> Result<Vec<u8>, Refusal> {
+        let (time, signature) = decode_recovery(proof).map_err(|_| Refusal::Malformed)?;
         let identity = self.store.identity_with(recovery)?.ok_or(Refusal::NotFound)?;
         let log = self.store.log(identity)?.ok_or(Refusal::NotFound)?;
+        if !is_signed_by(&log.recovery().signing_key, &recovery_to_sign(&self.address, &recovery, from, time), &signature) {
+            return Err(Refusal::Unauthorized);
+        }
+        if time.abs_diff(now) > CLOCK_SECONDS {
+            return Err(Refusal::WrongTime);
+        }
         run(&log, from)
     }
 
@@ -80,6 +89,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         // Entries that don't fit what's here can be from a log that split off earlier.
         if new.entries.first().is_some_and(|entry| entry.content().previous != before.last().map_or(EntryHash::NONE, Entry::hash)) {
             return Err(Refusal::Conflict);
+        }
+        // Another identity's log. Checking all its signatures first would keep the relay busy.
+        if first == 0 && new.entries.first().is_none_or(|entry| entry.hash() != identity) {
+            return Err(Refusal::Malformed);
         }
         // Checking signatures takes long, so that's only done for entries that aren't here.
         if ours.entries().get(first..first + new.entries.len()) == Some(new.entries.as_slice()) {

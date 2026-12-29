@@ -159,6 +159,11 @@ pub(crate) fn missing_after(log: &IdentityLog, other: Option<DeviceId>, head: Op
     // A removed device learns that it was, and nothing that came later.
     let removal = |entry: &Entry| matches!(&entry.content().change, Change::Revoke { device, .. } if Some(*device) == other);
     let entries = log.entries();
+    // A device that was removed can come back under a new name. A stranger gets nothing. If it's one
+    // that was only just added elsewhere, its own log says so.
+    if other.is_some_and(|other| log.devices().all(|(id, _)| *id != other)) {
+        return vec![LogEntries { first: 1, is_last: true, entries: Vec::new() }];
+    }
     let end = entries.iter().position(removal).map_or(entries.len(), |at| at + 1);
     let known = head.and_then(|head| {
         let at = usize::try_from(head.sequence).ok()?;

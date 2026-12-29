@@ -297,12 +297,16 @@ fn a_removed_relay_tells_the_others() {
     assert_eq!(mac.identity().relay(), None);
 }
 
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
 /// Asks the relay for the identity of these words.
 fn find(relay: &TestRelay, words: &str) -> Result<Arc<FoundIdentity>, RecoveryError> {
     let recovery = Recovery::start(words, " Relay.Example/ ")?;
     loop {
-        let request = recovery.request()?;
-        assert_eq!((request.proof.as_str(), request.body.len()), ("", 0));
+        let request = recovery.request(now())?;
+        assert!(!request.proof.is_empty() && request.body.is_empty());
         let (status, body) = relay.ask(&request);
         if let Some(found) = recovery.answered(status, &body)? {
             return Ok(found);
@@ -394,7 +398,7 @@ fn recovery_says_what_is_wrong() {
     assert_eq!(answered(429, b"too_many"), Some(RecoveryError::Offline));
     assert_eq!(answered(200, b"<html>"), Some(RecoveryError::Damaged));
     // A relay that answers with someone else's identity.
-    let (_, theirs) = relay.ask(&Recovery::start(&words, "relay.example").unwrap().request().unwrap());
+    let (_, theirs) = relay.ask(&Recovery::start(&words, "relay.example").unwrap().request(now()).unwrap());
     let other = Recovery::start(&stranger.words.join(" "), "relay.example").unwrap();
     assert_eq!(other.answered(200, &theirs).err(), Some(RecoveryError::Damaged));
 }

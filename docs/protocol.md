@@ -25,6 +25,8 @@ Rules for accepting a log:
 
 **Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 1,024 entries. From entry 512 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
 
+**Devices.** At most 16 at once, or 32 if the recovery key signs, so that a thief who filled the list can't keep the owner out. A removal holds a sealed secret for each device that stays, so without a limit it might not fit in an entry.
+
 ```text
 log        = [entry, ...]
 entry      = [content, [[signer, signature], ...]]
@@ -48,7 +50,8 @@ Public keys are 33-byte compressed points starting with 2 or 3, signatures are 6
 **Owner secrets** are 32 random bytes shared by all the owner's devices. The first is made with the identity, and a new one whenever a device is removed.
 
 - **Who gets them:** a revoke entry holds the new secret for every device that remains, in order of their IDs, and then for the recovery key (reader null). Any other list is rejected, so no device is left out by mistake. Create holds the first secret for the recovery key, and a replacement holds all of them for the new one. A new device gets them while [enrolling](#enrollment).
-- **How they're sealed:** HPKE as for [file keys](#wrapping-the-file-key), in base mode to the reader's agreement key, with `info` `bound/v1/owner-secrets`. The result is the 65-byte key share, then the ciphertext of one or more secrets, oldest first.
+- **How they're sealed:** HPKE as for [file keys](#wrapping-the-file-key), in base mode to the reader's agreement key, with `info` `bound/v1/owner-secrets`. The result is the 65-byte key share, then the ciphertext of one or more secrets, oldest first. In a revoke entry that's one secret, 113 bytes, and any other length is rejected.
+- **If one can't be opened,** a device still follows the log and puts random bytes in the secret's place. So does the recovery key. Otherwise a thief could sign a removal that holds rubbish, and devices would never hear that the thief was removed. The next removal brings everyone a good secret.
 - **What comes from them:** HKDF-SHA256 with an empty salt gives the discovery key (`bound/v1/discovery`) and the log key (`bound/v1/log`), 32 bytes each.
 - **Names and relay details** are sealed with AES-256-GCM under the log key: a random 12-byte nonce, then the ciphertext. The associated data is `name` and the device ID, or `relay`. The secret to use is the newest one before that entry, so its number is the count of revoke entries before it.
 
@@ -117,10 +120,10 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 1. Each side sends its device name, and N its device public keys and where they're kept, inside the channel.
 2. The scanning or typing device shows that it's waiting for approval.
 3. E shows N's name and asks for approval with user presence. If N is the one that showed the code, N's user must also confirm E's name, so that someone who photographed the code can't pull N into another identity.
-4. E sends its complete log and an enroll entry it has signed. New devices are unrestricted unless the user chooses otherwise here.
-5. N checks the log, that the entry describes N exactly, and that E's signature is valid. If N's user must confirm, it waits for that. Then N signs the entry and sends its signature.
-6. E checks the signature, adds the entry and saves its log. Then it sends the owner secrets.
-7. N saves the log and the secrets, and says it's done.
+4. E signs an enroll entry. It sends its complete log and the entry, but **not its signature**: whoever has both signatures can add the device, even if this attempt ends without adding anything. New devices are unrestricted unless the user chooses otherwise here.
+5. N checks the log, and that the entry describes N exactly. If N's user must confirm, it waits for that. Then N signs the entry and sends its signature.
+6. E checks the signature, adds the entry and saves its log. Then it sends its own signature and the owner secrets.
+7. N checks that signature and adds the entry. It saves the log and the secrets, and says it's done.
 
 Either side can decline until it has signed for good: N when it sends its signature, E when it adds the entry. If the log changed meanwhile, or anything is out of order, the attempt fails and nothing is added. If the connection is lost for good between steps 6 and 7, E lists a device that never finished, and the user removes it and starts again.
 
@@ -129,13 +132,13 @@ Either side can decline until it has signed for good: N when it sends its signat
 1 new hello        [1, name, signing_key, agreement_key, admin_key, protection]
 2 offer            [2, log, entry]
 3 accepted         [3, signature]
-4 welcome          [4, [owner secret, ...]]
+4 welcome          [4, signature, [owner secret, ...]]
 5 done             [5]
 6 declined         [6]
 7 code used twice  [7]
 ```
 
-These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 1 MiB. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
+These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 2 MiB. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
 
 A new device gets all the [owner secrets](#identity-log), oldest first, so it can read the whole log.
 
@@ -217,7 +220,7 @@ The HPKE `info` is `bound/v1/transfer/prekey` for the inner seal and `bound/v1/t
 
 ### Prekeys
 
-Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. All prekeys for a device are destroyed once it's removed. A device keeps at most 50 batches for each sender. A batch is `[1, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v1/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key.
+Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A sender stops using one that's 30 days old, and the device that made it destroys it after 90 days at the latest, once it has checked its inbox. So a file that a relay kept back can't be opened later either. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. All prekeys for a device are destroyed once it's removed. A device keeps at most 50 batches for each sender. A batch is `[1, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v1/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key.
 
 Devices that are connected directly top each other up. Once both have the same log, each sends `prekeys_left`, which says how many of the other's prekeys it has. If fewer than 50 one-time prekeys are left, or the fallback is a week old or missing, the other saves the private halves of new ones and sends each batch in a `prekeys` message. Each side does this once for each connection.
 
@@ -252,6 +255,7 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 
 - Whoever learned something saves it, new owner secrets first, and sends `log_head` again. That tells the other side that this device is up to date.
 - A removed device gets entries only up to its own removal, so it learns that it was removed and nothing later. The connection then closes.
+- A device that isn't in the log at all gets none, as it may be a removed one under a new key. If it was only just added elsewhere, its own log says so.
 - If the logs conflict, neither side changes its log, and the connection closes. A device that this side has removed doesn't count.
 - Entries from the last one that the recovery key signed in place of a device are always sent, even if the heads are equal. The head doesn't cover signatures, so it can't show whether the other side knows.
 - A device keeps the time of its last contact with each other one, and the newest entry that device is known to have. That's how it can say that another device may not know about a removal yet.
@@ -313,7 +317,7 @@ There are two exceptions:
 | `POST /v1/identities` | Register an identity with a setup code |
 | `GET /v1/identities/{id}/log?from=` | Read log entries, from a position on |
 | `POST /v1/identities/{id}/log` | Append log entries |
-| `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key |
+| `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key, which must sign |
 | `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
 | `GET /v1/usage` | Storage used and allowed, and the largest file accepted: `[1, used, allowed, largest file]`, in bytes |
@@ -324,6 +328,8 @@ There are two exceptions:
 | `POST /v1/transfers/{id}/receipt` | Submit the receipt |
 | `GET /v1/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v1/transfers/{id}` | Sender cancels |
+
+**Recovery.** Every device that was ever removed knows the recovery key's hash, so the recovery key signs the request. The `Bound-Request` header holds `[1, time, signature]`. The signature covers `bound/v1/relay/recovery` and `[relay address, hash, from, time]`, and the time may differ from the relay's by 5 minutes.
 
 **Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 

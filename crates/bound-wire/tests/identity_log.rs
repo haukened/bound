@@ -61,14 +61,14 @@ fn next(log: &IdentityLog, mut change: Change, by: &[By]) -> Entry {
     if let Change::Revoke { device, sealed_secrets } = &mut change
         && sealed_secrets.is_empty()
     {
-        *sealed_secrets = log.readers_without(device).map(|to| SealedSecret { to, sealed: vec![9; 60] }).collect();
+        *sealed_secrets = log.readers_without(device).map(|to| SealedSecret { to, sealed: vec![9; 113] }).collect();
     }
     let sequence = log.entries().len() as u64;
     sign(EntryContent { sequence, previous: log.head(), claimed_time: 1_800_000_000 + sequence, change }, by)
 }
 
 fn create(n: u8) -> Entry {
-    let change = Change::Create { device: device(n), recovery: recovery(REC), sealed_secrets: vec![8; 60] };
+    let change = Change::Create { device: device(n), recovery: recovery(REC), sealed_secrets: vec![8; 113] };
     sign(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time: 1_800_000_000, change }, &[Dev(n), Rec(REC)])
 }
 
@@ -88,7 +88,7 @@ fn restrict(n: u8) -> Change {
     Change::SetPolicy { device: device(n).id(), policy: Policy { may_use_relay: false, ..Policy::UNRESTRICTED } }
 }
 fn replace_recovery() -> Change {
-    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; 60] }
+    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; 113] }
 }
 
 /// Device 1, plus each step in turn.

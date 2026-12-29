@@ -26,11 +26,10 @@ sleep 8
 
 ask 203.0.113.7 15 /v1/inbox
 ask 203.0.113.8 3 /v1/inbox
-ask 203.0.113.9 6 "/v1/recovery/$(printf '0%.0s' $(seq 64))"
 ask 203.0.113.10 15 /healthz
-for _ in $(seq 30); do case "$(banned)" in *.7*.9*|*.9*.7*) break;; esac; sleep 1; done
+for _ in $(seq 30); do case "$(banned)" in *.7*) break;; esac; sleep 1; done
 sleep 3
-ok "bans the clients who keep failing, and not the proxy" "$(banned)" "203.0.113.7 203.0.113.9 "
+ok "bans the clients who keep failing, and not the proxy" "$(banned)" "203.0.113.7 "
 
 # What strangers can't cause, from a real line: a removed device, a wrong clock and ordinary refusals.
 line=$(docker logs $relay 2>/dev/null | grep '"client_ip":"203.0.113.8"' | tail -1)
@@ -42,8 +41,10 @@ for _ in $(seq 60); do
 done > "$lines"
 # Proves that these lines were read at all.
 for _ in $(seq 60); do jq -c '.client_ip="203.0.113.23"' <<< "$line"; done >> "$lines"
+# Someone who guesses needs fewer tries. A real guess has to be signed, which curl can't do.
+for _ in $(seq 6); do jq -c '.client_ip="203.0.113.9" | .event="recovery_lookup_failed" | .reason="unknown" | .status=404' <<< "$line"; done >> "$lines"
 docker exec $crowdsec crowdsec -dsn file:///lines.log -type bound-relay -no-api > /dev/null 2>&1
 sleep 3
-ok "doesn't ban the owner's own devices" "$(banned)" "203.0.113.23 203.0.113.7 203.0.113.9 "
+ok "bans who guesses, and never the owner's own devices" "$(banned)" "203.0.113.23 203.0.113.7 203.0.113.9 "
 [ $fail = 0 ] || { docker logs --tail 40 $crowdsec; docker exec $crowdsec cscli metrics; docker logs --tail 5 $relay; }
 exit $fail

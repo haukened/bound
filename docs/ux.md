@@ -113,6 +113,7 @@ Each device's own screen has its last contact and the date it was added, with **
 | Task | Text | Button |
 |---|---|---|
 | Add a device when you already have others | "My iPhone added", then "Did it replace one of these?" and the others, each with **Remove** | **Keep all** |
+| Add a 17th device | "Not added, 16 devices at most", then "Remove one that you no longer use." | **OK** |
 | Remove | "Remove My Mac?", then "Files it already saved stay on it." | **Remove**, in red |
 | Removed, but another device doesn't know yet | "Not updated" on that device's row | |
 | This device was removed by another | "This iPhone was removed", then "Another of your devices removed it." | **Start again** |

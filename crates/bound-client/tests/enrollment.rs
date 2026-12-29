@@ -132,11 +132,7 @@ fn the_new_device_checks_what_it_signs() {
     let mut pair = Pair::new(false);
     let good = pair.offer();
     let Message::Offer { log, entry } = decode_enrollment(&good).unwrap() else { panic!() };
-    let resigned = |change: Change, by: u8| {
-        let unsigned = UnsignedEntry::new(EntryContent { change, ..entry.content().clone() });
-        let signature = sign(by, unsigned.signed_bytes());
-        unsigned.with_signatures(vec![Signed { by: Signer::Device(phone_id()), signature }])
-    };
+    let with = |change: Change| UnsignedEntry::new(EntryContent { change, ..entry.content().clone() }).with_signatures(vec![]);
     let enroll = |device: Device| Change::Enroll { device, policy: Policy::UNRESTRICTED };
     let other_admin = Device { admin_key: public(9), ..device(4).with_sealed_name(vec![]) };
 
@@ -144,10 +140,10 @@ fn the_new_device_checks_what_it_signs() {
     let unsignable = [
         Message::Offer { log: vec![], entry: entry.clone() },
         Message::Offer { log: log.clone(), entry: log[0].clone() },
-        Message::Offer { log: log.clone(), entry: resigned(enroll(device(7).with_sealed_name(vec![])), PHONE_ADMIN) },
-        Message::Offer { log: log.clone(), entry: resigned(enroll(other_admin), PHONE_ADMIN) },
-        Message::Offer { log: log.clone(), entry: resigned(Change::Revoke { device: phone_id(), sealed_secrets: vec![] }, PHONE_ADMIN) },
-        Message::Welcome(secrets()),
+        Message::Offer { log: log.clone(), entry: with(enroll(device(7).with_sealed_name(vec![]))) },
+        Message::Offer { log: log.clone(), entry: with(enroll(other_admin)) },
+        Message::Offer { log: log.clone(), entry: with(Change::Revoke { device: phone_id(), sealed_secrets: vec![] }) },
+        Message::Welcome(sign(PHONE_ADMIN, b""), secrets()),
         Message::ExistingHello(name("Again")),
     ];
     for message in unsignable {
@@ -156,12 +152,20 @@ fn the_new_device_checks_what_it_signs() {
         assert_eq!(mac.receive(&encode_enrollment(&message)), Err(Failed), "{message:?}");
         assert_eq!(mac.receive(&good), Err(Failed), "over after that");
     }
-    // An entry the phone never signed is caught before this device's signature leaves it.
-    let forged = Message::Offer { log, entry: resigned(enroll(device(4).with_sealed_name(vec![])), 9) };
-    let mut mac = Joining::new(device(4), false);
-    mac.receive(&Approval::hello(name("My iPhone"))).unwrap();
-    let Ok(JoiningStep::Sign(to_sign)) = mac.receive(&encode_enrollment(&forged)) else { panic!() };
-    assert_eq!(mac.signed(sign(MAC_ADMIN, &to_sign)), Err(Failed));
+    // It joins only once a device in the log has signed.
+    let mut pair = Pair::new(false);
+    let offer = pair.offer();
+    pair.accept(&offer);
+    let forged = encode_enrollment(&Message::Welcome(sign(9, entry.signed_bytes()), secrets()));
+    assert_eq!(pair.mac.receive(&forged), Err(Failed));
+}
+
+/// Whoever took the code can't use the offer once the owner was told that nothing was added.
+#[test]
+fn an_offer_alone_is_worth_nothing() {
+    let mut pair = Pair::new(false);
+    let Message::Offer { entry, .. } = decode_enrollment(&pair.offer()).unwrap() else { panic!() };
+    assert_eq!(entry.signatures(), []);
 }
 
 #[test]
@@ -204,7 +208,7 @@ fn every_message() -> Vec<(&'static str, Message)> {
         ("new device's hello", Message::NewHello(name("My Mac"), device(4))),
         ("offer", decode_enrollment(&pair.offer()).unwrap()),
         ("accepted", Message::Accepted(sign(MAC_ADMIN, b"entry"))),
-        ("welcome", Message::Welcome(secrets())),
+        ("welcome", Message::Welcome(sign(PHONE_ADMIN, b"entry"), secrets())),
         ("done", Message::Done),
         ("declined", Message::Declined),
         ("code used twice", Message::CodeUsedTwice),

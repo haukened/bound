@@ -77,9 +77,16 @@ struct OwnKeys: Codable, Sendable {
     }
 
     /// Opens an owner secret that another device sealed for this one.
-    func open(_ secret: SealedOwnerSecret) throws -> NewSecret {
-        let info = Data("bound/v1/owner-secrets".utf8)
-        return NewSecret(number: secret.number, bytes: try open(secret.ciphertext, share: secret.encapsulatedKey, info: info))
+    /// Returns nothing if it isn't a secret for this device. Throws if the hardware refuses, as it may be
+    /// locked.
+    func open(_ secret: SealedOwnerSecret) throws -> NewSecret? {
+        guard (try? P256.KeyAgreement.PublicKey(x963Representation: secret.encapsulatedKey)) != nil else { return nil }
+        do {
+            let bytes = try open(secret.ciphertext, share: secret.encapsulatedKey, info: Data("bound/v1/owner-secrets".utf8))
+            return bytes.count == 32 ? NewSecret(number: secret.number, bytes: bytes) : nil
+        } catch CryptoKitError.authenticationFailure {
+            return nil
+        }
     }
 
     /// Opens the outer seal of a file key.

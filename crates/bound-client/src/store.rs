@@ -67,8 +67,9 @@ pub trait PrekeyStore {
     fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError>;
 
     /// Takes one to use. A one-time prekey is never returned again, not even to another process.
-    /// The fallback is, but only when nothing else is left.
-    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError>;
+    /// The fallback is, but only when nothing else is left. One-time prekeys made before `oldest` are
+    /// dropped, as the other device may soon destroy their private halves.
+    fn take_prekey(&mut self, device: DeviceId, oldest: u64) -> Result<Option<Prekey>, StoreError>;
 }
 
 /// Whether this device sends or receives a transfer.

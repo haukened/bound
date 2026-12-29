@@ -8,6 +8,13 @@ pub const MAX_LOG_ENTRIES: usize = 1024;
 /// can't fill the log to keep itself from being removed.
 const LAST_ORDINARY_ENTRY: usize = MAX_LOG_ENTRIES / 2;
 
+/// The most devices at once. A removal holds a secret for each one that stays, so without a limit a
+/// thief could add so many that no removal fits in an entry any more.
+pub const MAX_DEVICES: usize = 16;
+/// With the recovery key there can be more, so that a thief who filled the list can't keep the
+/// owner out.
+const MAX_DEVICES_RECOVERING: usize = 2 * MAX_DEVICES;
+
 /// Why an entry can't join a log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RejectedEntry {
@@ -31,6 +38,8 @@ pub enum RejectedEntry {
     NoSuchDevice,
     /// The log has no more room for this kind of entry.
     Full,
+    /// There are as many devices as there can be. Remove one first.
+    TooManyDevices,
     /// A new secret isn't encrypted for exactly the devices that remain and the recovery key.
     WrongReaders,
 }
@@ -154,6 +163,10 @@ impl IdentityLog {
                 // The new device signs too, which proves that it holds the key.
                 let newcomer = (Signer::Device(device.id()), device.admin_key);
                 let approver = self.sole_signer(&entry, Some(newcomer.0), true)?;
+                let most = if entry.is_recovery_signed() { MAX_DEVICES_RECOVERING } else { MAX_DEVICES };
+                if self.devices.values().filter(|d| d.active).count() >= most {
+                    return Err(RejectedEntry::TooManyDevices);
+                }
                 self.check_unused(&device.keys())?;
                 check_signatures(&entry, &[approver, newcomer])?;
                 self.claim_keys(&device.keys())?;

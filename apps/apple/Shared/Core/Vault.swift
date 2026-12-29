@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 
@@ -149,17 +150,26 @@ actor Vault: NearbyStorage, RelayStorage {
         try OwnSigner(current().keys)
     }
 
+    /// Opens and saves owner secrets from the device list. A thief can remove a device with rubbish in
+    /// place of a secret. The list must still be followed, or this device would never hear that the
+    /// thief was removed. So something random takes the secret's place until the next removal.
+    private func save(_ secrets: [SealedOwnerSecret], with keys: OwnKeys) throws {
+        for secret in secrets {
+            try save(keys.open(secret) ?? NewSecret(number: secret.number, bytes: SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }))
+        }
+    }
+
     /// Saves what another device knew and this one didn't.
     func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) throws -> [NearbyStep] {
         guard let keys = try savedKeys() else { throw BoundError.Unavailable }
-        for secret in secrets { try save(keys.open(secret)) }
+        try save(secrets, with: keys)
         return try connection.save(store: openStore())
     }
 
     /// Saves what the relay knew and this device didn't.
     func save(_ connection: RelayConnection, secrets: [SealedOwnerSecret]) throws {
         guard let keys = try savedKeys() else { throw BoundError.Unavailable }
-        for secret in secrets { try save(keys.open(secret)) }
+        try save(secrets, with: keys)
         try connection.save(store: openStore())
     }
 
@@ -268,11 +278,18 @@ actor Vault: NearbyStorage, RelayStorage {
             let fallbacks = names.filter { $0.hasPrefix(device) && $0.contains(Item.fallback) }
                 .compactMap { name in Item.time(of: name, from: device).map { (name: name, time: $0) } }
                 .sorted { $0.time < $1.time }
+            // One for a file that never came, perhaps because a relay kept it, must not last forever.
+            for name in names where name.hasPrefix(device) && !name.contains(Item.fallback) {
+                if let time = Item.time(of: name, from: device), time + Self.longestBatch < now { try keychain.delete(name) }
+            }
             for (old, new) in zip(fallbacks, fallbacks.dropFirst()) where new.time + Self.longestTransfer < now { try keychain.delete(old.name) }
         }
     }
 
     private static let mostBatches = 50
+    /// Other devices use a one-time prekey for 30 days, and what they send lasts for 30 more. The rest
+    /// is for clocks that differ.
+    private static let longestBatch: UInt64 = 90 * 24 * 60 * 60
     /// 30 days, in seconds.
     private static let longestTransfer: UInt64 = 30 * 24 * 60 * 60
 
@@ -287,7 +304,7 @@ actor Vault: NearbyStorage, RelayStorage {
     func settle(keepingThis: Bool, words: String) throws -> Opened {
         let (keys, identity) = try current()
         let settlement = try identity.settle(keepThis: keepingThis, words: words)
-        for secret in settlement.sealedSecrets() { try save(keys.open(secret)) }
+        try save(settlement.sealedSecrets(), with: keys)
         try settlement.finish(store: openStore())
         guard let opened = try open() else { throw BoundError.Damaged }
         return opened

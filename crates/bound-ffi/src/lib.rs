@@ -32,7 +32,7 @@ use std::{
 };
 
 use bound_client::{Contact, ContactStore, LoadError, RecoveryKey, StoreError};
-use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, PublicKey, RecoveryKeys, Signature};
+use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, MAX_DEVICES, NewDevice, OwnerSecret, Policy, PublicKey, RecoveryKeys, Signature};
 use bound_store::SqliteStore;
 use getrandom::SysRng;
 use rand_core::UnwrapErr;
@@ -391,6 +391,12 @@ pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewRecov
         })),
     };
     NewRecoveryKey::new(Arc::new(change), &new.recovery)
+}
+
+/// How many devices an owner can have at once.
+#[uniffi::export]
+pub fn most_devices() -> u32 {
+    number(MAX_DEVICES)
 }
 
 /// Whether a name can be used, so that the button can wait until it can.

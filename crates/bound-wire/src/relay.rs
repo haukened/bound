@@ -70,6 +70,25 @@ pub fn decode_caller(bytes: &[u8]) -> Result<(Caller, Signature), Malformed> {
     if encode_caller(&caller, &signature) == bytes { Ok((caller, signature)) } else { Err(Malformed::NotCanonical) }
 }
 
+/// What the recovery key signs to find its log at a relay, given the hash of the key, the first entry
+/// wanted and the time.
+pub fn recovery_to_sign(relay: &str, recovery: &[u8; 32], from: u64, time: u64) -> Vec<u8> {
+    let fields = encode(|e| e.array(4)?.str(relay)?.bytes(recovery)?.u64(from)?.u64(time)?.ok());
+    [b"bound/v1/relay/recovery".as_slice(), &fields].concat()
+}
+
+/// Encodes the proof that someone has the recovery key, for the request's header.
+pub fn encode_recovery(time: u64, signature: &Signature) -> Vec<u8> {
+    encode(|e| e.array(3)?.u8(VERSION)?.u64(time)?.bytes(&signature.0)?.ok())
+}
+
+/// Decodes that proof. The signature is checked elsewhere.
+pub fn decode_recovery(bytes: &[u8]) -> Result<(u64, Signature), Malformed> {
+    let d = &mut start(bytes, MAX_PROOF_BYTES, 3)?;
+    let (time, signature) = (d.u64()?, Signature(exact(d.bytes()?)?));
+    if encode_recovery(time, &signature) == bytes { Ok((time, signature)) } else { Err(Malformed::NotCanonical) }
+}
+
 /// One part of an upload. Part 0 is the offer, the others are the encrypted file in order.
 ///
 /// It says everything that a relay must know before it reads the part itself, and is signed while

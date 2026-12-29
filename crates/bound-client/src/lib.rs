@@ -44,7 +44,7 @@ pub use receiving::{OnOffer, Opened, Unsealing, can_retry, has_expired, offer_ha
 pub use recovery::{RecoveryKey, WrongWords};
 pub use relay::{
     LogAtRelay, LogFromRelay, MergedLog, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay, prekeys_path, read_relay_address,
-    recovery_path, relay_address,
+    recovery_request, relay_address,
     transfer_path, whole_log,
 };
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};

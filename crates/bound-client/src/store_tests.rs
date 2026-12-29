@@ -18,7 +18,7 @@ pub struct MemoryStore(Option<SavedLog>, BTreeMap<DeviceId, Contact>, Option<Vec
 type KeptTransfer = (Transfer, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// One-time prekeys, then the fallback and when it was made, then the first of each batch so far.
-type KeptPrekeys = (Vec<Prekey>, Option<(u64, Prekey)>, Vec<Prekey>);
+type KeptPrekeys = (Vec<(u64, Prekey)>, Option<(u64, Prekey)>, Vec<Prekey>);
 
 impl IdentityStore for MemoryStore {
     fn load(&self) -> Result<Option<SavedLog>, StoreError> {
@@ -70,14 +70,15 @@ impl PrekeyStore for MemoryStore {
         if batch.is_fallback {
             kept.1 = batch.prekeys.first().map(|prekey| (batch.time, *prekey));
         } else {
-            kept.0.extend(&batch.prekeys);
+            kept.0.extend(batch.prekeys.iter().map(|prekey| (batch.time, *prekey)));
         }
         Ok(())
     }
 
-    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError> {
+    fn take_prekey(&mut self, device: DeviceId, oldest: u64) -> Result<Option<Prekey>, StoreError> {
         let Some((one_time, fallback, _)) = self.3.get_mut(&device) else { return Ok(None) };
-        Ok(if one_time.is_empty() { fallback.map(|(_, prekey)| prekey) } else { Some(one_time.remove(0)) })
+        one_time.retain(|(time, _)| *time >= oldest);
+        Ok(if one_time.is_empty() { fallback.map(|(_, prekey)| prekey) } else { Some(one_time.remove(0).1) })
     }
 }
 
@@ -92,19 +93,19 @@ pub fn check_prekeys(store: &mut impl PrekeyStore, prekeys: &[Prekey; 5]) {
     let [one, two, three, old, new] = *prekeys;
     let batch = |time, is_fallback, prekeys| PrekeyBatch { time, is_fallback, prekeys };
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: None }));
-    assert_eq!(store.take_prekey(device), Ok(None));
+    assert_eq!(store.take_prekey(device, 0), Ok(None));
     store.keep_prekeys(device, &batch(10, false, vec![one, two])).unwrap();
     store.keep_prekeys(device, &batch(10, true, vec![old])).unwrap();
     store.keep_prekeys(other, &batch(10, false, vec![three])).unwrap();
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 2, fallback: Some(10) }));
-    let mut taken = [store.take_prekey(device).unwrap().unwrap(), store.take_prekey(device).unwrap().unwrap()];
+    let mut taken = [store.take_prekey(device, 0).unwrap().unwrap(), store.take_prekey(device, 0).unwrap().unwrap()];
     taken.sort_by_key(|prekey| *prekey != one);
     assert_eq!(taken, [one, two], "each once");
-    assert_eq!((store.take_prekey(device), store.take_prekey(device)), (Ok(Some(old)), Ok(Some(old))));
+    assert_eq!((store.take_prekey(device, 0), store.take_prekey(device, 0)), (Ok(Some(old)), Ok(Some(old))));
     store.keep_prekeys(device, &batch(20, true, vec![new])).unwrap();
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
-    assert_eq!(store.take_prekey(device), Ok(Some(new)));
-    assert_eq!((store.take_prekey(other), store.take_prekey(other)), (Ok(Some(three)), Ok(None)));
+    assert_eq!(store.take_prekey(device, 0), Ok(Some(new)));
+    assert_eq!((store.take_prekey(other, 0), store.take_prekey(other, 0)), (Ok(Some(three)), Ok(None)));
 
     // Used once is used, even if the batch comes again.
     store.keep_prekeys(device, &batch(10, false, vec![one, two])).unwrap();
@@ -112,6 +113,9 @@ pub fn check_prekeys(store: &mut impl PrekeyStore, prekeys: &[Prekey; 5]) {
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
     store.keep_prekeys(device, &batch(5, false, vec![three])).unwrap();
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 1, fallback: Some(20) }));
+    // Old ones are dropped, except for the fallback.
+    assert_eq!(store.take_prekey(device, 6), Ok(Some(new)));
+    assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
 }
 
 /// Encrypts and decrypts a file with this size and hash.

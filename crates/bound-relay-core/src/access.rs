@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::{PartStore, Refusal, Relay, RelayStore};
 
 /// How far a device's clock may differ from the relay's.
-const CLOCK_SECONDS: u64 = 5 * 60;
+pub(crate) const CLOCK_SECONDS: u64 = 5 * 60;
 /// The most requests to remember for one identity, and for all. They stay for at most twice
 /// `CLOCK_SECONDS`, so this is about 8 each second.
 const MAX_NONCES_EACH: usize = 5_000;

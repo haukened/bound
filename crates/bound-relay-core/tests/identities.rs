@@ -75,8 +75,14 @@ fn logs_follow_the_devices() {
     assert_eq!(relay.check(&proof(log.id(), 2, NOW, 9, get), get.0, get.1, get.2, NOW), Err(Refusal::Removed));
 
     let hash = Sha256::digest(public(RECOVERY).as_bytes()).into();
-    assert_eq!(read(relay.recover(hash, 0).unwrap()), settled.entries());
-    assert_eq!(relay.recover([0; 32], 0), Err(Refusal::NotFound));
+    // Only the recovery key itself gets the log. A removed device knows the hash too.
+    let ask = |by, from, time| encode_recovery(time, &sign_with(by, &recovery_to_sign(ADDRESS, &hash, from, time)));
+    assert_eq!(read(relay.recover(hash, 0, &ask(RECOVERY, 0, NOW), NOW).unwrap()), settled.entries());
+    assert_eq!(relay.recover(hash, 0, &ask(6, 0, NOW), NOW), Err(Refusal::Unauthorized));
+    assert_eq!(relay.recover(hash, 1, &ask(RECOVERY, 0, NOW), NOW), Err(Refusal::Unauthorized));
+    assert_eq!(relay.recover(hash, 0, &ask(RECOVERY, 0, NOW - 301), NOW), Err(Refusal::WrongTime));
+    assert_eq!(relay.recover(hash, 0, b"", NOW), Err(Refusal::Malformed));
+    assert_eq!(relay.recover([0; 32], 0, &ask(RECOVERY, 0, NOW), NOW), Err(Refusal::NotFound));
 }
 
 #[test]
@@ -128,4 +134,35 @@ fn another_identity_cant_claim_a_device() {
     let longer = revoke(&longer, 2, Some(4));
     relay.add_entries(theirs.id(), &entries(&longer, 1)).unwrap();
     assert_eq!(relay.fetch_prekeys(&one, id(2)), Ok(vec![batch]));
+}
+
+/// A thief who has a device keeps adding and removing others. The owner can still remove the thief.
+#[test]
+fn a_thief_cant_fill_the_log() {
+    let mut log = two_devices();
+    let (mut relay, _, _, _) = with_identity(&log, limits());
+    let mut n = 3;
+    // As many devices as there can be, so that each removal is as large as it gets.
+    while log.devices().filter(|(_, record)| record.active).count() < MAX_DEVICES {
+        log = enroll(&log, n, Policy::UNRESTRICTED);
+        n += 1;
+    }
+    let mut full = log.clone();
+    assert_eq!(full.append(entry(Some(&log), Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }, &[Some(2), Some(n)])), Err(RejectedEntry::TooManyDevices));
+    let largest = encode_log(revoke(&log, 3, Some(2)).entries()).len() - encode_log(log.entries()).len();
+    assert!(largest * MAX_LOG_ENTRIES / 2 + 1024 * MAX_LOG_ENTRIES / 2 < MAX_LOG_BYTES, "{largest}");
+    relay.add_entries(log.id(), &entries(&log, 2)).unwrap();
+    let removed = revoke(&log, 2, Some(1));
+    relay.add_entries(log.id(), &entries(&removed, log.entries().len())).unwrap();
+
+    // The recovery key still gets in when the list is full.
+    let back = and(&log, Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }, &[None, Some(n)]);
+    revoke(&back, 2, Some(n));
+
+    // Room for removals that hold more than they should doesn't exist.
+    let sealed_secrets = log.readers_without(&id(3)).map(|to| SealedSecret { to, sealed: vec![9; 114] }).collect();
+    let large = and(&log, Change::Revoke { device: id(3), sealed_secrets }, &[Some(2)]);
+    assert_eq!(relay.add_entries(log.id(), &entries(&large, log.entries().len())), Err(Refusal::Malformed));
+    // Another identity's log is refused before its signatures are checked.
+    assert_eq!(relay.add_entries(log.id(), &entries(&started(40), 0)), Err(Refusal::Malformed));
 }

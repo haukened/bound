@@ -12,6 +12,9 @@ const LABEL: &[u8] = b"bound/v1/log-entry";
 
 /// The largest entry accepted.
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
+/// An owner secret as HPKE seals it: a key share, the secret and a tag. If other lengths were
+/// accepted, a thief could make removals so large that they fill the log.
+const SEALED_SECRET_BYTES: usize = 65 + 32 + 16;
 /// The longest encrypted name or relay address. Real ones are at most 284 bytes.
 const MAX_SEALED_TEXT_BYTES: usize = 512;
 
@@ -215,11 +218,11 @@ fn read_change(d: &mut Decoder) -> Result<Change, Malformed> {
     };
     expect_array(d, fields)?;
     Ok(match kind {
-        0 => Change::Create { device: read_device(d)?, recovery: read_recovery(d)?, sealed_secrets: d.bytes()?.to_vec() },
+        0 => Change::Create { device: read_device(d)?, recovery: read_recovery(d)?, sealed_secrets: read_all_secrets(d)? },
         1 => Change::Enroll { device: read_device(d)?, policy: read_policy(d)? },
         2 => Change::Revoke { device: DeviceId(exact(d.bytes()?)?), sealed_secrets: read_sealed_secrets(d)? },
         3 => Change::SetPolicy { device: DeviceId(exact(d.bytes()?)?), policy: read_policy(d)? },
-        4 => Change::ReplaceRecoveryKey { recovery: read_recovery(d)?, sealed_secrets: d.bytes()?.to_vec() },
+        4 => Change::ReplaceRecoveryKey { recovery: read_recovery(d)?, sealed_secrets: read_all_secrets(d)? },
         5 => Change::SetRelay { sealed_relay: read_optional(d)?.map(sealed_text).transpose()? },
         _ => return Err(Malformed::Invalid),
     })
@@ -239,13 +242,24 @@ fn read_recovery(d: &mut Decoder) -> Result<RecoveryKeys, Malformed> {
     Ok(RecoveryKeys { signing_key: read_key(d)?, agreement_key: read_key(d)? })
 }
 
+/// One or more owner secrets, sealed together for the recovery key.
+fn read_all_secrets(d: &mut Decoder) -> Result<Vec<u8>, Malformed> {
+    let sealed = d.bytes()?;
+    let more = sealed.len().checked_sub(SEALED_SECRET_BYTES).ok_or(Malformed::Invalid)?;
+    if more.is_multiple_of(32) { Ok(sealed.to_vec()) } else { Err(Malformed::Invalid) }
+}
+
 fn read_sealed_secrets(d: &mut Decoder) -> Result<Vec<SealedSecret>, Malformed> {
     let count = d.array()?.ok_or(Malformed::NotCanonical)?;
     let mut secrets = Vec::new();
     // The entry's size limits how many there can be.
     for _ in 0..count {
         expect_array(d, 2)?;
-        secrets.push(SealedSecret { to: read_signer(d)?, sealed: d.bytes()?.to_vec() });
+        let secret = SealedSecret { to: read_signer(d)?, sealed: d.bytes()?.to_vec() };
+        if secret.sealed.len() != SEALED_SECRET_BYTES {
+            return Err(Malformed::Invalid);
+        }
+        secrets.push(secret);
     }
     Ok(secrets)
 }

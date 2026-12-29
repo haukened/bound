@@ -4,7 +4,7 @@ use alloc::{format, string::String, vec::Vec};
 use bound_domain::{DeviceId, Entry, IdentityLog, MergeOutcome, OwnerSecret, Signature, TransferId};
 use bound_wire::{
     Caller, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, MAX_RELAY_ADDRESS_BYTES, Offer, Request, UploadPart, decode_log_entries, encode_caller, encode_log, encode_log_entries,
-    encode_registration, encode_upload_part, part_to_sign, request_to_sign, write_header,
+    encode_recovery, encode_registration, encode_upload_part, part_to_sign, recovery_to_sign, request_to_sign, write_header,
 };
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -115,10 +115,12 @@ pub fn log_path(log: &IdentityLog) -> String {
     format!("/v1/identities/{}/log", hex(&log.id().0))
 }
 
-/// Where a relay keeps the log of whoever has this recovery key. The hash doesn't reveal the key.
-pub fn recovery_path(recovery: &RecoveryKey) -> Result<String, Refused> {
+/// How to ask a relay for the log of whoever has this recovery key, from this entry on: the path, and
+/// the proof for the header. The hash in the path doesn't reveal the key.
+pub fn recovery_request(recovery: &RecoveryKey, relay: &str, from: u64, time: u64) -> Result<(String, String), Refused> {
     let hash: [u8; 32] = Sha256::digest(recovery.public()?.signing_key.as_bytes()).into();
-    Ok(format!("/v1/recovery/{}", hex(&hash)))
+    let signature = recovery.sign(&recovery_to_sign(relay, &hash, from, time))?;
+    Ok((format!("/v1/recovery/{}?from={from}", hex(&hash)), write_header(&encode_recovery(time, &signature))))
 }
 
 /// Reads an address that the owner typed, such as `relay.example`. Relays have only a host, with

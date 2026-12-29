@@ -8,8 +8,8 @@ use crate::{
     decode_entry, decode_log, encode_entry, encode_log,
 };
 
-/// The largest message accepted, before encryption.
-pub const MAX_ENROLLMENT_BYTES: usize = 1024 * 1024;
+/// The largest message accepted, before encryption. It must hold a whole log.
+pub const MAX_ENROLLMENT_BYTES: usize = 2 * 1024 * 1024;
 
 /// What two devices say while one joins the other's identity. The channel is already private and
 /// delivers each message once and in order.
@@ -20,8 +20,8 @@ pub enum EnrollmentMessage {
     ExistingHello(DeviceName),
     /// The new device introduces itself.
     NewHello(DeviceName, NewDevice),
-    /// The existing device's log, and the entry that adds the new device with only the existing
-    /// device's signature.
+    /// The existing device's log, and the entry that adds the new device. It has no signatures yet:
+    /// with the existing device's, the new one could finish it even if this attempt ends here.
     Offer {
         /// The log so far.
         log: Vec<Entry>,
@@ -30,8 +30,9 @@ pub enum EnrollmentMessage {
     },
     /// The new device's signature on that entry.
     Accepted(Signature),
-    /// The device is in the log. Here are the owner's secrets, oldest first.
-    Welcome(Vec<OwnerSecret>),
+    /// The device is in the log. Here is the existing device's signature on the entry, and the
+    /// owner's secrets, oldest first.
+    Welcome(Signature, Vec<OwnerSecret>),
     /// The new device saved everything.
     Done,
     /// Someone said no, or the sender gave up.
@@ -58,8 +59,8 @@ pub fn encode_enrollment(message: &EnrollmentMessage) -> Vec<u8> {
                 })?,
             EnrollmentMessage::Offer { log, entry } => e.array(3)?.u8(2)?.bytes(&encode_log(log))?.bytes(&encode_entry(entry))?,
             EnrollmentMessage::Accepted(signature) => e.array(2)?.u8(3)?.bytes(&signature.0)?,
-            EnrollmentMessage::Welcome(secrets) => {
-                e.array(2)?.u8(4)?.array(secrets.len() as u64)?;
+            EnrollmentMessage::Welcome(signature, secrets) => {
+                e.array(3)?.u8(4)?.bytes(&signature.0)?.array(secrets.len() as u64)?;
                 for secret in secrets {
                     e.bytes(&secret.0)?;
                 }
@@ -97,9 +98,10 @@ pub fn decode_enrollment(bytes: &[u8]) -> Result<EnrollmentMessage, Malformed> {
         ),
         (2, 3) => EnrollmentMessage::Offer { log: decode_log(d.bytes()?)?, entry: decode_entry(d.bytes()?)? },
         (3, 2) => EnrollmentMessage::Accepted(Signature(exact(d.bytes()?)?)),
-        (4, 2) => {
+        (4, 3) => {
+            let signature = Signature(exact(d.bytes()?)?);
             let count = d.array()?.ok_or(Malformed::NotCanonical)?;
-            EnrollmentMessage::Welcome((0..count).map(|_| Ok(OwnerSecret(exact(d.bytes()?)?))).collect::<Result<_, Malformed>>()?)
+            EnrollmentMessage::Welcome(signature, (0..count).map(|_| Ok(OwnerSecret(exact(d.bytes()?)?))).collect::<Result<_, Malformed>>()?)
         }
         (5, 1) => EnrollmentMessage::Done,
         (6, 1) => EnrollmentMessage::Declined,

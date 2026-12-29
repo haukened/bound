@@ -180,6 +180,9 @@ final class AppModel {
 
     /// Adds another device to this one's identity.
     func addDevice() {
+        if case .ready(let identity) = stage, identity.devices().count >= mostDevices() {
+            return problem = Problem(title: "Not added, \(mostDevices()) devices at most", detail: "Remove one that you no longer use.")
+        }
         guard case .ready(let identity) = stage, let party = try? PairingParty.existing(identity: identity) else { return }
         startPairing(party, isNew: false, isSetup: !identity.hadOthers())
     }
@@ -198,7 +201,8 @@ final class AppModel {
         defer { busy = false }
         let recovery = try Recovery.start(words: words, address: address)
         while true {
-            guard let answer = try? await RelayWeb.shared.send(recovery.request()) else { throw RecoveryError.Offline }
+            let request = try recovery.request(now: UInt64(Date.now.timeIntervalSince1970))
+            guard let answer = try? await RelayWeb.shared.send(request) else { throw RecoveryError.Offline }
             if let found = try recovery.answered(status: answer.status, body: answer.body) { return found }
         }
     }

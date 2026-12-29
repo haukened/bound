@@ -13,6 +13,10 @@ use bound_store::{FileError, PartialFile, part_of};
 
 use crate::{BoundError, BoundStore, DeviceSigner, Identity, SealedFileKey, rng};
 
+/// How long a one-time prekey is used, 30 days. The device that made it destroys the private half after
+/// 90, when nothing that was sent with it can still be on its way.
+const PREKEY_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 /// Why a file wasn't saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum TransferProblem {
@@ -196,7 +200,7 @@ impl Transfers {
         let other = DeviceId(device.try_into().map_err(|_| BoundError::Invalid)?);
         let FileToSend { path, name, media_type, thumbnail, expires_at } = file;
         let size = fs::metadata(&path).map_err(FileError::from)?.len();
-        let prekey = self.store.lock().take_prekey(other)?.ok_or(BoundError::NoPrekeys)?;
+        let prekey = self.store.lock().take_prekey(other, now.saturating_sub(PREKEY_SECONDS))?.ok_or(BoundError::NoPrekeys)?;
         let info = FileInfo { name: name.clone(), media_type: media_type.clone(), size, thumbnail: thumbnail.clone() };
         let mut sealing = Sealing::new(&identity.log, identity.me, other, &prekey, info, expires_at, &mut rng()).map_err(|error| match error {
             CannotSend::NotAllowed => BoundError::NotAllowed,
