@@ -1,8 +1,36 @@
-# bound
-A secure cross platform sharing platform. Online or offline.
+# Bound
 
-Bound sends files between trusted devices: directly when they can reach each other, or through a self-hosted relay that can't read them.
+Send files between your own devices, encrypted so that only those devices can open them.
 
-**Status:** planning. There is nothing to install yet. The first release targets iPhone, Mac and a relay; Android, Windows and offline radio transfer come later. Start with the [v0.1 plan](docs/plan.md).
+Bound is an open-source alternative to AirDrop and Send Anywhere that you can host yourself. It sends directly when your devices are on the same network, and otherwise through a relay that stores the files but can't read them.
 
-Licensed under [AGPL-3.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) to take part.
+> **Status: early development.** There's nothing to install yet. The design is written and the first prototypes are being tested.
+
+## How it will work
+
+- **Your devices are the accounts.** Each one holds its own keys, in secure hardware where available. You approve a device before it can send or receive, and can remove it later.
+- **Send now, receive later.** With a relay, your Mac can be asleep when you send. Bound tells you when it's safe to turn off your phone.
+- **Files expire.** The relay deletes a file once it's delivered, or after 7 days by default.
+- **No company in the middle.** You run the relay, and don't need one if your devices share a network.
+
+## Roadmap
+
+| Release | Includes |
+|---|---|
+| **v0.1** | iPhone share sheet, Mac receiver and relay, for one person's devices |
+| **Later** | Other people, Android, Windows, and sending with no network at all |
+
+## In this repository
+
+| Folder | Contents |
+|---|---|
+| [`docs/`](docs/plan.md) | Plan, architecture, protocol, threat model and user stories |
+| [`prototypes/`](prototypes) | Throwaway experiments. They don't encrypt files, so use test files only |
+
+Good places to start: the [v0.1 plan](docs/plan.md), the [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md).
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to take part. Please [report vulnerabilities privately](https://github.com/haukened/bound/security/advisories/new).
+
+Licensed under [AGPL-3.0](LICENSE).
