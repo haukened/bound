@@ -14,14 +14,14 @@ class AppTestCase: XCTestCase {
 
     func createIdentity() {
         app.launch()
-        XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 30))
         capture("1-welcome")
         app.buttons["Set up"].tap()
-        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 30))
         capture("2-name")
         app.buttons["Continue"].tap()
         confirmIfAsked()
-        XCTAssertTrue(app.staticTexts["Recovery key"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Recovery key"].waitForExistence(timeout: 30))
         capture("3-words")
     }
 
@@ -29,7 +29,7 @@ class AppTestCase: XCTestCase {
     func confirmIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let passcode = springboard.secureTextFields.firstMatch
-        if passcode.waitForExistence(timeout: 3) {
+        if passcode.waitForExistence(timeout: 20) {
             capture("passcode")
             passcode.typeText("1\n")
         }

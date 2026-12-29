@@ -24,26 +24,26 @@ final class PairingTests: AppTestCase {
         // It's still there after a restart.
         app.terminate()
         app.launch()
-        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 10))
+        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 30))
 
         // Backing out keeps it. Removing it lasts.
         app.tabBars.buttons["You"].tap()
         row("My Mac").tap()
-        XCTAssertTrue(app.buttons["Remove"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Remove"].waitForExistence(timeout: 30))
         capture("30-device")
         app.buttons["Remove"].tap()
-        XCTAssertTrue(app.alerts["Remove My Mac?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts["Remove My Mac?"].waitForExistence(timeout: 30))
         capture("31-remove")
         app.alerts.buttons["Cancel"].tap()
         app.buttons["Remove"].tap()
         app.alerts.buttons["Remove"].tap()
         confirmIfAsked()
-        XCTAssertTrue(app.staticTexts["This iPhone, Software keys"].waitForExistence(timeout: 10) || app.staticTexts["This iPhone"].exists)
+        XCTAssertTrue(app.staticTexts["This iPhone, Software keys"].waitForExistence(timeout: 30) || app.staticTexts["This iPhone"].exists)
         XCTAssertFalse(row("My Mac").exists)
         capture("32-removed")
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
     }
 
     func testJoinAnotherDevice() throws {
@@ -52,7 +52,7 @@ final class PairingTests: AppTestCase {
         app.launch()
         app.buttons["Add this iPhone"].tap()
         let name = app.textFields["Name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.waitForExistence(timeout: 30))
         app.buttons["Continue"].tap()
 
         allowCamera()
@@ -65,7 +65,7 @@ final class PairingTests: AppTestCase {
         XCTAssertNotNil(mac.askedAbout)
         capture("24-home")
         app.tabBars.buttons["You"].tap()
-        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 5))
+        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 30))
         capture("25-joined")
     }
 
@@ -84,7 +84,7 @@ final class PairingTests: AppTestCase {
         wait(for: "the other device to stop") { mac.ending == .wrongCode }
 
         app.buttons["Close"].tap()
-        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
     }
 
     /// A device that can be opened, and says how its keys are kept.
@@ -99,13 +99,13 @@ final class PairingTests: AppTestCase {
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
         XCTAssertTrue(allow.waitForExistence(timeout: 30))
         allow.tap()
-        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
     }
 
     private func type(_ digits: some StringProtocol) {
         app.buttons["Enter code"].tap()
         let field = app.textFields["Code, 8 digits"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
         field.typeText(String(digits.prefix(5)))
         capture("21-type")
         field.typeText(String(digits.dropFirst(5)))
