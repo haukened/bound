@@ -1,9 +1,7 @@
 import Foundation
 import Observation
 import OSLog
-#if os(iOS)
-import UIKit
-#endif
+import Synchronization
 
 /// For errors only. Never log names, words, keys or secrets.
 private let log = Logger(subsystem: "us.hauken.bound", category: "app")
@@ -101,11 +99,14 @@ final class AppModel {
     /// Lets a file that's on its way go on for as long as iOS allows, usually about 30 seconds.
     private func finishMoving() async {
         guard files.isMoving else { return }
-        var isOver = false
-        let task = UIApplication.shared.beginBackgroundTask { isOver = true }
-        while !isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }
+        let time = BorrowedTime()
+        // The share sheet can use this too. iOS counts the time for as long as the block runs.
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Sending a file") { isOver in
+            if isOver { time.end() } else { time.wait() }
+        }
+        while !time.isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }
         if inBackground { nearby.stop() }
-        UIApplication.shared.endBackgroundTask(task)
+        time.end()
     }
     #endif
 
@@ -267,4 +268,19 @@ final class AppModel {
 let deviceKind = "iPhone"
 #else
 let deviceKind = "Mac"
+#endif
+
+#if os(iOS)
+/// Time that iOS gives the app after it left the screen.
+private final class BorrowedTime: Sendable {
+    private let over = Mutex(false)
+    private let done = DispatchSemaphore(value: 0)
+    var isOver: Bool { over.withLock { $0 } }
+
+    func wait() { done.wait() }
+    func end() {
+        over.withLock { $0 = true }
+        done.signal()
+    }
+}
 #endif

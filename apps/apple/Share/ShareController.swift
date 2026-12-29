@@ -1,0 +1,88 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Bound in the share sheet.
+@objc(ShareController)
+final class ShareController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let items = (extensionContext?.inputItems as? [NSExtensionItem])?.flatMap { $0.attachments ?? [] } ?? []
+        let model = AppModel()
+        let host = UIHostingController(rootView: ShareView(model: model, items: items) { [weak self] in
+            // Lets a file that's on its way finish, if iOS allows.
+            Task { await model.moved(toBackground: true) }
+            self?.extensionContext?.completeRequest(returningItems: nil)
+        })
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+    }
+}
+
+private struct ShareView: View {
+    let model: AppModel
+    let items: [NSItemProvider]
+    let close: () -> Void
+    @State private var files: [PickedFile]?
+
+    var body: some View {
+        Group {
+            switch model.stage {
+            case .loading: Color.boundBackground
+            case .new, .removed: message("Not set up", "Open Bound to set up this iPhone.")
+            case .failed: message("Bound can't open its data", "Restart this iPhone, then try again.")
+            case .ready(let identity):
+                if identity.devices().count < 2 {
+                    message("No devices", "Open Bound to add a device.")
+                } else if model.isInConflict {
+                    message("Sending paused", "Open Bound to go on.")
+                } else if let files {
+                    // Rather none than only some, without saying so.
+                    if files.count == items.count, !files.isEmpty {
+                        SendView(files: files, identity: identity, close: finish)
+                    } else {
+                        message("Not sent, file can't be read", nil)
+                    }
+                } else {
+                    Color.boundBackground
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.boundBackground)
+        .tint(.boundLink)
+        .environment(model)
+        .task {
+            PickedFile.discardLeftovers()
+            await model.loadOnce()
+            var loaded: [PickedFile] = []
+            for item in items { if let file = await load(item) { loaded.append(file) } }
+            files = loaded
+        }
+    }
+
+    private func finish() {
+        for file in files ?? [] { file.discard() }
+        close()
+    }
+
+    private func message(_ title: String, _ detail: String?) -> some View {
+        Screen(title) {
+            if let detail { Text(detail) }
+        } buttons: {
+            Button("Close", action: finish).buttonStyle(.boundMain)
+        }
+    }
+
+    /// The original, as the other app has it.
+    private func load(_ item: NSItemProvider) async -> PickedFile? {
+        guard let type = item.registeredContentTypes.first(where: { $0.conforms(to: .data) }) else { return nil }
+        let copy: URL? = await withCheckedContinuation { done in
+            _ = item.loadFileRepresentation(for: type) { file, _, _ in done.resume(returning: file.flatMap { try? PickedFile.copy($0) }) }
+        }
+        guard let copy else { return nil }
+        return await PickedFile.copied(copy)
+    }
+}

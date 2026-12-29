@@ -22,7 +22,13 @@ actor Vault: NearbyStorage {
     init(inbox: any Inbox) {
         self.inbox = inbox
         let name = "Bound" + (profile.map { "-\($0)" } ?? "")
-        folder = URL.applicationSupportDirectory.appending(path: name)
+        #if os(iOS)
+        // The share sheet uses the same data.
+        let place = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) ?? .applicationSupportDirectory
+        #else
+        let place = URL.applicationSupportDirectory
+        #endif
+        folder = place.appending(path: name)
         keychain = Keychain(service: "us.hauken.\(name.lowercased())")
     }
 
