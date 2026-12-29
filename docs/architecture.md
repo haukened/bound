@@ -191,7 +191,7 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 - The share extension and app share an app group container and keychain group.
 - The extension encrypts, writes each upload part as its own file, hands all parts to a background `URLSession`, and exits. Apple's guide confirms the transfer [continues after the extension ends](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionScenarios.html).
 - Background sessions support [HTTP and HTTPS only](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background(withidentifier:)).
-- **Force-quitting the app cancels its background transfers**, and iOS won't relaunch it to recover. The outbox must detect this at next launch and requeue. The user must be told not to swipe the app away before "Stored".
+- **Force-quitting the app cancels its background transfers**, and iOS won't relaunch it to recover. The outbox must detect this at next launch and requeue. [Help](help.md#when-can-i-turn-off-my-phone) says not to swipe the app away before "Sent".
 - Large files: if the extension cannot encrypt within its limits, it copies the file to the shared container and asks the user to continue in the app. The app can use a [continued processing task](https://developer.apple.com/documentation/backgroundtasks/bgcontinuedprocessingtask), which shows progress and can be cancelled by the user or system.
 - Encrypting before upload temporarily needs free space about equal to the file size.
 

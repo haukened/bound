@@ -2,82 +2,103 @@
 
 Status: draft
 
+The Bound design system, kept outside this repository, decides how Bound looks and sounds. If this document disagrees with it, the design system wins. This document says which screens exist and what each one says.
+
 ## Principles
 
-- Say what happened and what the user can do next. Never show protocol terms such as "prekey" or "identity log".
-- Always answer one question while sending: **can I put my phone away?**
-- Say "device", "recovery key" and "relay". Say "remove" for revoke and "add" for enroll.
+- One column, one job per screen, one cobalt button.
+- The fewest words that are still clear. Failures say what didn't happen, then why.
+- **"Sent" is exact.** It appears only when the whole file is on the relay. From then on the phone can be off. Until then, it is "Sending".
+- The app doesn't explain or reassure. [Help](help.md) does. Full sentences appear only for the recovery key and for permanently deleting something.
+- Permission prompts are the exception, because Apple requires a reason in each one.
+- Use the device's own name.
 
 ## First-time setup (iPhone first)
 
-1. Welcome: "Send files between your devices. Only your devices can open them."
-2. Name this device.
-3. Recovery key: show 24 words, offer to print, then ask for three of them. Skipping isn't possible; "Do this later" leaves a persistent reminder and blocks adding a relay. Until then the words can be viewed only with Face ID, Touch ID or passcode.
-4. Allow local network access, with the reason shown first.
-5. Add your Mac: open Bound on the Mac, choose **Add this Mac to my devices**, scan its QR code, compare the 6-digit code on both, confirm with Face ID.
-6. Optional: connect a relay by scanning its invite. "Without a relay, both devices must be on the same network at the same time." Then offer to print the relay address to keep with the recovery sheet.
+| Screen | Text | Button |
+|---|---|---|
+| Welcome | Logo | **Set up**, and **Use recovery key** |
+| Name | "Name this iPhone", with a field | **Continue** |
+| Recovery key | "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
+| Check | "Enter words 4, 11 and 19" | **Continue** |
+| Add a device | "Add a device", with the camera | None. Scanning continues by itself. **Enter code** if scanning isn't possible |
+| Compare | The 6-digit code, and "Same code on My Mac?" | **Same**, and **Different** |
+| Relay | "Add a relay", with the camera | **Skip** |
 
-Setup can also start on the Mac. The iPhone always does the scanning.
+- **Later** leaves "Recovery key not saved" on the main screen and blocks adding a relay. Viewing the words again needs Face ID, Touch ID or passcode.
+- Adding a device also needs Face ID, Touch ID or passcode.
+- After adding a relay, Bound offers **Print** for a sheet with the relay address.
+- Setup can also start on the Mac. The iPhone always does the scanning. The Mac shows its QR code, with an 8-character code below it.
+- The Mac also asks for the inbox folder (default `~/Downloads/Bound`) and has a switch, "Save automatically".
 
-On the Mac, setup asks for the inbox folder (default `~/Downloads/Bound`) and whether to save files from your devices automatically.
+## Main screen (iPhone)
+
+A list of files, newest first. Each row has the filename, then the device and status. Devices and Settings are separate screens. When empty: "No files" or, with nothing paired, "No devices" and **Add a device**.
 
 ## Sending (share sheet)
 
-1. Shows your devices with "Nearby" where found.
-2. Tap one. Shows the file name, size, route and expiry ("Kept up to 7 days"). Expiry can be changed.
-3. Tap **Send**.
+One screen: the filename and size, your devices, the expiry ("7 days", which can be changed), and **Send**. A device on the same network shows "Nearby". With only one other device, it is already selected.
 
-| State | Message |
-|---|---|
-| Queued, relay allowed | "Waiting for a connection. Keep your phone on and don't swipe Bound away." |
-| Queued, no relay | "Not sent yet. Open Bound near My Mac to send." |
-| Sending on LAN | "Sending to My Mac. Keep this open." With a relay: "If you close this, Bound will use your relay." |
-| Sending to relay | "Uploading. You can close this, but don't swipe Bound away or turn off your phone." |
-| Stored | "Safe to turn off your phone. My Mac will get this when it wakes." |
-| Delivered | "Saved on My Mac" |
-| Declined | "Declined on My Mac" |
-| Expired | "My Mac didn't connect in time. The file was not delivered." with **Send again** |
-| Cancelled | "Cancelled" |
-| Failed | The reason, with **Try again** |
+| State | Text | Action |
+|---|---|---|
+| Queued or sending | Sending | **Cancel** |
+| Stored on the relay | Sent | **Cancel** |
+| Delivered | Delivered | |
+| Declined | Not delivered, declined | |
+| Expired | Not delivered, expired | **Send again** |
+| Cancelling | Cancelling | |
+| Cancelled | Cancelled | |
+| Failed | Not sent or Not delivered, then the reason | **Retry** |
 
-When the share sheet has closed, **Stored** and later results appear as notifications if allowed, and always in the outbox. Notifications don't include filenames on the lock screen by default.
-
-**Limitation to state plainly:** while the sender's app isn't running, "Delivered" may appear only when it is next opened. v0.1 has no push service.
+- On the same network, "Sending" goes straight to "Delivered".
+- If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.
+- After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in the list. Notifications on the lock screen don't include filenames by default.
 
 ## Receiving (Mac)
 
-- With automatic saving off: a notification and menu bar item with sender, name, type and size, and **Save** or **Decline**.
-- With it on: the file is saved, then a notification offers **Show in Finder**.
-- Name already taken: save as `Photo (2).heic`. Never overwrite.
+- **Save automatically off:** a notification and a menu bar item with the sender, name, type and size, and **Save** and **Decline**.
+- **On:** the file is saved, then a notification offers **Show in Finder**.
+- **Name already taken:** save as `Photo (2).heic`. Never overwrite.
+- **Window:** one column with the same file list as iPhone. No sidebar. Devices and Settings are separate screens.
 
 ## Managing devices
 
-**Resolve a conflict:** "Your device list was changed in two places. Sending is paused." The app shows both versions and asks for the recovery key to keep one.
+Each row has the device's name and last contact. Its own screen adds the date it was added, and "Software keys" if its keys aren't in secure hardware.
 
-**Replace the recovery key:** available in Settings. Needs the current 24 words and Face ID, Touch ID or passcode. "Your old recovery key will stop working."
+| Task | Text | Button |
+|---|---|---|
+| Remove | "Remove My Mac?" | **Remove**, in red |
+| Removed, but another device doesn't know yet | "Not updated" on that device's row | |
+| Changed in two places | "Sending paused, devices changed twice", then both versions | **Keep this one**, then the recovery key |
+| Replace the recovery key | "Your old recovery key will stop working." | **Replace** |
+| Recover | "Enter your 24 words", then the relay address | **Continue** |
+| Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 
-**New phone:** "Bound doesn't move with a backup. Add this phone from your Mac, or use your recovery key."
-
-The device list shows name, date added, last contact, and whether its keys are protected by hardware.
-
-**Remove device:** "My Mac won't receive new files. Files it already saved will stay on it." Requires Face ID, Touch ID or passcode. Afterwards the app lists the devices that don't know about the removal yet.
-
-**Lost every device:** Welcome → **I have a recovery key** → enter the 24 words and relay address → choose which old devices to remove (all selected by default). "Files that were waiting can't be recovered. Send them again."
+Removing a device, replacing the recovery key and recovering need Face ID, Touch ID or passcode.
 
 ## Errors
 
-| Situation | Message |
-|---|---|
-| Codes differ | "The codes don't match. Someone may be interfering. Start again." |
-| Relay unreachable | "Can't reach your relay. Bound will keep trying until Friday 14:00." |
-| Relay full | "Your relay is out of space. Remove waiting files or try again later." |
-| File too large | "This relay accepts files up to 5 GB. Send it over your local network instead." |
-| Upload stopped by force quit | "The upload stopped because Bound was closed. Resume?" |
-| Local network denied | "Bound can't find nearby devices. Allow Local Network in Settings." |
-| Blocked by policy | "Sending from this phone to My Mac is turned off." |
-| Phone restarted, still locked | Nothing is shown; transfers continue after the first unlock |
-| File failed verification | "The file arrived damaged and was not saved. It will be downloaded again." |
+| Situation | Text | Action |
+|---|---|---|
+| Codes differ | Not added, different codes | **Start again** |
+| Code too old | Not added, code expired | **Start again** |
+| Not on the same network | Not added, different networks | **Retry** |
+| No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
+| No connection | Not sent, offline | |
+| Relay can't be reached | Not sent, relay offline | |
+| Relay full | Not sent, relay full | **Retry** |
+| Receiving device full | Not delivered, storage full | **Retry** |
+| Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |
+| File over the relay's limit | Not sent, over 5 GB | |
+| Over the cellular limit | Not sent, waiting for Wi-Fi | **Send now** |
+| Closed in the App Switcher | Not sent, Bound was closed | **Resume** |
+| Local Network turned off | Local Network is off | **Settings** |
+| Turned off by policy | Not sent, turned off for My Mac | |
+| Too late to cancel | Not cancelled, already received | |
+| Inbox folder missing (Mac) | Not saved, folder missing | **Choose folder** |
+| Phone restarted and still locked | Nothing. Sending continues after the first unlock | |
+| File arrived damaged | Nothing. It's downloaded again. If that keeps failing: Not delivered, file damaged | **Send again** |
 
 ## Accessibility
 
-VoiceOver labels for every state, Dynamic Type, no meaning carried by colour alone, and an alternative to scanning (typing the 8-character code shown under the QR).
+Every status is read by VoiceOver, text follows the person's size and bold settings, and the layout scrolls instead of cutting text off. Color never carries meaning alone. Typing a code is always possible instead of scanning.

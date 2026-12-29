@@ -15,13 +15,13 @@ M3 · Size L · Depends on: E2-04, E7-02 · Spec: [iOS behaviour](../architectur
 - Given the file is on the relay, then no filename, type, preview or content is readable there.
 
 ## E4-02 Know when it's safe to go offline
-**As a** sender **I want** a clear "Stored" signal **so that** I know I can turn my phone off.
+**As a** sender **I want** "Sent" to be exact **so that** I know I can turn my phone off.
 
 M3 · Size M · Depends on: E4-01, E6-01 · Spec: [states](../delivery.md#sender-visible-states)
 
-- Given the relay has saved the complete file to disk, then I see "Safe to turn off your phone".
+- Given the relay has saved the complete file to disk, then I see "Sent".
 - Given the relay restarts right after confirming, then the file is still there.
-- Given any part is missing, then "Stored" is never shown.
+- Given any part is missing, then "Sent" is never shown.
 
 ## E4-03 Retrieve when the Mac wakes
 **As a** recipient **I want** my Mac to fetch waiting files on wake **so that** they're there when I get home.
