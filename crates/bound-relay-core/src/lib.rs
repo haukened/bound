@@ -18,9 +18,7 @@ use access::Nonces;
 
 pub use access::Session;
 pub use identities::{INVITE_SECONDS, MAX_LOG_BYTES, hash_invite};
-pub use ports::{
-    Claim, End, How, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, RelayStore, StoreError, Transfer,
-};
+pub use ports::{Claim, End, How, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, RelayStore, StoreError, Transfer};
 pub use transfers::{Arrival, PartTicket, Saved, Totals};
 
 /// Why a request was refused.
@@ -91,13 +89,7 @@ pub struct Relay<S, P> {
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// A relay at this address, such as `https://relay.example`.
     pub fn new(store: S, parts: P, address: String, limits: Limits) -> Self {
-        Self {
-            store,
-            parts,
-            address,
-            limits,
-            nonces: Nonces::default(),
-        }
+        Self { store, parts, address, limits, nonces: Nonces::default() }
     }
 
     /// Where the records are.

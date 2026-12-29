@@ -6,8 +6,8 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use bound_domain::{DeviceId, EntryHash, Problem, TransferId, TransferState};
 
 use crate::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
-    TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError,
+    Transfer, TransferStore,
 };
 
 /// Keeps data only as long as the program runs.

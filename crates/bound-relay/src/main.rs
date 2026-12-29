@@ -1,7 +1,10 @@
 //! Starts a relay, or lets someone in.
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    path::Path, process::ExitCode, time::Duration};
+    path::Path,
+    process::ExitCode,
+    time::Duration,
+};
 
 use bound_relay::{
     care,

@@ -5,8 +5,8 @@
 use alloc::vec::Vec;
 
 use bound_domain::{
-    Change, DeviceId, DeviceName, Entry, EntryContent, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, Signature, Signed,
-    Signer, is_signed_by,
+    Change, DeviceId, DeviceName, Entry, EntryContent, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, Signature, Signed, Signer,
+    is_signed_by,
 };
 use bound_wire::{EnrollmentMessage as Message, MAX_ENROLLMENT_BYTES, UnsignedEntry, decode_enrollment, encode_enrollment};
 use rand_core::CryptoRng;
@@ -222,9 +222,10 @@ impl Joining {
                 // Whoever signed must be in the log and may be anyone there, as this device only knows
                 // what it was sent.
                 let me = (DeviceId::of(&self.me.signing_key), own);
-                let approver = log.devices().map(|(id, _)| *id).find(|id| {
-                    log.active(id).is_some_and(|record| is_signed_by(&record.device.admin_key, entry.signed_bytes(), &theirs))
-                });
+                let approver = log
+                    .devices()
+                    .map(|(id, _)| *id)
+                    .find(|id| log.active(id).is_some_and(|record| is_signed_by(&record.device.admin_key, entry.signed_bytes(), &theirs)));
                 log.append(with_both(&entry, (approver.ok_or(Failed)?, theirs), me)).map_err(|_| Failed)?;
                 self.state = JoiningState::Joined;
                 Ok(JoiningStep::Save { log, secrets })

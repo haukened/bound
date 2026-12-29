@@ -82,7 +82,10 @@ impl LogSync {
     pub fn receive_head(&mut self, bytes: &[u8]) -> Result<Vec<SyncStep>, Failed> {
         let head = decode_log_head(bytes).map_err(|_| Failed)?;
         if self.other_head.replace(head).is_none() {
-            return Ok(missing_after(&self.log, Some(self.other), Some(head)).into_iter().map(|run| SyncStep::SendEntries(encode_log_entries(&run))).collect());
+            return Ok(missing_after(&self.log, Some(self.other), Some(head))
+                .into_iter()
+                .map(|run| SyncStep::SendEntries(encode_log_entries(&run)))
+                .collect());
         }
         // Later ones say that the other device has saved something.
         if self.done && self.is_current(head) { Ok(vec![SyncStep::OtherIsCurrent]) } else { Ok(Vec::new()) }

@@ -8,8 +8,7 @@ use aes_gcm::{
 use bound_domain::{Change, DeviceId, DeviceName, EntryContent, IdentityLog, OwnerSecret, PublicKey, Signer};
 use hkdf::Hkdf;
 use hpke::{
-    Deserializable, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver,
-    setup_sender_with_rng,
+    Deserializable, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver, setup_sender_with_rng,
 };
 use rand_core::CryptoRng;
 use sha2::Sha256;
@@ -89,8 +88,7 @@ pub(crate) fn open_secrets(key: &<Kem as hpke::Kem>::PrivateKey, sealed: &[u8]) 
 /// ciphertext.
 pub(crate) fn seal_to(to: &PublicKey, info: &[u8], context: &[u8], plain: &[u8], rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
     let key = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.to_uncompressed()).map_err(|_| Refused)?;
-    let (encapped, mut sender) =
-        setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(&OpModeS::Base, &key, info, rng).map_err(|_| Refused)?;
+    let (encapped, mut sender) = setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(&OpModeS::Base, &key, info, rng).map_err(|_| Refused)?;
     let sealed = sender.seal(plain, context).map_err(|_| Refused)?;
     Ok([encapped.to_bytes().as_slice(), &sealed].concat())
 }

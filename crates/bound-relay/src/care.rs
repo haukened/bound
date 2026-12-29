@@ -94,7 +94,9 @@ pub fn remove(data: &Path, id: &str) -> Result<EntryHash, String> {
     }
     // It's in there too.
     match fs::remove_file(copy_before_upgrade(&records)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("the copy from before the last upgrade couldn't be deleted: {}", text(error))),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("the copy from before the last upgrade couldn't be deleted: {}", text(error)))
+        }
         _ => Ok(*identity),
     }
 }

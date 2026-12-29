@@ -321,7 +321,13 @@ async fn only_invited_people_get_in() {
     assert_eq!((added.status, inbox.log.sequence), (204, longer.entries().len() as u64 - 1));
     assert_eq!(server.signed(&log, 3, "GET", "/v1/inbox", b"").await.status, 200);
     ask(server.outside, "GET", &format!("/v1/recovery/{}", hex(&[9; 32])), &[], b"").await.is(401, "unauthorized");
-    let proof = [("Bound-Request", write_header(&encode_recovery(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), &common::sign_with(9, b""))))];
+    let proof = [(
+        "Bound-Request",
+        write_header(&encode_recovery(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+            &common::sign_with(9, b""),
+        )),
+    )];
     ask(server.outside, "GET", &format!("/v1/recovery/{}", hex(&[9; 32])), &proof, b"").await.is(404, "not_found");
 }
 

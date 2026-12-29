@@ -48,8 +48,16 @@ pub enum Event {
 }
 
 enum Stage {
-    Greeting { greeting: Greeting, reader: FrameReader },
-    Tls { tls: Box<rustls::Connection>, peer: Peer, open: bool, reader: FrameReader },
+    Greeting {
+        greeting: Greeting,
+        reader: FrameReader,
+    },
+    Tls {
+        tls: Box<rustls::Connection>,
+        peer: Peer,
+        open: bool,
+        reader: FrameReader,
+    },
     /// Nothing more is accepted.
     Closed,
 }

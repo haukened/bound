@@ -186,7 +186,12 @@ fn failed(error: &io::Error) -> StoreError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::{future::Future as _, pin::pin, task::{Context, Waker}, time::Duration};
+    use std::{
+        future::Future as _,
+        pin::pin,
+        task::{Context, Waker},
+        time::Duration,
+    };
 
     use bound_domain::EntryHash;
 

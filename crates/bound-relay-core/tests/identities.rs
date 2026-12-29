@@ -148,7 +148,10 @@ fn a_thief_cant_fill_the_log() {
         n += 1;
     }
     let mut full = log.clone();
-    assert_eq!(full.append(entry(Some(&log), Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }, &[Some(2), Some(n)])), Err(RejectedEntry::TooManyDevices));
+    assert_eq!(
+        full.append(entry(Some(&log), Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }, &[Some(2), Some(n)])),
+        Err(RejectedEntry::TooManyDevices)
+    );
     let largest = encode_log(revoke(&log, 3, Some(2)).entries()).len() - encode_log(log.entries()).len();
     assert!(largest * MAX_LOG_ENTRIES / 2 + 1024 * MAX_LOG_ENTRIES / 2 < MAX_LOG_BYTES, "{largest}");
     relay.add_entries(log.id(), &entries(&log, 2)).unwrap();

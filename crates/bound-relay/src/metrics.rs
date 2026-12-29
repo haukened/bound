@@ -75,17 +75,14 @@ impl Counters {
 
     /// Writes all of them in Prometheus's text format.
     pub fn write(&self, out: &mut String) {
-        for (name, value) in [
-            ("bound_parts_received_total", &self.parts),
-            ("bound_received_bytes_total", &self.received),
-            ("bound_sent_bytes_total", &self.sent),
-        ] {
+        for (name, value) in
+            [("bound_parts_received_total", &self.parts), ("bound_received_bytes_total", &self.received), ("bound_sent_bytes_total", &self.sent)]
+        {
             metric(out, name, "counter", &[("", value.load(Relaxed))]);
         }
-        for (name, label, counts) in [
-            ("bound_transfers_finished_total", "result", &self.finished),
-            ("bound_security_events_total", "event", &self.security),
-        ] {
+        for (name, label, counts) in
+            [("bound_transfers_finished_total", "result", &self.finished), ("bound_security_events_total", "event", &self.security)]
+        {
             let _ = writeln!(out, "# TYPE {name} counter");
             for (value, count) in &*counts.lock().unwrap_or_else(PoisonError::into_inner) {
                 let _ = writeln!(out, "{name}{{{label}=\"{value}\"}} {count}");

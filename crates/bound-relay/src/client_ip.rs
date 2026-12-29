@@ -12,13 +12,8 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap, proxies: &[IpNet]) -> IpAddr
     if !trusted(current, proxies) {
         return current;
     }
-    let values: Vec<&str> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(str::trim)
-        .collect();
+    let values: Vec<&str> =
+        headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).map(str::trim).collect();
     // Right to left: each trusted hop vouches for the address before it.
     for value in values.iter().rev() {
         let Ok(ip) = value.parse::<IpAddr>() else {
@@ -46,10 +41,7 @@ pub fn looks_like_unlisted_proxy(peer: IpAddr, headers: &HeaderMap, proxies: &[I
 /// Network part only: /24 for IPv4 and /48 for IPv6.
 pub fn shorten(ip: IpAddr) -> String {
     let len = if ip.is_ipv4() { 24 } else { 48 };
-    IpNet::new(ip, len)
-        .expect("valid prefix")
-        .trunc()
-        .to_string()
+    IpNet::new(ip, len).expect("valid prefix").trunc().to_string()
 }
 
 #[cfg(test)]
@@ -62,10 +54,7 @@ mod tests {
         for f in forwarded {
             h.append("x-forwarded-for", f.parse().unwrap());
         }
-        let proxies = [
-            "172.30.0.1/32".parse().unwrap(),
-            "10.0.0.0/8".parse().unwrap(),
-        ];
+        let proxies = ["172.30.0.1/32".parse().unwrap(), "10.0.0.0/8".parse().unwrap()];
         client_ip(peer.parse().unwrap(), &h, &proxies).to_string()
     }
 
@@ -77,14 +66,8 @@ mod tests {
     #[test]
     fn uses_first_untrusted_address_from_the_right() {
         assert_eq!(run("172.30.0.1", &["203.0.113.7"]), "203.0.113.7");
-        assert_eq!(
-            run("172.30.0.1", &["1.1.1.1, 203.0.113.7, 10.0.0.4"]),
-            "203.0.113.7"
-        );
-        assert_eq!(
-            run("172.30.0.1", &["1.1.1.1", "203.0.113.7"]),
-            "203.0.113.7"
-        );
+        assert_eq!(run("172.30.0.1", &["1.1.1.1, 203.0.113.7, 10.0.0.4"]), "203.0.113.7");
+        assert_eq!(run("172.30.0.1", &["1.1.1.1", "203.0.113.7"]), "203.0.113.7");
         assert_eq!(run("::ffff:172.30.0.1", &["2001:db8::1"]), "2001:db8::1");
     }
 
@@ -97,9 +80,6 @@ mod tests {
     #[test]
     fn shortens() {
         assert_eq!(shorten("203.0.113.7".parse().unwrap()), "203.0.113.0/24");
-        assert_eq!(
-            shorten("2001:db8:1:2::3".parse().unwrap()),
-            "2001:db8:1::/48"
-        );
+        assert_eq!(shorten("2001:db8:1:2::3".parse().unwrap()), "2001:db8:1::/48");
     }
 }

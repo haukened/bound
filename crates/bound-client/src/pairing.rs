@@ -5,8 +5,8 @@ use core::time::Duration;
 use bound_domain::{Address, DeviceCode, Invitation, PersonCode, PublicKey, Role, Secret, SessionId, ShownSecrets, TooManyAddresses};
 use bound_wire::{write_device_code, write_person_code};
 use hpke::{
-    Deserializable, Kem as _, OpModeR, OpModeS, PskBundle, Serializable, aead::AesGcm256, kdf::HkdfSha256,
-    kem::DhP256HkdfSha256, setup_receiver, setup_sender_with_rng,
+    Deserializable, Kem as _, OpModeR, OpModeS, PskBundle, Serializable, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver,
+    setup_sender_with_rng,
 };
 use rand_core::CryptoRng;
 

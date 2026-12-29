@@ -1,7 +1,8 @@
 use alloc::vec::Vec;
 
 use bound_domain::{
-    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, MAX_LOG_ENTRIES, Policy, RecoveryKeys, SealedSecret, Signature, Signed, Signer,
+    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, MAX_LOG_ENTRIES, Policy, RecoveryKeys, SealedSecret, Signature, Signed,
+    Signer,
 };
 use minicbor::{Decoder, data::Type};
 
@@ -200,12 +201,7 @@ fn read_content(d: &mut Decoder) -> Result<EntryContent, Malformed> {
     if d.u8()? != VERSION {
         return Err(Malformed::UnknownVersion);
     }
-    Ok(EntryContent {
-        sequence: d.u64()?,
-        previous: EntryHash(exact(d.bytes()?)?),
-        claimed_time: d.u64()?,
-        change: read_change(d)?,
-    })
+    Ok(EntryContent { sequence: d.u64()?, previous: EntryHash(exact(d.bytes()?)?), claimed_time: d.u64()?, change: read_change(d)? })
 }
 
 fn read_change(d: &mut Decoder) -> Result<Change, Malformed> {

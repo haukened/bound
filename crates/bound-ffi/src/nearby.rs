@@ -4,9 +4,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use bound_client::{
-    Advertisement, Contact, ContactStore, NewPrekeys, PrekeyBatch, PrekeySecret, PrekeyStore, Synced,
-};
+use bound_client::{Advertisement, Contact, ContactStore, NewPrekeys, PrekeyBatch, PrekeySecret, PrekeyStore, Synced};
 use bound_domain::{DeviceId, IdentityLog, PublicKey, Signature, TransferId};
 use bound_lan::{Me, Role, Session, Step};
 
@@ -164,27 +162,13 @@ struct Running {
 impl NearbyConnection {
     /// For a connection that this device makes, with the number from `recognize`.
     #[uniffi::constructor]
-    pub fn connecting(
-        identity: &Identity,
-        signer: Arc<dyn DeviceSigner>,
-        secret: u32,
-        transfers: Arc<Transfers>,
-    ) -> Result<Arc<Self>, BoundError> {
-        Self::start(
-            Role::Connecting(secret as usize),
-            identity,
-            signer,
-            transfers,
-        )
+    pub fn connecting(identity: &Identity, signer: Arc<dyn DeviceSigner>, secret: u32, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
+        Self::start(Role::Connecting(secret as usize), identity, signer, transfers)
     }
 
     /// For a connection that another device made to this one.
     #[uniffi::constructor]
-    pub fn accepting(
-        identity: &Identity,
-        signer: Arc<dyn DeviceSigner>,
-        transfers: Arc<Transfers>,
-    ) -> Result<Arc<Self>, BoundError> {
+    pub fn accepting(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
         Self::start(Role::Listening, identity, signer, transfers)
     }
 
@@ -246,20 +230,13 @@ impl NearbyConnection {
     /// Says and asks for whatever is new in the list of transfers. Call on `Ready`, and after the
     /// owner did something. A connection that isn't ready does nothing.
     pub fn update_transfers(&self) -> Result<Vec<NearbyStep>, BoundError> {
-        let Running {
-            session, exchange, ..
-        } = &mut *self.lock();
+        let Running { session, exchange, .. } = &mut *self.lock();
         exchange.update(session, unix_now())
     }
 
     /// The network has taken what was sent. Sends more of the file.
     pub fn send_more(&self) -> Vec<NearbyStep> {
-        let Running {
-            session,
-            exchange,
-            started,
-            ..
-        } = &mut *self.lock();
+        let Running { session, exchange, started, .. } = &mut *self.lock();
         exchange.send_more(session, started.elapsed())
     }
 
@@ -267,27 +244,11 @@ impl NearbyConnection {
     /// prekey. If there's no such prekey, or the agreement key refused, `opened` is `None`, and the
     /// sender learns that the file can't be opened. With `save_automatically`, a new file is
     /// accepted without asking.
-    pub fn file_key_opened(
-        &self,
-        transfer: Vec<u8>,
-        opened: Option<OpenedFileKey>,
-        save_automatically: bool,
-    ) -> Result<Vec<NearbyStep>, BoundError> {
-        let Running {
-            session, exchange, ..
-        } = &mut *self.lock();
+    pub fn file_key_opened(&self, transfer: Vec<u8>, opened: Option<OpenedFileKey>, save_automatically: bool) -> Result<Vec<NearbyStep>, BoundError> {
+        let Running { session, exchange, .. } = &mut *self.lock();
         let id = TransferId(transfer.try_into().map_err(|_| BoundError::Invalid)?);
         let found = match &opened {
-            Some(opened) => Some((
-                opened.inner.as_slice(),
-                PrekeySecret(
-                    opened
-                        .prekey
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| BoundError::Invalid)?,
-                ),
-            )),
+            Some(opened) => Some((opened.inner.as_slice(), PrekeySecret(opened.prekey.as_slice().try_into().map_err(|_| BoundError::Invalid)?))),
             None => None,
         };
         exchange.opened(session, id, found, save_automatically, unix_now())
@@ -295,9 +256,7 @@ impl NearbyConnection {
 
     /// The answer to `PlaceFile`.
     pub fn placed(&self, result: PlaceResult) -> Result<Vec<NearbyStep>, BoundError> {
-        let Running {
-            session, exchange, ..
-        } = &mut *self.lock();
+        let Running { session, exchange, .. } = &mut *self.lock();
         exchange.placed(session, result, unix_now())
     }
 
@@ -316,13 +275,7 @@ impl NearbyConnection {
         let Some(device) = running.session.other() else {
             return Ok(());
         };
-        Ok(store.lock().note_contact(
-            device,
-            Contact {
-                time: now,
-                head: running.session.others_head(),
-            },
-        )?)
+        Ok(store.lock().note_contact(device, Contact { time: now, head: running.session.others_head() })?)
     }
 
     /// Call every second or so.
@@ -342,38 +295,18 @@ impl NearbyConnection {
 }
 
 impl NearbyConnection {
-    fn start(
-        role: Role,
-        identity: &Identity,
-        signer: Arc<dyn DeviceSigner>,
-        transfers: Arc<Transfers>,
-    ) -> Result<Arc<Self>, BoundError> {
-        let public = identity
-            .log
-            .active(&identity.me)
-            .ok_or(BoundError::Invalid)?
-            .device
-            .signing_key;
+    fn start(role: Role, identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
+        let public = identity.log.active(&identity.me).ok_or(BoundError::Invalid)?.device.signing_key;
         let me = Me {
             id: identity.me,
             log: identity.log.clone(),
             secrets: identity.secrets.clone(),
-            key: Arc::new(ForeignKey {
-                public,
-                signer: signer.clone(),
-            }),
+            key: Arc::new(ForeignKey { public, signer: signer.clone() }),
         };
         let exchange = Exchange::new(transfers, signer, identity.me);
         let started = Instant::now();
         let (session, first) = Session::new(role, me, &mut rng(), started.elapsed());
-        let running = Running {
-            session,
-            started,
-            before: identity.log.clone(),
-            first,
-            arrived: Vec::new(),
-            exchange,
-        };
+        let running = Running { session, started, before: identity.log.clone(), first, arrived: Vec::new(), exchange };
         Ok(Arc::new(Self(Mutex::new(running))))
     }
 
@@ -384,26 +317,15 @@ impl NearbyConnection {
 
 impl Running {
     fn translate(&mut self, steps: Vec<Step>) -> Vec<NearbyStep> {
-        steps
-            .into_iter()
-            .flat_map(|step| self.translate_one(step))
-            .collect()
+        steps.into_iter().flat_map(|step| self.translate_one(step)).collect()
     }
 
     fn translate_one(&mut self, step: Step) -> Vec<NearbyStep> {
         let translated = match step {
             Step::Send(bytes) => NearbyStep::Send { bytes },
             Step::Close => NearbyStep::Close,
-            Step::Save { sealed_secrets } => NearbyStep::Save {
-                secrets: sealed_secrets.into_iter().filter_map(split).collect(),
-            },
-            Step::Synced(Synced::Ready) => NearbyStep::Ready {
-                device: self
-                    .session
-                    .other()
-                    .map(|other| other.0.to_vec())
-                    .unwrap_or_default(),
-            },
+            Step::Save { sealed_secrets } => NearbyStep::Save { secrets: sealed_secrets.into_iter().filter_map(split).collect() },
+            Step::Synced(Synced::Ready) => NearbyStep::Ready { device: self.session.other().map(|other| other.0.to_vec()).unwrap_or_default() },
             Step::Synced(Synced::OtherRemoved) => NearbyStep::OtherRemoved,
             Step::Synced(Synced::ThisRemoved) => NearbyStep::ThisRemoved,
             Step::Synced(Synced::Conflict) => NearbyStep::Conflict,
@@ -435,29 +357,19 @@ impl Running {
         let Some(other) = self.session.other() else {
             return Vec::new();
         };
-        let new = self
-            .session
-            .make_prekeys(unix_now(), &mut rng())
-            .iter()
-            .map(|new| NewPrekeySecrets::of(other, new));
+        let new = self.session.make_prekeys(unix_now(), &mut rng()).iter().map(|new| NewPrekeySecrets::of(other, new));
         new.collect()
     }
 }
 
 pub(crate) fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs())
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
 /// An HPKE message is the key share, then the ciphertext.
 pub(crate) fn split((place, sealed): (usize, Vec<u8>)) -> Option<SealedOwnerSecret> {
     let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
-    Some(SealedOwnerSecret {
-        number: number(place),
-        encapsulated_key: encapsulated_key.into(),
-        ciphertext: ciphertext.into(),
-    })
+    Some(SealedOwnerSecret { number: number(place), encapsulated_key: encapsulated_key.into(), ciphertext: ciphertext.into() })
 }
 
 struct ForeignKey {
@@ -470,8 +382,6 @@ impl bound_lan::SigningKey for ForeignKey {
         self.public
     }
     fn sign(&self, message: &[u8]) -> Option<Signature> {
-        Some(Signature(
-            self.signer.sign(message.into())?.try_into().ok()?,
-        ))
+        Some(Signature(self.signer.sign(message.into())?.try_into().ok()?))
     }
 }

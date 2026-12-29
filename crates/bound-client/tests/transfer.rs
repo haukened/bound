@@ -11,8 +11,7 @@ use common::{public, rng, sign};
 const MIB: usize = 1024 * 1024;
 
 fn sample(size: u64) -> (Preamble, Vec<WrappedKey>, Manifest) {
-    let manifest =
-        Manifest { name: "Ünï.HEIC".into(), media_type: "image/heic".into(), size, hash: [7; 32], thumbnail: Some(vec![5; 3000]) };
+    let manifest = Manifest { name: "Ünï.HEIC".into(), media_type: "image/heic".into(), size, hash: [7; 32], thumbnail: Some(vec![5; 3000]) };
     let preamble = Preamble {
         transfer: TransferId([1; 16]),
         sender: DeviceId::of(&public(1)),

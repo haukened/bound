@@ -29,6 +29,7 @@ jobs:
       - name: Lint and test
         working-directory: /home/runner/work/src
         run: |
+          cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
       - name: The core builds without the standard library

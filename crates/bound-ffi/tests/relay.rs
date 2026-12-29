@@ -292,7 +292,11 @@ fn a_removed_relay_tells_the_others() {
     while steps != [RelayStep::Connected] {
         let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
         let (status, body) = relay.ask(request);
-        steps = last.answered(request.number, status, &body).into_iter().filter(|step| !matches!(step, RelayStep::Ask { request } if request.waits > 0)).collect();
+        steps = last
+            .answered(request.number, status, &body)
+            .into_iter()
+            .filter(|step| !matches!(step, RelayStep::Ask { request } if request.waits > 0))
+            .collect();
     }
 
     assert!(relay.visit(&mac) == [RelayStep::Save { secrets: vec![] }]);

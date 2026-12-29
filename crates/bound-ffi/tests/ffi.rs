@@ -91,8 +91,13 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
 
     // They meet on a network first.
     let done = meet((&before, 1, &phone.store), (&macs, 4, &mac.store));
-    assert_eq!(done, [[NearbyStep::Ready { device: macs.devices().remove(0).id }, NearbyStep::OtherIsCurrent],
-        [NearbyStep::Ready { device: before.devices().remove(0).id }, NearbyStep::OtherIsCurrent]]);
+    assert_eq!(
+        done,
+        [
+            [NearbyStep::Ready { device: macs.devices().remove(0).id }, NearbyStep::OtherIsCurrent],
+            [NearbyStep::Ready { device: before.devices().remove(0).id }, NearbyStep::OtherIsCurrent]
+        ]
+    );
     let seen = phone.store.identity(keys(1), phone.secrets.clone()).unwrap().unwrap().devices().remove(1);
     assert_eq!((seen.last_contact, seen.may_miss_a_removal), (Some(500), false));
 
@@ -202,7 +207,13 @@ impl Peer {
     fn send(&self, to: &Peer, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
         let path = self.folder.join("original");
         std::fs::write(&path, content).unwrap();
-        let file = FileToSend { path: path.to_str().unwrap().into(), name: name.into(), media_type: "image/heic".into(), thumbnail: Some(b"small".to_vec()), expires_at: now() + 1000 };
+        let file = FileToSend {
+            path: path.to_str().unwrap().into(),
+            name: name.into(),
+            media_type: "image/heic".into(),
+            thumbnail: Some(b"small".to_vec()),
+            expires_at: now() + 1000,
+        };
         let to = to.app.identity().devices().remove(0).id;
         self.transfers.send(&self.app.identity(), to, file, now(), self.signer(), Arc::new(Patient))
     }
@@ -230,9 +241,7 @@ impl Peer {
     }
     fn carry_out(&mut self, connection: &NearbyConnection, step: NearbyStep) -> Vec<NearbyStep> {
         match step {
-            NearbyStep::Ready { .. } => {
-                [connection.say_prekeys_left(&self.app.store).unwrap(), connection.update_transfers().unwrap()].concat()
-            }
+            NearbyStep::Ready { .. } => [connection.say_prekeys_left(&self.app.store).unwrap(), connection.update_transfers().unwrap()].concat(),
             NearbyStep::SavePrekeys { secrets } => {
                 self.prekeys.extend(secrets);
                 connection.send_prekeys()
@@ -245,7 +254,9 @@ impl Peer {
                 if let Some(meanwhile) = self.meanwhile.take() {
                     meanwhile(self, &key);
                 }
-                connection.file_key_opened(key.transfer.clone(), open_file_key(self.app.first_key, &self.prekeys, &key), self.saves_automatically).unwrap()
+                connection
+                    .file_key_opened(key.transfer.clone(), open_file_key(self.app.first_key, &self.prekeys, &key), self.saves_automatically)
+                    .unwrap()
             }
             NearbyStep::SendMore => connection.send_more(),
             NearbyStep::PlaceFile { path, name, .. } => {
@@ -446,7 +457,12 @@ fn both_sides_can_say_no() {
     });
     // Newest first.
     let expected = [TransferStatus::Waiting, TransferStatus::Cancelled, TransferStatus::Declined];
-    let by_id = |peer: &Peer| ids.iter().rev().map(|id| peer.transfers.list(&peer.app.identity(), now()).unwrap().into_iter().find(|t| t.id == *id).unwrap().status).collect::<Vec<_>>();
+    let by_id = |peer: &Peer| {
+        ids.iter()
+            .rev()
+            .map(|id| peer.transfers.list(&peer.app.identity(), now()).unwrap().into_iter().find(|t| t.id == *id).unwrap().status)
+            .collect::<Vec<_>>()
+    };
     assert_eq!((by_id(&phone), by_id(&mac)), (expected.to_vec(), expected.to_vec()));
     assert_eq!((phone.waiting_files(), mac.waiting_files(), mac.inbox().len()), (1, 0, 0));
 
@@ -594,7 +610,8 @@ fn nothing_is_received_during_a_conflict() {
     let mac_id = phone.app.identity().devices().into_iter().find(|device| device.name.as_deref() == Some("My Mac")).unwrap().id;
     let path = phone.folder.join("original");
     std::fs::write(&path, b"1").unwrap();
-    let file = FileToSend { path: path.to_str().unwrap().into(), name: "a".into(), media_type: "a/b".into(), thumbnail: None, expires_at: now() + 1000 };
+    let file =
+        FileToSend { path: path.to_str().unwrap().into(), name: "a".into(), media_type: "a/b".into(), thumbnail: None, expires_at: now() + 1000 };
     phone.transfers.send(&phone.app.identity(), mac_id, file, now(), phone.signer(), Arc::new(Patient)).unwrap();
     exchange(&mut phone, &mut mac, nobody);
     assert_eq!((mac.statuses(), phone.statuses()), (vec![], vec![TransferStatus::Waiting]));

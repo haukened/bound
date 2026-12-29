@@ -6,16 +6,15 @@ use alloc::{string::String, vec, vec::Vec};
 use core::time::Duration;
 
 use bound_domain::{
-    Address, DeviceCode, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, Role, SessionId, Signature,
-    TypedCode,
+    Address, DeviceCode, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, Role, SessionId, Signature, TypedCode,
 };
 use bound_wire::{EnrollmentMessage, Frame, FrameReader, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment, write_frame};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AfterProof, AfterShare, Approval, ApprovalStep, Channel, Connected, Failed, Joining, JoiningStep, Purpose, Refused, ShownCode,
-    ShownDigits, TypedAttempt, join_device, pairing::SESSION_LASTS,
+    AfterProof, AfterShare, Approval, ApprovalStep, Channel, Connected, Failed, Joining, JoiningStep, Purpose, Refused, ShownCode, ShownDigits,
+    TypedAttempt, join_device, pairing::SESSION_LASTS,
 };
 
 /// The platform's number for a connection. Never use one twice in a session.
@@ -224,9 +223,7 @@ impl PairingSession {
 
     fn new(code: Code, party: Party, showed_code: bool, now: Duration) -> Self {
         let (enrollment, name) = match party {
-            Party::Existing { me, name, log, secrets } => {
-                (Enrollment::Existing { approval: Approval::new(me), log, secrets, added: false }, name)
-            }
+            Party::Existing { me, name, log, secrets } => (Enrollment::Existing { approval: Approval::new(me), log, secrets, added: false }, name),
             Party::New { me, name } => (Enrollment::New { joining: Joining::new(me, showed_code), joined: false }, name),
         };
         Self {
