@@ -1,0 +1,18 @@
+[package]
+name = "bound-wire"
+description = "Converts between bytes from outside and Bound's domain types. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bound-domain = { path = "../bound-domain" }
+minicbor = { version = "2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+
+[lints]
+workspace = true

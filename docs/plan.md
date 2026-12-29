@@ -59,7 +59,9 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 
 **Test equipment:** an iPhone on iOS 26 and a **physical** Mac on macOS 26. A virtual machine is fine for building, but not for Secure Enclave, sleep, Bluetooth or local network results. P1 to P3 also need a public HTTPS server.
 
-**Order:** P1 to P3 first, because failure changes the upload design. P9 and P11 can run at any time.
+**Order:** P1 to P3 are postponed to the first TestFlight build of the real app, which will carry the upload test. They must pass **before the iPhone's relay sending (E4-01) is built**, because failure changes its design. M1 and M2 don't depend on them. P9 and P11 can run at any time.
+
+**Results so far:** the upload code works in a simulator against the hosted test server's software: parts, order, resuming and uploading while the app is closed. A simulator doesn't lock, limit memory or manage power like an iPhone, so P1 to P3 stay open.
 
 ## Brief acceptance tests
 
@@ -97,12 +99,13 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-28 | v0.1 adds devices on one local network. QR with Bluetooth is planned next |
 | 2026-12-28 | CLA version 1.0 is in effect. Every contributor accepts it before their first merge |
 | 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
+| 2026-12-29 | P1 to P3 wait for the first TestFlight build of the real app |
 
 ## Risks
 
 | Risk | Response |
 |---|---|
-| iOS limits background uploads more than documented | P1 to P3 before other work |
+| iOS limits background uploads more than documented | P1 to P3 in the first TestFlight build, before relay sending is built |
 | A design mistake in the custom parts of the protocol | Reviewed building blocks, test vectors, outside review (E9-06) |
 | Users swipe the app away before "Stored" | Clear wording; detect and resume |
 | Home users can't make a relay reachable | Say so early; provide a hosted-server guide |

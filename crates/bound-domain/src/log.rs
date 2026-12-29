@@ -1,0 +1,308 @@
+use alloc::{collections::BTreeMap, collections::BTreeSet, vec::Vec};
+
+use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, PublicKey, Signer};
+
+/// Why an entry can't join a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectedEntry {
+    /// The first entry doesn't create an identity, or a later one does.
+    MisplacedCreate,
+    /// The sequence number doesn't continue the log.
+    WrongSequence,
+    /// It names a different predecessor.
+    WrongPrevious,
+    /// The signers aren't exactly the ones this change needs.
+    WrongSigners,
+    /// A signer isn't an active device.
+    InactiveSigner,
+    /// A restricted device tried to change devices or policy.
+    RestrictedSigner,
+    /// A signature doesn't match.
+    BadSignature,
+    /// A key is already used in this log, or twice in this entry.
+    KeyReused,
+    /// The device to change isn't active.
+    NoSuchDevice,
+}
+
+/// Why a whole log was rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectedLog {
+    /// There are no entries.
+    Empty,
+    /// The entry at this position is invalid.
+    Entry(usize, RejectedEntry),
+}
+
+/// What merging another copy of a log did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum MergeOutcome {
+    /// The other copy had nothing newer.
+    Unchanged,
+    /// Newer entries were added.
+    Extended,
+    /// The recovery key overruled entries here, and they were replaced.
+    Replaced,
+    /// Entries here outrank the other copy, which was ignored.
+    KeptOurs,
+    /// The copies disagree and nothing outranks. Stop using the log for new transfers until the
+    /// recovery key settles it. This copy is unchanged.
+    Conflict,
+    /// The other copy belongs to a different identity. This copy is unchanged.
+    DifferentIdentity,
+}
+
+/// A device and its standing in the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceRecord {
+    /// The device.
+    pub device: Device,
+    /// What it may do.
+    pub policy: Policy,
+    /// Whether it's still part of the identity.
+    pub active: bool,
+    /// When it was added, as the signing device claimed.
+    pub claimed_added: u64,
+}
+
+/// One person's devices: a chain of signed entries, every one of which has been checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityLog {
+    entries: Vec<Entry>,
+    devices: BTreeMap<DeviceId, DeviceRecord>,
+    recovery_key: PublicKey,
+    /// Every key ever used, so that none can return in another role.
+    used_keys: BTreeSet<PublicKey>,
+    sealed_relay: Option<Vec<u8>>,
+}
+
+impl IdentityLog {
+    /// Starts a log from its first entry.
+    pub fn start(first: Entry) -> Result<Self, RejectedEntry> {
+        let content = first.content();
+        let Change::Create { device, recovery_key } = &content.change else {
+            return Err(RejectedEntry::MisplacedCreate);
+        };
+        if content.sequence != 0 {
+            return Err(RejectedEntry::WrongSequence);
+        }
+        if content.previous != EntryHash::NONE {
+            return Err(RejectedEntry::WrongPrevious);
+        }
+        let mut log = Self {
+            devices: BTreeMap::new(),
+            recovery_key: *recovery_key,
+            used_keys: BTreeSet::new(),
+            sealed_relay: None,
+            entries: Vec::new(),
+        };
+        log.claim_keys(&[*recovery_key])?;
+        log.claim_keys(&device.keys())?;
+        check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key), (Signer::Recovery, *recovery_key)])?;
+        log.add_device(device, Policy::UNRESTRICTED, content.claimed_time);
+        log.entries.push(first);
+        Ok(log)
+    }
+
+    /// Checks a complete log.
+    pub fn from_entries(entries: impl IntoIterator<Item = Entry>) -> Result<Self, RejectedLog> {
+        let mut entries = entries.into_iter();
+        let first = entries.next().ok_or(RejectedLog::Empty)?;
+        let mut log = Self::start(first).map_err(|e| RejectedLog::Entry(0, e))?;
+        for (i, entry) in entries.enumerate() {
+            log.append(entry).map_err(|e| RejectedLog::Entry(i + 1, e))?;
+        }
+        Ok(log)
+    }
+
+    /// Adds the next entry. A rejected entry leaves the log unchanged.
+    pub fn append(&mut self, entry: Entry) -> Result<(), RejectedEntry> {
+        let content = entry.content();
+        if content.sequence != self.entries.len() as u64 {
+            return Err(RejectedEntry::WrongSequence);
+        }
+        if content.previous != self.head() {
+            return Err(RejectedEntry::WrongPrevious);
+        }
+        let time = content.claimed_time;
+        match &content.change {
+            Change::Create { .. } => return Err(RejectedEntry::MisplacedCreate),
+            Change::Enroll { device, policy } => {
+                // The new device signs too, which proves that it holds the key.
+                let newcomer = (Signer::Device(device.id()), device.admin_key);
+                let approver = self.sole_signer(&entry, Some(newcomer.0), true)?;
+                self.check_unused(&device.keys())?;
+                check_signatures(&entry, &[approver, newcomer])?;
+                self.claim_keys(&device.keys())?;
+                self.add_device(device, *policy, time);
+            }
+            Change::Revoke { device, .. } => {
+                let approver = self.sole_signer(&entry, None, true)?;
+                self.active(device).ok_or(RejectedEntry::NoSuchDevice)?;
+                check_signatures(&entry, &[approver])?;
+                if let Some(record) = self.devices.get_mut(device) {
+                    record.active = false;
+                }
+            }
+            Change::SetPolicy { device, policy } => {
+                let approver = self.sole_signer(&entry, None, true)?;
+                if approver.0 == Signer::Recovery {
+                    return Err(RejectedEntry::WrongSigners);
+                }
+                self.active(device).ok_or(RejectedEntry::NoSuchDevice)?;
+                check_signatures(&entry, &[approver])?;
+                if let Some(record) = self.devices.get_mut(device) {
+                    record.policy = *policy;
+                }
+            }
+            Change::ReplaceRecoveryKey { recovery_key } => {
+                let approver = self.sole_signer(&entry, Some(Signer::Recovery), false)?;
+                self.check_unused(&[*recovery_key])?;
+                check_signatures(&entry, &[approver, (Signer::Recovery, self.recovery_key)])?;
+                self.claim_keys(&[*recovery_key])?;
+                self.recovery_key = *recovery_key;
+            }
+            Change::SetRelay { sealed_relay } => {
+                let approver = self.sole_signer(&entry, None, false)?;
+                if approver.0 == Signer::Recovery {
+                    return Err(RejectedEntry::WrongSigners);
+                }
+                check_signatures(&entry, &[approver])?;
+                self.sealed_relay = sealed_relay.clone();
+            }
+        }
+        self.entries.push(entry);
+        Ok(())
+    }
+
+    /// Takes what's newer from another checked copy, following the rules for disagreements.
+    pub fn merge(&mut self, other: &Self) -> MergeOutcome {
+        let shared = self.entries.iter().zip(&other.entries).take_while(|(a, b)| a.hash() == b.hash()).count();
+        if shared == 0 {
+            return MergeOutcome::DifferentIdentity;
+        }
+        let ours = self.entries.get(shared..).unwrap_or_default();
+        let theirs = other.entries.get(shared..).unwrap_or_default();
+        let Some(their_first) = theirs.first() else {
+            return MergeOutcome::Unchanged;
+        };
+        if ours.is_empty() {
+            *self = other.clone();
+            return MergeOutcome::Extended;
+        }
+        // An accepted recovery key replacement is final, even against the old recovery key.
+        if ours.iter().any(|e| matches!(e.content().change, Change::ReplaceRecoveryKey { .. })) {
+            return MergeOutcome::KeptOurs;
+        }
+        match (ours.iter().any(Entry::is_recovery_signed), theirs.iter().any(Entry::is_recovery_signed)) {
+            // Only an entry right after the shared part overrules what follows it. Otherwise a
+            // thief's entries could come along underneath a later recovery-signed one.
+            (false, true) if their_first.is_recovery_signed() => {
+                *self = other.clone();
+                MergeOutcome::Replaced
+            }
+            (true, false) if ours.first().is_some_and(Entry::is_recovery_signed) => MergeOutcome::KeptOurs,
+            _ => MergeOutcome::Conflict,
+        }
+    }
+
+    /// The identity's permanent ID.
+    pub fn id(&self) -> EntryHash {
+        self.entries.first().map_or(EntryHash::NONE, Entry::hash)
+    }
+
+    /// The hash of the newest entry.
+    pub fn head(&self) -> EntryHash {
+        self.entries.last().map_or(EntryHash::NONE, Entry::hash)
+    }
+
+    /// Every entry, oldest first.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The first part of this log, for writing an entry that overrules what follows. `None` if
+    /// `length` is 0 or more than the log has.
+    pub fn first(&self, length: usize) -> Option<Self> {
+        let part = self.entries.get(..length)?;
+        Self::from_entries(part.iter().cloned()).ok()
+    }
+
+    /// Every device ever added, including removed ones.
+    pub fn devices(&self) -> impl Iterator<Item = (&DeviceId, &DeviceRecord)> {
+        self.devices.iter()
+    }
+
+    /// A device, if it's part of the identity now.
+    pub fn active(&self, id: &DeviceId) -> Option<&DeviceRecord> {
+        self.devices.get(id).filter(|d| d.active)
+    }
+
+    /// The current recovery key.
+    pub fn recovery_key(&self) -> &PublicKey {
+        &self.recovery_key
+    }
+
+    /// The relay's details, encrypted for the owner's devices.
+    pub fn sealed_relay(&self) -> Option<&[u8]> {
+        self.sealed_relay.as_deref()
+    }
+
+    /// The one signer besides `expected`, which must be there if given. Checks that it may sign
+    /// this kind of change, but not its signature.
+    fn sole_signer(
+        &self,
+        entry: &Entry,
+        expected: Option<Signer>,
+        changes_devices: bool,
+    ) -> Result<(Signer, PublicKey), RejectedEntry> {
+        let mut others = entry.signatures().iter().map(|s| s.by).filter(|by| Some(*by) != expected);
+        let (Some(signer), None) = (others.next(), others.next()) else {
+            return Err(RejectedEntry::WrongSigners);
+        };
+        match signer {
+            Signer::Recovery => Ok((signer, self.recovery_key)),
+            Signer::Device(id) => {
+                let record = self.active(&id).ok_or(RejectedEntry::InactiveSigner)?;
+                if changes_devices && record.policy.is_restricted() {
+                    return Err(RejectedEntry::RestrictedSigner);
+                }
+                Ok((signer, record.device.admin_key))
+            }
+        }
+    }
+
+    fn check_unused(&self, keys: &[PublicKey]) -> Result<(), RejectedEntry> {
+        let distinct: BTreeSet<_> = keys.iter().collect();
+        if distinct.len() != keys.len() || keys.iter().any(|k| self.used_keys.contains(k)) {
+            return Err(RejectedEntry::KeyReused);
+        }
+        Ok(())
+    }
+
+    fn claim_keys(&mut self, keys: &[PublicKey]) -> Result<(), RejectedEntry> {
+        self.check_unused(keys)?;
+        self.used_keys.extend(keys);
+        Ok(())
+    }
+
+    fn add_device(&mut self, device: &Device, policy: Policy, claimed_added: u64) {
+        let record = DeviceRecord { device: device.clone(), policy, active: true, claimed_added };
+        self.devices.insert(device.id(), record);
+    }
+}
+
+/// Checks that an entry has exactly these signatures and that all are valid.
+fn check_signatures(entry: &Entry, required: &[(Signer, PublicKey)]) -> Result<(), RejectedEntry> {
+    if entry.signatures().len() != required.len() {
+        return Err(RejectedEntry::WrongSigners);
+    }
+    for (signer, key) in required {
+        let signed = entry.signatures().iter().find(|s| s.by == *signer).ok_or(RejectedEntry::WrongSigners)?;
+        if !key.verifies(entry.signed_bytes(), &signed.signature) {
+            return Err(RejectedEntry::BadSignature);
+        }
+    }
+    Ok(())
+}

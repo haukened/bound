@@ -1,0 +1,360 @@
+//! The identity log's rules, tested through the wire format with real signatures.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use bound_domain::*;
+use bound_wire::*;
+use p256::ecdsa::{SigningKey, signature::Signer as _};
+
+/// Test keys come from one number, so the same test always produces the same bytes.
+struct Key(SigningKey);
+impl Key {
+    fn new(n: u8) -> Self {
+        Self(SigningKey::from_slice(&[n; 32]).unwrap())
+    }
+    fn public(&self) -> PublicKey {
+        PublicKey::from_compressed(self.0.verifying_key().to_encoded_point(true).as_bytes().try_into().unwrap()).unwrap()
+    }
+}
+
+/// Device `n` has keys 3n, 3n+1 and 3n+2.
+fn device(n: u8) -> Device {
+    Device {
+        signing_key: Key::new(3 * n).public(),
+        agreement_key: Key::new(3 * n + 1).public(),
+        admin_key: Key::new(3 * n + 2).public(),
+        protection: KeyProtection::Hardware,
+        sealed_name: vec![n; 40],
+    }
+}
+
+#[derive(Clone, Copy)]
+enum By {
+    Dev(u8),
+    /// The recovery key made from this number.
+    Rec(u8),
+}
+use By::*;
+
+const REC: u8 = 200;
+const NEW_REC: u8 = 201;
+
+fn sign(content: EntryContent, by: &[By]) -> Entry {
+    let unsigned = UnsignedEntry::new(content);
+    let signatures = by
+        .iter()
+        .map(|b| {
+            let (by, key) = match b {
+                Dev(n) => (Signer::Device(device(*n).id()), Key::new(3 * n + 2)),
+                Rec(n) => (Signer::Recovery, Key::new(*n)),
+            };
+            let s: p256::ecdsa::Signature = key.0.sign(unsigned.signed_bytes());
+            Signed { by, signature: Signature(s.to_bytes().into()) }
+        })
+        .collect();
+    unsigned.with_signatures(signatures)
+}
+
+fn next(log: &IdentityLog, change: Change, by: &[By]) -> Entry {
+    let sequence = log.entries().len() as u64;
+    sign(EntryContent { sequence, previous: log.head(), claimed_time: 1_800_000_000 + sequence, change }, by)
+}
+
+fn create(n: u8) -> Entry {
+    let change = Change::Create { device: device(n), recovery_key: Key::new(REC).public() };
+    sign(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time: 1_800_000_000, change }, &[Dev(n), Rec(REC)])
+}
+
+fn enroll(n: u8) -> Change {
+    Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }
+}
+fn revoke(n: u8) -> Change {
+    Change::Revoke { device: device(n).id(), sealed_discovery_key: vec![9; 60] }
+}
+fn restrict(n: u8) -> Change {
+    Change::SetPolicy { device: device(n).id(), policy: Policy { may_use_relay: false, ..Policy::UNRESTRICTED } }
+}
+fn replace_recovery() -> Change {
+    Change::ReplaceRecoveryKey { recovery_key: Key::new(NEW_REC).public() }
+}
+
+/// Device 1, plus each step in turn.
+fn log(steps: &[(Change, &[By])]) -> IdentityLog {
+    let mut log = IdentityLog::start(create(1)).unwrap();
+    for (change, by) in steps {
+        log = with(&log, change.clone(), by);
+    }
+    log
+}
+fn with(log: &IdentityLog, change: Change, by: &[By]) -> IdentityLog {
+    let mut log = log.clone();
+    log.append(next(&log, change, by)).unwrap();
+    log
+}
+fn two_devices() -> IdentityLog {
+    log(&[(enroll(2), &[Dev(1), Dev(2)])])
+}
+
+#[track_caller]
+fn rejects(log: &IdentityLog, change: Change, by: &[By], why: RejectedEntry) {
+    let mut copy = log.clone();
+    assert_eq!(copy.append(next(log, change, by)), Err(why));
+    assert_eq!(&copy, log, "a rejected entry must change nothing");
+}
+
+#[test]
+fn devices_join_change_and_leave() {
+    let log = two_devices();
+    assert!(log.active(&device(2).id()).is_some());
+    assert_eq!(log.active(&device(2).id()).unwrap().claimed_added, 1_800_000_001);
+    let log = with(&log, restrict(2), &[Dev(1)]);
+    assert!(log.active(&device(2).id()).unwrap().policy.is_restricted());
+    let log = with(&log, revoke(2), &[Dev(1)]);
+    assert!(log.active(&device(2).id()).is_none());
+    assert_eq!(log.devices().count(), 2, "removed devices stay visible");
+}
+
+#[test]
+fn recovery_key_replaces_every_device() {
+    let log = log(&[(enroll(3), &[Rec(REC), Dev(3)]), (revoke(1), &[Rec(REC)])]);
+    assert!(log.active(&device(3).id()).is_some() && log.active(&device(1).id()).is_none());
+}
+
+#[test]
+fn changes_need_the_right_signers() {
+    use RejectedEntry::*;
+    let log = two_devices();
+    rejects(&log, enroll(3), &[Dev(1)], WrongSigners); // the new device didn't agree
+    rejects(&log, enroll(3), &[Dev(3)], WrongSigners); // nobody approved
+    rejects(&log, enroll(3), &[Dev(4), Dev(3)], InactiveSigner);
+    rejects(&log, enroll(3), &[Rec(NEW_REC), Dev(3)], BadSignature);
+    rejects(&log, revoke(2), &[], WrongSigners);
+    rejects(&log, revoke(2), &[Dev(1), Dev(2)], WrongSigners); // one too many
+    rejects(&log, revoke(2), &[Dev(1), Dev(1)], WrongSigners);
+    rejects(&log, revoke(3), &[Dev(1)], NoSuchDevice);
+    rejects(&log, restrict(2), &[Rec(REC)], WrongSigners);
+    rejects(&log, replace_recovery(), &[Dev(1)], WrongSigners);
+    rejects(&log, replace_recovery(), &[Rec(REC)], WrongSigners);
+    rejects(&log, replace_recovery(), &[Dev(1), Rec(NEW_REC)], BadSignature);
+}
+
+#[test]
+fn removed_and_restricted_devices_lose_their_powers() {
+    use RejectedEntry::*;
+    let removed = with(&two_devices(), revoke(2), &[Dev(1)]);
+    rejects(&removed, revoke(1), &[Dev(2)], InactiveSigner);
+    rejects(&removed, revoke(2), &[Dev(1)], NoSuchDevice);
+    rejects(&removed, enroll(2), &[Dev(1), Dev(2)], KeyReused); // needs new keys
+
+    let restricted = with(&two_devices(), restrict(2), &[Dev(1)]);
+    let lift = Change::SetPolicy { device: device(2).id(), policy: Policy::UNRESTRICTED };
+    rejects(&restricted, lift, &[Dev(2)], RestrictedSigner);
+    rejects(&restricted, enroll(3), &[Dev(2), Dev(3)], RestrictedSigner);
+    rejects(&restricted, revoke(1), &[Dev(2)], RestrictedSigner);
+}
+
+#[test]
+fn old_recovery_key_stops_working() {
+    let log = with(&two_devices(), replace_recovery(), &[Dev(1), Rec(REC)]);
+    assert_eq!(*log.recovery_key(), Key::new(NEW_REC).public());
+    rejects(&log, revoke(1), &[Rec(REC)], RejectedEntry::BadSignature);
+    with(&log, revoke(1), &[Rec(NEW_REC)]);
+    let back = Change::ReplaceRecoveryKey { recovery_key: Key::new(REC).public() };
+    rejects(&log, back, &[Dev(1), Rec(NEW_REC)], RejectedEntry::KeyReused);
+}
+
+#[test]
+fn keys_cannot_be_shared_between_roles_or_devices() {
+    let log = two_devices();
+    for spoil in [
+        |d: &mut Device| d.agreement_key = d.admin_key,
+        |d: &mut Device| d.agreement_key = device(1).agreement_key,
+        |d: &mut Device| d.agreement_key = Key::new(REC).public(),
+    ] {
+        let mut d = device(3);
+        spoil(&mut d);
+        rejects(&log, Change::Enroll { device: d, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)], RejectedEntry::KeyReused);
+    }
+}
+
+#[test]
+fn entries_must_continue_the_log() {
+    let log = two_devices();
+    let mut skipped = next(&log, revoke(2), &[Dev(1)]).content().clone();
+    skipped.sequence += 1;
+    assert_eq!(log.clone().append(sign(skipped, &[Dev(1)])), Err(RejectedEntry::WrongSequence));
+    let mut elsewhere = next(&log, revoke(2), &[Dev(1)]).content().clone();
+    elsewhere.previous = log.id();
+    assert_eq!(log.clone().append(sign(elsewhere, &[Dev(1)])), Err(RejectedEntry::WrongPrevious));
+    let second_create = Change::Create { device: device(5), recovery_key: Key::new(NEW_REC).public() };
+    rejects(&log, second_create, &[Dev(5), Rec(NEW_REC)], RejectedEntry::MisplacedCreate);
+    assert_eq!(IdentityLog::from_entries([]), Err(RejectedLog::Empty));
+    assert_eq!(
+        IdentityLog::from_entries(log.entries()[1..].iter().cloned()),
+        Err(RejectedLog::Entry(0, RejectedEntry::MisplacedCreate))
+    );
+}
+
+/// Merges both ways round and returns what happened to each side.
+fn merge(a: &IdentityLog, b: &IdentityLog) -> [(MergeOutcome, IdentityLog); 2] {
+    [(a, b), (b, a)].map(|(ours, theirs)| {
+        let mut ours = ours.clone();
+        (ours.merge(theirs), ours)
+    })
+}
+
+#[test]
+fn a_newer_copy_extends_an_older_one() {
+    use MergeOutcome::*;
+    let old = two_devices();
+    let new = with(&old, revoke(2), &[Dev(1)]);
+    assert_eq!(merge(&old, &new), [(Extended, new.clone()), (Unchanged, new.clone())]);
+    assert_eq!(new.clone().merge(&new), Unchanged);
+}
+
+#[test]
+fn two_devices_disagreeing_is_a_conflict() {
+    use MergeOutcome::*;
+    let base = two_devices();
+    let a = with(&base, revoke(2), &[Dev(1)]);
+    let b = with(&base, revoke(1), &[Dev(2)]);
+    assert_eq!(merge(&a, &b), [(Conflict, a.clone()), (Conflict, b.clone())]);
+    // The recovery key settles it, from the last point both agree on.
+    let settled = with(&a.first(2).unwrap(), revoke(2), &[Rec(REC)]);
+    assert_eq!(merge(&b, &settled), [(Replaced, settled.clone()), (KeptOurs, settled.clone())]);
+}
+
+#[test]
+fn signing_the_same_change_again_is_not_a_conflict() {
+    let base = two_devices();
+    let a = with(&base, revoke(2), &[Dev(1)]);
+    let content = a.entries()[2].content().clone();
+    let unsigned = UnsignedEntry::new(content);
+    // The mirrored form of an ECDSA signature is different bytes but just as valid.
+    let s: p256::ecdsa::Signature = Key::new(5).0.sign(unsigned.signed_bytes());
+    let mirrored = p256::ecdsa::Signature::from_scalars(s.r().to_bytes(), (-*s.s()).to_bytes()).unwrap();
+    let signature = Signature(mirrored.to_bytes().into());
+    let mut b = base.clone();
+    b.append(unsigned.with_signatures(vec![Signed { by: Signer::Device(device(1).id()), signature }])).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(a.clone().merge(&b), MergeOutcome::Unchanged);
+}
+
+#[test]
+fn a_replaced_recovery_key_cannot_undo_its_replacement() {
+    use MergeOutcome::*;
+    let base = two_devices();
+    let replaced = with(&base, replace_recovery(), &[Dev(1), Rec(REC)]);
+    let thief = with(&base, revoke(1), &[Rec(REC)]);
+    let mut ours = replaced.clone();
+    assert_eq!(ours.merge(&thief), KeptOurs);
+    assert_eq!(ours, replaced);
+    // Someone who only saw the thief's branch must stop rather than pick a side.
+    assert_eq!(thief.clone().merge(&replaced), Conflict);
+}
+
+#[test]
+fn a_recovery_entry_does_not_carry_a_thiefs_entries_with_it() {
+    let base = two_devices();
+    let ours = with(&base, revoke(2), &[Dev(1)]);
+    let theirs = with(&with(&base, enroll(3), &[Dev(2), Dev(3)]), revoke(1), &[Rec(REC)]);
+    for (outcome, _) in merge(&ours, &theirs) {
+        assert_eq!(outcome, MergeOutcome::Conflict);
+    }
+}
+
+#[test]
+fn different_people_never_merge() {
+    let other = IdentityLog::start(create(7)).unwrap();
+    assert_eq!(two_devices().merge(&other), MergeOutcome::DifferentIdentity);
+}
+
+fn every_kind() -> IdentityLog {
+    log(&[
+        (enroll(2), &[Dev(1), Dev(2)]),
+        (restrict(2), &[Dev(1)]),
+        (Change::SetRelay { sealed_relay: Some(vec![7; 80]) }, &[Dev(1)]),
+        (Change::SetRelay { sealed_relay: None }, &[Dev(1)]),
+        (replace_recovery(), &[Dev(1), Rec(REC)]),
+        (revoke(2), &[Rec(NEW_REC)]),
+    ])
+}
+
+#[test]
+fn logs_survive_encoding() {
+    let log = every_kind();
+    let bytes = encode_log(log.entries());
+    assert_eq!(IdentityLog::from_entries(decode_log(&bytes).unwrap()).unwrap(), log);
+}
+
+#[test]
+fn no_changed_or_shortened_entry_is_accepted() {
+    let log = every_kind();
+    let last = log.entries().len() - 1;
+    for (i, entry) in log.entries().iter().enumerate() {
+        let bytes = encode_entry(entry);
+        for cut in 0..bytes.len() {
+            assert!(decode_entry(&bytes[..cut]).is_err());
+        }
+        assert!(decode_entry(&[&bytes[..], &[0]].concat()).is_err());
+        // Verifying is slow, so entries past the first two try every third byte.
+        for at in (0..bytes.len()).step_by(if i < 2 { 1 } else { 3 }) {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            let Ok(changed) = decode_entry(&changed) else { continue };
+            let mut entries = log.entries()[..=i].to_vec();
+            entries[i] = changed;
+            assert!(IdentityLog::from_entries(entries).is_err(), "entry {i} of {last} accepted with byte {at} changed");
+        }
+    }
+}
+
+#[test]
+fn only_one_encoding_is_accepted() {
+    let bytes = encode_entry(&create(1));
+    // The version, written in two bytes instead of one: 01 becomes 18 01.
+    assert_eq!(bytes[..3], [0x82, 0x86, 0x01]);
+    let longer = [&bytes[..2], &[0x18, 0x01], &bytes[3..]].concat();
+    assert_eq!(decode_entry(&longer), Err(Malformed::NotCanonical));
+    let mut version_2 = bytes.clone();
+    version_2[2] = 2;
+    assert_eq!(decode_entry(&version_2), Err(Malformed::UnknownVersion));
+    assert_eq!(decode_entry(&vec![0; MAX_ENTRY_BYTES + 1]), Err(Malformed::TooLarge));
+    // Claims 4 billion entries without having any.
+    assert_eq!(decode_log(&[0x9a, 0xff, 0xff, 0xff, 0xff]), Err(Malformed::TooLarge));
+}
+
+/// Every implementation must give these results. After a deliberate format change, run with
+/// BOUND_WRITE_VECTORS=1 to write them again.
+#[test]
+fn shared_vectors_match() {
+    let base = two_devices();
+    let unapproved = next(&base, enroll(3), &[Dev(3)]);
+    let forged = next(&base, revoke(2), &[Rec(NEW_REC)]);
+    let restricted = with(&base, restrict(2), &[Dev(1)]);
+    let lifted = next(&restricted, Change::SetPolicy { device: device(2).id(), policy: Policy::UNRESTRICTED }, &[Dev(2)]);
+    let add = |log: &IdentityLog, e: Entry| [log.entries(), &[e]].concat();
+    let cases = [
+        ("every kind of entry", every_kind().entries().to_vec()),
+        ("enrollment nobody approved", add(&base, unapproved)),
+        ("signed by the wrong recovery key", add(&base, forged)),
+        ("restricted device lifts its own restriction", add(&restricted, lifted)),
+        ("first entry missing", base.entries()[1..].to_vec()),
+    ];
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut json = String::from("{\n  \"format\": \"identity-log\",\n  \"version\": 1,\n  \"cases\": [\n");
+    for (i, (name, entries)) in cases.iter().enumerate() {
+        let result = match IdentityLog::from_entries(entries.clone()) {
+            Ok(l) => format!("\"valid\": true, \"id\": \"{}\", \"head\": \"{}\"", hex(&l.id().0), hex(&l.head().0)),
+            Err(RejectedLog::Entry(at, why)) => format!("\"valid\": false, \"entry\": {at}, \"reason\": \"{why:?}\""),
+            Err(RejectedLog::Empty) => unreachable!(),
+        };
+        let comma = if i + 1 < cases.len() { "," } else { "" };
+        json += &format!("    {{\"name\": \"{name}\", {result},\n     \"log\": \"{}\"}}{comma}\n", hex(&encode_log(entries)));
+    }
+    json += "  ]\n}\n";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/identity-log.json");
+    if std::env::var_os("BOUND_WRITE_VECTORS").is_some() {
+        std::fs::write(path, &json).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), json);
+}

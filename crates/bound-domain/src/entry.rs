@@ -1,0 +1,175 @@
+use alloc::vec::Vec;
+
+use crate::{DeviceId, EntryHash, PublicKey, Signature};
+
+/// Where a device says its private keys are kept. Nothing proves the claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProtection {
+    /// Secure Enclave, a TPM or similar.
+    Hardware,
+    /// Ordinary storage.
+    Software,
+}
+
+/// What a device is allowed to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// May send files.
+    pub may_send: bool,
+    /// May receive files.
+    pub may_receive: bool,
+    /// May use the relay.
+    pub may_use_relay: bool,
+}
+
+impl Policy {
+    /// No restrictions. New devices start with this unless the owner chooses otherwise.
+    pub const UNRESTRICTED: Self = Self { may_send: true, may_receive: true, may_use_relay: true };
+
+    /// Whether anything is forbidden. A restricted device can't change devices or policy.
+    pub fn is_restricted(&self) -> bool {
+        *self != Self::UNRESTRICTED
+    }
+}
+
+/// A device as its owner's log describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// Signs transfers, receipts and requests.
+    pub signing_key: PublicKey,
+    /// Opens file keys.
+    pub agreement_key: PublicKey,
+    /// Signs log entries, with the user present.
+    pub admin_key: PublicKey,
+    /// Where the device says its keys are.
+    pub protection: KeyProtection,
+    /// The name, encrypted for the owner's devices.
+    pub sealed_name: Vec<u8>,
+}
+
+impl Device {
+    /// The device's ID.
+    pub fn id(&self) -> DeviceId {
+        DeviceId::of(&self.signing_key)
+    }
+
+    pub(crate) fn keys(&self) -> [PublicKey; 3] {
+        [self.signing_key, self.agreement_key, self.admin_key]
+    }
+}
+
+/// What an entry changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Starts an identity. Always and only the first entry.
+    Create {
+        /// The first device.
+        device: Device,
+        /// The recovery signing key.
+        recovery_key: PublicKey,
+    },
+    /// Adds a device.
+    Enroll {
+        /// The new device.
+        device: Device,
+        /// What it may do.
+        policy: Policy,
+    },
+    /// Removes a device for good.
+    Revoke {
+        /// The device to remove.
+        device: DeviceId,
+        /// The new discovery key, encrypted for each remaining device.
+        sealed_discovery_key: Vec<u8>,
+    },
+    /// Changes what a device may do.
+    SetPolicy {
+        /// The device to change.
+        device: DeviceId,
+        /// What it may do from now on.
+        policy: Policy,
+    },
+    /// Replaces the recovery key. Final once a verifier has accepted it.
+    ReplaceRecoveryKey {
+        /// The new recovery signing key.
+        recovery_key: PublicKey,
+    },
+    /// Changes the relay that holds the identity's inbox.
+    SetRelay {
+        /// The relay's details, encrypted for the owner's devices. `None` stops using a relay.
+        sealed_relay: Option<Vec<u8>>,
+    },
+}
+
+/// An entry without its signatures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryContent {
+    /// Position in the log, from 0.
+    pub sequence: u64,
+    /// The hash of the entry before it.
+    pub previous: EntryHash,
+    /// Seconds since 1970, as the signing device claims. Only for display.
+    pub claimed_time: u64,
+    /// What it changes.
+    pub change: Change,
+}
+
+/// Who signed an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signer {
+    /// A device, with its admin key.
+    Device(DeviceId),
+    /// The recovery key.
+    Recovery,
+}
+
+/// A signature and who claims to have made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signed {
+    /// The claimed signer.
+    pub by: Signer,
+    /// The signature.
+    pub signature: Signature,
+}
+
+/// A signed log entry. Its signatures aren't checked until it joins an [`IdentityLog`](crate::IdentityLog).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    content: EntryContent,
+    signed_bytes: Vec<u8>,
+    signatures: Vec<Signed>,
+}
+
+impl Entry {
+    /// Joins content to the exact bytes that were signed.
+    ///
+    /// The caller guarantees that `signed_bytes` is the one encoding of `content`. Only
+    /// `bound-wire` should call this; everything else gets entries from there.
+    pub fn from_encoded(content: EntryContent, signed_bytes: Vec<u8>, signatures: Vec<Signed>) -> Self {
+        Self { content, signed_bytes, signatures }
+    }
+
+    /// The entry without its signatures.
+    pub fn content(&self) -> &EntryContent {
+        &self.content
+    }
+
+    /// The bytes the signatures cover.
+    pub fn signed_bytes(&self) -> &[u8] {
+        &self.signed_bytes
+    }
+
+    /// The signatures.
+    pub fn signatures(&self) -> &[Signed] {
+        &self.signatures
+    }
+
+    /// The hash that the next entry must name.
+    pub fn hash(&self) -> EntryHash {
+        EntryHash::of(&self.signed_bytes)
+    }
+
+    pub(crate) fn is_recovery_signed(&self) -> bool {
+        self.signatures.iter().any(|s| s.by == Signer::Recovery)
+    }
+}
