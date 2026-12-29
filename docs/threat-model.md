@@ -2,7 +2,7 @@
 
 Status: draft, not independently reviewed
 
-**v0.1 scope:** one owner with their own devices. Rows about contacts apply from the next release.
+**v0.1 scope:** one owner with their own devices. Rows about contacts apply from v0.3. Rows about push and updates apply from v0.2.
 
 ## Protected
 
@@ -18,7 +18,7 @@ Status: draft, not independently reviewed
 | Network observer | See that Bound is in use, and traffic timing and volume | Read or alter transfers |
 | Nearby stranger | Detect that some device runs Bound on the same network | Identify the owner or device, recognize it later, or prompt it |
 | Someone who photographs an enrollment QR code | Try to join the session before the owner's device does | Read or alter the owner's session; join without the owner's approval; stay unnoticed if the owner's device also connects |
-| Malicious contact (next release) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
+| Malicious contact (v0.3) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
 | Thief with a locked device | Attack the operating system | Use the device keys |
 | Thief with an unlocked device | Read saved files; send and accept as the owner until removed | Change the device list without the passcode or biometrics; extract hardware keys |
 | Thief who also knows the passcode | Everything above; enroll or remove devices | Undo a recovery-signed entry (they can pause sending by causing a conflict) |
@@ -46,6 +46,10 @@ Status: draft, not independently reviewed
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
 | Guessing or flooding | Refusal before the body is read, rate limits, security events that ban tools can read | E7-03, E7-04 |
 | Metrics reveal activity | Totals only, on an internal port | E7-08 |
+| Push messages reveal something | They say only "A file is waiting", with a random ID. The phone fetches and decrypts the rest itself | E12-01 |
+| Unwanted pushes | Only a completely stored file from the owner's own device causes one. No request asks for a push | E12-02 |
+| Stolen push key | Limited to Bound at Apple, never logged, and revocable. It opens nothing | E12-02 |
+| False updates of the Mac app | The app and the list of versions are both signed, with a key that isn't on GitHub | E13-03 |
 | Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |
 
 ## Known limits
@@ -60,7 +64,9 @@ Status: draft, not independently reviewed
 - Expiry removes the relay's copy. It cannot erase a file already saved.
 - A compromised operating system on either end defeats the protections there.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
-- v0.1 encryption isn't resistant to future quantum computers. The format reserves a hybrid option.
+- With push, the relay knows each phone's push token, and Apple knows when Bound gets a notification.
+- Whoever controls the place where Mac updates are published can hold them back, but not change them.
+- Bound's encryption isn't resistant to future quantum computers. The format reserves a hybrid option.
 
 ## Before a public release
 

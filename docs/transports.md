@@ -2,7 +2,7 @@
 
 Status: draft
 
-## v0.1: LAN and relay
+## LAN and relay
 
 | Route | Used when | Sender must stay reachable? |
 |---|---|---|
@@ -20,6 +20,8 @@ Status: draft
 6. If there is no relay, or it isn't allowed, keep the transfer in the outbox.
 
 A LAN transfer needs the sending app to keep running. Without a relay, closing the share sheet pauses the transfer, and iOS won't let Bound look for the Mac in the background. The user must open Bound near the Mac to continue.
+
+The same is true the other way round. A Mac can send directly only while Bound is open on the iPhone. Otherwise the file goes through the relay, and [push](relay.md#push) tells the phone.
 
 A blocked transfer must never move to another route. Policy is checked again before every route change and by the receiver.
 

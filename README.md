@@ -4,7 +4,7 @@ Send files between your own devices, encrypted so that only those devices can op
 
 Bound is an open-source alternative to AirDrop and Send Anywhere that you can host yourself. It sends directly when your devices are on the same network, and otherwise through a relay that stores the files but can't read them.
 
-> **Status: experimental.** v0.1 is being finished and there's nothing to install yet. Nobody outside the project has reviewed its security, so don't rely on it for files that must stay secret.
+> **Status: experimental.** v0.1 is being tested and there's nothing to install yet. Nobody outside the project has reviewed its security, so don't rely on it for files that must stay secret.
 
 ## How it will work
 
@@ -18,7 +18,9 @@ Bound is an open-source alternative to AirDrop and Send Anywhere that you can ho
 | Release | Includes |
 |---|---|
 | **v0.1** | iPhone share sheet, Mac receiver and relay, for one person's devices |
-| **Later** | Other people, Android, Windows, and sending with no network at all |
+| **v0.2** | Sending from the Mac, receiving on the iPhone, and a Mac app that updates itself |
+| **v0.3** | Other people |
+| **Later** | Android, Windows, and sending with no network at all |
 
 ## In this repository
 
@@ -29,7 +31,7 @@ Bound is an open-source alternative to AirDrop and Send Anywhere that you can ho
 | [`deploy/`](deploy) | A ready-made setup for [running a relay](docs/running-a-relay.md) |
 | [`prototypes/`](prototypes) | Throwaway experiments. They don't encrypt files, so use test files only |
 
-Good places to start: the [v0.1 plan](docs/plan.md), the [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md).
+Good places to start: the [plan](docs/plan.md), the [architecture](docs/architecture.md) and the [threat model](docs/threat-model.md).
 
 ## Contributing and security
 

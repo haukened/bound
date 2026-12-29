@@ -39,7 +39,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 
 ## Main screens (iPhone)
 
-Three tabs: Home, History and You. People joins them in the next release.
+Three tabs: Home, History and You. People joins them in v0.3.
 
 | Tab | Contents | Main button |
 |---|---|---|
@@ -75,6 +75,27 @@ Three tabs: Home, History and You. People joins them in the next release.
 - On the iPhone, notifications say "Sent to MacBook Pro", "Delivered to MacBook Pro" or "Not delivered to MacBook Pro" while Bound isn't on screen. Bound asks for permission once the first file is on its way.
 - After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
+## Sending (Mac)
+
+From v0.2. "Send to" is the same screen as on the iPhone, in a sheet.
+
+- **Send** in the window picks files. Dropping them on the window or the Dock icon, or choosing Bound in another app's Share menu, does the same.
+- While files are held over the window, it says "Drop to send".
+- A folder says "Not sent, folders can't be sent".
+- Notifications are the same as on the iPhone, while the window is closed.
+
+## Receiving (iPhone)
+
+From v0.2.
+
+- **Home** shows waiting files first, below "Waiting", with **Decline** and **Save**. Files that are arriving or have arrived are below "Recent" and in History, like those that were sent.
+- **Photos and videos** go to Photos, and everything else to the Bound folder in Files. Bound asks for access to Photos when the first photo or video is saved. If Photos doesn't take a file, its screen says "Saved in Files".
+- **A received file's own screen** has **Share**, and **Open in Files** if it's there.
+- **Settings** gets "Save automatically", which starts off.
+- **Over the cellular limit:** "Waiting for Wi-Fi" with **Receive now**. With cellular use off there's no **Receive now**.
+- **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place.
+- **A relay without push** has "Can't notify this iPhone" on its screen, then "Open Bound to get your files."
+
 ## Receiving (Mac)
 
 - **Save automatically off:** a notification and a menu bar item with the sender, name, type and size, and **Save** and **Decline**.
@@ -89,9 +110,9 @@ Three tabs: Home, History and You. People joins them in the next release.
 
 | Screen | Contents |
 |---|---|
-| Files | Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
+| Files | From v0.2, **Send** and the files that were sent too. Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
-| Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay, help and "Debug logging" with **Share log** |
+| Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
 
 ## Adding a relay
 
@@ -184,7 +205,7 @@ The attempt ends at once. There's no way to continue anyway. The only button is 
 
 ## The pairing code
 
-One design and one scanner, for adding a device and, from the next release, a person. The codes themselves are always separate: each is new and works for one purpose only. The moving code is Bound's one signature animation, used nowhere else.
+One design and one scanner, for adding a device and, from v0.3, a person. The codes themselves are always separate: each is new and works for one purpose only. The moving code is Bound's one signature animation, used nowhere else.
 
 - **Look:** round dots in `#0a1440` on a white card, in dark mode too, because some scanners can't read light on dark. Two dots' width of white around it. No logo inside, because it covers data.
 - **Corner markers:** the outer corners are almost square, with a radius of 0.3 dots. Rounder ones stop some readers from finding the code at all. Inside, the white square's radius is 1.2 dots and the center's is 0.9. They never move.

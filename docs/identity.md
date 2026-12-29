@@ -2,7 +2,7 @@
 
 Status: draft
 
-**v0.1 scope:** one owner with their own devices. Everything about contacts is specified here but built in the next release.
+**v0.1 scope:** one owner with their own devices. Everything about contacts is specified here but built in v0.3.
 
 ## Model
 
