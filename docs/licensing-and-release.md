@@ -56,12 +56,65 @@ Changing the CLA later means asking contributors to accept the new version.
 | Component | Channel |
 |---|---|
 | iOS app | TestFlight, then App Store |
-| macOS app | Signed and notarized download; App Store undecided |
-| Relay | Signed container image with a software bill of materials |
+| macOS app | Signed and notarized download, for Apple silicon; App Store undecided |
+| Relay | Signed container image with a software bill of materials. [How to verify it](running-a-relay.md#use-a-released-image) |
 
 Apple distribution requires a paid developer account, app privacy details, and answers about encryption export rules. Signing keys are never stored in the repository.
 
 Every release has a changelog, checksums and the matching source tag. The protocol version is stated, and the relay supports the current and previous versions once version 2 exists.
+
+### Releasing the relay
+
+Set the version in `Cargo.toml`, merge it, and push a tag such as `relay-v0.1.0`. The [Relay release](../.github/workflows/relay-release.yml) workflow builds, checks, signs and publishes `ghcr.io/haukened/bound-relay`. If anything fails, that version doesn't appear. Tags ending in `-amd64`, `-arm64` or `-unsigned` are steps on the way, not releases.
+
+On GitHub, once:
+
+- [ ] Let only the owner create `relay-v*` and `apple-v*` tags, with a tag ruleset. Whoever can push such a tag can release.
+- [ ] After the first release, check that the package `bound-relay` is public, because others can't pull it otherwise.
+
+### Releasing the apps
+
+[`apps/apple/release.sh`](../apps/apple/README.md#release) does it, on a Mac. Building and uploading are separate commands.
+
+### Before the first app release
+
+The owner does this once.
+
+In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources):
+
+- [ ] App group `group.us.hauken.bound`
+- [ ] App ID `us.hauken.bound`, for the iPhone and Mac apps, with App Groups set to that group
+- [ ] App ID `us.hauken.bound.share`, for the share sheet, with the same App Groups setting
+- [ ] A **Developer ID Application** certificate, in the keychain of the Mac that builds. Only the Account Holder can [create one](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+- [ ] The iPhone and the Mac under Devices. *Unconfirmed:* Xcode needs one of each to sign the archives
+
+In [App Store Connect](https://appstoreconnect.apple.com):
+
+- [ ] Any agreements that wait for acceptance
+- [ ] A **team** API key with the **Admin** role, under Users and Access, Integrations. [Individual keys](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api) can't notarize or make profiles. *Unconfirmed:* developers [report](https://developer.apple.com/forums/thread/698117) that lesser roles can't sign for the App Store. The file downloads only once. Keep its name, and keep it outside the repository
+- [ ] An app record for iOS with the bundle ID `us.hauken.bound`. Its Apple ID, a number under App Information, is `BOUND_APP_ID`
+- [ ] The [encryption questions](#encryption-export-rules)
+- [ ] App privacy: "Data Not Collected", and the address of a privacy policy
+- [ ] In TestFlight, a group of testers. A public link needs Apple's beta review first
+
+Not yet tried with a real account:
+
+- *Unconfirmed:* automatic signing for Developer ID with an API key. Developers [report](https://developer.apple.com/forums/thread/776036) that Apple's own cloud certificate fails there, so `release.sh` insists on one in the keychain.
+- *Unconfirmed:* that Xcode makes a Developer ID profile with the keychain group. Without one the Mac app can't save its keys, so `release.sh` stops if it's missing.
+
+### App privacy
+
+Apple [counts data as collected](https://developer.apple.com/app-store/app-privacy-details/) if the publisher or its partners can read it later. Bound sends nothing to its publisher. Files go to the owner's devices, or encrypted to a relay that the owner chose. The privacy manifests in the apps say the same. This changes if the project ever hosts relays or a push gateway.
+
+### Encryption export rules
+
+This is a draft, not legal advice. The owner answers Apple's questions and is responsible for them.
+
+- `ITSAppUsesNonExemptEncryption` is **true** in the app. Apple [exempts](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations) encryption that's built into its systems, but Bound also has its own copies of AES-GCM, HPKE, P-256 and TLS 1.3, and CPace.
+- For standard algorithms outside Apple's systems, Apple [asks for](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption/) a French declaration, and only if the app is offered in France.
+- For algorithms that no standards body has accepted, Apple also asks for a US classification (CCATS). **CPace is still [a draft](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/)**, so decide with someone who knows these rules whether it counts.
+- US rules leave out published source code, but want an email first if it has "non-standard cryptography" ([15 CFR 742.15(b)](https://www.law.cornell.edu/cfr/text/15/742.15)). The same question about CPace applies, also to this repository.
+- If Apple approves documents, it gives a code. Add it to `apps/apple/Config/Info.plist` as `ITSEncryptionExportComplianceCode`. Until then, *unconfirmed:* a build waits as "Missing Compliance" in TestFlight until the questions are answered there.
 
 ## Name
 

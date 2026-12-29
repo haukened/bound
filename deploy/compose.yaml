@@ -2,7 +2,8 @@
 # Needs a file named .env next to this one, with a line such as BOUND_HOST=relay.example.com
 services:
   relay:
-    image: bound-relay
+    # Built here, unless BOUND_IMAGE names a released one.
+    image: ${BOUND_IMAGE:-bound-relay}
     build:
       context: ..
       dockerfile: crates/bound-relay/Dockerfile

@@ -36,13 +36,46 @@ In Bound on your iPhone, open **You**, then **Add a relay**, and scan the code. 
 
 Write down the relay's address and keep it with your recovery key. You need both if you lose all your devices.
 
+## Use a released image
+
+The steps above build the relay from source. From the first release you can use the published image instead, after checking that GitHub built it from this repository. You need the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
+
+```sh
+version=0.1.0
+gh attestation verify oci://ghcr.io/haukened/bound-relay:$version \
+  --repo haukened/bound \
+  --signer-workflow haukened/bound/.github/workflows/relay-release.yml \
+  --source-ref refs/tags/relay-v$version \
+  --deny-self-hosted-runners
+```
+
+It must say that verification succeeded. An image that was changed, or built from anything but that release's tag, fails. Don't use one that fails.
+
+The answer includes the image's digest, `sha256:` and 64 characters. Add it to `.env`, so that Docker accepts only the image you checked:
+
+```sh
+BOUND_IMAGE=ghcr.io/haukened/bound-relay:0.1.0@sha256:...
+```
+
+Then run `git checkout relay-v0.1.0`, so that the rest of the setup matches, and start it without building:
+
+```sh
+docker compose pull relay && docker compose up -d --no-build
+```
+
+To update, do the same with the next version. To see what's in the image, run the check with these options added. The list names every Rust library, but not Rust's own or the C library.
+
+```sh
+  --predicate-type https://spdx.dev/Document/v2.3 --format json --jq '.[0].verificationResult.statement.predicate'
+```
+
 ## Look after it
 
 Run these in `bound/deploy`.
 
 | To | Run |
 |---|---|
-| Update | `git pull && docker compose up -d --build` |
+| Update, if you build it yourself | `git pull && docker compose up -d --build` |
 | Back up | `docker compose exec -T relay /bound-relay backup > relay-backup.sqlite` |
 | Restore on a new server, before the first start | `docker compose run --rm -T relay restore < relay-backup.sqlite` |
 | See who may use it | `docker compose exec relay /bound-relay identities` |

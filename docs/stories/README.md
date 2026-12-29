@@ -6,6 +6,33 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 
 **Done means:** every criterion has an automated test, or a written manual test where real devices are needed; specs are updated; wording matches [ux.md](../ux.md).
 
+## Where v0.1 stands
+
+The code for every story is written, except what [E9-01](e9-release.md) and [E9-02](e9-release.md) need from a first release: signing, notarization, TestFlight and a published image. Automated tests cover the core, the relay, the Mac's receiving and the iPhone's screens in the simulator.
+
+No story is done until its part of this list has passed on a real iPhone and Mac:
+
+| Check | Stories |
+|---|---|
+| Keys are made in the Secure Enclave, and Face ID, Touch ID or the passcode is asked for | E1-01, E1-02, E1-03, E1-05, E1-08 |
+| The moving code scans within 2 seconds, 20 of 20 | E1-03 |
+| Adding a device over Bluetooth, with Wi-Fi off and on a network that keeps devices apart | E1-11 |
+| A phone restored from a backup can be added again | E1-09 |
+| Devices find each other within 2 seconds, 19 of 20, and a network capture shows nothing that lasts and nothing outside the network | E3-01, E3-03 |
+| Refusing Local Network, camera, Bluetooth and notifications | E1-10, E1-11, E3-01, E6-03 |
+| Sharing from Photos and Files: one item, several, and one too large for the extension | E2-01, E2-04 |
+| An upload finishes with the phone locked and Bound closed, also after the network drops and through a proxy that limits requests to 100 MB | E4-01, E3-05 |
+| The "Sent" notification comes, without a filename on the lock screen | E6-03 |
+| The cellular limit, "Send now", and cellular turned off | E2-07 |
+| The Mac fetches files within 30 seconds of waking, and after a restart and first unlock | E4-03 |
+| Bound opens at login, and says so when that's turned off in System Settings | E5-06 |
+| The relay guide works on a new server, from a phone on cellular | E7-01, E7-02 |
+| Setup, sending, receiving, removal and recovery with VoiceOver | E9-03 |
+| The Mac app opens without an override, and macOS refuses a changed one | E9-01 |
+| The documented command accepts the released image and refuses a changed one | E9-02 |
+
+Nobody outside the project has reviewed its security, so v0.1 is labelled experimental ([E9-06](e9-release.md)).
+
 ## M1 (12 stories)
 
 | ID | Story | Size | Depends on |

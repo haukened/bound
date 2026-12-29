@@ -7,7 +7,7 @@ SwiftUI apps for iOS 26 and macOS 26, on top of the shared Rust core.
 open Bound.xcodeproj   # schemes: Bound (iPhone) and BoundMac
 ```
 
-Run `build-core.sh` again whenever something in `crates/` changes. Use `build-core.sh release` before archiving.
+Run `build-core.sh` again whenever something in `crates/` changes. Use `build-core.sh release` before archiving by hand.
 
 | Folder | Contents |
 |---|---|
@@ -27,4 +27,20 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there. The same goes for debug builds with a `BOUND_PROFILE`, because nobody is there while tests run.
 - The iPhone app and its share sheet share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements`.
 - With `BOUND_PROFILE`, the Mac saves files in its own temporary folder instead of Downloads.
-- An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team.
+- An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team. Release builds have the entitlement for it in `Config/Mac-Release.entitlements`. Otherwise that file is the same as `Config/Mac.entitlements`, so change both.
+- Each `PrivacyInfo.xcprivacy` tells Apple which [sensitive system functions](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) the code uses, and why. Update it when that changes.
+
+## Release
+
+[Set up Apple's side](../../docs/licensing-and-release.md#before-the-first-app-release) first. Then change `MARKETING_VERSION` in the project (it's there twice) and run these on that commit in `main`:
+
+```sh
+./release.sh                                 # explains the settings it needs
+./release.sh build-iphone
+./release.sh build-mac
+git tag apple-v0.1.0                         # or apple-v0.1.0-beta.1 for a test
+./release.sh upload-iphone                   # to TestFlight
+./release.sh notarize-mac                    # makes Release/mac/Bound-0.1.0-mac.zip
+```
+
+The build commands upload no app. Publishing the Mac download, and pushing the tag, are up to you. The build number is the number of commits, so it goes up by itself. Apple refuses one it already has.
