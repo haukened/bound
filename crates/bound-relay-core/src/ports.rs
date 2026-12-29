@@ -131,6 +131,9 @@ pub trait RelayStore {
     /// Every transfer that isn't over.
     fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError>;
 
+    /// How many transfers of this sender are over and not forgotten yet.
+    fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError>;
+
     /// Forgets a transfer at once.
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError>;
 

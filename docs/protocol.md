@@ -221,6 +221,8 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 Devices that are connected directly top each other up. Once both have the same log, each sends `prekeys_left`, which says how many of the other's prekeys it has. If fewer than 50 one-time prekeys are left, or the fallback is a week old or missing, the other saves the private halves of new ones and sends each batch in a `prekeys` message. Each side does this once for each connection.
 
+Through a relay, a device publishes new batches when its inbox says that another device could pick up only a few, at most every 10 minutes for each. A device that has fewer than 50 of another's fetches what's there. It remembers the first key of every batch, so it never uses one twice when the relay hands out the same batch again.
+
 If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
 ## LAN
@@ -323,7 +325,7 @@ There are two exceptions:
 | `GET /v1/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v1/transfers/{id}` | Sender cancels |
 
-**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]]]`. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
+**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
 **Lease.** The answer to a claim is the number of seconds it lasts, as clocks can differ. A lease can't be renewed once the transfer has expired.
 

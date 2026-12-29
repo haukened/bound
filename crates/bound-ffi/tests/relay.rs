@@ -29,14 +29,25 @@ impl TestRelay {
         let folder = std::env::temp_dir().join(format!("bound-ffi-relay-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
+        Self::at(folder)
+    }
+    fn at(folder: PathBuf) -> Self {
+        let is_small = folder.to_str().unwrap().contains("small");
         let config = Config::load(|name| match name {
             "BOUND_PUBLIC_URL" => Some("https://relay.example".into()),
             "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
+            "BOUND_MAX_FILE_SIZE" if is_small => Some("4MB".into()),
+            "BOUND_IDENTITY_QUOTA" if is_small => Some("7MB".into()),
             _ => None,
         });
         let store = SqliteStore::open(&folder.join("relay.sqlite")).unwrap();
         let app = http::App::new(config.unwrap(), store, DiskParts::open(&folder.join("transfers")).unwrap()).unwrap();
         Self { router: http::public(app), runtime: Runtime::new().unwrap(), folder }
+    }
+    fn restarted(mut self) -> Self {
+        let folder = std::mem::take(&mut self.folder);
+        self.runtime = Runtime::new().unwrap();
+        Self::at(folder)
     }
     fn invite(&self, code: u8) -> Arc<RelayCode> {
         let mut store = SqliteStore::open(&self.folder.join("relay.sqlite")).unwrap();
@@ -52,9 +63,34 @@ impl TestRelay {
             (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
         })
     }
+    fn upload(&self, upload: &RelayUpload) -> (u16, Vec<u8>) {
+        let path = upload.url.strip_prefix("https://relay.example").unwrap();
+        let part = std::fs::read(&upload.path).unwrap();
+        let sent = Request::builder().method("PUT").uri(path).header("bound-part", &upload.proof).header("content-length", part.len());
+        let sent = sent.body(Body::from(part)).unwrap();
+        self.runtime.block_on(async {
+            let answer = self.router.clone().oneshot(sent).await.unwrap();
+            (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
+        })
+    }
     /// Lets the relay answer until it would wait. Returns what else the app was told.
     fn visit(&self, app: &App) -> Vec<RelayStep> {
-        let connection = RelayConnection::open(&app.identity(), Arc::new(TestSigner(app.first_key))).unwrap();
+        self.visit_with(app, &no_transfers(&app.store), vec![], usize::MAX)
+    }
+    /// The same with the transfers in this folder. Goes offline instead of sending more parts than this.
+    fn visit_with(&self, app: &App, transfers: &Arc<Transfers>, nearby: Vec<Vec<u8>>, parts: usize) -> Vec<RelayStep> {
+        self.visit_and(app, transfers, nearby, parts, None)
+    }
+    /// The same, but the owner does something once the relay would wait.
+    fn visit_and(
+        &self,
+        app: &App,
+        transfers: &Arc<Transfers>,
+        nearby: Vec<Vec<u8>>,
+        mut parts: usize,
+        mut meanwhile: Option<&dyn Fn()>,
+    ) -> Vec<RelayStep> {
+        let connection = RelayConnection::open(&app.identity(), Arc::new(TestSigner(app.first_key)), transfers.clone()).unwrap();
         let (mut steps, mut told) = (connection.start(), vec![]);
         while !steps.is_empty() {
             match steps.remove(0) {
@@ -64,10 +100,24 @@ impl TestRelay {
                     steps.extend(connection.answered(request.number, status, &body));
                     assert!(connection.answered(request.number, status, &body).is_empty(), "only once");
                 }
+                RelayStep::Upload { upload } if parts == 0 => {
+                    told.extend(connection.failed(upload.number));
+                    return told;
+                }
+                RelayStep::Upload { upload } => {
+                    parts -= 1;
+                    told.extend(connection.uploaded(upload.number, 5));
+                    let (status, body) = self.upload(&upload);
+                    steps.extend(connection.answered(upload.number, status, &body));
+                }
                 RelayStep::Save { secrets } => {
                     assert_eq!(secrets, []);
                     connection.save(&app.store).unwrap();
                     told.push(RelayStep::Save { secrets });
+                }
+                RelayStep::SavePrekeys { secrets } => {
+                    assert_eq!(secrets.iter().map(|s| (s.is_fallback, s.keys.len())).collect::<Vec<_>>(), [(false, 3200), (true, 32)]);
+                    steps.extend(connection.publish_prekeys());
                 }
                 RelayStep::Conflict => {
                     connection.note_conflict(&app.store).unwrap();
@@ -75,9 +125,16 @@ impl TestRelay {
                 }
                 RelayStep::Connected => {
                     told.push(RelayStep::Connected);
+                    steps.extend(connection.update_transfers(nearby.clone()));
                     steps.extend(connection.ask_usage());
                 }
                 other => told.push(other),
+            }
+            if steps.is_empty()
+                && let Some(act) = meanwhile.take()
+            {
+                act();
+                steps = connection.update_transfers(nearby.clone());
             }
         }
         told
@@ -85,7 +142,10 @@ impl TestRelay {
 }
 impl Drop for TestRelay {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
+        // It has none once another took its place.
+        if !self.folder.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
     }
 }
 
@@ -146,7 +206,7 @@ fn devices_learn_of_changes_through_the_relay() {
 
     change(&phone, phone.identity().stop_using_relay(500).unwrap());
     assert_eq!(phone.identity().relay(), None);
-    assert_eq!(RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1))).err(), Some(BoundError::NotAllowed));
+    assert_eq!(RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1)), no_transfers(&phone.store)).err(), Some(BoundError::NotAllowed));
 }
 
 #[test]
@@ -184,7 +244,7 @@ fn problems_are_told_apart() {
     assert!(relay.visit(&stranger) == [REFUSED]);
 
     let open = || {
-        let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1))).unwrap();
+        let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1)), no_transfers(&phone.store)).unwrap();
         assert!(matches!(connection.start().as_slice(), [RelayStep::Ask { .. }]));
         connection
     };
@@ -201,4 +261,137 @@ fn problems_are_told_apart() {
     assert_eq!(RelayCode::read("https://relay.example").err(), Some(RelayCodeError::NotBound));
     let pairing = Pairing::show_code(&PairingParty::new_device(keys(4), "Mac".into()).unwrap()).unwrap();
     assert_eq!(RelayCode::read(&pairing.code_text(vec![]).unwrap()).err(), Some(RelayCodeError::ForPairing));
+}
+
+/// A phone's outbox, and what it sends from.
+struct Outbox {
+    folder: PathBuf,
+    transfers: Arc<Transfers>,
+}
+impl Outbox {
+    fn new(phone: &App, test: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("bound-ffi-outbox-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self { transfers: Transfers::new(phone.store.clone(), folder.to_str().unwrap()).unwrap(), folder }
+    }
+    fn send(&self, phone: &App, mac: &App, bytes: usize) -> Result<TransferInfo, BoundError> {
+        let path = self.folder.join("Holiday.mov");
+        std::fs::write(&path, vec![7; bytes]).unwrap();
+        let file = FileToSend {
+            path: path.to_str().unwrap().into(),
+            name: "Holiday.mov".into(),
+            media_type: "video/quicktime".into(),
+            thumbnail: None,
+            expires_at: http::now() + 3600,
+        };
+        let device = mac.identity().devices().remove(0).id;
+        self.transfers.send(&phone.identity(), device, file, http::now(), Arc::new(TestSigner(1)), Arc::new(Quiet))
+    }
+    fn copy(&self, id: &[u8]) -> RelayCopy {
+        self.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == id).unwrap().relay_copy
+    }
+}
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+struct Quiet;
+impl SealingProgress for Quiet {
+    fn sealed(&self, _: u64) -> bool {
+        true
+    }
+}
+
+const MIB: usize = 1 << 20;
+
+fn parts_at(relay: &TestRelay) -> usize {
+    let folders = std::fs::read_dir(relay.folder.join("transfers")).unwrap();
+    folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap().count()).sum()
+}
+
+#[test]
+fn a_file_goes_to_the_relay_in_parts() {
+    let relay = TestRelay::new("parts");
+    let (phone, mac, _) = using(&relay, "relay-parts");
+    let outbox = Outbox::new(&phone, "parts");
+    let file = outbox.send(&phone, &mac, 65 * MIB).unwrap();
+    assert_eq!(file.relay_copy, RelayCopy::Nothing);
+
+    // The Mac is near, so it can go directly.
+    assert!(relay.visit_with(&phone, &outbox.transfers, vec![file.device.clone()], 9) == [RelayStep::Connected, UNUSED]);
+    assert_eq!(outbox.copy(&file.id), RelayCopy::Nothing);
+
+    // The connection breaks after two parts. The next one only sends the third.
+    let told = relay.visit_with(&phone, &outbox.transfers, vec![], 2);
+    let progress = |bytes| RelayStep::Progress { transfer: file.id.clone(), bytes };
+    assert!(told.contains(&progress(5)) && told.last() == Some(&RelayStep::Ended { problem: RelayProblem::Offline }));
+    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Something, 2));
+    let told = relay.visit_with(&phone, &outbox.transfers, vec![], 1);
+    assert!(told.contains(&progress(64 * MIB as u64 + 5)) && told.contains(&RelayStep::TransfersChanged));
+    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Everything, 3));
+    assert_eq!(outbox.transfers.list(http::now()).unwrap()[0].status, TransferStatus::Waiting, "sent isn't delivered");
+    relay.visit_with(&phone, &outbox.transfers, vec![], 0);
+
+    // Once cancelled, it stays in the list until the relay knows.
+    outbox.transfers.cancel(file.id.clone()).unwrap();
+    assert_eq!(outbox.transfers.forget(file.id.clone(), true), Err(BoundError::NotAllowed));
+    relay.visit_with(&phone, &outbox.transfers, vec![], 0);
+    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+    outbox.transfers.forget(file.id, true).unwrap();
+}
+
+#[test]
+fn a_file_can_be_cancelled_right_after_it_was_sent() {
+    let relay = TestRelay::new("cancel");
+    let (phone, mac, _) = using(&relay, "relay-cancel");
+    let outbox = Outbox::new(&phone, "cancel");
+    let file = outbox.send(&phone, &mac, 5).unwrap();
+    let cancel = || {
+        assert_eq!(outbox.copy(&file.id), RelayCopy::Everything);
+        outbox.transfers.cancel(file.id.clone()).unwrap();
+    };
+    relay.visit_and(&phone, &outbox.transfers, vec![], usize::MAX, Some(&cancel));
+    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+}
+
+#[test]
+fn a_relay_can_be_too_small() {
+    let relay = TestRelay::new("small");
+    let (phone, mac, _) = using(&relay, "relay-small");
+    let outbox = Outbox::new(&phone, "small");
+    let send = |bytes| outbox.send(&phone, &mac, bytes).unwrap().id;
+    let (large, first, second) = (send(4 * MIB), send(3 * MIB), send(3 * MIB));
+    let told = relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    let refused = |transfer: &Vec<u8>, refusal| RelayStep::NotTaken { transfer: transfer.clone(), refusal };
+    assert!(told.contains(&refused(&large, RelayRefusal::TooLarge)) && told.contains(&refused(&second, RelayRefusal::Full)));
+    assert_eq!(outbox.copy(&first), RelayCopy::Everything);
+
+    // Whatever the relay has lost is sent again.
+    std::fs::remove_dir_all(relay.folder.join("transfers")).unwrap();
+    let relay = relay.restarted();
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    assert_eq!((outbox.copy(&first), parts_at(&relay)), (RelayCopy::Everything, 2));
+}
+
+#[test]
+fn prekeys_come_through_the_relay() {
+    let relay = TestRelay::new("prekeys");
+    let (phone, mac, _) = using(&relay, "relay-prekeys");
+    let outbox = Outbox::new(&phone, "prekeys");
+    let path = std::env::temp_dir().join(format!("bound-ffi-relay-prekeys-phone-{}.sqlite", std::process::id()));
+    let phones = rusqlite::Connection::open(path).unwrap();
+    let left = || phones.query_row("SELECT count(*) FROM prekey", [], |row| row.get::<_, u32>(0)).unwrap();
+    let use_up = || phones.execute("DELETE FROM prekey", []).unwrap();
+    use_up();
+    assert_eq!(outbox.send(&phone, &mac, 5).err(), Some(BoundError::NoPrekeys));
+    relay.visit(&mac);
+    relay.visit(&phone);
+    assert_eq!(left(), 101);
+    outbox.send(&phone, &mac, 5).unwrap();
+    use_up();
+    // The relay still has the same ones, which must not be used twice.
+    relay.visit(&phone);
+    assert_eq!(left(), 0);
 }

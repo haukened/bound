@@ -475,7 +475,7 @@ fn a_file_that_cannot_be_opened_or_is_damaged_fails() {
 
     // Damaged in the outbox. Trying again after it's repaired works, with the same transfer.
     mac.prekeys = kept;
-    let sealed = std::fs::read_dir(phone.folder.join("Outbox")).unwrap().next().unwrap().unwrap().path();
+    let sealed = std::fs::read_dir(phone.folder.join("Outbox")).unwrap().next().unwrap().unwrap().path().join("1");
     let good = std::fs::read(&sealed).unwrap();
     let mut bad = good.clone();
     *bad.last_mut().unwrap() ^= 1;

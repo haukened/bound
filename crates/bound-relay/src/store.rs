@@ -26,6 +26,7 @@ const UPGRADES: &[&str] = &["
     ) STRICT;
     CREATE TABLE transfer (
         id BLOB PRIMARY KEY CHECK (length(id) = 16),
+        sender BLOB NOT NULL CHECK (length(sender) = 32),
         preamble BLOB NOT NULL,
         their_expiry INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
@@ -38,6 +39,7 @@ const UPGRADES: &[&str] = &["
         receipt BLOB
     ) STRICT;
     CREATE INDEX open_transfer ON transfer (id) WHERE ended_at IS NULL;
+    CREATE INDEX ended_transfer ON transfer (sender) WHERE ended_at IS NOT NULL;
     CREATE TABLE part (
         transfer BLOB NOT NULL REFERENCES transfer (id) ON DELETE CASCADE,
         number INTEGER NOT NULL,
@@ -197,6 +199,11 @@ impl RelayStore for SqliteStore {
         self.read_transfers("ended_at IS NULL", [])
     }
 
+    fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError> {
+        let sql = "SELECT count(*) FROM transfer WHERE sender = ?1 AND ended_at IS NOT NULL";
+        self.db.query_row(sql, [sender.0], |row| unsigned(row, 0)).map_err(failed)
+    }
+
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM transfer WHERE id = ?1", [id.0]).map_err(failed)?;
         Ok(())
@@ -212,8 +219,8 @@ impl RelayStore for SqliteStore {
         };
         let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let sql = "INSERT INTO transfer
-            (id, preamble, their_expiry, expires_at, recipients, stored, claimed_by, claimed_until, ended_at, ending, receipt)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            (id, preamble, their_expiry, expires_at, recipients, stored, claimed_by, claimed_until, ended_at, ending, receipt,
+            sender) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT (id) DO UPDATE SET recipients = excluded.recipients, stored = excluded.stored, claimed_by = excluded.claimed_by,
             claimed_until = excluded.claimed_until, ended_at = excluded.ended_at, ending = excluded.ending, receipt = excluded.receipt";
         let recipients: Vec<u8> = recipients.iter().flat_map(|device| device.0).collect();
@@ -229,6 +236,7 @@ impl RelayStore for SqliteStore {
             end.as_ref().map(|end| signed(end.at)),
             ending,
             receipt,
+            preamble.sender.0,
         ];
         change.execute(sql, values).map_err(failed)?;
         for part in parts {

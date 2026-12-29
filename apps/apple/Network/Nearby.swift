@@ -57,7 +57,8 @@ private struct Worker {
 @MainActor @Observable
 final class Nearby {
     /// The IDs of devices that can be reached directly now.
-    private(set) var devices: Set<Data> = []
+    private(set) var devices: Set<Data> = [] { didSet { if devices != oldValue { devicesChanged() } } }
+    @ObservationIgnored var devicesChanged: () -> Void = {}
     /// Whether the user lets Bound use the local network.
     private(set) var isAllowed = true
 

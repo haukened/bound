@@ -8,8 +8,9 @@ use bound_client::{Invite, LogAtRelay, LogFromRelay, UnreadableCode, decode_inbo
 use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature};
 
 use crate::{
-    BoundError, BoundStore, DeviceSigner, Identity, PendingChange, Rest, SealedOwnerSecret,
+    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, PendingChange, Rest, SealedOwnerSecret, Transfers,
     nearby::{split, unix_now},
+    relay_files::{FilePurpose, Files},
     rng,
 };
 
@@ -54,6 +55,28 @@ pub struct RelayRequest {
     pub waits: u32,
 }
 
+/// A part of a file to send to the relay, with `PUT`, from the file on disk. Don't follow redirects.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RelayUpload {
+    /// Hand it back with the answer.
+    pub number: u32,
+    /// The whole address.
+    pub url: String,
+    /// The value of the header `Bound-Part`.
+    pub proof: String,
+    /// Where the part is.
+    pub path: String,
+}
+
+/// Why the relay doesn't take a file. It can still go directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayRefusal {
+    /// It's larger than the relay allows.
+    TooLarge,
+    /// There's no room for it now.
+    Full,
+}
+
 /// Why the relay can't be used now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum RelayProblem {
@@ -95,6 +118,38 @@ pub enum RelayStep {
         allowed: u64,
         /// The largest file that the relay takes.
         largest_file: u64,
+    },
+    /// Send this part, then call `answered` or `failed`. Call `uploaded` from time to time.
+    Upload {
+        /// The part.
+        upload: RelayUpload,
+    },
+    /// Stop sending the part with this number.
+    StopUpload {
+        /// Its number.
+        number: u32,
+    },
+    /// More of a file is on the relay.
+    Progress {
+        /// The transfer.
+        transfer: Vec<u8>,
+        /// How much of the file.
+        bytes: u64,
+    },
+    /// The relay doesn't take a file. It's asked again once another transfer
+    /// is over, or on the next connection.
+    NotTaken {
+        /// The transfer.
+        transfer: Vec<u8>,
+        /// Why.
+        refusal: RelayRefusal,
+    },
+    /// The list of transfers changed. Load it again.
+    TransfersChanged,
+    /// Save these in the keychain, then call `publish_prekeys`.
+    SavePrekeys {
+        /// The keys.
+        secrets: Vec<NewPrekeySecrets>,
     },
     /// This connection is over. Make another later.
     Ended {
@@ -174,32 +229,34 @@ impl Identity {
 #[derive(uniffi::Object)]
 pub struct RelayConnection(Mutex<Running>);
 
-struct Running {
-    relay: String,
-    log: IdentityLog,
-    me: DeviceId,
-    signer: Arc<dyn DeviceSigner>,
+pub(crate) struct Running {
+    pub relay: String,
+    pub log: IdentityLog,
+    pub me: DeviceId,
+    pub signer: Arc<dyn DeviceSigner>,
     /// What each request was for.
-    asked: BTreeMap<u32, Purpose>,
-    next: u32,
+    pub asked: BTreeMap<u32, Purpose>,
+    pub next: u32,
     arriving: LogFromRelay,
     /// The relay's log and this device's, before they're saved.
     merged: Option<IdentityLog>,
     conflicting: Option<IdentityLog>,
     /// Whether everything was sent once, including what the recovery key settled.
     has_sent_log: bool,
-    is_connected: bool,
+    pub is_connected: bool,
     /// The newest transfer that the relay has told of.
     newest: u64,
+    pub files: Files,
 }
 
-enum Purpose {
+pub(crate) enum Purpose {
     Inbox,
     Usage,
     /// More entries of the relay's log.
     ReadLog,
     /// Entries for the relay, and those to send after them.
     SendLog(Vec<Vec<u8>>),
+    File(FilePurpose),
 }
 
 #[uniffi::export]
@@ -207,7 +264,7 @@ impl RelayConnection {
     /// Connects to the relay in use. Fails with `NotAllowed` if there's none, or if this device may
     /// not use it.
     #[uniffi::constructor]
-    pub fn open(identity: &Identity, signer: Arc<dyn DeviceSigner>) -> Result<Arc<Self>, BoundError> {
+    pub fn open(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
         let relay = bound_client::relay_address(&identity.log, &identity.secrets).ok_or(BoundError::NotAllowed)?;
         if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
             return Err(BoundError::NotAllowed);
@@ -225,6 +282,7 @@ impl RelayConnection {
             has_sent_log: false,
             is_connected: false,
             newest: 0,
+            files: Files::new(transfers),
         }))))
     }
 
@@ -239,14 +297,34 @@ impl RelayConnection {
         vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
     }
 
-    /// The relay answered a request.
+    /// Uploads and asks for whatever is new in the list of transfers. Call on `Connected`, and after
+    /// the owner did something or another device came near or went. `nearby` are the devices that
+    /// files can go to directly. They get a head start of two minutes.
+    pub fn update_transfers(&self, nearby: Vec<Vec<u8>>) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        running.files.nearby = Some(nearby.into_iter().filter_map(|id| Some(DeviceId(id.try_into().ok()?))).collect());
+        running.work().unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// This much of a part has gone.
+    pub fn uploaded(&self, number: u32, bytes: u64) -> Vec<RelayStep> {
+        self.lock().progress(number, bytes).into_iter().collect()
+    }
+
+    /// The keychain has everything from `SavePrekeys`.
+    pub fn publish_prekeys(&self) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        running.publish_prekeys().unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// The relay answered a request or an upload.
     pub fn answered(&self, number: u32, status: u16, body: &[u8]) -> Vec<RelayStep> {
         let mut running = self.lock();
         let Some(purpose) = running.asked.remove(&number) else { return Vec::new() };
         running.answered(purpose, status, body).unwrap_or_else(|problem| running.end(problem))
     }
 
-    /// There was no answer to a request.
+    /// There was no answer to a request or an upload.
     pub fn failed(&self, number: u32) -> Vec<RelayStep> {
         let mut running = self.lock();
         if running.asked.remove(&number).is_some() { running.end(RelayProblem::Offline) } else { Vec::new() }
@@ -281,7 +359,7 @@ impl Running {
         vec![RelayStep::Ended { problem }]
     }
 
-    fn ask(&mut self, purpose: Purpose, what: (&'static str, String, Vec<u8>), waits: u32) -> RelayStep {
+    pub(crate) fn ask(&mut self, purpose: Purpose, what: (&'static str, String, Vec<u8>), waits: u32) -> RelayStep {
         let request = bound_client::RelayRequest::new(&self.relay, &self.log, self.me, what, unix_now(), &mut rng());
         let number = self.next;
         self.next += 1;
@@ -315,12 +393,17 @@ impl Running {
     }
 
     fn answered(&mut self, purpose: Purpose, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
+        let purpose = match purpose {
+            Purpose::File(purpose) => return self.file_answered(purpose, status, body),
+            other => other,
+        };
         if !(200..300).contains(&status) {
             // The relay's log changed since it was last read. The next connection reads it again.
             let is_behind = matches!(purpose, Purpose::SendLog(_)) && status == 409;
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
         }
         let step = match purpose {
+            Purpose::File(_) => return Ok(Vec::new()),
             Purpose::Usage => {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
@@ -351,11 +434,12 @@ impl Running {
                     LogAtRelay::Behind(runs) => self.send_log(runs),
                     LogAtRelay::Same => {
                         self.newest = self.newest.max(inbox.newest);
-                        let waiting = self.ask_inbox(WAIT);
+                        let mut steps = vec![self.ask_inbox(WAIT)];
                         if !core::mem::replace(&mut self.is_connected, true) {
-                            return Ok(vec![RelayStep::Connected, waiting]);
+                            steps.insert(0, RelayStep::Connected);
                         }
-                        waiting
+                        steps.extend(self.look(&inbox)?);
+                        return Ok(steps);
                     }
                 }
             }
@@ -364,7 +448,7 @@ impl Running {
     }
 }
 
-fn problem(status: u16, body: &[u8]) -> RelayProblem {
+pub(crate) fn problem(status: u16, body: &[u8]) -> RelayProblem {
     match (status, body) {
         (401, b"wrong_time") => RelayProblem::WrongTime,
         (403, b"bad_invite") => RelayProblem::CodeUsed,

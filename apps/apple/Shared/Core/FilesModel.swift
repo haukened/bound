@@ -49,6 +49,7 @@ final class FilesModel {
 
     @ObservationIgnored private let vault: Vault
     @ObservationIgnored weak var nearby: Nearby?
+    @ObservationIgnored weak var relay: RelayLink?
 
     /// The list was read again.
     @ObservationIgnored var refreshed: () -> Void = {}
@@ -59,7 +60,7 @@ final class FilesModel {
         do {
             let transfers = try await vault.transfers()
             all = try await Task.detached { try transfers.list(now: now()) }.value
-            for file in all where file.status.isOver { moved[file.id] = nil }
+            for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
             try await vault.destroySpentPrekeys()
         } catch {
@@ -98,7 +99,7 @@ final class FilesModel {
                 try transfers.send(identity: identity, device: device.id, file: toSend, now: now(), signer: signer, progress: Patient())
             }.value
             await refresh()
-            nearby?.updateTransfers()
+            update()
             return sent
         } catch BoundError.NoPrekeys {
             problem = .init(
@@ -142,7 +143,12 @@ final class FilesModel {
             problem = AppModel.problem("Not changed", error, log)
         }
         await refresh()
+        update()
+    }
+
+    private func update() {
         nearby?.updateTransfers()
+        relay?.updateTransfers()
     }
 
     /// How much more space is needed to encrypt a file, if there isn't enough.
@@ -179,16 +185,36 @@ extension TransferInfo {
         return URL(filePath: name).pathExtension.isEmpty ? "File" : URL(filePath: name).pathExtension.uppercased()
     }
 
-    /// A few words about where it is. `isNearby` is whether its device can be reached now.
-    func shownStatus(deviceName: String, isNearby: Bool) -> String {
-        switch status {
-        case .waiting where isSending: isNearby ? "Sending" : "Not sent, \(deviceName) not nearby"
+    /// How its device can be reached now, or why it can't.
+    enum Reach: Equatable {
+        case nearby, relay, relayOffline, relayFull, away
+        case tooLarge(limit: UInt64?)
+    }
+
+    /// The relay has all of it, so this device can go offline.
+    var isSent: Bool { isSending && status == .waiting && relayCopy == .everything }
+    /// The relay hasn't heard yet that it was cancelled.
+    var isCancelling: Bool { isSending && status == .cancelled && (relayCopy == .something || relayCopy == .everything) }
+
+    /// A few words about where it is.
+    func shownStatus(deviceName: String, reach: Reach) -> String {
+        let isNearby = reach == .nearby
+        return switch status {
+        case .waiting where isSent: "Sent"
+        case .waiting where isSending: switch reach {
+            case .nearby, .relay: "Sending"
+            case .relayOffline: "Not sent, relay offline"
+            case .relayFull: "Not sent, relay full"
+            case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
+            case .tooLarge(nil): "Not sent, too large"
+            case .away: "Not sent, \(deviceName) not nearby"
+            }
         case .waiting: "\(kind), \(shownSize)"
         case .accepted: isNearby ? "Receiving" : "Not received, \(deviceName) not nearby"
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"
         case .expired: isSending ? "Not delivered, expired" : "Not received, expired"
-        case .cancelled: "Cancelled"
+        case .cancelled: isCancelling ? "Cancelling" : "Cancelled"
         case .failed(.cannotOpen): isSending ? "Not delivered, send it again" : "Not received, can't be opened"
         case .failed(.damaged): isSending ? "Not delivered, file damaged" : "Not received, file damaged"
         case .failed(.noSpace): isSending ? "Not delivered, storage full" : "Not saved, storage full"

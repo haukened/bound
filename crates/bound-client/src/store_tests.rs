@@ -6,7 +6,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use bound_domain::{DeviceId, EntryHash, Problem, TransferId, TransferState};
 
 use crate::{
-    ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
     TransferStore,
 };
 
@@ -17,8 +17,8 @@ pub struct MemoryStore(Option<SavedLog>, BTreeMap<DeviceId, Contact>, Option<Vec
 /// A transfer, its offer and its receipt.
 type KeptTransfer = (Transfer, Option<Vec<u8>>, Option<Vec<u8>>);
 
-/// One-time prekeys, then the fallback and when it was made.
-type KeptPrekeys = (Vec<Prekey>, Option<(u64, Prekey)>);
+/// One-time prekeys, then the fallback and when it was made, then the first of each batch so far.
+type KeptPrekeys = (Vec<Prekey>, Option<(u64, Prekey)>, Vec<Prekey>);
 
 impl IdentityStore for MemoryStore {
     fn load(&self) -> Result<Option<SavedLog>, StoreError> {
@@ -65,6 +65,8 @@ impl PrekeyStore for MemoryStore {
 
     fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
         let kept = self.3.entry(device).or_default();
+        let Some(first) = batch.prekeys.first().filter(|first| !kept.2.contains(first)) else { return Ok(()) };
+        kept.2.push(*first);
         if batch.is_fallback {
             kept.1 = batch.prekeys.first().map(|prekey| (batch.time, *prekey));
         } else {
@@ -74,7 +76,7 @@ impl PrekeyStore for MemoryStore {
     }
 
     fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError> {
-        let Some((one_time, fallback)) = self.3.get_mut(&device) else { return Ok(None) };
+        let Some((one_time, fallback, _)) = self.3.get_mut(&device) else { return Ok(None) };
         Ok(if one_time.is_empty() { fallback.map(|(_, prekey)| prekey) } else { Some(one_time.remove(0)) })
     }
 }
@@ -103,6 +105,13 @@ pub fn check_prekeys(store: &mut impl PrekeyStore, prekeys: &[Prekey; 5]) {
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
     assert_eq!(store.take_prekey(device), Ok(Some(new)));
     assert_eq!((store.take_prekey(other), store.take_prekey(other)), (Ok(Some(three)), Ok(None)));
+
+    // Used once is used, even if the batch comes again.
+    store.keep_prekeys(device, &batch(10, false, vec![one, two])).unwrap();
+    store.keep_prekeys(device, &batch(10, true, vec![old])).unwrap();
+    assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
+    store.keep_prekeys(device, &batch(5, false, vec![three])).unwrap();
+    assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 1, fallback: Some(20) }));
 }
 
 /// Encrypts and decrypts a file with this size and hash.
@@ -152,6 +161,14 @@ impl TransferStore for MemoryStore {
         *kept = receipt.map(Vec::from).or(kept.take());
         Ok(())
     }
+    fn note_at_relay(&mut self, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError> {
+        for (transfer, ..) in &mut self.4 {
+            if (transfer.direction, transfer.id) == (Direction::Sending, id) {
+                transfer.at_relay = at_relay;
+            }
+        }
+        Ok(())
+    }
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         for (transfer, offer, _) in &mut self.4 {
             if (transfer.direction, transfer.id) == (direction, id) && transfer.state.is_over() {
@@ -180,6 +197,7 @@ pub fn check_transfers(store: &mut impl TransferStore) {
         created_at,
         expires_at: 900,
         state: Waiting,
+        at_relay: AtRelay::Nothing,
     };
     let (one, two, three) = (make(1, Sending, 100), make(1, Receiving, 300), make(3, Sending, 200));
     assert_eq!(store.transfers(), Ok(vec![]));
@@ -206,6 +224,12 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     assert_eq!((store.offer(Receiving, two.id), store.offer(Sending, three.id)), (Ok(None), Ok(Some(vec![7, 8]))), "one isn't over");
     assert_eq!(store.move_transfer(Receiving, two.id, Delivered, Declined, None), Err(StoreError::Changed));
     assert_eq!(store.transfer(Sending, one.id).unwrap().unwrap().state, Waiting, "the other direction is another transfer");
+
+    for at_relay in [AtRelay::Something, AtRelay::Everything, AtRelay::Over, AtRelay::Nothing, AtRelay::Everything] {
+        store.note_at_relay(one.id, at_relay).unwrap();
+        assert_eq!(store.transfer(Sending, one.id).unwrap().unwrap().at_relay, at_relay);
+    }
+    assert_eq!(store.transfer(Receiving, two.id).unwrap().unwrap().at_relay, AtRelay::Nothing);
 
     // A receipt can come after the end.
     store.move_transfer(Sending, one.id, Waiting, Expired, None).unwrap();

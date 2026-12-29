@@ -28,7 +28,8 @@ mod transfer;
 mod typed_code;
 
 pub use bound_wire::{
-    Inbox, Invite, Offer, PrekeysLeft, RelayUse, UnreadableCode, decode_inbox, decode_offer, decode_relay_use, encode_offer, encode_signed_receipt,
+    Inbox, Invite, Offer, PrekeysLeft, RelayStatus, RelayUse, UnreadableCode, decode_batches, decode_inbox, decode_offer, decode_relay_status,
+    decode_relay_use, decode_signed_prekeys, encode_offer, encode_signed_prekeys, encode_signed_receipt,
     read_device_code, read_relay_code,
 };
 pub use channel::{Channel, Refused};
@@ -38,15 +39,18 @@ pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use file_names::{numbered_file_name, safe_file_name};
 pub use identity::{NewIdentity, PendingChange, recover, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
-pub use prekeys::{BATCH_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up, unwrap_key, wrap_key};
+pub use prekeys::{BATCH_PREKEYS, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up, unwrap_key, wrap_key};
 pub use receiving::{OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, read_receipt, wrapped_for, wrapping_context, write_receipt};
 pub use recovery::{RecoveryKey, WrongWords};
-pub use relay::{LogAtRelay, LogFromRelay, MergedLog, RelayRequest, compare_with_relay, log_path, relay_address, whole_log};
+pub use relay::{
+    LogAtRelay, LogFromRelay, MergedLog, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay, prekeys_path, relay_address,
+    transfer_path, whole_log,
+};
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
-    ConflictStore, Contact, ContactStore, Direction, IdentityStore, LoadError, PrekeyStore, SavedLog, StoreError, Transfer, TransferStore, load_conflicting, load_identity, may_miss_a_removal,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LoadError, PrekeyStore, SavedLog, StoreError, Transfer, TransferStore, load_conflicting, load_identity, may_miss_a_removal,
     save_conflicting, save_identity,
 };
 pub use sync::{LogSync, Synced, SyncStep};

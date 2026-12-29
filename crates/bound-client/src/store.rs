@@ -62,7 +62,8 @@ pub trait PrekeyStore {
     /// What's left of this device's prekeys.
     fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError>;
 
-    /// Keeps a batch. A new fallback replaces the one before.
+    /// Keeps a batch. A new fallback replaces the one before. A relay can hand out the same batch
+    /// again, so one that was kept before is ignored.
     fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError>;
 
     /// Takes one to use. A one-time prekey is never returned again, not even to another process.
@@ -77,6 +78,20 @@ pub enum Direction {
     Sending,
     /// It receives it.
     Receiving,
+}
+
+/// What the owner's relay has of a transfer that this device sends, as far as it knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AtRelay {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// Maybe some of it, or all.
+    Something,
+    /// Everything. This device isn't needed any more.
+    Everything,
+    /// It's over there, and the relay takes nothing more of it.
+    Over,
 }
 
 /// A transfer as its owner sees it.
@@ -101,6 +116,8 @@ pub struct Transfer {
     pub expires_at: u64,
     /// Where it is.
     pub state: TransferState,
+    /// What the relay has of it.
+    pub at_relay: AtRelay,
 }
 
 /// Remembers transfers. The files themselves are kept elsewhere.
@@ -132,6 +149,9 @@ pub trait TransferStore {
         to: TransferState,
         receipt: Option<&[u8]>,
     ) -> Result<(), StoreError>;
+
+    /// Notes what the relay has of one that this device sends.
+    fn note_at_relay(&mut self, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError>;
 
     /// Drops the offer of one that's over, once nothing needs it.
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;

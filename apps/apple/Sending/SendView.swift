@@ -68,7 +68,8 @@ struct SendView: View {
     /// Several files at once, each with a status of its own.
     private var results: some View {
         let shown = model.files.all.filter { sent.contains($0.key) }
-        return Screen(shown.allSatisfy { $0.status == .delivered } ? "Delivered" : "Sending") {
+        let title = if shown.allSatisfy({ $0.status == .delivered }) { "Delivered" } else if shown.allSatisfy({ $0.status == .delivered || $0.isSent }) { "Sent" } else { "Sending" }
+        return Screen(title) {
             Card { ForEach(shown, id: \.key) { FileRow(file: $0, deviceName: identity.name(of: $0.device)) {} } }
         } buttons: {
             Button("Done", action: close).buttonStyle(.boundMain)
@@ -133,8 +134,8 @@ struct FileView: View {
 
     private func screen(of file: TransferInfo) -> some View {
         let device = identity.name(of: file.device)
-        let isNearby = model.nearby.devices.contains(file.device)
-        let status = file.shownStatus(deviceName: device, isNearby: isNearby)
+        let reach = model.reach(of: file)
+        let status = file.shownStatus(deviceName: device, reach: reach)
         return Screen(status) {
             FilePicture(path: file.thumbnail, kind: file.kind, size: 160)
             VStack(alignment: .leading, spacing: 4) {
@@ -148,11 +149,10 @@ struct FileView: View {
                     Text("\(Int64(clamping: model.files.moved[file.id] ?? 0).formatted(.byteCount(style: .file))) of \(file.shownSize)")
                         .font(.subheadline).monospacedDigit().foregroundStyle(Color.boundTextSecondary)
                 }
-            } else if file.isSending, file.status == .waiting, !isNearby {
-                Text("Open Bound on \(device) near this \(deviceKind). It will be sent then.")
             }
+            if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, device) { Text(advice) }
         } buttons: {
-            if let close, file.status.isOver || !isNearby { Button("Done", action: close).buttonStyle(.boundMain) }
+            if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
             if file.isSending, file.status == .waiting {
                 Button("Cancel") { Task { await model.files.cancel(file) } }.buttonStyle(.boundSoft)
             }
@@ -161,6 +161,16 @@ struct FileView: View {
             }
         }
         .filesProblem(model.files)
+    }
+
+    /// Only where there's something to do.
+    private func advice(_ reach: TransferInfo.Reach, _ device: String) -> String? {
+        switch reach {
+        case .away: "Open Bound on \(device) near this \(deviceKind). It will be sent then."
+        case .tooLarge: "Send it when \(device) is nearby."
+        case .relay: "Keep Bound open until it's sent."
+        case .nearby, .relayOffline, .relayFull: nil
+        }
     }
 }
 

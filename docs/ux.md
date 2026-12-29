@@ -69,6 +69,7 @@ Three tabs: Home, History and You. People joins them in the next release.
 
 - On the same network, "Sending" goes straight to "Delivered".
 - If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.
+- While a file goes to the relay: "Keep Bound open until it's sent." This goes once uploading in the background works.
 - After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
 ## Receiving (Mac)
