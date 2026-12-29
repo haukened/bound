@@ -38,7 +38,7 @@ The core follows ports and adapters, with one change: **slow or remote work isn'
 | Port | Purpose | First adapter |
 |---|---|---|
 | `DeviceKeys` | Sign and perform key agreement with background-usable keys. Private keys never cross the boundary | Secure Enclave (Swift) |
-| `IdentityStore` | Read and append log entries | SQLite (`bound-store`) |
+| `IdentityStore` | Load the log, and save a new one if nobody else saved first | SQLite (`bound-store`) |
 | `TransferStore` | Save transfer state and pending effects together | SQLite (`bound-store`) |
 | `FileSource`, `FileSink` | Read and write files in chunks | File handles |
 | `Clock`, `Random` | Time and secure randomness | System |
@@ -220,5 +220,6 @@ Hardware keys can't move to another device, so Bound's data is excluded from bac
 | Identity log, transfer records | SQLite in shared container, excluded from backup | Available after first unlock |
 | Encrypted outbox files | Shared container, excluded from backup | Already encrypted |
 | Plaintext handed to the app for large files | Shared container, deleted once encrypted | iOS "complete unless open" |
+| Owner secrets | Device-only keychain, saved before the log that needs them | Available after first unlock |
 | Unconfirmed recovery key | Device-only keychain | Biometrics or passcode; erased once confirmed |
 | Received partial files (Mac) | Private temporary folder on the inbox volume | Moved into place after verification |
