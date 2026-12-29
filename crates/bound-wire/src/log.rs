@@ -1,10 +1,11 @@
 use alloc::vec::Vec;
-use core::convert::Infallible;
 
 use bound_domain::{
-    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, Policy, PublicKey, Signature, Signed, Signer,
+    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, Policy, Signature, Signed, Signer,
 };
-use minicbor::{Decoder, Encoder, data::Type};
+use minicbor::{Decoder, data::Type};
+
+use crate::cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key};
 
 const VERSION: u8 = 1;
 const LABEL: &[u8] = b"bound/v1/log-entry";
@@ -13,25 +14,6 @@ const LABEL: &[u8] = b"bound/v1/log-entry";
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 /// The most entries accepted in one log.
 pub const MAX_LOG_ENTRIES: usize = 4096;
-
-/// The bytes aren't a valid value of the expected kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Malformed {
-    /// Larger than allowed.
-    TooLarge,
-    /// Made by a protocol version this code doesn't know.
-    UnknownVersion,
-    /// Wrong structure, an unknown type, or an invalid key.
-    Invalid,
-    /// Valid, but not in the one accepted encoding.
-    NotCanonical,
-}
-
-impl From<minicbor::decode::Error> for Malformed {
-    fn from(_: minicbor::decode::Error) -> Self {
-        Self::Invalid
-    }
-}
 
 /// A new entry, ready to be signed.
 pub struct UnsignedEntry {
@@ -101,16 +83,6 @@ pub fn decode_log(bytes: &[u8]) -> Result<Vec<Entry>, Malformed> {
         return Err(Malformed::NotCanonical);
     }
     Ok(entries)
-}
-
-type Writer<'a> = Encoder<&'a mut Vec<u8>>;
-type Written = Result<(), minicbor::encode::Error<Infallible>>;
-
-fn encode(write: impl FnOnce(&mut Writer) -> Written) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let result = write(&mut Encoder::new(&mut bytes));
-    debug_assert!(result.is_ok(), "writing to memory can't fail");
-    bytes
 }
 
 fn signed_bytes(content: &EntryContent) -> Vec<u8> {
@@ -254,22 +226,10 @@ fn read_policy(d: &mut Decoder) -> Result<Policy, Malformed> {
     Ok(Policy { may_send: d.bool()?, may_receive: d.bool()?, may_use_relay: d.bool()? })
 }
 
-fn read_key(d: &mut Decoder) -> Result<PublicKey, Malformed> {
-    PublicKey::from_compressed(exact(d.bytes()?)?).map_err(|_| Malformed::Invalid)
-}
-
 fn read_optional<'b>(d: &mut Decoder<'b>) -> Result<Option<&'b [u8]>, Malformed> {
     if d.datatype()? == Type::Null {
         d.null()?;
         return Ok(None);
     }
     Ok(Some(d.bytes()?))
-}
-
-fn expect_array(d: &mut Decoder, length: u64) -> Result<(), Malformed> {
-    if d.array()? == Some(length) { Ok(()) } else { Err(Malformed::Invalid) }
-}
-
-fn exact<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Malformed> {
-    bytes.try_into().map_err(|_| Malformed::Invalid)
 }

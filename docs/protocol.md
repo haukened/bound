@@ -43,7 +43,7 @@ policy     = [may_send, may_receive, may_use_relay]
 | 4 Replace recovery key | `[recovery_key]` |
 | 5 Set relay | `[sealed_relay or null]` |
 
-Public keys are 33-byte compressed points, signatures are 64 bytes (`r` then `s`), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software.
+Public keys are 33-byte compressed points starting with 2 or 3, signatures are 64 bytes (`r` then `s`), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software.
 
 Two devices that change the log while apart create a conflict. To make this rare, a device fetches the latest log from the relay, if one is reachable, before signing a change. A conflict is resolved with the recovery key.
 
@@ -64,7 +64,17 @@ The device already in the identity is **E**, the new one **N**. Either can be th
 
 **Nearby only.** The scanner connects over Bluetooth, or to an address on a network it is directly attached to. It never connects through a router, VPN or the internet, so a code on a website or in an email leads nowhere.
 
-**Contents.** `BOUND1D:` for a device or `BOUND1P:` for a person, followed by the encoded fields in base45 ([RFC 9285](https://www.rfc-editor.org/rfc/rfc9285)), error correction level M. It isn't a link. Anything else is refused.
+**Contents.** `BOUND1D:` for a device or `BOUND1P:` for a person, followed by the encoded fields in base45 ([RFC 9285](https://www.rfc-editor.org/rfc/rfc9285)). The digit is the protocol version. The fields are encoded like log entries: fixed order, no maps, and refused unless encoding them again gives the same text.
+
+```text
+device     = [role, key, secret, session, [address, ...]]
+person     = [key, secret, session, [address, ...]]
+address    = 4 or 16 bytes of IP address, then 2 bytes of port, highest byte first
+```
+
+`role` is 0 for E and 1 for N, `key` is 33 bytes, `secret` 32 and `session` 16. A code carries at most two addresses, and none if the device can only be reached over Bluetooth. Loopback, multicast, broadcast and unspecified addresses, port 0, and IPv4 addresses written as IPv6 are refused.
+
+The longest code is 199 characters, which fits a version 8 QR code at error correction level M. It isn't a link. Anything else is refused, and the reader tells apart a code that isn't Bound's, one from a newer version, one for the other purpose and a damaged one.
 
 ### With a typed code
 

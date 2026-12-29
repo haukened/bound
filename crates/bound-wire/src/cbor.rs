@@ -1,0 +1,47 @@
+//! What every encoding shares.
+use alloc::vec::Vec;
+use core::convert::Infallible;
+
+use bound_domain::PublicKey;
+use minicbor::{Decoder, Encoder};
+
+/// The bytes aren't a valid value of the expected kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Malformed {
+    /// Larger than allowed.
+    TooLarge,
+    /// Made by a protocol version this code doesn't know.
+    UnknownVersion,
+    /// Wrong structure, an unknown type, or an invalid key.
+    Invalid,
+    /// Valid, but not in the one accepted encoding.
+    NotCanonical,
+}
+
+impl From<minicbor::decode::Error> for Malformed {
+    fn from(_: minicbor::decode::Error) -> Self {
+        Self::Invalid
+    }
+}
+
+pub(crate) type Writer<'a> = Encoder<&'a mut Vec<u8>>;
+pub(crate) type Written = Result<(), minicbor::encode::Error<Infallible>>;
+
+pub(crate) fn encode(write: impl FnOnce(&mut Writer) -> Written) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let result = write(&mut Encoder::new(&mut bytes));
+    debug_assert!(result.is_ok(), "writing to memory can't fail");
+    bytes
+}
+
+pub(crate) fn read_key(d: &mut Decoder) -> Result<PublicKey, Malformed> {
+    PublicKey::from_compressed(exact(d.bytes()?)?).map_err(|_| Malformed::Invalid)
+}
+
+pub(crate) fn expect_array(d: &mut Decoder, length: u64) -> Result<(), Malformed> {
+    if d.array()? == Some(length) { Ok(()) } else { Err(Malformed::Invalid) }
+}
+
+pub(crate) fn exact<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Malformed> {
+    bytes.try_into().map_err(|_| Malformed::Invalid)
+}

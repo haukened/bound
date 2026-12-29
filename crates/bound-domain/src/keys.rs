@@ -14,6 +14,10 @@ pub struct InvalidKey;
 impl PublicKey {
     /// Accepts the 33-byte compressed form.
     pub fn from_compressed(bytes: [u8; 33]) -> Result<Self, InvalidKey> {
+        // The library also reads the "compact" form, tag 5. Accepting it would give one key two device IDs.
+        if !matches!(bytes, [2 | 3, ..]) {
+            return Err(InvalidKey);
+        }
         VerifyingKey::from_sec1_bytes(&bytes).map_err(|_| InvalidKey)?;
         Ok(Self(bytes))
     }
