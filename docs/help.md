@@ -16,9 +16,11 @@ The file is on your relay, waiting for the other device. Your phone may show **D
 
 If the other device doesn't connect before the file expires, normally after 7 days, the relay deletes it and you see **Not delivered, expired**.
 
-## The codes are different
+## Someone else used this code
 
-Don't add the device. Someone on your network may be interfering. Start again, on a network you trust.
+Two devices used the same QR code, so someone else may have seen or photographed it. Nothing was added. Start again somewhere others can't see your screen.
+
+Only approve a new device while it says it's waiting for you.
 
 ## Your recovery key
 

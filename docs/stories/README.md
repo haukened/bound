@@ -6,7 +6,7 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 
 **Done means:** every criterion has an automated test, or a written manual test where real devices are needed; specs are updated; wording matches [ux.md](../ux.md).
 
-## M1 (9 stories)
+## M1 (12 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -17,6 +17,8 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 | [E1-05](e1-identity.md) | Remove a device | M | E1-04 |
 | [E1-07](e1-identity.md) | Resolve a device-list conflict | M | E1-02, E1-05 |
 | [E1-08](e1-identity.md) | Replace my recovery key | M | E1-02, E1-05 |
+| [E1-10](e1-identity.md) | Add a device by typing a code | M | E1-03 |
+| [E1-11](e1-identity.md) | Add a device over Bluetooth | L | E1-03, E1-10 |
 | [E3-01](e3-lan.md) | Find my devices privately | M | E1-03 |
 | [E9-04](e9-release.md) | Share protocol test vectors | M | none |
 | [E9-07](e9-release.md) | Keep the core free of I/O and storage replaceable | M | none |

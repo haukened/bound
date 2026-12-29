@@ -205,6 +205,10 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 
 Both platforms ask the user before local network access. Extensions [share the containing app's permission](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy), so the app must request it during setup, before the share sheet is first used.
 
+## Bluetooth permission
+
+Bound uses Bluetooth only while adding a device, and asks the first time. If it's refused, Wi-Fi is used alone. The apps carry the messages with Core Bluetooth. The shared core does the QR, code and channel work, so every platform behaves the same.
+
 ## Moving to a new phone
 
 Hardware keys can't move to another device, so Bound's data is excluded from backups. A phone restored from backup starts as new and joins through **Add this phone** or recovery. If Bound finds its database without matching keys, it says so and offers the same choices.

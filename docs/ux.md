@@ -21,13 +21,15 @@ The Bound design system, kept outside this repository, decides how Bound looks a
 | Recovery key | "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
 | Check | "Enter words 4, 11 and 19" | **Continue** |
 | Add a device | "Add a device", with the camera | None. Scanning continues by itself. **Enter code** if scanning isn't possible |
-| Compare | The 6-digit code, and "Same code on My Mac?" | **Same**, and **Different** |
+| Waiting | "Approve on My Mac". Only when the other device must approve | **Cancel** |
+| Approve | "Add My Mac?" | **Add**, then Face ID, Touch ID or passcode |
 | Relay | "Add a relay", with the camera | **Skip** |
 
 - **Later** leaves "Recovery key not saved" on the main screen and blocks adding a relay. Viewing the words again needs Face ID, Touch ID or passcode.
-- Adding a device also needs Face ID, Touch ID or passcode.
+- The device you already had always gives the approval. A new device that showed the code also asks, for example "Join David's iPhone?", with **Join**.
 - After adding a relay, Bound offers **Print** for a sheet with the relay address.
-- Setup can also start on the Mac. The iPhone always does the scanning. The Mac shows its QR code, with an 8-character code below it.
+- Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**.
+- Wi-Fi or Bluetooth is chosen automatically and never mentioned unless both are off.
 - The Mac also asks for the inbox folder (default `~/Downloads/Bound`) and has a switch, "Save automatically".
 
 ## Main screen (iPhone)
@@ -79,9 +81,11 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 
 | Situation | Text | Action |
 |---|---|---|
-| Codes differ | [Full-screen warning](#different-codes) | **Start again** |
+| Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
+| Wrong code typed | Not added, wrong code | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
-| Not on the same network | Not added, different networks | **Retry** |
+| Devices can't reach each other | Not added, My Mac not found | **Retry** |
+| Wi-Fi and Bluetooth both off or not allowed | Not added, Wi-Fi and Bluetooth off | **Settings** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
@@ -109,15 +113,15 @@ Only where someone has a decision to make or something to fix. Normal statuses, 
 | Sending paused, devices changed twice | "If you didn't make both changes, someone else may have one of your devices." |
 | Recovered | "Files that were waiting are gone. Send them again." |
 
-### Different codes
+### Code used twice
 
-This is the one loud warning in Bound. It fills the screen in `red` on both devices if they can still reach each other:
+This is the one loud warning in Bound. It appears when a second device uses the same QR code, which means someone else has seen it. It fills the screen in `red` on every device that can still be reached:
 
-> **Codes don't match**
+> **Someone else used this code**
 >
-> Someone may be interfering. This device was not added.
+> Someone may be interfering. Nothing was added.
 
-The attempt ends at once and nothing is added. There's no way to continue anyway. The only button is **Start again**, which makes a new code.
+The attempt ends at once. There's no way to continue anyway. The only button is **Start again**, which makes a new code.
 
 ## Accessibility
 

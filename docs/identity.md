@@ -64,20 +64,19 @@ Recovery after losing every device needs a copy of the identity log. The relay h
 
 The recovery key can enroll a replacement device and revoke lost ones. It **cannot** decrypt files. If every device is lost, transfers waiting in the inbox are unreadable and must be sent again. Losing every device *and* the recovery key means starting a new identity and pairing again.
 
-## Adding devices and contacts without a shared network
+## Adding devices and contacts
 
-Planned for the next release. v0.1 needs both devices on one local network.
+v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([protocol.md](protocol.md#enrollment)). The steps don't depend on what carries the messages, so more ways can be added:
 
-The enrollment steps in [protocol.md](protocol.md#enrollment) don't depend on the channel, so only the way messages travel changes.
-
-| Method | How it works | Use |
+| Method | Use | When |
 |---|---|---|
-| **QR code and Bluetooth** (preferred) | The QR code proves which device you're looking at; Bluetooth LE carries the messages | Adding devices and contacts in person, with no network |
-| **Two-way QR** | Each device scans the other's screen | Fallback when Bluetooth is unavailable. Both need a camera; large messages need several codes |
-| **UWB** | Confirms that the device is close, on hardware that has it | Extra check only |
-| **Relay** | Messages travel through the relay; people compare the code over a call | Remote contacts; needs separate security review |
+| **QR code** | Whenever one device is a phone | v0.1 |
+| **Typed code** | Two computers, or no working camera | v0.1 |
+| **NFC tap** | Carries the same secret as the QR code. Two iPhones can't do it | Later |
+| **Two-way QR** | Each phone scans the other. The strictest check, for contacts | Later |
+| **Relay** | Remote contacts, with a code compared over a call. Needs separate security review | Later |
 
-**Being nearby is never enough to create trust.** Signals can be relayed, and a stranger can stand close. Every method still needs a scan or a code comparison, and confirmation on both devices.
+**Being nearby is never enough to create trust.** Signals can be relayed, and a stranger can stand close.
 
 ## Open questions
 
