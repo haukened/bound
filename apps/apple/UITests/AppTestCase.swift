@@ -8,6 +8,8 @@ class AppTestCase: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         app.launchEnvironment["BOUND_PROFILE"] = UUID().uuidString
+        // So the question always comes, and a test can wait for it as long as it takes.
+        app.resetAuthorizationStatus(for: .camera)
     }
 
     func createIdentity() {

@@ -75,7 +75,8 @@ final class PairingTests: AppTestCase {
 
     private func allowCamera() {
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
-        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        XCTAssertTrue(allow.waitForExistence(timeout: 30))
+        allow.tap()
         XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 5))
     }
 
