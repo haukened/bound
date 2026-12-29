@@ -1,8 +1,7 @@
 import Foundation
 import Observation
-import OSLog
 
-private let log = Logger(subsystem: "us.hauken.bound", category: "pairing")
+private let log = Log("pairing")
 
 /// One visit to "Add a device", which may take several attempts.
 @MainActor @Observable
@@ -149,9 +148,12 @@ final class PairingModel {
         guard self.pairing === pairing else { return }
         switch event {
         case .listening(let port):
+            log.debug("Listening")
             self.port = port
             refreshCode()
-        case .connection(.opened(let connection)): run(pairing.opened(connection: connection), of: pairing)
+        case .connection(.opened(let connection)):
+            log.debug("Connected", .number(Int(connection)))
+            run(pairing.opened(connection: connection), of: pairing)
         case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes), of: pairing)
         case .connection(.closed(let connection)): pairing.closed(connection: connection)
         case .connection(.notAllowed):
@@ -178,8 +180,11 @@ final class PairingModel {
                 stage = .waiting(name: name)
             case .sign(let bytes): sign(bytes, for: pairing)
             case .save(let secrets): save(secrets, for: pairing)
-            case .finished: finish()
+            case .finished:
+                log.debug("Finished")
+                finish()
             case .ended(let ending):
+                log.notice("Ended", .state(ending))
                 stop()
                 stage = .ended(ending)
             }
@@ -229,7 +234,7 @@ final class PairingModel {
         fail("Not added", error)
     }
 
-    private func fail(_ title: String, _ error: Error) {
+    private func fail(_ title: StaticString, _ error: Error) {
         stop()
         stage = .problem(AppModel.problem(title, error, log))
     }

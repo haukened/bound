@@ -1,8 +1,7 @@
 import Foundation
 import LocalAuthentication
-import OSLog
 
-private let log = Logger(subsystem: "us.hauken.bound", category: "storage")
+private let log = Log("storage")
 
 /// Everything Bound keeps on this device: keys and secrets in the keychain, the rest in SQLite.
 actor Vault: NearbyStorage, RelayStorage {
@@ -29,6 +28,7 @@ actor Vault: NearbyStorage, RelayStorage {
         let place = URL.applicationSupportDirectory
         #endif
         folder = place.appending(path: name)
+        DebugLog.keep(in: place.appending(path: "\(name) log"))
         keychain = Keychain(service: "us.hauken.\(name.lowercased())")
     }
 
@@ -203,7 +203,7 @@ actor Vault: NearbyStorage, RelayStorage {
             try inbox.place(file)
             return .done
         } catch {
-            log.error("Not saved: \(error.kind, privacy: .public)")
+            log.error("Not saved", .error(error))
             let isFull = error as? BoundError == .DiskFull || (error as? CocoaError)?.code == .fileWriteOutOfSpace
             return isFull ? .diskFull : .unavailable
         }

@@ -1,10 +1,9 @@
 import Foundation
 import Observation
-import OSLog
 import Synchronization
 
 /// For errors only. Never log names, words, keys or secrets.
-private let log = Logger(subsystem: "us.hauken.bound", category: "app")
+private let log = Log("app")
 
 /// What the app shows.
 @MainActor @Observable
@@ -95,11 +94,12 @@ final class AppModel {
     }
 
     func load() async {
+        log.debug("Opening")
         do {
             guard let opened = try await vault.open() else { return stage = .new }
             await show(opened)
         } catch {
-            log.error("Opening failed: \(error.kind, privacy: .public)")
+            log.error("Opening failed", .error(error))
             stage = .failed
         }
     }
@@ -108,6 +108,7 @@ final class AppModel {
     func moved(toBackground: Bool) async {
         guard toBackground != inBackground else { return }
         inBackground = toBackground
+        log.debug(toBackground ? "Left the screen" : "On screen")
         if toBackground {
             #if os(iOS)
             await finishMoving()
@@ -300,7 +301,7 @@ final class AppModel {
         }
     }
 
-    private func run(_ failure: String, _ work: () async throws -> Void) async {
+    private func run(_ failure: StaticString, _ work: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -314,15 +315,15 @@ final class AppModel {
     }
 
     /// Says what failed, and what to do about it if there's anything.
-    static func problem(_ failure: String, _ error: Error, _ log: Logger) -> Problem {
+    static func problem(_ failure: StaticString, _ error: Error, _ log: Log) -> Problem {
         switch error {
         case PresenceError.noPasscode:
             return Problem(title: "\(failure), no passcode", detail: "Set a passcode in Settings, then try again.")
         case BoundError.DiskFull:
             return Problem(title: "\(failure), storage full", detail: nil)
         default:
-            log.error("\(failure, privacy: .public): \(error.kind, privacy: .public)")
-            return Problem(title: failure, detail: "Restart this \(deviceKind), then try again.")
+            log.error(failure, .error(error))
+            return Problem(title: "\(failure)", detail: "Restart this \(deviceKind), then try again.")
         }
     }
 }

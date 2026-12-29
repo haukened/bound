@@ -1,10 +1,9 @@
 import Foundation
 import Observation
-import OSLog
 import Synchronization
 import UniformTypeIdentifiers
 
-private let log = Logger(subsystem: "us.hauken.bound", category: "files")
+private let log = Log("files")
 
 /// A file the owner picked, before it's sent.
 final class PickedFile: Identifiable, Sendable {
@@ -59,12 +58,16 @@ final class FilesModel {
     func refresh() async {
         do {
             let (transfers, identity) = try await (vault.transfers(), vault.identity())
+            let before = Dictionary(all.map { ($0.key, $0) }) { first, _ in first }
             all = try await Task.detached { try transfers.list(identity: identity, now: now()) }.value
+            for file in all where before[file.key]?.status != file.status || before[file.key]?.relayCopy != file.relayCopy {
+                log.debug(file.isSending ? "Sending" : "Receiving", .file(file.id), .device(file.device), .state(file.status), .state(file.relayCopy))
+            }
             for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
             try await vault.destroySpentPrekeys(alsoFallbacks: relay?.hasCheckedInbox ?? true)
         } catch {
-            log.error("Files not listed: \(error.kind, privacy: .public)")
+            log.error("Files not listed", .error(error))
         }
     }
 

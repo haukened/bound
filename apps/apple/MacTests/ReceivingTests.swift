@@ -111,6 +111,8 @@ final class ReceivingTests: XCTestCase {
     /// The Mac sleeps while the iPhone sends, and the iPhone is gone when it wakes.
     func testReceiveThroughTheRelay() async throws {
         guard let code = ProcessInfo.processInfo.environment["RELAY_CODE"] else { throw XCTSkip("Run it with with-relay.sh.") }
+        // It's public once it's in a bug report, so whatever happens here must not name anything.
+        try DebugLog.start()
         try await phone.useRelay(code)
         await wait(for: "the news of the relay") { self.model.relay.status == .online }
         model.nearby.stop()
@@ -136,7 +138,40 @@ final class ReceivingTests: XCTestCase {
         model.relay.stop()
         try phone.useOnlyRelay()
         await wait(for: "the receipt") { self.phone.files[0].status == .delivered }
+
+        let entries = try log()
+        let file = model.files.all[0]
+        for expected in ["relay Connected", "nearby Knows the device", "files Receiving file-", "delivered"] {
+            XCTAssertTrue(entries.contains(expected), "\(expected) isn't in the log:\n\(entries)")
+        }
+        let ids = [file.id, file.device].flatMap { [$0.map { String(format: "%02x", $0) }.joined(), $0.base64EncodedString()] }
+        for secret in ["Holiday", ".mov", "My iPhone", "My Mac", "relay.example", "127.0.0.1", "localhost", code, NSUserName(), folder.path, "/"] + ids {
+            XCTAssertFalse(entries.localizedCaseInsensitiveContains(secret), "\(secret) is in the log:\n\(entries)")
+        }
+        XCTAssertNil(entries.firstMatch(of: /\d+\.\d+\.\d+\.\d+/), entries)
     }
+
+    func testTheLogStopsAndStartsAfresh() throws {
+        let log = Log("test"), id = Data([1, 2, 3])
+        log.notice("Before")
+        XCTAssertNil(DebugLog.file)
+        try DebugLog.start()
+        XCTAssertTrue(DebugLog.isOn)
+        log.notice("During", .file(id), .number(7))
+        try DebugLog.stop()
+        XCTAssertFalse(DebugLog.isOn)
+        log.notice("After")
+        let first = try self.log().split(separator: "\n")
+        XCTAssertTrue(first[0].hasPrefix("Bound 0.1.0, macOS "))
+        XCTAssertEqual(first.count, 2)
+        XCTAssertNotNil(first[1].firstMatch(of: /test During file-[0-9a-f]{6} 7$/))
+
+        try DebugLog.start()
+        log.notice("During", .file(id), .number(7))
+        XCTAssertNotEqual(try self.log().split(separator: "\n")[1].suffix(20), first[1].suffix(20), "labels can't be matched across logs")
+    }
+
+    private func log() throws -> String { try String(contentsOf: XCTUnwrap(DebugLog.file), encoding: .utf8) }
 
     func testHearsThatItWasRemoved() async throws {
         await wait(for: "the other device") { !self.model.nearby.devices.isEmpty }

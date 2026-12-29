@@ -34,6 +34,7 @@ struct SettingsView: View {
             }
             RecoveryKeyCard()
             RelayCard()
+            HelpCard()
         } buttons: {}
     }
 }
@@ -130,18 +131,6 @@ private struct NotificationsRow: View {
             await Notices.ask()
             await check()
             if isAllowed == false { openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
-        }
-    }
-}
-
-struct SwitchRow: View {
-    let title: String
-    var detail: String?
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Row(title: title, detail: detail) {
-            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).tint(.boundCobalt)
         }
     }
 }

@@ -80,6 +80,39 @@ final class SetupTests: AppTestCase {
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
     }
 
+    func testSettings() {
+        createIdentity()
+        app.buttons["Later"].tap()
+        openSettings()
+        app.buttons["Files expire after, 7 days"].tap()
+        app.buttons["1 day"].tap()
+        XCTAssertFalse(app.buttons["Share log"].exists)
+        app.switches["Debug logging"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Share log"].waitForExistence(timeout: 30))
+        capture("70-settings")
+
+        // It goes on after a restart.
+        app.terminate()
+        app.launch()
+        openSettings()
+        XCTAssertTrue(app.buttons["Files expire after, 1 day"].waitForExistence(timeout: 30))
+        XCTAssertEqual(app.switches["Debug logging"].firstMatch.value as? String, "1")
+        app.buttons["Share log"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Bound 0.1.0, iOS '")).firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Share"].exists)
+        capture("71-log")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.switches["Debug logging"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Share log"].exists, "it can be shared after it was turned off")
+        XCTAssertEqual(app.switches["Debug logging"].firstMatch.value as? String, "0")
+    }
+
+    private func openSettings() {
+        app.tabBars.buttons["You"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.staticTexts["Debug logging"].firstMatch.waitForExistence(timeout: 30))
+    }
+
     private func fill(_ answers: [String]) {
         for (index, answer) in answers.enumerated() {
             let field = app.textFields.element(boundBy: index)

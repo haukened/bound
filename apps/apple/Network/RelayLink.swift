@@ -1,13 +1,12 @@
 import Foundation
 import Network
 import Observation
-import OSLog
 import Synchronization
 #if os(macOS)
 import AppKit
 #endif
 
-private let log = Logger(subsystem: "us.hauken.bound", category: "relay")
+private let log = Log("relay")
 
 /// What `RelayLink` needs from whatever keeps this device's data.
 protocol RelayStorage: Sendable {
@@ -149,6 +148,7 @@ final class RelayLink {
         do {
             let connection = try RelayConnection.open(identity: identity, signer: signer, transfers: transfers)
             self.connection = connection
+            log.debug("Connecting")
             run(connection) { connection.start() }
         } catch {
             // The owner decided that this device doesn't use it.
@@ -158,6 +158,7 @@ final class RelayLink {
 
     /// Other devices get a moment to be found first, as files go to them directly.
     private func connected() {
+        log.debug(isLeaving ? "Left" : "Connected")
         guard !isLeaving else { return stop() }
         (status, failures, notTaken, onlineSince) = (.online, 0, [:], .now)
         opening = Task { [weak self] in
@@ -204,6 +205,7 @@ final class RelayLink {
                 let file = ArrivedFile(transfer: transfer, path: path, name: name)
                 Task { await place(file, on: connection) }
             case .notTaken(let transfer, let refusal):
+                log.notice("Not taken", .file(transfer), .state(refusal))
                 notTaken[transfer] = refusal
                 askUsage()
             case .transfersChanged: moved(nil)
@@ -215,7 +217,7 @@ final class RelayLink {
 
     private func send(_ request: RelayRequest, for connection: RelayConnection) {
         requests[request.number] = Task { [weak self] in
-            let answer = try? await RelayWeb.shared.send(request)
+            let answer = await Self.answer { try await RelayWeb.shared.send(request) }
             guard !Task.isCancelled, let self else { return }
             requests[request.number] = nil
             run(connection) {
@@ -225,10 +227,20 @@ final class RelayLink {
         }
     }
 
+    /// Nothing if there's no answer.
+    private static func answer<Answer>(_ ask: () async throws -> Answer) async -> Answer? {
+        do { return try await ask() } catch {
+            if !Task.isCancelled { log.debug("No answer", .error(error)) }
+            return nil
+        }
+    }
+
     private func send(_ upload: RelayUpload, for connection: RelayConnection) {
         requests[upload.number] = Task { [weak self] in
-            let answer = try? await RelayWeb.shared.send(upload) { bytes in
-                Task { @MainActor in self?.run(connection) { connection.uploaded(number: upload.number, bytes: bytes) } }
+            let answer = await Self.answer {
+                try await RelayWeb.shared.send(upload) { bytes in
+                    Task { @MainActor in self?.run(connection) { connection.uploaded(number: upload.number, bytes: bytes) } }
+                }
             }
             guard !Task.isCancelled, let self else { return }
             requests[upload.number] = nil
@@ -250,6 +262,7 @@ final class RelayLink {
                 }
                 steps = connection.answered(number: request.number, status: answer.status, body: answer.body)
             } catch {
+                if !Task.isCancelled { log.debug("Download broke off", .error(error)) }
                 steps = Task.isCancelled ? [] : connection.failed(number: request.number)
             }
             await self?.received(request.number, steps, for: connection)
@@ -266,7 +279,7 @@ final class RelayLink {
             carryOut(try await storage.openFileKey(key, on: connection), for: connection)
         } catch {
             // The Mac may be locked. The next connection asks for it again.
-            log.error("Not opened: \(error.kind, privacy: .public)")
+            log.error("Not opened", .error(error))
             if connection === self.connection, retry == nil { connectAgain(in: 60) }
         }
     }
@@ -276,7 +289,7 @@ final class RelayLink {
         do {
             carryOut(try await storage.place(file, on: connection), for: connection)
         } catch {
-            log.error("Not placed: \(error.kind, privacy: .public)")
+            log.error("Not placed", .error(error))
         }
         moved(nil)
     }
@@ -285,7 +298,7 @@ final class RelayLink {
         do {
             carryOut(try await storage.publishPrekeys(secrets, on: connection), for: connection)
         } catch {
-            log.error("Keys not saved: \(error.kind, privacy: .public)")
+            log.error("Keys not saved", .error(error))
         }
     }
 
@@ -295,7 +308,7 @@ final class RelayLink {
             // This brings the new identity to `use`.
             await changed()
         } catch {
-            log.error("Not saved: \(error.kind, privacy: .public)")
+            log.error("Not saved", .error(error))
         }
         // Otherwise it's read again later.
         if connection === self.connection { ended(.offline) }
@@ -306,7 +319,7 @@ final class RelayLink {
         do {
             try await storage.noteConflict(on: connection)
         } catch {
-            log.error("Conflict not saved: \(error.kind, privacy: .public)")
+            log.error("Conflict not saved", .error(error))
         }
         if !isKnown { await changed() }
         guard connection === self.connection else { return }
@@ -319,7 +332,7 @@ final class RelayLink {
     private func ended(_ problem: RelayProblem) {
         guard !isLeaving else { return stop() }
         end()
-        log.notice("Ended: \(String(describing: problem), privacy: .public)")
+        log.notice("Ended", .state(problem))
         failures += 1
         switch problem {
         case .offline:
@@ -339,6 +352,7 @@ final class RelayLink {
     }
 
     private func connectAgain(in seconds: Double) {
+        log.debug("Next try, in seconds", .number(Int(seconds)))
         retry = Task { [weak self] in
             // Not all devices at the same moment.
             try? await Task.sleep(for: .seconds(seconds * .random(in: 0.8...1.2)))
