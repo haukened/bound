@@ -190,6 +190,7 @@ struct FileView: View {
     private func advice(_ reach: TransferInfo.Reach, _ device: String) -> String? {
         switch reach {
         case .away: "Open Bound on \(device) near this \(deviceKind). It will be sent then."
+        case .noWiFi: "Turn on Wi-Fi. It will be sent when \(device) is nearby."
         case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(device) near this \(deviceKind)."
         case .turnedOff: "Change it in \(device), under Devices."
         case .tooLarge: "Send it when \(device) is nearby."

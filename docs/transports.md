@@ -13,7 +13,7 @@ Status: draft
 ### Choosing a route
 
 1. **Check policy first.** If this sender and destination aren't allowed, stop. No route is tried.
-2. Look for the destination on the LAN for up to 2 seconds.
+2. Look for the destination on the LAN for up to 2 seconds. An iPhone and a Mac that are close to each other don't need a shared network, only Wi-Fi turned on: Apple's Network framework can link them directly.
 3. If found, transfer directly with the share sheet or app open.
 4. Otherwise, if the relay is allowed, hand the missing parts of the transfer file to the system for background upload. This happens while Bound is on screen, or as it leaves, because iOS puts off uploads that start later.
 5. If the relay is allowed, step 3 also schedules a background upload of the **same file and transfer ID**, starting 2 minutes later. It is cancelled when the LAN receipt arrives. If the user closes the share sheet or the LAN transfer breaks, delivery continues without the app. If both arrive, the receiver keeps one.
@@ -25,11 +25,11 @@ A blocked transfer must never move to another route. Policy is checked again bef
 
 ## Later: offline without a shared network
 
-None of this is in v0.1. The iPhone ↔ Android row is prototyped in M0 so the protocol doesn't become Apple-only.
+Only the iPhone ↔ Mac row is in v0.1. The iPhone ↔ Android row is prototyped in M0 so the protocol doesn't become Apple-only.
 
 | Pair | Candidate path | Confidence |
 |---|---|---|
-| iPhone ↔ Mac | Apple peer-to-peer Wi-Fi through Network framework | High: [documented by Apple](https://developer.apple.com/documentation/technotes/tn3111-ios-wifi-api-overview), Apple devices only |
+| iPhone ↔ Mac | Apple peer-to-peer Wi-Fi through Network framework | High: [documented by Apple](https://developer.apple.com/documentation/technotes/tn3111-ios-wifi-api-overview), Apple devices only. It worked on 2026-12-29 between an iPhone and a Mac, after the iPhone left the shared Wi-Fi |
 | Android ↔ Android | Wi-Fi Direct or Wi-Fi Aware | Assumption |
 | Android ↔ Windows | Wi-Fi Direct | Assumption |
 | iPhone or Mac ↔ Android or Windows | BLE handshake, then join a temporary network hosted by the Android or Windows device | Assumption; the user sees a system prompt to join |

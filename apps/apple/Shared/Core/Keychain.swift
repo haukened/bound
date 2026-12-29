@@ -13,6 +13,7 @@ struct Keychain: Sendable {
     }
 
     let service: String
+    private static let protected = "Needs the owner"
 
     /// Adds or replaces an item. With `presence`, reading it needs Face ID, Touch ID or the passcode.
     func save(_ data: Data, as name: String, presence: Bool = false) throws {
@@ -23,6 +24,7 @@ struct Keychain: Sendable {
             let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .userPresence, nil)
             guard let access else { throw Failure.other(errSecParam) }
             item[kSecAttrAccessControl] = access
+            item[kSecAttrLabel] = Self.protected
         } else {
             item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         }
@@ -46,9 +48,11 @@ struct Keychain: Sendable {
         return result as? Data
     }
 
-    /// The names of all items. Never asks for the owner.
+    /// The names of all items, except those that need the owner's presence. On a Mac, merely listing
+    /// one of those would ask for it.
     func names() throws -> [String] {
         var item = query(nil)
+        if usesDataProtection { item[kSecUseAuthenticationUI] = kSecUseAuthenticationUISkip }
         item[kSecReturnAttributes] = true
         item[kSecMatchLimit] = kSecMatchLimitAll
         var result: CFTypeRef?
@@ -56,6 +60,29 @@ struct Keychain: Sendable {
         if status == errSecItemNotFound { return [] }
         try check(status)
         return (result as? [[CFString: Any]] ?? []).compactMap { $0[kSecAttrAccount] as? String }
+    }
+
+    /// Whether there's such an item, even one that needs the owner's presence. Never asks for it.
+    func has(_ name: String) throws -> Bool {
+        var item = query(name)
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        item[kSecUseAuthenticationContext] = context
+        let status = SecItemCopyMatching(item as CFDictionary, nil)
+        if status == errSecItemNotFound { return false }
+        // It's there, but needs the owner.
+        if status != errSecInteractionNotAllowed { try check(status) }
+        return true
+    }
+
+    /// Deletes every item, or only those that need the owner's presence. Never asks for it.
+    func deleteAll(protectedOnly: Bool = false) throws {
+        var item = query(nil)
+        if protectedOnly { item[kSecAttrLabel] = Self.protected }
+        // Some keychains delete one at a time.
+        var status = errSecSuccess
+        while status == errSecSuccess { status = SecItemDelete(item as CFDictionary) }
+        if status != errSecItemNotFound { try check(status) }
     }
 
     func delete(_ name: String) throws {

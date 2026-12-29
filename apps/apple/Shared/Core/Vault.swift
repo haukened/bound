@@ -37,10 +37,9 @@ actor Vault: NearbyStorage, RelayStorage {
     func open() throws -> Opened? {
         // Without keys, any data came from another device and is of no use to this one.
         guard let keys = try savedKeys() else { return nil }
-        let names = try keychain.names()
-        let secrets = try names.filter { $0.hasPrefix(Item.secret) }.sorted().compactMap { try keychain.read($0) }
+        let secrets = try keychain.names().filter { $0.hasPrefix(Item.secret) }.sorted().compactMap { try keychain.read($0) }
         guard let identity = try openStore().identity(keys: keys.publicKeys(), secrets: secrets) else { return nil }
-        return Opened(identity: identity, recoveryKeySaved: !names.contains(Item.words(identity.recoveryKeyId())))
+        return try Opened(identity: identity, recoveryKeySaved: !keychain.has(Item.words(identity.recoveryKeyId())))
     }
 
     /// Creates an identity with this device as its first, and returns its recovery words.
@@ -74,7 +73,9 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     func forgetRecoveryWords() throws {
-        for name in try keychain.names() where name.hasPrefix(Item.words) { try keychain.delete(name) }
+        try keychain.delete(Item.words(current().identity.recoveryKeyId()))
+        // Also those from a change that never finished.
+        try keychain.deleteAll(protectedOnly: true)
     }
 
     /// Adds this device to an identity that the recovery key found, and removes the devices that are
@@ -141,7 +142,7 @@ actor Vault: NearbyStorage, RelayStorage {
         let signature = try keys.signChange(change.toSign(), confirmed: context)
         try change.newSecret().map(save)
         let changed = try change.finish(store: openStore(), signature: signature)
-        return try Opened(identity: changed, recoveryKeySaved: !keychain.names().contains(Item.words(changed.recoveryKeyId())))
+        return try Opened(identity: changed, recoveryKeySaved: !keychain.has(Item.words(changed.recoveryKeyId())))
     }
 
     func identity() throws -> Identity { try current().identity }
@@ -350,7 +351,7 @@ actor Vault: NearbyStorage, RelayStorage {
         if !leaving, let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
         try? forgetFiles()
         (store, openTransfers) = (nil, nil)
-        for name in try keychain.names() { try keychain.delete(name) }
+        try keychain.deleteAll()
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         // A log from another device could still help with recovery, so it's kept.
         let old = folder.deletingLastPathComponent().appending(path: "\(folder.lastPathComponent)-before-\(UUID().uuidString)")

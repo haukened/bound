@@ -10,7 +10,11 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 
 The code for every story is written, except what [E9-01](e9-release.md) and [E9-02](e9-release.md) need from a first release: signing, notarization, TestFlight and a published image. Automated tests cover the core, the relay, the Mac's receiving and the iPhone's screens in the simulator.
 
-No story is done until its part of this list has passed on a real iPhone and Mac:
+No story is done until its part of this list has passed on a real iPhone and Mac.
+
+Passed on 2026-12-29 with the first signed builds: the Mac app opened, a Mac was set up and an iPhone was added to it, and a photo went over directly, both on a shared Wi-Fi and after the iPhone had left it. With Wi-Fi off, the photo waited, and it arrived once Wi-Fi was on again. The Mac asked for a fingerprint about a dozen times during setup, because listing keychain items asks for it while the recovery words are among them. Bound no longer lists that one. Check again that setup asks once.
+
+Still to check:
 
 | Check | Stories |
 |---|---|

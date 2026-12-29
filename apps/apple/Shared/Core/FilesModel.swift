@@ -227,6 +227,8 @@ extension TransferInfo {
         case nearby, relay, relayOffline, relayFull, away
         /// The owner keeps one of the two away from the relay.
         case onlyNearby
+        /// Wi-Fi is off on this device, and nothing else would do.
+        case noWiFi
         /// It's too large to go over a cellular network without asking.
         case needsWiFi
         /// The owner turned this direction off.
@@ -254,6 +256,7 @@ extension TransferInfo {
             case .tooLarge(nil): "Not sent, too large"
             case .needsWiFi: "Waiting for Wi-Fi"
             case .turnedOff: "Not sent, turned off for \(deviceName)"
+            case .noWiFi: "Not sent, Wi-Fi off"
             case .away, .onlyNearby: "Not sent, \(deviceName) not nearby"
             }
         case .waiting where relayCopy == .over && !isNearby: "No longer available"
@@ -263,6 +266,7 @@ extension TransferInfo {
             case .nearby, .relay: "Receiving"
             case .relayOffline: "Not received, relay offline"
             case .turnedOff: "Not received, turned off for \(deviceName)"
+            case .noWiFi: "Not received, Wi-Fi off"
             case .away, .onlyNearby, .needsWiFi, .relayFull, .tooLarge: "Not received, \(deviceName) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"

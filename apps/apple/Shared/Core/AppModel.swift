@@ -86,7 +86,7 @@ final class AppModel {
         if relay.address != nil, !sender.rules.usesRelay || !receiver.rules.usesRelay { return .onlyNearby }
         // What this device receives has to be on the relay already.
         let canUseRelay = file.isSending ? file.relayCopy != .over : file.relayCopy == .something
-        guard relay.address != nil, canUseRelay else { return .away }
+        guard relay.address != nil, canUseRelay else { return away }
         switch (relay.notTaken[file.id], relay.status) {
         case (.full, _): return .relayFull
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
@@ -96,9 +96,11 @@ final class AppModel {
             #endif
             return .relay
         case (nil, .offline): return .relayOffline
-        case (nil, .refused), (nil, .wrongTime), (nil, .turnedOff): return .away
+        case (nil, .refused), (nil, .wrongTime), (nil, .turnedOff): return away
         }
     }
+
+    private var away: TransferInfo.Reach { nearby.isCutOff ? .noWiFi : .away }
 
     /// The first load. A view can appear more than once.
     func loadOnce() async {
