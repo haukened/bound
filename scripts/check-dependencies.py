@@ -9,6 +9,7 @@ ALLOWED = {
     "bound-domain": {"p256", "sha2"},
     "bound-wire": {"bound-domain", "minicbor"},
     "bound-client": {"bound-domain", "bound-wire", "aes-gcm", "bip39", "hkdf", "hmac", "hpke", "p256", "rand_core", "sha2"},
+    "bound-lan": {"bound-client", "bound-domain", "bound-wire", "p256", "rand_core", "rustls"},
     "bound-store": {"bound-client", "bound-domain", "rusqlite"},
     "bound-ffi": {"bound-client", "bound-domain", "bound-store", "getrandom", "rand_core", "uniffi"},
 }
