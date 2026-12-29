@@ -1,0 +1,19 @@
+[package]
+name = "bound-store"
+description = "Keeps Bound's client data in SQLite."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bound-client = { path = "../bound-client" }
+bound-domain = { path = "../bound-domain" }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
+[dev-dependencies]
+bound-client = { path = "../bound-client", features = ["store-tests"] }
+
+[lints]
+workspace = true

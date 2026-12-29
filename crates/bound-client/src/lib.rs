@@ -12,6 +12,9 @@ mod identity;
 mod pairing;
 mod recovery;
 mod secrets;
+mod store;
+#[cfg(feature = "store-tests")]
+pub mod store_tests;
 mod typed_code;
 
 pub use channel::{Channel, Refused};
@@ -20,4 +23,5 @@ pub use identity::{NewIdentity, PendingChange, recover, remove_device, replace_r
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use recovery::{RecoveryKey, WrongWords};
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, secret_for};
+pub use store::{IdentityStore, LoadError, SavedLog, StoreError, load_identity, save_identity};
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};
