@@ -2,7 +2,7 @@
 
 Status: draft
 
-The Bound design system, kept outside this repository, decides how Bound looks and sounds. If this document disagrees with it, the design system wins. This document says which screens exist and what each one says.
+The Bound design system and the "Bound iPhone app" designs, kept outside this repository, decide how Bound looks and sounds. If this document disagrees with them, they win. Version 0.1 is their iPhone and Mac pages. This document says which screens exist, what each one says, and the cases the designs don't show.
 
 ## Principles
 
@@ -18,27 +18,40 @@ The Bound design system, kept outside this repository, decides how Bound looks a
 |---|---|---|
 | Welcome | Logo | **Set up**, and **Use recovery key** |
 | Name | "Name this iPhone", with a field | **Continue** |
-| Recovery key | "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
+| Recovery key | "Recovery key", then "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
 | Check | "Enter words 4, 11 and 19" | **Continue** |
 | Add a device | "Add a device", with the camera | None. Scanning continues by itself. **Enter code** if scanning isn't possible |
+| Enter code | "Enter code", with eight boxes split four and four. It continues after the last digit | **Cancel** |
 | Waiting | "Approve on My Mac". Only when the other device must approve | **Cancel** |
-| Approve | "Add My Mac?" | **Add**, then Face ID, Touch ID or passcode |
+| Approve | "Add My Mac?", with "It joins your devices." | **Add**, then Face ID, Touch ID or passcode, and **Cancel** |
 | Relay | "Add a relay", with the camera | **Skip** |
 
-- **Later** leaves "Recovery key not saved" on the main screen and blocks adding a relay. Viewing the words again needs Face ID, Touch ID or passcode.
-- The device you already had always gives the approval. A new device that showed the code also asks, for example "Join David's iPhone?", with **Join**.
+- **Later** leaves "Recovery key not saved" on Home and in You, and blocks adding a relay. Viewing the words again needs Face ID, Touch ID or passcode.
+- The device you already had always gives the approval. A new device that showed the code also asks, for example "Join My iPhone?", with **Join** and **Cancel**.
 - After adding a relay, Bound offers **Print** for a sheet with the relay address.
-- Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**.
+- Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**, which shows "Enter this code" and "On your other device.", with **Show a QR code** to go back.
 - Wi-Fi or Bluetooth is chosen automatically and never mentioned unless both are off.
-- The Mac also asks for the inbox folder (default `~/Downloads/Bound`) and has a switch, "Save automatically".
+- The Mac also asks for the inbox folder (default `~/Downloads/Bound`) with **Change**, and has a switch, "Save automatically", which starts off.
 
-## Main screen (iPhone)
+## Main screens (iPhone)
 
-A list of files, newest first. Each row has the filename, then the device and status. Devices and Settings are separate screens. When empty: "No files" or, with nothing paired, "No devices" and **Add a device**.
+Three tabs: Home, History and You. People joins them in the next release.
+
+| Tab | Contents | Main button |
+|---|---|---|
+| Home | "Nearby": devices that can be reached directly now. "Recent": the latest files, each with its name, status and device, and a progress bar while sending | **Send** |
+| History | Every file, grouped by day | |
+| You | "Devices", then recovery key, relay and settings | **Add a device** |
+
+- **Send** picks a photo or file, then opens "Send to". Tapping a nearby device does the same with that device already selected.
+- **With nothing paired,** Home says "No devices" with **Add a device**.
+- **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
+- **Relay** shows the address, "Online" or "Offline", and storage used, with **Remove**.
+- **Settings** has the default expiry, cellular limit, notifications, help and the version.
 
 ## Sending (share sheet)
 
-One screen: the filename and size, your devices, the expiry ("7 days", which can be changed), and **Send**. A device on the same network shows "Nearby". With only one other device, it is already selected.
+"Send" in the share sheet and "Send to" in the app are the same screen: the filename and size, your devices, the expiry ("7 days", which can be changed), and **Send**. A device on the same network shows "Nearby". With only one other device, it is already selected.
 
 | State | Text | Action |
 |---|---|---|
@@ -53,24 +66,33 @@ One screen: the filename and size, your devices, the expiry ("7 days", which can
 
 - On the same network, "Sending" goes straight to "Delivered".
 - If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.
-- After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in the list. Notifications on the lock screen don't include filenames by default.
+- After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
 ## Receiving (Mac)
 
 - **Save automatically off:** a notification and a menu bar item with the sender, name, type and size, and **Save** and **Decline**.
 - **On:** the file is saved, then a notification offers **Show in Finder**.
 - **Name already taken:** save as `Photo (2).heic`. Never overwrite.
-- **Window:** one column with the same file list as iPhone. No sidebar. Devices and Settings are separate screens.
+
+**Menu bar:** "Recent" with the latest files, then **Open Bound** and **Quit**. While a file waits for an answer, it shows "From My iPhone" with the file, **Decline** and **Save** instead.
+
+**Window:** one column, no sidebar.
+
+| Screen | Contents |
+|---|---|
+| Files | Waiting files first, with **Decline** and **Save**. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
+| Devices | This Mac, then the others with their last contact. **Add a device** |
+| Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay and help |
 
 ## Managing devices
 
-Each row has the device's name and last contact. Its own screen adds the date it was added, and "Software keys" if its keys aren't in secure hardware.
+Each device's own screen has its last contact and the date it was added, with **Send** (iPhone) and **Remove**. It says "Software keys" if its keys aren't in secure hardware.
 
 | Task | Text | Button |
 |---|---|---|
 | Remove | "Remove My Mac?" | **Remove**, in red |
 | Removed, but another device doesn't know yet | "Not updated" on that device's row | |
-| Changed in two places | "Sending paused, devices changed twice", then both versions | **Keep this one**, then the recovery key |
+| Changed in two places | "Sending paused, devices changed twice", then each change with the device and time | **Keep this one**, then "Enter your 24 words" |
 | Replace the recovery key | "Your old recovery key will stop working." | **Replace** |
 | Recover | "Enter your 24 words", then the relay address | **Continue** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
@@ -115,7 +137,7 @@ Only where someone has a decision to make or something to fix. Normal statuses, 
 
 ### Code used twice
 
-This is the one loud warning in Bound. It appears when a second device uses the same QR code, which means someone else has seen it. It fills the screen in `red` on every device that can still be reached:
+This is the one loud warning in Bound. It appears when a second device uses the same QR code, which means someone else has seen it. It fills the screen in `warning`, with white text, on every device that can still be reached:
 
 > **Someone else used this code**
 >
@@ -127,10 +149,11 @@ The attempt ends at once. There's no way to continue anyway. The only button is 
 
 One design and one scanner, for adding a device and, from the next release, a person. The codes themselves are always separate: each is new and works for one purpose only. The moving code is Bound's one signature animation, used nowhere else.
 
-- **Look:** round dots and rounded corner markers in `#0a1440` on a white card, in dark mode too, because some scanners can't read light on dark. No logo inside, because it covers data.
+- **Look:** round dots in `#0a1440` on a white card, in dark mode too, because some scanners can't read light on dark. Two dots' width of white around it. No logo inside, because it covers data.
+- **Corner markers:** the outer corners are almost square, with a radius of 0.3 dots. Rounder ones stop some readers from finding the code at all. Inside, the white square's radius is 1.2 dots and the center's is 0.9. They never move.
 - **Motion:** a soft wave moves diagonally through the dots, from 70% to 95% of full size. Every 5 seconds a new code sweeps across in 0.7 seconds. Dots that are in both codes don't change.
-- **Reduce Motion:** no wave or sweep. The code still changes.
-- **Reading it:** the camera screen is Bound's, and the system's own reader finds the code. If phones struggle, soften the wave before anything else.
+- **Reduce Motion:** no wave or sweep. The code still changes every 5 seconds, all at once.
+- **Reading it:** the camera screen is Bound's, and the system's own reader finds the code. If phones struggle, check the corner markers first, then soften the wave.
 - **Titles:** "Add a device" or "Add a person". Approval names the same thing: "Add My Mac?" with "It joins your devices.", or "Add Sam?" with "You can send each other files."
 - **Wrong kind of code:** "Not added, code is for a person" or "Not added, code is for a device".
 

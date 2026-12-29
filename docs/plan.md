@@ -102,6 +102,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
 | 2026-12-29 | The Bound design system decides how the apps look and sound, over any other document |
 | 2026-12-29 | One moving QR design and scanner for adding devices, and later people. Each code is new and has one purpose. The system reads it; its secret changes every 5 seconds |
+| 2026-12-29 | v0.1 builds the iPhone and Mac pages of the app designs. People and receiving on iPhone come later |
 | 2026-12-29 | P1 to P3 wait for the first TestFlight build of the real app |
 
 ## Risks
