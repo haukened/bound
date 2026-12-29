@@ -58,6 +58,30 @@ impl Device {
     }
 }
 
+/// The public half of a recovery key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryKeys {
+    /// Signs entries that outrank every device.
+    pub signing_key: PublicKey,
+    /// Opens the owner's secrets.
+    pub agreement_key: PublicKey,
+}
+
+impl RecoveryKeys {
+    pub(crate) fn keys(&self) -> [PublicKey; 2] {
+        [self.signing_key, self.agreement_key]
+    }
+}
+
+/// A new owner secret, encrypted for one reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedSecret {
+    /// Who can open it.
+    pub to: Signer,
+    /// The encrypted secret.
+    pub sealed: Vec<u8>,
+}
+
 /// What an entry changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -65,8 +89,10 @@ pub enum Change {
     Create {
         /// The first device.
         device: Device,
-        /// The recovery signing key.
-        recovery_key: PublicKey,
+        /// The recovery key.
+        recovery: RecoveryKeys,
+        /// The first owner secret, encrypted for the recovery key.
+        sealed_secrets: Vec<u8>,
     },
     /// Adds a device.
     Enroll {
@@ -79,8 +105,8 @@ pub enum Change {
     Revoke {
         /// The device to remove.
         device: DeviceId,
-        /// The new discovery key, encrypted for each remaining device.
-        sealed_discovery_key: Vec<u8>,
+        /// The new owner secret, encrypted for each remaining device and the recovery key.
+        sealed_secrets: Vec<SealedSecret>,
     },
     /// Changes what a device may do.
     SetPolicy {
@@ -91,8 +117,10 @@ pub enum Change {
     },
     /// Replaces the recovery key. Final once a verifier has accepted it.
     ReplaceRecoveryKey {
-        /// The new recovery signing key.
-        recovery_key: PublicKey,
+        /// The new recovery key.
+        recovery: RecoveryKeys,
+        /// Every owner secret so far, encrypted for the new recovery key.
+        sealed_secrets: Vec<u8>,
     },
     /// Changes the relay that holds the identity's inbox.
     SetRelay {
@@ -114,8 +142,8 @@ pub struct EntryContent {
     pub change: Change,
 }
 
-/// Who signed an entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who signed an entry, or can open a secret in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Signer {
     /// A device, with its admin key.
     Device(DeviceId),

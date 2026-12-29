@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeMap, collections::BTreeSet, vec::Vec};
 
-use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, PublicKey, Signer};
+use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, PublicKey, RecoveryKeys, Signer};
 
 /// Why an entry can't join a log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub enum RejectedEntry {
     KeyReused,
     /// The device to change isn't active.
     NoSuchDevice,
+    /// A new secret isn't encrypted for exactly the devices that remain and the recovery key.
+    WrongReaders,
 }
 
 /// Why a whole log was rejected.
@@ -71,7 +73,7 @@ pub struct DeviceRecord {
 pub struct IdentityLog {
     entries: Vec<Entry>,
     devices: BTreeMap<DeviceId, DeviceRecord>,
-    recovery_key: PublicKey,
+    recovery: RecoveryKeys,
     /// Every key ever used, so that none can return in another role.
     used_keys: BTreeSet<PublicKey>,
     sealed_relay: Option<Vec<u8>>,
@@ -81,7 +83,7 @@ impl IdentityLog {
     /// Starts a log from its first entry.
     pub fn start(first: Entry) -> Result<Self, RejectedEntry> {
         let content = first.content();
-        let Change::Create { device, recovery_key } = &content.change else {
+        let Change::Create { device, recovery, .. } = &content.change else {
             return Err(RejectedEntry::MisplacedCreate);
         };
         if content.sequence != 0 {
@@ -92,14 +94,14 @@ impl IdentityLog {
         }
         let mut log = Self {
             devices: BTreeMap::new(),
-            recovery_key: *recovery_key,
+            recovery: *recovery,
             used_keys: BTreeSet::new(),
             sealed_relay: None,
             entries: Vec::new(),
         };
-        log.claim_keys(&[*recovery_key])?;
+        log.claim_keys(&recovery.keys())?;
         log.claim_keys(&device.keys())?;
-        check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key), (Signer::Recovery, *recovery_key)])?;
+        check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key), (Signer::Recovery, recovery.signing_key)])?;
         log.add_device(device, Policy::UNRESTRICTED, content.claimed_time);
         log.entries.push(first);
         Ok(log)
@@ -137,9 +139,12 @@ impl IdentityLog {
                 self.claim_keys(&device.keys())?;
                 self.add_device(device, *policy, time);
             }
-            Change::Revoke { device, .. } => {
+            Change::Revoke { device, sealed_secrets } => {
                 let approver = self.sole_signer(&entry, None, true)?;
                 self.active(device).ok_or(RejectedEntry::NoSuchDevice)?;
+                if !sealed_secrets.iter().map(|s| s.to).eq(self.readers_without(device)) {
+                    return Err(RejectedEntry::WrongReaders);
+                }
                 check_signatures(&entry, &[approver])?;
                 if let Some(record) = self.devices.get_mut(device) {
                     record.active = false;
@@ -156,12 +161,12 @@ impl IdentityLog {
                     record.policy = *policy;
                 }
             }
-            Change::ReplaceRecoveryKey { recovery_key } => {
+            Change::ReplaceRecoveryKey { recovery, .. } => {
                 let approver = self.sole_signer(&entry, Some(Signer::Recovery), false)?;
-                self.check_unused(&[*recovery_key])?;
-                check_signatures(&entry, &[approver, (Signer::Recovery, self.recovery_key)])?;
-                self.claim_keys(&[*recovery_key])?;
-                self.recovery_key = *recovery_key;
+                self.check_unused(&recovery.keys())?;
+                check_signatures(&entry, &[approver, (Signer::Recovery, self.recovery.signing_key)])?;
+                self.claim_keys(&recovery.keys())?;
+                self.recovery = *recovery;
             }
             Change::SetRelay { sealed_relay } => {
                 let approver = self.sole_signer(&entry, None, false)?;
@@ -240,8 +245,21 @@ impl IdentityLog {
     }
 
     /// The current recovery key.
-    pub fn recovery_key(&self) -> &PublicKey {
-        &self.recovery_key
+    pub fn recovery(&self) -> &RecoveryKeys {
+        &self.recovery
+    }
+
+    /// Which owner secret encrypts names and relay details in the entry at this position. Each
+    /// removal makes a new secret, which is used from the next entry on.
+    pub fn secret_number(&self, position: usize) -> usize {
+        self.entries.iter().take(position).filter(|e| matches!(e.content().change, Change::Revoke { .. })).count()
+    }
+
+    /// Who must be able to open the new secret when this device is removed: the remaining devices
+    /// in order of their IDs, then the recovery key.
+    pub fn readers_without(&self, removed: &DeviceId) -> impl Iterator<Item = Signer> {
+        let remaining = self.devices.iter().filter(move |(id, record)| record.active && *id != removed);
+        remaining.map(|(id, _)| Signer::Device(*id)).chain([Signer::Recovery])
     }
 
     /// The relay's details, encrypted for the owner's devices.
@@ -262,7 +280,7 @@ impl IdentityLog {
             return Err(RejectedEntry::WrongSigners);
         };
         match signer {
-            Signer::Recovery => Ok((signer, self.recovery_key)),
+            Signer::Recovery => Ok((signer, self.recovery.signing_key)),
             Signer::Device(id) => {
                 let record = self.active(&id).ok_or(RejectedEntry::InactiveSigner)?;
                 if changes_devices && record.policy.is_restricted() {

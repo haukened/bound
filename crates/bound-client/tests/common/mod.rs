@@ -4,6 +4,8 @@
 
 use core::time::Duration;
 
+use bound_domain::{DeviceName, KeyProtection, NewDevice, PublicKey, Signature};
+use p256::ecdsa::{SigningKey, signature::Signer as _};
 use rand_core::UnwrapErr;
 
 pub fn rng() -> UnwrapErr<getrandom::SysRng> {
@@ -45,4 +47,28 @@ pub fn check_vectors(format: &str, cases: &[String]) {
         std::fs::write(&path, &json).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), json);
+}
+
+pub fn key(n: u8) -> SigningKey {
+    SigningKey::from_slice(&[n; 32]).unwrap()
+}
+pub fn public(n: u8) -> PublicKey {
+    PublicKey::from_compressed(key(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+}
+pub fn sign(n: u8, bytes: &[u8]) -> Signature {
+    let signature: p256::ecdsa::Signature = key(n).sign(bytes);
+    Signature(signature.to_bytes().into())
+}
+pub fn name(text: &str) -> DeviceName {
+    DeviceName::new(text).unwrap()
+}
+
+/// A device whose keys are made from this number and the next two. The last is its admin key.
+pub fn device(first: u8) -> NewDevice {
+    NewDevice {
+        signing_key: public(first),
+        agreement_key: public(first + 1),
+        admin_key: public(first + 2),
+        protection: KeyProtection::Hardware,
+    }
 }

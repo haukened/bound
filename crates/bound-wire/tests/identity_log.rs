@@ -54,27 +54,38 @@ fn sign(content: EntryContent, by: &[By]) -> Entry {
     unsigned.with_signatures(signatures)
 }
 
-fn next(log: &IdentityLog, change: Change, by: &[By]) -> Entry {
+fn next(log: &IdentityLog, mut change: Change, by: &[By]) -> Entry {
+    if let Change::Revoke { device, sealed_secrets } = &mut change
+        && sealed_secrets.is_empty()
+    {
+        *sealed_secrets = log.readers_without(device).map(|to| SealedSecret { to, sealed: vec![9; 60] }).collect();
+    }
     let sequence = log.entries().len() as u64;
     sign(EntryContent { sequence, previous: log.head(), claimed_time: 1_800_000_000 + sequence, change }, by)
 }
 
 fn create(n: u8) -> Entry {
-    let change = Change::Create { device: device(n), recovery_key: Key::new(REC).public() };
+    let change = Change::Create { device: device(n), recovery: recovery(REC), sealed_secrets: vec![8; 60] };
     sign(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time: 1_800_000_000, change }, &[Dev(n), Rec(REC)])
+}
+
+/// Recovery key `n` signs with key n, and opens secrets with key n + 10.
+fn recovery(n: u8) -> RecoveryKeys {
+    RecoveryKeys { signing_key: Key::new(n).public(), agreement_key: Key::new(n + 10).public() }
 }
 
 fn enroll(n: u8) -> Change {
     Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }
 }
+/// Without readers, which [`next`] fills in.
 fn revoke(n: u8) -> Change {
-    Change::Revoke { device: device(n).id(), sealed_discovery_key: vec![9; 60] }
+    Change::Revoke { device: device(n).id(), sealed_secrets: vec![] }
 }
 fn restrict(n: u8) -> Change {
     Change::SetPolicy { device: device(n).id(), policy: Policy { may_use_relay: false, ..Policy::UNRESTRICTED } }
 }
 fn replace_recovery() -> Change {
-    Change::ReplaceRecoveryKey { recovery_key: Key::new(NEW_REC).public() }
+    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; 60] }
 }
 
 /// Device 1, plus each step in turn.
@@ -155,11 +166,34 @@ fn removed_and_restricted_devices_lose_their_powers() {
 #[test]
 fn old_recovery_key_stops_working() {
     let log = with(&two_devices(), replace_recovery(), &[Dev(1), Rec(REC)]);
-    assert_eq!(*log.recovery_key(), Key::new(NEW_REC).public());
+    assert_eq!(*log.recovery(), recovery(NEW_REC));
     rejects(&log, revoke(1), &[Rec(REC)], RejectedEntry::BadSignature);
     with(&log, revoke(1), &[Rec(NEW_REC)]);
-    let back = Change::ReplaceRecoveryKey { recovery_key: Key::new(REC).public() };
+    let back = Change::ReplaceRecoveryKey { recovery: recovery(REC), sealed_secrets: vec![] };
     rejects(&log, back, &[Dev(1), Rec(NEW_REC)], RejectedEntry::KeyReused);
+}
+
+#[test]
+fn a_removal_gives_the_new_secret_to_everyone_who_stays() {
+    let log = with(&two_devices(), enroll(3), &[Dev(1), Dev(3)]);
+    let good = next(&log, revoke(2), &[Dev(1)]);
+    let Change::Revoke { sealed_secrets: good, .. } = &good.content().change else { panic!() };
+    assert_eq!(good.len(), 3, "devices 1 and 3, and the recovery key");
+    let removed = SealedSecret { to: Signer::Device(device(2).id()), sealed: vec![] };
+    let wrong = [
+        good[..2].to_vec(),
+        good[1..].to_vec(),
+        [good.clone(), vec![removed.clone()]].concat(),
+        [vec![removed], good[1..].to_vec()].concat(),
+        [good.clone(), good[..1].to_vec()].concat(),
+        good.iter().rev().cloned().collect(),
+    ];
+    for sealed_secrets in wrong {
+        let change = Change::Revoke { device: device(2).id(), sealed_secrets };
+        rejects(&log, change, &[Dev(1)], RejectedEntry::WrongReaders);
+    }
+    let after = with(&log, revoke(2), &[Dev(1)]);
+    assert_eq!([0, 3, 4].map(|at| after.secret_number(at)), [0, 0, 1]);
 }
 
 #[test]
@@ -169,6 +203,7 @@ fn keys_cannot_be_shared_between_roles_or_devices() {
         |d: &mut Device| d.agreement_key = d.admin_key,
         |d: &mut Device| d.agreement_key = device(1).agreement_key,
         |d: &mut Device| d.agreement_key = Key::new(REC).public(),
+        |d: &mut Device| d.agreement_key = Key::new(REC + 10).public(),
     ] {
         let mut d = device(3);
         spoil(&mut d);
@@ -185,7 +220,7 @@ fn entries_must_continue_the_log() {
     let mut elsewhere = next(&log, revoke(2), &[Dev(1)]).content().clone();
     elsewhere.previous = log.id();
     assert_eq!(log.clone().append(sign(elsewhere, &[Dev(1)])), Err(RejectedEntry::WrongPrevious));
-    let second_create = Change::Create { device: device(5), recovery_key: Key::new(NEW_REC).public() };
+    let second_create = Change::Create { device: device(5), recovery: recovery(NEW_REC), sealed_secrets: vec![] };
     rejects(&log, second_create, &[Dev(5), Rec(NEW_REC)], RejectedEntry::MisplacedCreate);
     assert_eq!(IdentityLog::from_entries([]), Err(RejectedLog::Empty));
     assert_eq!(

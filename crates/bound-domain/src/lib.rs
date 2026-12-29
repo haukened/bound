@@ -11,7 +11,7 @@ mod log;
 mod pairing;
 
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
-pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, Signed, Signer};
+pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signed, Signer};
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MergeOutcome, RejectedEntry, RejectedLog};
 pub use pairing::{

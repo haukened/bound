@@ -9,6 +9,9 @@ use bound_domain::{
     Signer,
 };
 use bound_wire::{EnrollmentMessage as Message, MAX_ENROLLMENT_BYTES, UnsignedEntry, decode_enrollment, encode_enrollment};
+use rand_core::CryptoRng;
+
+use crate::secrets::seal_name;
 
 /// The other device broke the rules, or a step was taken out of turn. Close the connection and add
 /// nothing.
@@ -23,7 +26,7 @@ pub struct Approval {
 
 enum ApprovalState {
     AwaitingHello,
-    Asking(NewDevice),
+    Asking(DeviceName, NewDevice),
     Signing(UnsignedEntry),
     Offered(Entry),
     Added,
@@ -66,7 +69,7 @@ impl Approval {
         match (state, decode_enrollment(message).map_err(|_| Failed)?) {
             (ApprovalState::AwaitingHello, Message::NewHello(name, device)) => {
                 let protection = device.protection;
-                self.state = ApprovalState::Asking(device);
+                self.state = ApprovalState::Asking(name.clone(), device);
                 Ok(ApprovalStep::Ask { name, protection })
             }
             (ApprovalState::Offered(entry), Message::Accepted(signature)) => {
@@ -85,10 +88,19 @@ impl Approval {
         }
     }
 
-    /// The user agreed. Returns the bytes to sign with the admin key, which asks for Face ID,
-    /// Touch ID or passcode.
-    pub fn approve(&mut self, log: &IdentityLog, policy: Policy, sealed_name: Vec<u8>, claimed_time: u64) -> Result<Vec<u8>, Failed> {
-        let ApprovalState::Asking(device) = &self.state else { return Err(Failed) };
+    /// The user agreed. `newest` is the newest owner secret, which hides the device's name in the
+    /// log. Returns the bytes to sign with the admin key, which asks for Face ID, Touch ID or
+    /// passcode.
+    pub fn approve(
+        &mut self,
+        log: &IdentityLog,
+        policy: Policy,
+        newest: &OwnerSecret,
+        claimed_time: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<u8>, Failed> {
+        let ApprovalState::Asking(name, device) = &self.state else { return Err(Failed) };
+        let sealed_name = seal_name(newest, &DeviceId::of(&device.signing_key), name, rng).map_err(|_| Failed)?;
         let entry = UnsignedEntry::new(EntryContent {
             sequence: log.entries().len() as u64,
             previous: log.head(),
