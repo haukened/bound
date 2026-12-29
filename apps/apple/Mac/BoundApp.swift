@@ -4,11 +4,18 @@ import SwiftUI
 struct BoundApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model: AppModel
+    private let notices: Notices
     @AppStorage(FolderInbox.Setting.isChosen, store: FolderInbox.settings) private var hasInbox = false
 
     init() {
         let model = AppModel()
         _model = State(initialValue: model)
+        let notices = Notices(files: model.files) { NSWorkspace.shared.open(Bundle.main.bundleURL) }
+        self.notices = notices
+        model.files.refreshed = { [weak notices, weak model] in
+            guard case .ready(let identity) = model?.stage else { return }
+            notices?.update { identity.name(of: $0) }
+        }
         // Files arrive without a window too.
         Task { await model.loadOnce() }
     }
@@ -43,6 +50,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         // Nobody asked for the window.
         for window in NSApp.windows where window.canBecomeMain { window.close() }
     }
+
+    /// Opening Bound again, or a notification, brings back its window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { true }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 

@@ -80,6 +80,24 @@ final class ReceivingTests: XCTestCase {
         XCTAssertTrue(exists("Lease.pdf"))
     }
 
+    func testAnsweringFromANotification() async throws {
+        var opened = 0
+        let notices = Notices(files: model.files) { opened += 1 }
+        _ = try phone.send(write(1000, as: "Lease.pdf"), mediaType: "application/pdf")
+        await wait(for: "the question") { self.model.files.waiting.count == 1 }
+        let id = model.files.waiting[0].id.base64EncodedString()
+        // A click on the notification itself only opens the window.
+        await notices.choose("com.apple.UNNotificationDefaultActionIdentifier", for: id)
+        XCTAssertEqual(opened, 1)
+        XCTAssertEqual(model.files.waiting.count, 1)
+        await notices.choose("save", for: id)
+        await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        // An old notification can't undo it.
+        await notices.choose("decline", for: id)
+        XCTAssertEqual(phone.files[0].status, .delivered)
+        XCTAssertTrue(exists("Lease.pdf"))
+    }
+
     func testHearsThatItWasRemoved() async throws {
         await wait(for: "the other device") { !self.model.nearby.devices.isEmpty }
         try phone.removeOther()

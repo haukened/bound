@@ -50,6 +50,9 @@ final class FilesModel {
     @ObservationIgnored private let vault: Vault
     @ObservationIgnored weak var nearby: Nearby?
 
+    /// The list was read again.
+    @ObservationIgnored var refreshed: () -> Void = {}
+
     init(vault: Vault) { self.vault = vault }
 
     func refresh() async {
@@ -57,6 +60,7 @@ final class FilesModel {
             let transfers = try await vault.transfers()
             all = try await Task.detached { try transfers.list(now: now()) }.value
             for file in all where file.status.isOver { moved[file.id] = nil }
+            refreshed()
             try await vault.destroySpentPrekeys()
         } catch {
             log.error("Files not listed: \(error.kind, privacy: .public)")
