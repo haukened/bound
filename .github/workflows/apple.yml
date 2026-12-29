@@ -6,6 +6,7 @@ on:
     paths:
       - apps/apple/**
       - crates/**
+      - test-vectors/**
       - Cargo.*
       - .github/workflows/apple.yml
 

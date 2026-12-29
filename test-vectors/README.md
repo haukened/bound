@@ -1,0 +1,39 @@
+# Test vectors
+
+Fixed inputs and results for [the protocol](../docs/protocol.md). An implementation passes if it gets the same result in every case, and refuses every case that isn't valid.
+
+Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexadecimal. In invalid cases, `reason` and `refused_at` say what's wrong. Other implementations can use other words.
+
+| File | What to check |
+|---|---|
+| `identity-log.json` | Decode `log` and apply the log rules. `id` and `head` are the hashes of the first and last entries, and `entry` is the first one to refuse |
+| `identity-secrets.json` | Recovery words to keys, keys from an owner secret, sealed names and relay, and a secret sealed for a device's agreement key |
+| `enrollment.json` | Messages for adding a device |
+| `pairing-code.json` | QR codes |
+| `pairing-channel.json` | The channel after a QR code |
+| `typed-code.json` | The channel after a typed code |
+| `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
+| `transfer.json` | See below |
+| `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
+| `relay.json` | See below |
+
+**Randomness.** Signatures and HPKE use random numbers, so another implementation doesn't get the same bytes when it signs or seals. It must accept or open these. Where a private key is given, use it to open what was sealed. The keys here are for tests only.
+
+## Transfers
+
+Byte `i` of each file is `i` modulo 251.
+
+1. Decode `offer`. Its first part is `preamble`.
+2. Open `wrapped_key` with `agreement_private_key`, which gives `inner`. Open that with `prekey_private_key`, which gives `file_key`.
+3. Open the manifest, check its signature with `sender_signing_key`, and compare its fields.
+4. Encrypt the file with `file_key`. `chunk_hashes` has the SHA-256 of each encrypted chunk with its tag. If there's only one, `payload` is the chunk itself.
+
+In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arrive, in this order. `refused_at` is the step that must fail: `offer`, `wrapped key`, `manifest` or `chunks`. A file that ends early fails at `chunks`.
+
+## Requests to a relay
+
+One relay gets all of them, in this order. Its address is `https://relay.example`, its clock stays at 1,800,000,000, and it has given out `setup_code`. `value` is the header called `header`. `answer` is `ok` or the word for the refusal. The recovery key is that of "new identity" in `identity-secrets.json`.
+
+## Changing them
+
+The tests called `shared_vectors_match`, and `crates/bound-client/tests/vectors.rs`, compare these files with what the code does. After a deliberate change of the format, run them with `BOUND_WRITE_VECTORS=1`, and look at the difference before you commit it.

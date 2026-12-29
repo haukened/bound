@@ -3,6 +3,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "relay/privacy.rs"]
+mod privacy;
 
 use std::{path::PathBuf, sync::Arc};
 
