@@ -6,7 +6,10 @@
 extern crate alloc;
 
 mod channel;
+mod cpace;
 mod pairing;
+mod typed_code;
 
 pub use channel::{Channel, Refused};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
+pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};

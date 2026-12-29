@@ -71,4 +71,19 @@ fn a_secret_works_for_ten_seconds() {
 #[test]
 fn secrets_are_never_printed() {
     assert_eq!(format!("{:?}", Secret([7; 32])), "Secret(hidden)");
+    assert_eq!(format!("{:?}", TypedCode::from_number(1)), "Some(TypedCode(hidden))");
+}
+
+#[test]
+fn typed_codes_are_eight_digits() {
+    let code = TypedCode::from_number(1_203_405).unwrap();
+    assert_eq!((code.digits(), code.public(), code.secret()), (b"01203405", &b"01"[..], &b"203405"[..]));
+    assert_eq!(TypedCode::from_number(99_999_999).unwrap().digits(), b"99999999");
+    assert_eq!(TypedCode::from_number(100_000_000), None);
+    for typed in ["01203405", "0120 3405", " 01 20 34 05 "] {
+        assert_eq!(TypedCode::parse(typed), Some(code.clone()), "{typed}");
+    }
+    for typed in ["", "0120340", "012034055", "0120340a", "0120-3405", "\u{661}1203405"] {
+        assert_eq!(TypedCode::parse(typed), None, "{typed}");
+    }
 }

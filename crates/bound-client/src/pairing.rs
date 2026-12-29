@@ -20,6 +20,9 @@ const ENCAPPED: usize = 65;
 /// Names the kind of secret, as HPKE requires.
 const SECRET_ID: &[u8] = b"bound/v1/pairing/qr";
 
+/// How long a session lasts, whichever kind of code opened it.
+pub(crate) const SESSION_LASTS: Duration = Duration::from_secs(5 * 60);
+
 /// What a code is for. Both devices must agree, or the channel doesn't open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -30,14 +33,18 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    /// Everything in the code that isn't already part of the key agreement.
-    fn info(self, session: SessionId) -> Vec<u8> {
-        let label: &[u8] = match self {
+    /// Mixed into every channel, so a code for one purpose can't open another.
+    pub(crate) fn label(self) -> &'static [u8] {
+        match self {
             Self::AddDevice(Role::Existing) => b"bound/v1/pairing/device/existing",
             Self::AddDevice(Role::New) => b"bound/v1/pairing/device/new",
             Self::AddPerson => b"bound/v1/pairing/person",
-        };
-        [label, &session.0].concat()
+        }
+    }
+
+    /// Everything in the code that isn't already part of the key agreement.
+    fn info(self, session: SessionId) -> Vec<u8> {
+        [self.label(), &session.0].concat()
     }
 }
 
@@ -76,7 +83,7 @@ pub enum Connected {
 
 impl ShownCode {
     /// How long a session lasts.
-    pub const LASTS: Duration = Duration::from_secs(5 * 60);
+    pub const LASTS: Duration = SESSION_LASTS;
 
     /// Makes a code with a new key, session and secret.
     pub fn new(purpose: Purpose, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
@@ -172,7 +179,7 @@ fn join(purpose: Purpose, to: &Invitation, hello: &[u8], rng: &mut impl CryptoRn
     Ok((channel, [encapped.to_bytes().as_slice(), &sealed].concat()))
 }
 
-fn random<const N: usize>(rng: &mut impl CryptoRng) -> [u8; N] {
+pub(crate) fn random<const N: usize>(rng: &mut impl CryptoRng) -> [u8; N] {
     let mut bytes = [0; N];
     rng.fill_bytes(&mut bytes);
     bytes

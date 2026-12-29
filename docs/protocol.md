@@ -60,7 +60,7 @@ The device already in the identity is **E**, the new one **N**. Either can be th
 3. The scanning device connects and opens an HPKE channel to that public key in pre-shared key mode, using the secret. This proves to the scanner that it reached the device whose screen it saw, and to the other device that the scanner saw its screen. Keys for replies come from the HPKE exporter.
 4. The QR code disappears once a device has connected.
 
-**Every code has one purpose.** Codes for adding a device and adding a person share a design and a scanner, but nothing else. Each is made for one session, with its own key, secret and session ID, and never reused for the other purpose. The purpose is in the prefix and in the HPKE `info`, so changing it breaks the channel. In the core they are separate types, so one can't be passed where the other is expected. A code for a person can never add a device, and the reverse. Typed codes work the same way: the purpose is an input to the PAKE.
+**Every code has one purpose.** Codes for adding a device and adding a person share a design and a scanner, but nothing else. Each is made for one session, with its own key, secret and session ID, and never reused for the other purpose. The purpose is in the prefix and in the HPKE `info`, so changing it breaks the channel. In the core they are separate types, so one can't be passed where the other is expected. A code for a person can never add a device, and the reverse. Typed codes work the same way: the purpose is an input to CPace.
 
 **Nearby only.** The scanner connects over Bluetooth, or to an address on a network it is directly attached to. It never connects through a router, VPN or the internet, so a code on a website or in an email leads nowhere.
 
@@ -85,9 +85,23 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 
 ### With a typed code
 
-1. The showing device displays 8 digits. The first two find the session and are public. The other six are the secret.
-2. Both run a password-authenticated key exchange (PAKE) with the six digits. Someone listening can't work them out, and an attacker gets one guess in a million.
-3. **One wrong code ends the session.** The next attempt gets a new code.
+1. The showing device displays 8 random digits. The first two find the session and are public. The other six are the secret.
+2. Both run CPace, a password-authenticated key exchange (PAKE), with the six digits. Someone listening can't work them out. An attacker who gets in between has one guess in a million against each device.
+3. **One wrong code ends the session.** The next attempt gets a new code. The session also ends if a second device tries before the first has proved it knows the code.
+
+**The exchange.** CPace is used as in [draft-irtf-cfrg-cpace-21](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/21/), suite `CPACE-P256_XMD:SHA-256_SSWU_NU_-SHA256`, with roles and key confirmation.
+
+| Step | From | Contents |
+|---|---|---|
+| 1 | Showing | Session ID, 16 bytes |
+| 2 | Typing | Its share, 65 bytes |
+| 3 | Showing | Its share, 65 bytes, and its proof, 32 bytes |
+| 4 | Typing | Its proof, 32 bytes |
+
+- The PRS is the six secret digits as ASCII, `sid` is the session ID, and both associated data fields are empty. `CI` is the same purpose label as for a QR code, followed by the two public digits.
+- The proofs are the draft's HMAC tags. Each side checks the other's before it trusts anything else. A message that merely decrypts isn't enough, because one AES-GCM ciphertext can be made to decrypt under many keys, which would allow many guesses at once.
+- The channel's keys come from HKDF-SHA256 with an empty salt, the CPace key as input, and the labels under [Messages](#then-either-way).
+- After a dropped connection, the same device sends the same share and proof again, and gets the same answer.
 
 ### Then, either way
 
@@ -97,7 +111,7 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 4. E adds an enroll entry and N countersigns it. New devices are unrestricted unless the user chooses otherwise here.
 5. E sends the complete log, relay details and the discovery key.
 
-**Messages.** After the first one, each direction has its own AES-256-GCM key and base nonce, exported from the channel with these labels: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
+**Messages.** Each side's hello is its first message inside the channel, except that a scanning device's hello is already in the message that opened it. Each direction has its own AES-256-GCM key and base nonce, derived with these labels, using the HPKE exporter after a QR code: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
 
 **A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned, because someone else has seen the code. For this check, the last two secrets count even after they stop working. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
 
@@ -110,10 +124,6 @@ Both carry the same messages, framed as in [LAN](#lan). The connecting device tr
 - **Wi-Fi:** the scanner uses the addresses in the QR code, or finds the session by Bonjour.
 - **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service whose UUID is the session ID, or is derived from the two public digits of a typed code. It sends no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
 - Bluetooth is only for adding devices. Files don't travel over it.
-
-### Undecided
-
-- Which PAKE: SPAKE2 ([RFC 9382](https://www.rfc-editor.org/rfc/rfc9382)) or CPace. It depends on which has a reviewed Rust library.
 
 ## Adding a person
 
