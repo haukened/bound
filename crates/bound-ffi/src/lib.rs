@@ -16,8 +16,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use bound_client::{LoadError, StoreError};
-use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, PublicKey, Signature};
+use bound_client::{LoadError, RecoveryKey, StoreError};
+use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, PublicKey, RecoveryKeys, Signature};
 use bound_store::SqliteStore;
 use getrandom::SysRng;
 use rand_core::UnwrapErr;
@@ -37,6 +37,8 @@ pub enum BoundError {
     Damaged,
     /// Something passed in isn't valid, such as an empty name or a wrong signature.
     Invalid,
+    /// These aren't the recovery words in use.
+    WrongWords,
     /// This object has already done its one job.
     Finished,
 }
@@ -167,6 +169,26 @@ impl Identity {
         devices
     }
 
+    /// Which recovery key is in use, as [`NewRecoveryKey::key_id`] names it.
+    pub fn recovery_key_id(&self) -> String {
+        key_id(self.log.recovery())
+    }
+
+    /// Starts replacing the recovery key, given the current 24 words separated by spaces.
+    pub fn replace_recovery_key(&self, words: &str, now: u64) -> Result<NewRecoveryKey, BoundError> {
+        let current = RecoveryKey::from_words(words).map_err(|_| BoundError::WrongWords)?;
+        if current.public()? != *self.log.recovery() {
+            return Err(BoundError::WrongWords);
+        }
+        let (change, new) = bound_client::replace_recovery_key(&self.log, self.me, &current, &self.secrets, now, &mut rng())?;
+        let change = Arc::new(PendingChange {
+            to_sign: change.to_sign().to_vec(),
+            new_secret: None,
+            rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets: self.secrets.clone() })),
+        });
+        NewRecoveryKey::new(change, &new)
+    }
+
     /// Starts removing a device.
     pub fn remove_device(&self, device: Vec<u8>, now: u64) -> Result<Arc<PendingChange>, BoundError> {
         let device = DeviceId(device.try_into().map_err(|_| BoundError::Invalid)?);
@@ -246,18 +268,27 @@ impl PendingChange {
     }
 }
 
-/// A new identity, before this device signs it.
+/// A change that brings a new recovery key, before this device signs it.
 #[derive(uniffi::Record)]
-pub struct NewIdentity {
+pub struct NewRecoveryKey {
     /// Sign and finish this.
     pub change: Arc<PendingChange>,
-    /// The 24 recovery words. Keep them only until the owner has saved them.
-    pub recovery_words: Vec<String>,
+    /// Its 24 words. Keep them only until the owner has saved them.
+    pub words: Vec<String>,
+    /// Names the key without revealing it. Kept words are in use if this is the identity's
+    /// `recovery_key_id`. Otherwise, they're from a change that never finished.
+    pub key_id: String,
+}
+
+impl NewRecoveryKey {
+    fn new(change: Arc<PendingChange>, key: &RecoveryKey) -> Result<Self, BoundError> {
+        Ok(Self { change, words: key.words().into_iter().map(Into::into).collect(), key_id: key_id(&key.public()?) })
+    }
 }
 
 /// Starts an identity with this device as its first. Nothing is saved until the change is finished.
 #[uniffi::export]
-pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewIdentity, BoundError> {
+pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewRecoveryKey, BoundError> {
     let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
     let device = keys.to_device()?;
     let new = bound_client::NewIdentity::new(&device, &name, now, &mut rng())?;
@@ -271,13 +302,17 @@ pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewIdent
             secrets: vec![new.secret],
         })),
     };
-    Ok(NewIdentity { change: Arc::new(change), recovery_words: new.recovery.words().into_iter().map(Into::into).collect() })
+    NewRecoveryKey::new(Arc::new(change), &new.recovery)
 }
 
 /// Whether a name can be used, so that the button can wait until it can.
 #[uniffi::export]
 pub fn is_usable_name(name: String) -> bool {
     DeviceName::cleaned(&name).is_some()
+}
+
+fn key_id(keys: &RecoveryKeys) -> String {
+    DeviceId::of(&keys.signing_key).0[..8].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn newest_secret(log: &IdentityLog) -> usize {

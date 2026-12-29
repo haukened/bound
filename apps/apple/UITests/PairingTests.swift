@@ -3,7 +3,7 @@ import XCTest
 /// Pairs the app with `OtherDevice` over this computer's own network.
 @MainActor
 final class PairingTests: AppTestCase {
-    func testAddADevice() throws {
+    func testAddThenRemoveADevice() throws {
         createIdentity()
         app.buttons["Later"].tap()
         let mac = try OtherDevice()
@@ -17,14 +17,33 @@ final class PairingTests: AppTestCase {
         app.buttons["Add"].tap()
         confirmIfAsked()
 
-        XCTAssertTrue(app.staticTexts["My Mac, Software keys"].waitForExistence(timeout: 30))
+        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 30))
         capture("23-added")
         wait(for: "the other device to finish") { mac.finished }
 
         // It's still there after a restart.
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["My Mac, Software keys"].waitForExistence(timeout: 10))
+        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 10))
+
+        // Backing out keeps it. Removing it lasts.
+        app.tabBars.buttons["You"].tap()
+        row("My Mac").tap()
+        XCTAssertTrue(app.buttons["Remove"].waitForExistence(timeout: 5))
+        capture("30-device")
+        app.buttons["Remove"].tap()
+        XCTAssertTrue(app.alerts["Remove My Mac?"].waitForExistence(timeout: 5))
+        capture("31-remove")
+        app.alerts.buttons["Cancel"].tap()
+        app.buttons["Remove"].tap()
+        app.alerts.buttons["Remove"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.staticTexts["This iPhone, Software keys"].waitForExistence(timeout: 10) || app.staticTexts["This iPhone"].exists)
+        XCTAssertFalse(row("My Mac").exists)
+        capture("32-removed")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 10))
     }
 
     func testJoinAnotherDevice() throws {
@@ -46,7 +65,7 @@ final class PairingTests: AppTestCase {
         XCTAssertNotNil(mac.askedAbout)
         capture("24-home")
         app.tabBars.buttons["You"].tap()
-        XCTAssertTrue(app.staticTexts["My Mac, Software keys"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 5))
         capture("25-joined")
     }
 
@@ -67,6 +86,9 @@ final class PairingTests: AppTestCase {
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 5))
     }
+
+    /// A device that can be opened, and says how its keys are kept.
+    private func row(_ name: String) -> XCUIElement { app.buttons["\(name), Software keys"] }
 
     private func openScanner() {
         app.buttons["Add a device"].tap()

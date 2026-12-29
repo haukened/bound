@@ -66,6 +66,17 @@ final class AppModel {
         }
     }
 
+    /// Removes one of the owner's other devices. Returns whether it's gone.
+    func remove(_ device: DeviceInfo) async -> Bool {
+        var removed = false
+        await run("Not removed") {
+            let context = try await confirmOwner("remove \(device.shownName)")
+            self.show(try await self.vault.remove(device, confirmed: context))
+            removed = true
+        }
+        return removed
+    }
+
     func stopPairing() {
         pairing?.cancel()
         pairing = nil
@@ -85,6 +96,22 @@ final class AppModel {
             let context = try await confirmOwner("show your recovery key")
             self.words = try await self.vault.recoveryWords(confirmed: context)
         }
+    }
+
+    /// Replaces the recovery key and shows the new words. Returns `false` if `current` isn't right.
+    func replaceRecoveryKey(_ current: String) async -> Bool {
+        var correct = true
+        await run("Not replaced") {
+            let context = try await confirmOwner("replace your recovery key")
+            do {
+                let (opened, words) = try await self.vault.replaceRecoveryKey(current, confirmed: context)
+                self.show(opened)
+                self.words = words
+            } catch BoundError.WrongWords {
+                correct = false
+            }
+        }
+        return correct
     }
 
     func saveWordsLater() {

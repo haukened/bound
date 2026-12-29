@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class SetupTests: AppTestCase {
-    func testSetUpAndSaveTheRecoveryKey() {
+    func testSaveThenReplaceTheRecoveryKey() {
         createIdentity()
         let words = shownWords()
         XCTAssertFalse(words.contains(""))
@@ -28,8 +28,26 @@ final class SetupTests: AppTestCase {
         capture("6-home")
         app.tabBars.buttons["You"].tap()
         XCTAssertTrue(app.staticTexts["This iPhone"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Recovery key, Saved"].exists || app.staticTexts["Saved"].exists)
+        let saved = app.buttons["Recovery key, Saved"]
+        XCTAssertTrue(saved.exists)
         capture("7-you")
+
+        // The current words are needed to replace them.
+        saved.tap()
+        let current = app.descendants(matching: .any)["Current 24 words"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        current.tap()
+        current.typeText((["wrong"] + words.dropFirst()).joined(separator: " "))
+        app.buttons["Replace"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.staticTexts["Wrong words"].waitForExistence(timeout: 5))
+        capture("9-replace")
+        let wrong = app.descendants(matching: .any)["Current 24 words, Wrong words"].firstMatch
+        wrong.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 250) + words.joined(separator: " "))
+        app.buttons["Replace"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.staticTexts["Recovery key"].waitForExistence(timeout: 10))
+        XCTAssertNotEqual(shownWords(), words)
     }
 
     func testLaterKeepsAReminderAndSurvivesARestart() {

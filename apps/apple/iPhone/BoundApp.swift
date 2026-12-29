@@ -14,9 +14,9 @@ private struct MainTabs: View {
 
     var body: some View {
         TabView {
-            Tab("Home", systemImage: "house") { HomeView(identity: identity) }
+            Tab("Home", systemImage: "house") { DeviceNavigation { HomeView(identity: identity) } }
             Tab("History", systemImage: "clock") { HistoryView() }
-            Tab("You", systemImage: "person") { YouView(identity: identity) }
+            Tab("You", systemImage: "person") { DeviceNavigation { YouView(identity: identity) } }
         }
     }
 }
