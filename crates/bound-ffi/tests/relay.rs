@@ -78,7 +78,18 @@ impl TestRelay {
         self.visit_with(app, &no_transfers(&app.store), vec![], usize::MAX)
     }
     /// The same with the transfers in this folder. Goes offline instead of sending more parts than this.
-    fn visit_with(&self, app: &App, transfers: &Arc<Transfers>, nearby: Vec<Vec<u8>>, mut parts: usize) -> Vec<RelayStep> {
+    fn visit_with(&self, app: &App, transfers: &Arc<Transfers>, nearby: Vec<Vec<u8>>, parts: usize) -> Vec<RelayStep> {
+        self.visit_and(app, transfers, nearby, parts, None)
+    }
+    /// The same, but the owner does something once the relay would wait.
+    fn visit_and(
+        &self,
+        app: &App,
+        transfers: &Arc<Transfers>,
+        nearby: Vec<Vec<u8>>,
+        mut parts: usize,
+        mut meanwhile: Option<&dyn Fn()>,
+    ) -> Vec<RelayStep> {
         let connection = RelayConnection::open(&app.identity(), Arc::new(TestSigner(app.first_key)), transfers.clone()).unwrap();
         let (mut steps, mut told) = (connection.start(), vec![]);
         while !steps.is_empty() {
@@ -118,6 +129,12 @@ impl TestRelay {
                     steps.extend(connection.ask_usage());
                 }
                 other => told.push(other),
+            }
+            if steps.is_empty()
+                && let Some(act) = meanwhile.take()
+            {
+                act();
+                steps = connection.update_transfers(nearby.clone());
             }
         }
         told
@@ -323,6 +340,20 @@ fn a_file_goes_to_the_relay_in_parts() {
     relay.visit_with(&phone, &outbox.transfers, vec![], 0);
     assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
     outbox.transfers.forget(file.id, true).unwrap();
+}
+
+#[test]
+fn a_file_can_be_cancelled_right_after_it_was_sent() {
+    let relay = TestRelay::new("cancel");
+    let (phone, mac, _) = using(&relay, "relay-cancel");
+    let outbox = Outbox::new(&phone, "cancel");
+    let file = outbox.send(&phone, &mac, 5).unwrap();
+    let cancel = || {
+        assert_eq!(outbox.copy(&file.id), RelayCopy::Everything);
+        outbox.transfers.cancel(file.id.clone()).unwrap();
+    };
+    relay.visit_and(&phone, &outbox.transfers, vec![], usize::MAX, Some(&cancel));
+    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
 }
 
 #[test]

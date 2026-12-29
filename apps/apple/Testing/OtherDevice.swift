@@ -82,7 +82,7 @@ final class OtherDevice {
         let other = identity!.devices().first { !$0.isThisDevice }!
         let now = UInt64(Date.now.timeIntervalSince1970)
         let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: nil, expiresAt: now + 3600)
-        let sent = try storage.transfers.send(
+        let sent = try storage.kept.send(
             identity: identity!, device: other.id, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
         )
         nearby?.updateTransfers()
@@ -92,7 +92,7 @@ final class OtherDevice {
     /// Goes on the network as one of the owner's devices, once paired.
     func meetOthers(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) throws {
         let keys = keys[0]
-        let transfers = storage.transfers
+        let transfers = storage.kept
         let nearby = Nearby(
             storage: storage, changed: { [weak self] in try? self?.load() },
             hasWork: { [weak self] device in
@@ -128,18 +128,18 @@ final class OtherDevice {
     /// Whether the app has sent keys to encrypt files with.
     var hasPrekeys: Bool { storage.batches >= 2 }
     /// Files that arrived, or that wait for an answer.
-    var files: [TransferInfo] { (try? storage.transfers.list(now: UInt64(Date.now.timeIntervalSince1970))) ?? [] }
+    var files: [TransferInfo] { (try? storage.kept.list(now: UInt64(Date.now.timeIntervalSince1970))) ?? [] }
     var savesAutomatically: Bool {
         get { storage.savesAutomatically }
         set { storage.savesAutomatically = newValue }
     }
     func content(of name: String) -> Data? { try? Data(contentsOf: storage.inbox.appending(path: name)) }
     func accept(_ file: TransferInfo) throws {
-        try storage.transfers.accept(id: file.id)
+        try storage.kept.accept(id: file.id)
         nearby?.updateTransfers()
     }
     func decline(_ file: TransferInfo) throws {
-        try storage.transfers.decline(identity: identity!, signer: Signer(key: keys[0]), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
+        try storage.kept.decline(identity: identity!, signer: Signer(key: keys[0]), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
         nearby?.updateTransfers()
     }
     var isNearAnother: Bool { nearby?.devices.isEmpty == false }
@@ -151,7 +151,7 @@ final class OtherDevice {
         secrets.append(change.newSecret()!)
         _ = try change.finish(store: store, signature: sign(change.toSign()))
         try load()
-        nearby?.use(identity!, signer: Signer(key: keys[0]), transfers: storage.transfers)
+        nearby?.use(identity!, signer: Signer(key: keys[0]), transfers: storage.kept)
     }
 
     func load() throws {
@@ -226,7 +226,7 @@ private final class Storage: NearbyStorage, RelayStorage {
     let store: BoundStore
     /// How many batches of prekeys came.
     private(set) var batches = 0
-    let transfers: Transfers
+    let kept: Transfers
     let inbox: URL
     var savesAutomatically = false
     private let agreement: P256.KeyAgreement.PrivateKey
@@ -234,7 +234,7 @@ private final class Storage: NearbyStorage, RelayStorage {
 
     init(store: BoundStore, folder: URL, agreement: P256.KeyAgreement.PrivateKey) {
         (self.store, self.agreement) = (store, agreement)
-        transfers = try! Transfers(store: store, folder: folder.path)
+        kept = try! Transfers(store: store, folder: folder.path)
         inbox = folder.appending(path: "Inbox")
         try! FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
     }
@@ -262,7 +262,7 @@ private final class Storage: NearbyStorage, RelayStorage {
         prekeys += secrets.map(\.keys)
         return connection.publishPrekeys()
     }
-    func transfers() -> Transfers { transfers }
+    func transfers() -> Transfers { kept }
     func keepPrekeys(from connection: NearbyConnection) throws {
         try connection.keepPrekeys(store: store)
         batches += 1

@@ -46,6 +46,8 @@ pub(crate) struct Files {
     missing: BTreeMap<TransferId, VecDeque<u64>>,
     /// What the relay was asked about since it last said that something ended.
     asked_about: BTreeSet<TransferId>,
+    /// Transfers that the relay needn't keep, and was told so.
+    ended: BTreeSet<TransferId>,
     tries: BTreeMap<TransferId, u32>,
     /// What isn't tried any more until something has ended.
     given_up: BTreeSet<TransferId>,
@@ -64,6 +66,7 @@ impl Files {
             uploading: None,
             missing: BTreeMap::new(),
             asked_about: BTreeSet::new(),
+            ended: BTreeSet::new(),
             tries: BTreeMap::new(),
             given_up: BTreeSet::new(),
             over: None,
@@ -101,6 +104,7 @@ impl Running {
     pub fn look(&mut self, inbox: &Inbox) -> Result<Vec<RelayStep>, RelayProblem> {
         if self.files.over.replace(inbox.over) != Some(inbox.over) {
             self.files.asked_about.clear();
+            self.files.ended.clear();
             // There may be room now.
             self.files.given_up.clear();
         }
@@ -133,7 +137,7 @@ impl Running {
             }
             match transfer.state {
                 // It came another way, or isn't wanted. The relay needn't keep it.
-                TransferState::Cancelled | TransferState::Delivered | TransferState::Declined if self.files.asked_about.insert(id) => {
+                TransferState::Cancelled | TransferState::Delivered | TransferState::Declined if self.files.ended.insert(id) => {
                     steps.push(self.ask(Purpose::File(FilePurpose::Cancel(id)), ("DELETE", transfer_path(id), Vec::new()), 0));
                 }
                 // A receipt still counts after the end.
