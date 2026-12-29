@@ -4,7 +4,7 @@
 <dict>
 	<!-- True, because Bound brings its own encryption besides Apple's. See docs/licensing-and-release.md. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
-	<true/>
+	<false/>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_bound-pair._tcp</string>
