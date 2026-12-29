@@ -1,10 +1,37 @@
 import SwiftUI
 
+/// Hears from iOS when uploads have finished while Bound was closed.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession name: String, completionHandler: @escaping () -> Void) {
+        let uploads = SystemUploads.shared
+        uploads.woken(for: name, done: completionHandler)
+        guard application.applicationState == .background else { return uploads.sleep() }
+        Task {
+            uploads.isWoken = true
+            await BoundApp.model.wake()
+            // The owner may have opened Bound meanwhile.
+            if application.applicationState == .background { await BoundApp.model.moved(toBackground: true) }
+            uploads.isWoken = false
+            uploads.sleep()
+        }
+    }
+}
+
 @main
 struct BoundApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    fileprivate static let model = AppModel()
+    private var model: AppModel { Self.model }
 
-    init() { PickedFile.discardLeftovers() }
+    private static let notices = SentNotices()
+
+    init() {
+        PickedFile.discardLeftovers()
+        Self.model.files.refreshed = {
+            guard case .ready(let identity) = Self.model.stage else { return }
+            Self.notices.update(Self.model.files.all) { identity.name(of: $0) }
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -43,7 +70,7 @@ private struct HomeView: View {
             if !model.files.all.isEmpty { FileList(title: "Recent", files: Array(model.files.all.prefix(5)), identity: identity) }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {
-            if others.isEmpty { AddDeviceButton() } else { SendButton(identity: identity) }
+            if others.isEmpty { AddDeviceButton() } else if !identity.receivers.isEmpty { SendButton(identity: identity) }
         }
         .filesProblem(model.files)
     }

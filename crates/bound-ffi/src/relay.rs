@@ -59,8 +59,12 @@ pub struct RelayRequest {
 /// A part of a file to send to the relay, with `PUT`, from the file on disk. Don't follow redirects.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RelayUpload {
-    /// Hand it back with the answer.
+    /// Hand it back with the answer. 0 if it was handed over to the system.
     pub number: u32,
+    /// Which part it is.
+    pub part: u64,
+    /// How long it is.
+    pub bytes: u64,
     /// The whole address.
     pub url: String,
     /// The value of the header `Bound-Part`.
@@ -133,6 +137,23 @@ pub enum RelayStep {
         request: RelayRequest,
         /// Where to start.
         from: u64,
+    },
+    /// Have the system upload these, in this order, even while the app is closed. Call
+    /// `system_finished` for each.
+    HandOver {
+        /// The transfer.
+        transfer: Vec<u8>,
+        /// The parts that the relay may lack.
+        uploads: Vec<RelayUpload>,
+        /// When to start, in seconds since 1970. Until then, the file may go directly.
+        not_before: u64,
+        /// When it's of no use any more.
+        expires_at: u64,
+    },
+    /// Have the system stop with all parts of this file.
+    TakeBack {
+        /// The transfer.
+        transfer: Vec<u8>,
     },
     /// Stop the upload or download with this number.
     Stop {
@@ -324,6 +345,21 @@ impl RelayConnection {
         running.work().unwrap_or_else(|problem| running.end(problem))
     }
 
+    /// Leaves uploads to the system, which has these transfers already. Call before
+    /// `update_transfers`. That then works even before the relay has answered.
+    pub fn use_system_uploads(&self, busy_with: Vec<Vec<u8>>) {
+        let ids = busy_with.into_iter().filter_map(|id| Some(TransferId(id.try_into().ok()?)));
+        self.lock().files.by_system = Some(ids.collect());
+    }
+
+    /// The system is done with a part. `status` is missing if there was no answer. `left` is how many
+    /// parts of the same file it still has.
+    pub fn system_finished(&self, transfer: Vec<u8>, part: u64, status: Option<u16>, body: &[u8], left: u32) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        let mut running = self.lock();
+        running.system_finished(id, part, status, body, left).unwrap_or_else(|problem| running.end(problem))
+    }
+
     /// This much of a part has gone.
     pub fn uploaded(&self, number: u32, bytes: u64) -> Vec<RelayStep> {
         self.lock().progress(number, bytes).into_iter().collect()
@@ -469,6 +505,11 @@ impl Running {
             other => other,
         };
         if !(200..300).contains(&status) {
+            // The relay may not have heard yet that the recovery key brought this device back. Entries
+            // need no proof but their own signatures.
+            if matches!(purpose, Purpose::Inbox) && (status, body) == (401, b"unauthorized") && !self.has_sent_log {
+                return Ok(vec![self.send_log(bound_client::whole_log(&self.log, None))]);
+            }
             // The relay's log changed since it was last read. The next connection reads it again.
             let is_behind = matches!(purpose, Purpose::SendLog(_)) && status == 409;
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });

@@ -25,7 +25,11 @@ protocol RelayStorage: Sendable {
 /// Stays in touch with the owner's relay for as long as there is one.
 @MainActor @Observable
 final class RelayLink {
-    enum Status { case connecting, online, offline, refused, wrongTime }
+    enum Status {
+        case connecting, online, offline, refused, wrongTime
+        /// The owner keeps this device away from the relay.
+        case turnedOff
+    }
 
     struct Usage: Equatable {
         let used, allowed, largestFile: UInt64
@@ -36,6 +40,8 @@ final class RelayLink {
     private(set) var status = Status.connecting
     /// Known once `askUsage` was answered.
     private(set) var usage: Usage?
+    /// Whether this device has only a cellular network now.
+    private(set) var isCellular = false
     /// Files that the relay doesn't take.
     private(set) var notTaken: [Data: RelayRefusal] = [:]
 
@@ -46,6 +52,8 @@ final class RelayLink {
     @ObservationIgnored private let moved: (FileProgress?) -> Void
     /// The devices that files can go to directly.
     @ObservationIgnored private let nearby: () -> Set<Data>
+    /// This much of a file still has to go, and iOS sees to it.
+    @ObservationIgnored var systemMoved: (_ transfer: Data, _ left: UInt64) -> Void = { _, _ in }
     @ObservationIgnored private var identity: Identity?
     @ObservationIgnored private var signer: (any DeviceSigner)?
     @ObservationIgnored private var connection: RelayConnection?
@@ -82,6 +90,10 @@ final class RelayLink {
         if address != self.address || self.identity == nil { status = .connecting }
         self.address = address
         guard address != nil else { return leave(for: identity, signer: signer) }
+        guard identity.devices().first(where: \.isThisDevice)?.rules.usesRelay == true else {
+            stop()
+            return status = .turnedOff
+        }
         isLeaving = false
         (self.identity, self.signer) = (identity, signer)
         failures = 0
@@ -90,6 +102,7 @@ final class RelayLink {
             // It says at once how things are, and then each time that the network changes.
             for await path in NWPathMonitor() where path.status == .satisfied {
                 guard let self else { return }
+                isCellular = path.usesInterfaceType(.cellular)
                 if self.retry != nil { self.connect() }
             }
         }
@@ -124,6 +137,9 @@ final class RelayLink {
     /// Whether any file that waited at the relay has been opened by now, or there's no relay.
     var hasCheckedInbox: Bool { address == nil || onlineSince.map { $0 < .now - 600 } == true }
 
+    /// Whether it had time to ask about every file, or can't be reached.
+    var hasSettled: Bool { address == nil || status != .connecting && (onlineSince.map { $0 < .now - 4 } ?? true) }
+
     /// Finds out how much of the relay is in use.
     func askUsage() {
         guard let connection else { return }
@@ -147,6 +163,10 @@ final class RelayLink {
         guard let identity, let signer, let transfers = try? await storage.transfers(), !Task.isCancelled else { return }
         do {
             let connection = try RelayConnection.open(identity: identity, signer: signer, transfers: transfers)
+            #if os(iOS)
+            connection.useSystemUploads(busyWith: await listenToSystem())
+            guard !Task.isCancelled else { return }
+            #endif
             self.connection = connection
             log.debug("Connecting")
             run(connection) { connection.start() }
@@ -155,6 +175,54 @@ final class RelayLink {
             status = .refused
         }
     }
+
+    #if os(iOS)
+    /// Hands over whatever hasn't gone yet, before Bound leaves the screen. It needs no answer from the
+    /// relay: iOS keeps trying.
+    func handOver() async {
+        guard let identity, let signer, !isLeaving, let transfers = try? await storage.transfers(),
+              let connection = try? RelayConnection.open(identity: identity, signer: signer, transfers: transfers) else { return }
+        connection.useSystemUploads(busyWith: await listenToSystem())
+        let nearby = Array(nearby())
+        let steps = await Task.detached { connection.updateTransfers(nearby: nearby) }.value
+        for step in steps { carryOutBySystem(step) }
+    }
+
+    /// Sends a file that waited for Wi-Fi.
+    func sendNow(_ transfer: Data) {
+        CellularRule.makeException(for: transfer)
+        SystemUploads.shared.takeBack(transfer)
+        // It starts by asking what the relay already has.
+        connect()
+    }
+
+    private func listenToSystem() async -> [Data] {
+        SystemUploads.shared.finished = { [weak self] transfer, part, status, body, left in
+            guard let self, let connection else { return }
+            run(connection) { connection.systemFinished(transfer: transfer, part: part, status: status, body: body, left: UInt32(clamping: left)) }
+        }
+        SystemUploads.shared.moved = { [weak self] transfer, left in self?.systemMoved(transfer, left) }
+        return await SystemUploads.shared.transfers()
+    }
+
+    /// The owner changed how much may go over a cellular network.
+    func cellularChanged() {
+        SystemUploads.shared.takeBackAll()
+        connect()
+    }
+
+    private func carryOutBySystem(_ step: RelayStep) {
+        switch step {
+        case .handOver(let transfer, let uploads, let notBefore, _):
+            SystemUploads.shared.handOver(
+                uploads, of: transfer, notBefore: Date(timeIntervalSince1970: TimeInterval(notBefore)),
+                allowsCellular: CellularRule.allows(transfer, size: uploads.map(\.bytes).reduce(0, +))
+            )
+        case .takeBack(let transfer): SystemUploads.shared.takeBack(transfer)
+        default: break
+        }
+    }
+    #endif
 
     /// Other devices get a moment to be found first, as files go to them directly.
     private func connected() {
@@ -197,6 +265,10 @@ final class RelayLink {
                 usage = Usage(used: used, allowed: allowed, largestFile: largestFile)
             case .upload(let upload): send(upload, for: connection)
             case .download(let request, let start): receive(request, from: start, for: connection)
+            case .handOver, .takeBack:
+                #if os(iOS)
+                carryOutBySystem(step)
+                #endif
             case .stop(let number): requests.removeValue(forKey: number)?.cancel()
             case .progress(let transfer, let isSending, let bytes):
                 moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
@@ -338,6 +410,9 @@ final class RelayLink {
         case .offline:
             // One lost connection is normal, for example while changing networks.
             if failures > 1 || status != .online { status = .offline }
+            #if os(iOS)
+            Task { await handOver() }
+            #endif
             connectAgain(in: min(60, 2.5 * pow(2, Double(min(failures, 6)))))
         case .wrongTime:
             status = .wrongTime
@@ -457,7 +532,7 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
         }
     }
 
-    private static func request(_ method: String, _ url: String, timeout: TimeInterval) throws -> URLRequest {
+    static func request(_ method: String, _ url: String, timeout: TimeInterval) throws -> URLRequest {
         guard let url = URL(string: place(of: url)) else { throw URLError(.badURL) }
         var web = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
         web.httpMethod = method

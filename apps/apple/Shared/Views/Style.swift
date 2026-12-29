@@ -161,6 +161,8 @@ struct Row<Trailing: View>: View {
     var detail: String?
     /// Goes at the end of the line, or below the title if the text is very large.
     var value: String?
+    /// Whether tapping it removes something. The value says so, in red.
+    var removes = false
     var symbol: String?
     @ViewBuilder var trailing: Trailing
     @ScaledMetric private var symbolWidth: CGFloat = 24
@@ -174,10 +176,10 @@ struct Row<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.semibold))
                 if let detail { secondary(detail) }
-                if let value, textSize.isAccessibilitySize { secondary(value) }
+                if let value, textSize.isAccessibilitySize { secondary(value, removes ? .boundRed : .boundTextSecondary) }
             }
             Spacer(minLength: 0)
-            if let value, !textSize.isAccessibilitySize { secondary(value) }
+            if let value, !textSize.isAccessibilitySize { secondary(value, removes ? .boundRed : .boundTextSecondary) }
             trailing
         }
         .padding(.horizontal, Space.medium)
@@ -186,8 +188,8 @@ struct Row<Trailing: View>: View {
         .contentShape(.rect)
     }
 
-    private func secondary(_ text: String) -> some View {
-        Text(text).font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+    private func secondary(_ text: String, _ color: Color = .boundTextSecondary) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(color)
     }
 }
 

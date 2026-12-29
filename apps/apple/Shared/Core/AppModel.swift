@@ -33,6 +33,10 @@ final class AppModel {
 
     /// Adding a device, while that's on screen.
     private(set) var pairing: PairingModel?
+    /// The last step of setting up, after the owner's second device was added.
+    private(set) var offersRelay = false
+    /// This device just got the owner's identity back.
+    private(set) var hasRecovered = false
 
     /// The owner's other devices on this network.
     let nearby: Nearby
@@ -43,6 +47,8 @@ final class AppModel {
 
     private let vault: Vault
     private var inBackground = false
+    /// A device that was added while there were others, one of which it may have replaced.
+    private(set) var justAdded: DeviceInfo?
     private var hasLoaded = false
 
     init(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) {
@@ -64,6 +70,7 @@ final class AppModel {
         )
         (files.nearby, files.relay) = (nearby, relay)
         nearby.devicesChanged = { model?.relay.updateTransfers() }
+        relay.systemMoved = { files.noteLeft($1, of: $0) }
         model = self
     }
 
@@ -73,16 +80,23 @@ final class AppModel {
 
     /// Whether a file's device can be reached now, and how.
     func reach(of file: TransferInfo) -> TransferInfo.Reach {
+        guard case .ready(let identity) = stage, let (sender, receiver) = identity.ends(of: file) else { return .away }
+        guard sender.rules.sends, receiver.rules.receives else { return .turnedOff }
         if nearby.devices.contains(file.device) { return .nearby }
+        if relay.address != nil, !sender.rules.usesRelay || !receiver.rules.usesRelay { return .onlyNearby }
         // What this device receives has to be on the relay already.
         let canUseRelay = file.isSending ? file.relayCopy != .over : file.relayCopy == .something
         guard relay.address != nil, canUseRelay else { return .away }
         switch (relay.notTaken[file.id], relay.status) {
         case (.full, _): return .relayFull
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
-        case (nil, .online), (nil, .connecting): return .relay
+        case (nil, .online), (nil, .connecting):
+            #if os(iOS)
+            if file.isSending, relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
+            #endif
+            return .relay
         case (nil, .offline): return .relayOffline
-        case (nil, .refused), (nil, .wrongTime): return .away
+        case (nil, .refused), (nil, .wrongTime), (nil, .turnedOff): return .away
         }
     }
 
@@ -111,6 +125,7 @@ final class AppModel {
         log.debug(toBackground ? "Left the screen" : "On screen")
         if toBackground {
             #if os(iOS)
+            await relay.handOver()
             await finishMoving()
             guard inBackground else { return }
             #endif
@@ -121,6 +136,18 @@ final class AppModel {
     }
 
     #if os(iOS)
+    /// iOS has news about uploads and gives Bound a few seconds. Finds out what has arrived, and hands
+    /// over what the relay still lacks.
+    func wake() async {
+        inBackground = false
+        hasLoaded = true
+        await load()
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .milliseconds(500))
+            if relay.hasSettled { break }
+        }
+    }
+
     /// Lets a file that's on its way go on for as long as iOS allows, usually about 30 seconds.
     private func finishMoving() async {
         guard files.isMoving else { return }
@@ -130,6 +157,8 @@ final class AppModel {
             if isOver { time.end() } else { time.wait() }
         }
         while !time.isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }
+        // A file may only just have become ready.
+        if inBackground { await relay.handOver() }
         if inBackground { disconnect() }
         time.end()
     }
@@ -152,7 +181,7 @@ final class AppModel {
     /// Adds another device to this one's identity.
     func addDevice() {
         guard case .ready(let identity) = stage, let party = try? PairingParty.existing(identity: identity) else { return }
-        startPairing(party, isNew: false)
+        startPairing(party, isNew: false, isSetup: !identity.hadOthers())
     }
 
     /// Adds this device to an identity on another one.
@@ -162,15 +191,50 @@ final class AppModel {
         }
     }
 
+    /// Finds the owner's identity at their relay, given the recovery words. Throws `RecoveryError`.
+    func findIdentity(words: String, address: String) async throws -> FoundIdentity? {
+        guard !busy else { return nil }
+        busy = true
+        defer { busy = false }
+        let recovery = try Recovery.start(words: words, address: address)
+        while true {
+            guard let answer = try? await RelayWeb.shared.send(recovery.request()) else { throw RecoveryError.Offline }
+            if let found = try recovery.answered(status: answer.status, body: answer.body) { return found }
+        }
+    }
+
+    /// Joins the identity again, and removes the devices that are lost. The owner confirms once.
+    func recover(_ found: FoundIdentity, named name: String, removing lost: [OldDevice]) async {
+        await run("Not recovered") {
+            let context = try await confirmOwner("get your devices back")
+            let (opened, hasFailed) = try await self.vault.rejoin(found, named: name, removing: lost.map(\.id), confirmed: context)
+            self.hasRecovered = true
+            await self.show(opened)
+            if hasFailed { self.problem = Problem(title: "Not all removed", detail: "Open each lost device in your list, then remove it.") }
+        }
+    }
+
+    func finishRecovery() {
+        hasRecovered = false
+    }
+
     /// Removes one of the owner's other devices. Returns whether it's gone.
     func remove(_ device: DeviceInfo) async -> Bool {
         var removed = false
         await run("Not removed") {
             let context = try await confirmOwner("remove \(device.shownName)")
-            await self.show(try await self.vault.remove(device, confirmed: context))
+            await self.show(try await self.vault.remove(device.id, confirmed: context))
             removed = true
         }
         return removed
+    }
+
+    /// Changes what another device may do. The other devices follow once they hear of it.
+    func limit(_ device: DeviceInfo, to rules: DeviceRules) async {
+        await run("Not changed") {
+            let context = try await confirmOwner("change \(device.shownName)")
+            await self.show(try await self.vault.limit(device.id, to: rules, confirmed: context))
+        }
     }
 
     /// Chooses which version of the device list to keep. Returns `false` if the words aren't right.
@@ -192,6 +256,9 @@ final class AppModel {
             _ = try await confirmOwner("set up this \(deviceKind) again")
             self.disconnect()
             try await self.vault.leave()
+            #if os(iOS)
+            SystemUploads.shared.takeBackAll()
+            #endif
             self.files.forgetAll()
             self.stage = .new
         }
@@ -214,6 +281,11 @@ final class AppModel {
         return added
     }
 
+    /// After the relay step, whether or not a relay was added.
+    func finishSetup() {
+        offersRelay = false
+    }
+
     func removeRelay() async {
         await run("Not removed") {
             let context = try await confirmOwner("remove your relay")
@@ -230,16 +302,27 @@ final class AppModel {
         }
     }
 
+    /// The new device didn't replace another, or the owner has removed that one.
+    func finishAdding() { justAdded = nil }
+
     func stopPairing() {
         pairing?.cancel()
         pairing = nil
     }
 
-    private func startPairing(_ party: PairingParty, isNew: Bool) {
+    private func startPairing(_ party: PairingParty, isNew: Bool, isSetup: Bool = false) {
+        var before: Set<Data> = []
+        if case .ready(let identity) = stage { before = Set(identity.devices().map(\.id)) }
         pairing = PairingModel(party: party, isNew: isNew, vault: vault) { [weak self] in
             Task {
                 await self?.load()
-                self?.pairing = nil
+                // This device and one other could hardly have been replaced.
+                if !isNew, before.count > 1, case .ready(let identity) = self?.stage {
+                    self?.justAdded = identity.devices().first { !before.contains($0.id) }
+                }
+                guard let self else { return }
+                if isSetup, self.recoveryKeySaved, self.relay.address == nil, case .ready = self.stage { self.offersRelay = true }
+                self.pairing = nil
             }
         }
     }

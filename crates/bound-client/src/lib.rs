@@ -37,13 +37,14 @@ pub use conflict::{can_keep, settle};
 pub use discovery::{Advertisement, Greeting, PERIOD_SECONDS, recognize};
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use file_names::{numbered_file_name, safe_file_name};
-pub use identity::{NewIdentity, PendingChange, recover, remove_device, replace_recovery_key, set_policy, set_relay};
+pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use prekeys::{BATCH_PREKEYS, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up, unwrap_key, wrap_key};
 pub use receiving::{OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, read_receipt, wrapped_for, wrapping_context, write_receipt};
 pub use recovery::{RecoveryKey, WrongWords};
 pub use relay::{
-    LogAtRelay, LogFromRelay, MergedLog, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay, prekeys_path, relay_address,
+    LogAtRelay, LogFromRelay, MergedLog, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay, prekeys_path, read_relay_address,
+    recovery_path, relay_address,
     transfer_path, whole_log,
 };
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};

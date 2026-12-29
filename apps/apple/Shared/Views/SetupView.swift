@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The first launch: a new identity, or joining one that's on another device.
+/// The first launch: a new identity, joining one that's on another device, or getting one back.
 struct SetupView: View {
-    @State private var naming: Purpose?
+    @State private var next: Next?
 
-    fileprivate enum Purpose { case create, join }
+    private enum Next { case create, join, recover }
 
     var body: some View {
         NavigationStack {
@@ -17,21 +17,35 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity)
                     .containerRelativeFrame(.vertical) { height, _ in height * 0.75 }
             } buttons: {
-                Button("Set up") { naming = .create }
+                Button("Set up") { next = .create }
                     .buttonStyle(.boundMain)
                     .keyboardShortcut(.defaultAction)
-                Button("Add this \(deviceKind)") { naming = .join }
+                Button("Add this \(deviceKind)") { next = .join }
+                    .buttonStyle(.boundSoft)
+                Button("Use recovery key") { next = .recover }
                     .buttonStyle(.boundSoft)
             }
-            .navigationDestination(item: $naming) { NameView(purpose: $0) }
+            .navigationDestination(item: $next) { next in
+                switch next {
+                case .create: NameView(purpose: .create)
+                case .join: NameView(purpose: .join)
+                case .recover: RecoverView()
+                }
+            }
         }
     }
 }
 
-private struct NameView: View {
-    let purpose: SetupView.Purpose
+struct NameView: View {
+    enum Purpose {
+        case create, join
+        case recover(FoundIdentity)
+    }
+
+    let purpose: Purpose
     @Environment(AppModel.self) private var model
     @State private var name = "My \(deviceKind)"
+    @State private var found: FoundIdentity?
 
     var body: some View {
         Screen("Name this \(deviceKind)") {
@@ -43,17 +57,19 @@ private struct NameView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canProceed)
         }
+        .navigationDestination(isPresented: Binding(get: { found != nil }, set: { if !$0 { found = nil } })) {
+            if let found { LostDevicesView(found: found, name: name) }
+        }
     }
 
     private var canProceed: Bool { isUsableName(name: name) && !model.busy }
 
     private func proceed() {
         guard canProceed else { return }
-        Task {
-            switch purpose {
-            case .create: await model.create(named: name)
-            case .join: await model.join(named: name)
-            }
+        switch purpose {
+        case .create: Task { await model.create(named: name) }
+        case .join: Task { await model.join(named: name) }
+        case .recover(let identity): found = identity
         }
     }
 }

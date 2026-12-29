@@ -8,18 +8,18 @@ struct RelayCard: View {
     var body: some View {
         let isAdded = model.relay.address != nil
         // The relay is for the day when all devices are lost, and only the key helps then.
-        let isBlocked = !isAdded && !model.recoveryKeySaved
         Card {
-            NavigationLink {
-                RelayView()
-            } label: {
-                Row(
-                    title: isAdded ? "Relay" : "Add a relay", detail: isBlocked ? "Save your recovery key first" : nil,
-                    value: isAdded ? model.relay.status.text : nil
-                ) { Chevron() }
+            if !isAdded, !model.recoveryKeySaved {
+                // Not a dimmed button, as the reason has to be readable.
+                Row(title: "Add a relay", detail: "Save your recovery key first") {}.accessibilityElement(children: .combine)
+            } else {
+                NavigationLink {
+                    RelayView()
+                } label: {
+                    Row(title: isAdded ? "Relay" : "Add a relay", value: isAdded ? model.relay.status.text : nil) { Chevron() }
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .disabled(isBlocked)
         }
     }
 }
@@ -31,25 +31,13 @@ struct RelayView: View {
 
     var body: some View {
         if let address = model.relay.address {
-            if isNew { added(address) } else { details(address) }
+            if isNew { RelayAdded(address: address) { isNew = false } } else { details(address) }
         } else {
             AddRelayView { code in
                 // Before the address appears, so that the right screen follows.
                 isNew = true
                 isNew = await model.addRelay(code)
             }
-        }
-    }
-
-    private func added(_ address: String) -> some View {
-        Screen("Relay added", subtitle: address) {
-            Text("If you lose all your devices, you need this address and your recovery key.")
-        } buttons: {
-            Button("Done") { isNew = false }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
-            Button("Print") {
-                if case .ready(let identity) = model.stage { printRelaySheet(address: address, identityID: identity.id()) }
-            }
-            .buttonStyle(.boundSoft)
         }
     }
 
@@ -64,7 +52,7 @@ struct RelayView: View {
             }
             if let help { Text(help) }
         } buttons: {
-            Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy)
+            if canChange { Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy) }
         }
         .task(id: model.relay.status) { if model.relay.status == .online { model.relay.askUsage() } }
         .alert("Remove \(address)?", isPresented: $asking) {
@@ -74,6 +62,8 @@ struct RelayView: View {
             Text([waiting, "Your devices can then send only when they're near each other."].compactMap(\.self).joined(separator: " "))
         }
     }
+
+    private var canChange: Bool { if case .ready(let identity) = model.stage { identity.canChangeDevices() } else { false } }
 
     /// What this device knows to be still at the relay. Those files stay here, and go directly later.
     private var waiting: String? {
@@ -87,14 +77,49 @@ struct RelayView: View {
     private var help: String? {
         switch model.relay.status {
         case .refused: "Remove the relay, then add it again with a new code."
+        case .turnedOff: "Another of your devices turned it off for this \(deviceKind)."
         case .wrongTime: "Check the date and time on this \(deviceKind)."
         default: nil
         }
     }
 }
 
+/// Offers to add a relay as the last step of setting up.
+struct OfferRelayView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        // Another device can add one meanwhile, and that's as good.
+        if let address = model.relay.address {
+            RelayAdded(address: address) { model.finishSetup() }
+        } else {
+            AddRelayView(skip: { model.finishSetup() }) { _ = await model.addRelay($0) }
+        }
+    }
+}
+
+private struct RelayAdded: View {
+    let address: String
+    let done: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Screen("Relay added", subtitle: address) {
+            Text("If you lose all your devices, you need this address and your recovery key.")
+        } buttons: {
+            Button("Done") { done() }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
+            Button("Print") {
+                if case .ready(let identity) = model.stage { printRelaySheet(address: address, identityID: identity.id()) }
+            }
+            .buttonStyle(.boundSoft)
+        }
+    }
+}
+
 /// From the relay's code to using it.
 private struct AddRelayView: View {
+    /// Goes on without a relay, during setup.
+    var skip: (() -> Void)?
     let add: (RelayCode) async -> Void
 
     fileprivate enum Step {
@@ -113,7 +138,7 @@ private struct AddRelayView: View {
         switch step {
         case .scan:
             #if os(iOS)
-            ScanView(title: "Add a relay", place: "that your relay shows", found: scanned, enterCode: { step = .type }) {}
+            ScanView(title: "Add a relay", place: "that your relay shows", found: scanned, enterCode: { step = .type }) { skipButton }
             #else
             EmptyView()
             #endif
@@ -126,6 +151,7 @@ private struct AddRelayView: View {
                     #endif
             } buttons: {
                 Button("Continue") { typed() }.buttonStyle(.boundMain).disabled(clean.isEmpty).keyboardShortcut(.defaultAction)
+                skipButton
             }
             .onChange(of: text) { problem = nil }
         case .confirm(let code):
@@ -141,6 +167,10 @@ private struct AddRelayView: View {
                 Button("Start again") { startAgain() }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
             }
         }
+    }
+
+    @ViewBuilder private var skipButton: some View {
+        if let skip { Button("Skip") { skip() }.buttonStyle(.boundSoft) }
     }
 
     /// Terminals break long lines, and copying keeps the breaks.
@@ -195,6 +225,7 @@ private extension RelayLink.Status {
         case .offline: "Offline"
         case .refused: "Not allowed"
         case .wrongTime: "Clock is wrong"
+        case .turnedOff: "Turned off"
         }
     }
 }

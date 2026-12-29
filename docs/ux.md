@@ -26,11 +26,12 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 | Approve | "Add My Mac?", with "It joins your devices." | **Add**, then Face ID, Touch ID or passcode, and **Cancel** |
 | Relay | "Add a relay", with the camera | **Skip** |
 
-- **Later** leaves "Recovery key not saved" on Home and in You, and blocks adding a relay. Viewing the words again needs Face ID, Touch ID or passcode.
+- **Later** leaves "Recovery key not saved" on Home and in You, and blocks adding a relay, so setup then ends without the relay step. Viewing the words again needs Face ID, Touch ID or passcode.
 - **Add this iPhone** (or **Add this Mac**) joins an identity you already have. It asks for this device's name, then goes straight to "Add a device".
 - The device you already had always gives the approval. A new device that showed the code also asks, for example "Join My iPhone?", with **Join** and **Cancel**.
 - If the connection is lost after the new device was approved but before it finished, the first device says "Not finished", then "Remove My Mac, then add it again."
 - Leaving the app while adding a device stops it, and adds nothing.
+- The relay step comes once, on the device you started with, after you add your second device. Afterwards, "Add a relay" is in You.
 - After adding a relay, Bound offers **Print** for a sheet with the relay address.
 - Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**, which shows "Enter this code" and "On your other device.", with **Show a QR code** to go back and **Enter a code** for when the other computer is the one showing it.
 - Wi-Fi or Bluetooth is chosen automatically and never mentioned unless both are off.
@@ -70,7 +71,8 @@ Three tabs: Home, History and You. People joins them in the next release.
 
 - On the same network, "Sending" goes straight to "Delivered".
 - If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.
-- While a file goes to the relay: "Keep Bound open until it's sent." This goes once uploading in the background works.
+- A file over the cellular limit shows "Waiting for Wi-Fi" and **Send now**. With cellular uploads off there's no **Send now**.
+- On the iPhone, notifications say "Sent to MacBook Pro", "Delivered to MacBook Pro" or "Not delivered to MacBook Pro" while Bound isn't on screen. Bound asks for permission once the first file is on its way.
 - After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
 ## Receiving (Mac)
@@ -110,13 +112,19 @@ Each device's own screen has its last contact and the date it was added, with **
 
 | Task | Text | Button |
 |---|---|---|
+| Add a device when you already have others | "My iPhone added", then "Did it replace one of these?" and the others, each with **Remove** | **Keep all** |
 | Remove | "Remove My Mac?", then "Files it already saved stay on it." | **Remove**, in red |
 | Removed, but another device doesn't know yet | "Not updated" on that device's row | |
 | This device was removed by another | "This iPhone was removed", then "Another of your devices removed it." | **Start again** |
 | Changed in two places | "Sending paused" with "Devices changed twice" above the devices. It opens "Sending paused, devices changed twice", with one card for each version, listing its changes with the device and time | **Keep this one** after choosing a card, then "Enter your 24 words" and **Continue** |
 | Both versions already confirmed with the recovery key | The same screen, with "Both were confirmed with your recovery key. Set up one of these devices again." | **Set up again**, in red |
+| What a device may do, on its screen | "Can send", "Can receive" and "Can use a relay", each with a switch. Without the relay it says "Only sends and receives nearby". On a device that has a limit itself, the switches are off limits, with "This iPhone has limits, so it can't change your devices. Use another one." | The switches, each with Face ID, Touch ID or passcode |
 | Replace the recovery key, from its row in You | "Your old recovery key will stop working.", a field for the current 24 words, and "Without these words it can't be replaced. You'd have to set up Bound again." | **Replace**, then the new words as in setup |
-| Recover | "Enter your 24 words", then the relay address | **Continue** |
+| Recover | "Enter your 24 words" | **Continue** |
+| Relay address | "Enter your relay's address", with "Your relay has a list of your devices. Without a relay, you have to set up Bound again." | **Continue** |
+| Name | As in setup | **Continue** |
+| Old devices | "Remove lost devices", with "They won't get any more of your files." Each has a switch, which starts on | **Continue**, then Face ID, Touch ID or passcode |
+| Result | "Recovered", with "Files that were waiting are gone. Send them again." | **Done** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 
 Removing a device, replacing the recovery key and recovering need Face ID, Touch ID or passcode.
@@ -142,7 +150,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Receiving device full | Not delivered, storage full | **Retry** |
 | Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |
 | File over the relay's limit | Not sent, over 5 GB | |
-| Over the cellular limit | Not sent, waiting for Wi-Fi | **Send now** |
+| Over the cellular limit | Waiting for Wi-Fi | **Send now** |
 | Closed in the App Switcher | Not sent, Bound was closed | **Resume** |
 | Local Network turned off | Local Network is off, on Home | **Settings** |
 | Turned off by policy | Not sent, turned off for My Mac | |

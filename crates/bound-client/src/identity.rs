@@ -144,9 +144,6 @@ pub fn recover(
     claimed_time: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<(PendingChange, Vec<OwnerSecret>), Refused> {
-    if recovery.public()? != *log.recovery() {
-        return Err(Refused);
-    }
     let secrets = recovered_secrets(log, recovery)?;
     let id = DeviceId::of(&device.signing_key);
     let sealed_name = seal_name(secrets.last().ok_or(Refused)?, &id, name, rng)?;
@@ -154,9 +151,12 @@ pub fn recover(
     Ok((PendingChange::new(log, id, claimed_time, change).signed_by(Signer::Recovery, recovery)?, secrets))
 }
 
-/// The current recovery key can open the secrets in the entry that introduced it, and one more in
-/// each removal since.
-fn recovered_secrets(log: &IdentityLog, recovery: &RecoveryKey) -> Result<Vec<OwnerSecret>, Refused> {
+/// All the owner's secrets, oldest first. The current recovery key can open those in the entry that
+/// introduced it, and one more in each removal since.
+pub fn recovered_secrets(log: &IdentityLog, recovery: &RecoveryKey) -> Result<Vec<OwnerSecret>, Refused> {
+    if recovery.public()? != *log.recovery() {
+        return Err(Refused);
+    }
     let mut secrets = vec![];
     let start = log.entries().iter().rposition(|e| matches!(e.content().change, Change::Create { .. } | Change::ReplaceRecoveryKey { .. }));
     for entry in log.entries().iter().skip(start.ok_or(Refused)?) {

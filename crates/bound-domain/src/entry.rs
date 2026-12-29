@@ -26,7 +26,7 @@ impl Policy {
     /// No restrictions. New devices start with this unless the owner chooses otherwise.
     pub const UNRESTRICTED: Self = Self { may_send: true, may_receive: true, may_use_relay: true };
 
-    /// Whether anything is forbidden. A restricted device can't change devices or policy.
+    /// Whether anything is forbidden. A restricted device can't change devices, policy or the relay.
     pub fn is_restricted(&self) -> bool {
         *self != Self::UNRESTRICTED
     }

@@ -20,7 +20,7 @@ Rules for accepting a log:
 3. If two valid entries share a sequence number, stop using the log for new transfers.
 4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop. [Settling a conflict](identity.md#conflicts-and-stolen-devices) uses this: the recovery key signs an existing entry again, in place of its device. A device that has the same entry with both signers keeps the recovery key's.
 5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
-6. A device with any restriction can't sign log entries that change devices or policy. Only an unrestricted device or the recovery key can.
+6. A device with any restriction can't sign log entries that change devices, policy or the relay. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
 
 **Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 1,024 entries. From entry 512 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.

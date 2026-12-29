@@ -5,7 +5,7 @@ use std::{
 };
 
 use bound_client::{
-    AtRelay, Direction, FEW_PREKEYS, Inbox, NewPrekeys, PartToUpload, PrekeyBatch, PrekeyStore, RelayStatus, Transfer, TransferStore, decode_batches,
+    AtRelay, Direction, FEW_PREKEYS, Inbox, NewPrekeys, Offer, PartToUpload, PrekeyBatch, PrekeyStore, RelayStatus, Transfer, TransferStore, decode_batches,
     decode_relay_status, decode_signed_prekeys, encode_signed_prekeys, may_use_relay, prekeys_path, transfer_path,
 };
 use bound_domain::{DeviceId, IdentityLog, PART_BYTES, Problem, TransferId, TransferState};
@@ -42,6 +42,9 @@ pub(crate) struct Files {
     transfers: Arc<Transfers>,
     /// Devices that files can go to directly. Nothing is uploaded before the app has said so.
     pub nearby: Option<BTreeSet<DeviceId>>,
+    /// Files whose parts the system uploads by itself, even while the app is closed. `None` if this
+    /// device has no such system, and the connection uploads them.
+    pub by_system: Option<BTreeSet<TransferId>>,
     /// The part that's on its way, one at a time.
     uploading: Option<(u32, TransferId, u64)>,
     /// The parts that the relay lacks.
@@ -74,6 +77,7 @@ impl Files {
         Self {
             transfers,
             nearby: None,
+            by_system: None,
             uploading: None,
             missing: BTreeMap::new(),
             asked_about: BTreeSet::new(),
@@ -93,14 +97,13 @@ impl Files {
         self.transfers.store.lock().note_at_relay(Direction::Sending, id, at_relay).map_err(stored)
     }
 
-    /// Whether the relay should have more of this file, as far as the owner's rules go.
-    fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, now: u64) -> bool {
-        let Some(nearby) = &self.nearby else { return false };
-        let may_go_directly = nearby.contains(&transfer.other) && now < transfer.created_at.saturating_add(HEAD_START_SECONDS);
-        transfer.state == TransferState::Waiting
+    /// From when on the relay should have more of this file, as far as the owner's rules go.
+    fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, now: u64) -> Option<u64> {
+        let head_start = if self.nearby.as_ref()?.contains(&transfer.other) { HEAD_START_SECONDS } else { 0 };
+        let may_go = transfer.state == TransferState::Waiting
             && !bound_client::has_expired(transfer.expires_at, now)
-            && !may_go_directly
-            && may_use_relay(log, me, transfer.other)
+            && may_use_relay(log, me, transfer.other);
+        may_go.then(|| transfer.created_at.saturating_add(head_start))
     }
 }
 
@@ -140,11 +143,15 @@ impl Running {
     /// Does whatever is next for each file.
     pub fn work(&mut self) -> Result<Vec<RelayStep>, RelayProblem> {
         let now = unix_now();
-        if !self.is_connected || self.is_in_conflict()? {
+        if self.is_in_conflict()? {
             return Ok(Vec::new());
         }
         let all = self.files.transfers.store.lock().transfers().map_err(stored)?;
-        let mut steps = self.work_on_incoming()?;
+        let mut steps = self.work_with_system(&all, now)?;
+        if !self.is_connected {
+            return Ok(steps);
+        }
+        steps.extend(self.work_on_incoming()?);
         if let Some((number, id, _)) = self.files.uploading
             && !all.iter().any(|t| t.id == id && t.direction == Direction::Sending && t.state == TransferState::Waiting)
         {
@@ -170,9 +177,9 @@ impl Running {
                 _ => {}
             }
         }
-        if self.files.uploading.is_none() {
+        if self.files.uploading.is_none() && self.files.by_system.is_none() {
             for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
-                if self.files.wants_relay(transfer, &self.log, self.me, now)
+                if self.files.wants_relay(transfer, &self.log, self.me, now).is_some_and(|from| from <= now)
                     && !self.files.given_up.contains(&transfer.id)
                     && let Some(step) = self.upload(transfer)?
                 {
@@ -181,6 +188,82 @@ impl Running {
                 }
             }
         }
+        Ok(steps)
+    }
+
+    /// Hands over files that the system can upload, without waiting for the relay to answer first, and
+    /// takes back those that needn't go there any more.
+    fn work_with_system(&mut self, all: &[Transfer], now: u64) -> Result<Vec<RelayStep>, RelayProblem> {
+        let Some(by_system) = &self.files.by_system else { return Ok(Vec::new()) };
+        let is_waiting = |id: &TransferId| all.iter().any(|t| t.id == *id && t.direction == Direction::Sending && t.state == TransferState::Waiting);
+        let over: Vec<_> = by_system.iter().filter(|id| !is_waiting(id)).copied().collect();
+        let mut steps: Vec<_> = over.into_iter().filter_map(|id| self.take_back(id)).collect();
+        for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
+            let id = transfer.id;
+            let is_theirs = self.files.by_system.as_ref().is_some_and(|by_system| by_system.contains(&id));
+            let Some(from) = self.files.wants_relay(transfer, &self.log, self.me, now).filter(|_| !is_theirs && !self.files.given_up.contains(&id)) else {
+                continue;
+            };
+            let mut uploads = Vec::new();
+            let Some(offer) = self.files.transfers.offer(transfer).map_err(stored)? else { continue };
+            if transfer.at_relay == AtRelay::Nothing && !self.files.missing.contains_key(&id) {
+                self.files.missing.insert(id, (0..=offer.preamble.parts()).collect());
+            }
+            for part in self.files.missing.get(&id).cloned().unwrap_or_default() {
+                let Some(upload) = self.sign_part(&offer, id, part)? else {
+                    self.files.transfers.end(transfer, TransferState::Failed(Problem::Damaged), None).map_err(stored)?;
+                    uploads.clear();
+                    steps.push(RelayStep::TransfersChanged);
+                    break;
+                };
+                uploads.push(upload);
+            }
+            if uploads.is_empty() {
+                continue;
+            }
+            // From now on, the relay has to hear if it's cancelled.
+            if transfer.at_relay == AtRelay::Nothing {
+                self.files.note(id, AtRelay::Something)?;
+            }
+            self.files.by_system.get_or_insert_default().insert(id);
+            steps.push(RelayStep::HandOver { transfer: id.0.into(), uploads, not_before: from, expires_at: transfer.expires_at });
+        }
+        Ok(steps)
+    }
+
+    /// Has the system stop with a file, if it's busy with that.
+    fn take_back(&mut self, id: TransferId) -> Option<RelayStep> {
+        self.files.missing.remove(&id);
+        self.files.by_system.as_mut()?.remove(&id).then(|| RelayStep::TakeBack { transfer: id.0.into() })
+    }
+
+    /// The system is done with a part. `left` is how many it still has of the same file. No status
+    /// means that it gave up, for example because the owner closed the app by force.
+    pub fn system_finished(&mut self, id: TransferId, part: u64, status: Option<u16>, body: &[u8], left: u32) -> Result<Vec<RelayStep>, RelayProblem> {
+        if left == 0 && let Some(by_system) = &mut self.files.by_system {
+            by_system.remove(&id);
+        }
+        let mut steps = match status {
+            Some(status @ (200..=202 | 400 | 403 | 409 | 410 | 413 | 507)) => {
+                let steps = self.uploaded(id, part, status, body)?;
+                let is_refused = self.files.given_up.contains(&id);
+                if is_refused { self.take_back(id).into_iter().chain(steps).collect() } else { steps }
+            }
+            // The relay may be busy, or be gone for a moment. What it lacks is sent again.
+            _ => Vec::new(),
+        };
+        // Something didn't get there. Until the relay has said what, nothing is handed over again.
+        if left == 0 && self.files.missing.remove(&id).is_some() {
+            let tries = self.files.tries.entry(id).or_default();
+            *tries += 1;
+            if *tries >= MAX_TRIES {
+                self.files.given_up.insert(id);
+            } else if self.is_connected {
+                self.files.asked_about.insert(id);
+                steps.push(self.ask_status(id));
+            }
+        }
+        steps.extend(self.work()?);
         Ok(steps)
     }
 
@@ -196,16 +279,12 @@ impl Running {
             self.files.missing.insert(id, (0..=offer.preamble.parts()).collect());
         }
         let Some(part) = self.files.missing.get(&id).and_then(|missing| missing.front().copied()) else { return Ok(None) };
-        let folder = self.files.transfers.file(Direction::Sending, id);
-        let (bytes, hash) = measure_part(&folder, part).map_err(stored)?;
-        let Some(upload) = PartToUpload::new(&offer, part, bytes, hash) else {
+        let Some(signed) = self.sign_part(&offer, id, part)? else {
             // The same as when it goes directly.
             let failed = TransferState::Failed(Problem::Damaged);
             self.files.transfers.end(transfer, failed, None).map_err(stored)?;
             return Ok(Some(RelayStep::TransfersChanged));
         };
-        // The keys can't be used before the first unlock.
-        let signature = sign(&*self.signer, upload.to_sign()).ok_or(RelayProblem::Offline)?;
         // From now on, the relay has to hear if it's cancelled.
         if transfer.at_relay == AtRelay::Nothing {
             self.files.note(id, AtRelay::Something)?;
@@ -214,10 +293,19 @@ impl Running {
         self.next += 1;
         self.asked.insert(number, Purpose::File(FilePurpose::Upload(id, part)));
         self.files.uploading = Some((number, id, part));
+        Ok(Some(RelayStep::Upload { upload: RelayUpload { number, ..signed } }))
+    }
+
+    /// A part with its proof, which has no time in it and so stays good. `None` if the file on disk
+    /// isn't what was offered.
+    fn sign_part(&self, offer: &Offer, id: TransferId, part: u64) -> Result<Option<RelayUpload>, RelayProblem> {
+        let folder = self.files.transfers.file(Direction::Sending, id);
+        let (bytes, hash) = measure_part(&folder, part).map_err(stored)?;
+        let Some(upload) = PartToUpload::new(offer, part, bytes, hash) else { return Ok(None) };
+        // The keys can't be used before the first unlock.
+        let signature = sign(&*self.signer, upload.to_sign()).ok_or(RelayProblem::Offline)?;
         let path = part_of(&folder, part).to_string_lossy().into_owned();
-        Ok(Some(RelayStep::Upload {
-            upload: RelayUpload { number, url: format!("{}{}", self.relay, upload.path()), proof: upload.header(&signature), path },
-        }))
+        Ok(Some(RelayUpload { number: 0, part, bytes, url: format!("{}{}", self.relay, upload.path()), proof: upload.header(&signature), path }))
     }
 
     pub fn progress(&self, number: u32, sent: u64) -> Option<RelayStep> {
@@ -291,7 +379,8 @@ impl Running {
         let is_waiting = transfer.state == TransferState::Waiting;
         let at_relay = match status {
             // It was never there, or the relay lost it.
-            404 if is_waiting => AtRelay::Nothing,
+            // With the system it can still be on its way.
+            404 if is_waiting => if self.files.by_system.as_ref().is_some_and(|ids| ids.contains(&id)) { transfer.at_relay } else { AtRelay::Nothing },
             404 => AtRelay::Over,
             200 => match decode_relay_status(body).map_err(|_| RelayProblem::Damaged)? {
                 RelayStatus::Uploading(missing) => {

@@ -3,7 +3,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use bound_domain::{DeviceId, Entry, IdentityLog, MergeOutcome, OwnerSecret, Signature, TransferId};
 use bound_wire::{
-    Caller, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, Offer, Request, UploadPart, decode_log_entries, encode_caller, encode_log, encode_log_entries,
+    Caller, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, MAX_RELAY_ADDRESS_BYTES, Offer, Request, UploadPart, decode_log_entries, encode_caller, encode_log, encode_log_entries,
     encode_registration, encode_upload_part, part_to_sign, request_to_sign, write_header,
 };
 use rand_core::CryptoRng;
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     channel::Refused,
     pairing::random,
+    recovery::RecoveryKey,
     secrets::{open_relay, sealed_secrets},
     sending::may_transfer,
     sync::missing_after,
@@ -114,6 +115,22 @@ pub fn log_path(log: &IdentityLog) -> String {
     format!("/v1/identities/{}/log", hex(&log.id().0))
 }
 
+/// Where a relay keeps the log of whoever has this recovery key. The hash doesn't reveal the key.
+pub fn recovery_path(recovery: &RecoveryKey) -> Result<String, Refused> {
+    let hash: [u8; 32] = Sha256::digest(recovery.public()?.signing_key.as_bytes()).into();
+    Ok(format!("/v1/recovery/{}", hex(&hash)))
+}
+
+/// Reads an address that the owner typed, such as `relay.example`. Relays have only a host, with
+/// a port if it's an unusual one. It never becomes anything but `https`.
+pub fn read_relay_address(typed: &str) -> Option<String> {
+    let typed = typed.trim().to_ascii_lowercase();
+    let host = typed.strip_prefix("https://").unwrap_or(&typed).trim_end_matches('/');
+    let is_plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b".-:[]".contains(&c);
+    let address = format!("https://{host}");
+    (!host.is_empty() && host.bytes().all(is_plain) && address.len() <= MAX_RELAY_ADDRESS_BYTES).then_some(address)
+}
+
 /// The address of the relay in use, or `None` if there's none or this device can't read it.
 pub fn relay_address(log: &IdentityLog, secrets: &[OwnerSecret]) -> Option<String> {
     let sealed = log.sealed_relay()?;
@@ -186,10 +203,15 @@ impl LogFromRelay {
         Ok(is_last)
     }
 
+    /// Checks every entry. For a device that has no log of its own yet.
+    pub fn into_log(self) -> Result<IdentityLog, Refused> {
+        IdentityLog::from_entries(self.0).map_err(|_| Refused)
+    }
+
     /// Checks every entry, and merges by the log's own rules. The relay can hold entries back, but
     /// can't make any up.
     pub fn merge(self, ours: &IdentityLog, me: DeviceId) -> Result<MergedLog, Refused> {
-        let theirs = IdentityLog::from_entries(self.0).map_err(|_| Refused)?;
+        let theirs = self.into_log()?;
         let (shared, mut log) = (ours.shared_with(&theirs), ours.clone());
         let outcome = log.merge(&theirs);
         let sealed_secrets = match outcome {
@@ -199,5 +221,22 @@ impl LogFromRelay {
             MergeOutcome::Unchanged | MergeOutcome::KeptOurs | MergeOutcome::Conflict => Vec::new(),
         };
         Ok(MergedLog { outcome, log, theirs, sealed_secrets })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_relay_address;
+
+    #[test]
+    fn addresses_are_read_as_people_type_them() {
+        for typed in ["relay.example", " Relay.example/\n", "HTTPS://relay.example"] {
+            assert_eq!(read_relay_address(typed).as_deref(), Some("https://relay.example"));
+        }
+        assert_eq!(read_relay_address("[fd00::1]:8443").as_deref(), Some("https://[fd00::1]:8443"));
+        for typed in ["", "https://", "http://relay.example", "relay.example/path", "me@relay.example", "relay example", "relay.example?x"] {
+            assert_eq!(read_relay_address(typed), None, "{typed}");
+        }
+        assert_eq!(read_relay_address(&"a".repeat(1000)), None);
     }
 }

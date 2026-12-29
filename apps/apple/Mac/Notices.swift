@@ -37,10 +37,6 @@ final class Notices: NSObject {
         ])
     }
 
-    static func ask() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-    }
-
     /// The list of files changed. `name` says what a device is called.
     func update(name: (Data) -> String) {
         let received = files.all.filter { !$0.isSending }

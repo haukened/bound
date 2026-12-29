@@ -16,8 +16,15 @@ for _ in $(seq 50); do "$relay" healthcheck 2>/dev/null && break; sleep 0.2; don
 "$relay" healthcheck
 
 # Typing two spaces on an iPhone makes a period.
-while code=$("$relay" invite | grep '^BOUND1R:') && [[ $code == *'  '* ]]; do :; done
-export TEST_RUNNER_BOUND_TEST_RELAY=http://localhost:$port TEST_RUNNER_RELAY_CODE=$code
+invite() {
+  local code
+  while code=$("$relay" invite | grep '^BOUND1R:') && [[ $code == *'  '* ]]; do :; done
+  echo "$code"
+}
+# Each lets one owner in, so every test that needs a relay has its own.
+TEST_RUNNER_RELAY_CODE=$(invite)
+TEST_RUNNER_RECOVERY_RELAY_CODE=$(invite)
+export TEST_RUNNER_BOUND_TEST_RELAY=http://localhost:$port TEST_RUNNER_RELAY_CODE TEST_RUNNER_RECOVERY_RELAY_CODE
 status=0
 "$@" || status=$?
 exit $status

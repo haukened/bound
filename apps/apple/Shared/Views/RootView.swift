@@ -39,6 +39,16 @@ struct RootView<Main: View>: View {
         case .ready(let identity):
             if let words = model.words {
                 RecoveryKeyView(words: words, identityID: identity.id())
+            } else if model.hasRecovered {
+                Screen("Recovered") {
+                    Text("Files that were waiting are gone. Send them again.")
+                } buttons: {
+                    Button("Done") { model.finishRecovery() }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
+                }
+            } else if model.offersRelay {
+                OfferRelayView()
+            } else if let added = model.justAdded {
+                ReplacedView(added: added, identity: identity)
             } else {
                 main(identity)
             }
@@ -54,6 +64,35 @@ struct RootView<Main: View>: View {
             } buttons: {
                 Button("Retry") { Task { await model.load() } }.buttonStyle(.boundMain)
             }
+        }
+    }
+}
+
+/// Offers to remove the device that a new one took the place of.
+private struct ReplacedView: View {
+    let added: DeviceInfo
+    let identity: Identity
+    @Environment(AppModel.self) private var model
+    @State private var toRemove: DeviceInfo?
+
+    var body: some View {
+        Screen("\(added.shownName) added", subtitle: "Did it replace one of these?") {
+            Card {
+                ForEach(identity.devices().filter { !$0.isThisDevice && $0.id != added.id }, id: \.id) { device in
+                    Button { toRemove = device } label: { Row(title: device.shownName, value: "Remove", removes: true) {} }.buttonStyle(.plain)
+                }
+            }
+            .disabled(model.busy)
+        } buttons: {
+            Button("Keep all") { model.finishAdding() }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
+        }
+        .alert("Remove \(toRemove?.shownName ?? "")?", isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }), presenting: toRemove) { device in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                Task { if await model.remove(device) { model.finishAdding() } }
+            }
+        } message: { _ in
+            Text("Files it already saved stay on it.")
         }
     }
 }
@@ -119,7 +158,9 @@ struct AddDeviceButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Button("Add a device") { model.addDevice() }.buttonStyle(.boundMain)
+        if case .ready(let identity) = model.stage, identity.canChangeDevices() {
+            Button("Add a device") { model.addDevice() }.buttonStyle(.boundMain)
+        }
     }
 }
 
