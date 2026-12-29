@@ -11,6 +11,7 @@ use bound_domain::{
 };
 use bound_wire::{EnrollmentMessage, Frame, FrameReader, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment, write_frame};
 use rand_core::CryptoRng;
+use sha2::{Digest, Sha256};
 
 use crate::{
     AfterProof, AfterShare, Approval, ApprovalStep, Channel, Connected, Failed, Joining, JoiningStep, Purpose, Refused, ShownCode,
@@ -277,6 +278,17 @@ impl PairingSession {
             Code::Scanned { session, .. } => service_name == hex(&session.0),
             Code::Typed { public, .. } => service_name.starts_with(&digits_prefix(public)),
             _ => false,
+        }
+    }
+
+    /// The Bluetooth service that the showing device advertises, and that the other looks for. Like
+    /// [`Self::service_name`], it proves nothing.
+    pub fn bluetooth_service(&self) -> [u8; 16] {
+        match &self.code {
+            Code::Shown(shown) => shown.session().0,
+            Code::Scanned { session, .. } => session.0,
+            Code::ShownDigits { shown, .. } => service_for_digits(shown.public()),
+            Code::Typed { public, .. } => service_for_digits(public),
         }
     }
 
@@ -604,6 +616,23 @@ fn digits_prefix(public: &[u8]) -> String {
     public.iter().map(|digit| char::from(*digit)).chain(['-']).collect()
 }
 
+fn service_for_digits(public: &[u8]) -> [u8; 16] {
+    let hash = Sha256::new().chain_update(b"bound/v1/pairing/bluetooth").chain_update(public).finalize();
+    core::array::from_fn(|n| hash.get(n).copied().unwrap_or_default())
+}
+
 fn send(id: ConnectionId, kind: u8, body: &[u8]) -> Step {
     Step::Send(id, write_frame(kind, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Computed with another program, because both devices must agree on it.
+    #[test]
+    fn digits_always_give_the_same_bluetooth_service() {
+        assert_eq!(hex(&service_for_digits(b"42")), "9c20e1ee8c944303a1e38d0d7cb252ea");
+        assert_ne!(service_for_digits(b"42"), service_for_digits(b"24"));
+    }
 }

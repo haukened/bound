@@ -38,6 +38,7 @@ final class PairingModel {
     private var link: PairingLink?
     private var clock: Task<Void, Never>?
     private var port: UInt16?
+    private var isListening = false
 
     init(party: PairingParty, isNew: Bool, vault: Vault, finished: @escaping () -> Void) {
         self.party = party
@@ -62,7 +63,7 @@ final class PairingModel {
         do {
             let pairing = try entry == .showCode ? Pairing.showCode(party: party) : Pairing.showDigits(party: party)
             let link = begin(pairing)
-            if let name = pairing.serviceName() { try link.listen(as: name) }
+            if let name = pairing.serviceName() { try link.listen(as: name, bluetooth: pairing.bluetoothService()) }
         } catch {
             fail("Not added", error)
         }
@@ -96,7 +97,9 @@ final class PairingModel {
             let pairing = try make()
             let link = begin(pairing)
             stage = .connecting
-            link.find(at: pairing.nearbyAddresses(networks: attachedNetworks()), isOther: { pairing.mayBeOther(serviceName: $0) })
+            link.find(at: pairing.nearbyAddresses(networks: attachedNetworks()), bluetooth: pairing.bluetoothService()) {
+                pairing.mayBeOther(serviceName: $0)
+            }
             return true
         } catch CodeError.NotBound {
             return false
@@ -124,6 +127,7 @@ final class PairingModel {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.pairing === pairing else { return }
                 self.refreshCode()
+                self.checkReach()
                 self.run(pairing.tick(), of: pairing)
             }
         }
@@ -134,13 +138,24 @@ final class PairingModel {
         clock?.cancel()
         link?.stop()
         (pairing, link, clock, port, code, digits) = (nil, nil, nil, nil, nil, nil)
+        isListening = false
+    }
+
+    /// Either Wi-Fi or Bluetooth is enough, and the owner only hears of it when both are missing.
+    private func checkReach() {
+        guard stage == .code || stage == .connecting, link?.isCutOff == true else { return }
+        log.notice("Wi-Fi and Bluetooth off")
+        stop()
+        stage = .problem(.init(title: "Not added, Wi-Fi and Bluetooth off", detail: nil), opensSettings: true)
     }
 
     private func refreshCode() {
         digits = pairing?.digits()
-        // The code holds the port, so there's none before this device is listening.
-        guard let port, let pairing else { return }
-        let text = pairing.codeText(addresses: attachedNetworks().map { PairingAddress(ip: $0.ip, port: port) })
+        // The code holds the port, so there's none before this device is listening. With no port, it's
+        // for Bluetooth alone.
+        guard isListening, let pairing else { return }
+        let networks = port == nil ? [] : attachedNetworks()
+        let text = pairing.codeText(addresses: networks.map { PairingAddress(ip: $0.ip, port: port ?? 0) })
         if text != code?.text { code = text.map { ($0, .now) } }
     }
 
@@ -150,15 +165,15 @@ final class PairingModel {
         case .listening(let port):
             log.debug("Listening")
             self.port = port
+            isListening = true
             refreshCode()
         case .connection(.opened(let connection)):
             log.debug("Connected", .number(Int(connection)))
             run(pairing.opened(connection: connection), of: pairing)
         case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes), of: pairing)
         case .connection(.closed(let connection)): pairing.closed(connection: connection)
-        case .connection(.notAllowed):
-            stop()
-            stage = .problem(.init(title: "Local Network is off", detail: nil), opensSettings: true)
+        // `checkReach` sees to this.
+        case .connection(.notAllowed): break
         }
     }
 

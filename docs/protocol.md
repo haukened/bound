@@ -153,8 +153,18 @@ A session is single-use and expires after 5 minutes. Its key and secret are then
 Both carry the same messages, framed as in [LAN](#lan). The connecting device tries both at once and uses the first that works.
 
 - **Wi-Fi:** the showing device listens on TCP, and the other connects to an address in the QR code or finds the session by Bonjour. The service is `_bound-pair._tcp`. Its name is the session ID in hexadecimal for a QR code. For a typed code it is the two public digits, a hyphen and the first 4 bytes of the session ID in hexadecimal. The name only helps to find the device. It proves nothing.
-- **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service whose UUID is the session ID, or is derived from the two public digits of a typed code. It sends no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
+- **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service and no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
+  - The service's UUID is the session ID. For a typed code it is the first 16 bytes of the SHA-256 of `bound/v1/pairing/bluetooth` followed by the two public digits as ASCII.
+  - The service has one characteristic, which anyone can read: `ABDD3056-28FA-441D-A470-55A75A52553A`, the number (PSM) of an L2CAP channel in two bytes, lowest first. The other device accepts 0x0080 to 0x00FF and opens that channel, without encryption by Bluetooth.
+  - The channel carries the same bytes as a TCP connection, and is closed the same way. It has nothing else of its own.
+  - A showing device holds at most 4 Bluetooth channels, so that strangers leave room for Wi-Fi. It closes one on which nothing arrives for 5 seconds.
+- If a place accepts the connection but says nothing for 5 seconds, the connecting device goes on to the others and leaves that one alone for 10 seconds.
+- A code without addresses is for Bluetooth alone. That's what a showing device without Wi-Fi shows.
 - Bluetooth is only for adding devices. Files don't travel over it.
+
+**What others nearby see over Bluetooth.** That a device is adding another with Bound now, the session ID or a number that gives away the two public digits, how strong the signal is, and how many bytes go each way. The session's messages are inside the encrypted channel, as on Wi-Fi. Bound sends nothing that outlasts the session. The operating system controls two things that Bound can't: the radio address, which it changes regularly, and its own name for the device, which it may tell any device that connects. What iOS and macOS really give away is checked with P11.
+
+**Bluetooth is unproven.** It's built from Apple's documentation and has never run between real devices. Only the code around the radio is tested. P11 in [plan.md](plan.md#m0-prototypes) stays open until then, and may change this section.
 
 | Type | Message | From | Body |
 |---|---|---|---|

@@ -337,5 +337,26 @@ fn only_the_right_device_is_looked_for() {
         assert!(!looking.may_be_other(""));
         // Two typed codes can share their public digits, which is why the name proves nothing.
         assert!(!looking.may_be_other(&service(&other)) || service(&other)[..3] == service(&world)[..3]);
+
+        let bluetooth = |world: &World| world.devices.each_ref().map(PairingSession::bluetooth_service);
+        assert_eq!(bluetooth(&world)[PHONE], bluetooth(&world)[MAC]);
+        assert!(bluetooth(&world) != bluetooth(&other) || service(&other)[..3] == service(&world)[..3]);
+    }
+}
+
+#[test]
+fn wifi_and_bluetooth_can_connect_at_once() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        for first_lasts in [true, false] {
+            let mut world = make();
+            let first = world.connect();
+            world.connect();
+            if !first_lasts {
+                world.drop_connection(first);
+                world.connect();
+            }
+            world.run();
+            world.assert_added();
+        }
     }
 }

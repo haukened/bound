@@ -251,6 +251,12 @@ impl Pairing {
         self.lock().session.may_be_other(service_name)
     }
 
+    /// The 16 bytes of the UUID of the Bluetooth service to advertise while showing a code, and to
+    /// look for otherwise.
+    pub fn bluetooth_service(&self) -> Vec<u8> {
+        self.lock().session.bluetooth_service().into()
+    }
+
     /// The addresses in the scanned code that are on one of these networks. Connect to no others.
     pub fn nearby_addresses(&self, networks: Vec<AttachedNetwork>) -> Vec<PairingAddress> {
         let networks: Vec<_> = networks.iter().filter_map(|n| Network::new(n.ip.parse().ok()?, n.prefix).ok()).collect();

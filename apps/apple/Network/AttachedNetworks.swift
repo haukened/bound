@@ -1,6 +1,19 @@
 import Foundation
 import Network
 
+/// Whether there's a network, or Wi-Fi is at least on. Two Apple devices can then find each other
+/// without a network, over a link of their own called awdl0. No API says it more directly.
+func mayReachNetwork() -> Bool {
+    guard attachedNetworks().isEmpty else { return true }
+    var first: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&first) == 0 else { return true }
+    defer { freeifaddrs(first) }
+    return sequence(first: first) { $0?.pointee.ifa_next }.contains { item in
+        guard let item = item?.pointee else { return false }
+        return Int32(item.ifa_flags) & IFF_UP != 0 && String(cString: item.ifa_name) == "awdl0"
+    }
+}
+
 /// The Wi-Fi and wired networks this device is directly attached to.
 func attachedNetworks() -> [AttachedNetwork] {
     var first: UnsafeMutablePointer<ifaddrs>?
