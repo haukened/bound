@@ -253,6 +253,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bound-relay-core"
+version = "0.1.0"
+dependencies = [
+ "bound-domain",
+ "bound-wire",
+ "p256",
+ "sha2",
+]
+
+[[package]]
 name = "bound-store"
 version = "0.1.0"
 dependencies = [

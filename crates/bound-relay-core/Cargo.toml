@@ -1,0 +1,19 @@
+[package]
+name = "bound-relay-core"
+description = "What a Bound relay accepts, keeps and hands out. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bound-domain = { path = "../bound-domain" }
+bound-wire = { path = "../bound-wire" }
+sha2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+
+[lints]
+workspace = true

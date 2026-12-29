@@ -1,0 +1,158 @@
+//! Identities, their logs and their devices' prekeys.
+use alloc::vec::Vec;
+
+use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MergeOutcome};
+use bound_wire::{
+    LogEntries, LogHead, MAX_LOG_ENTRIES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_registration,
+    decode_signed_prekeys, encode_entry, encode_log_entries, prekeys_to_sign,
+};
+use sha2::{Digest, Sha256};
+
+use crate::{PartStore, PrekeyKind, Prekeys, Refusal, Relay, RelayStore, Session, StoreError, access::signed_by_active};
+
+/// The most entry bytes in one answer.
+const RUN_BYTES: usize = 512 * 1024;
+/// How long an invite works.
+const INVITE_SECONDS: u64 = 24 * 60 * 60;
+
+impl<S: RelayStore, P: PartStore> Relay<S, P> {
+    /// Lets one more identity in, whoever has this random code first. Only its hash is kept.
+    pub fn invite(&mut self, code: &[u8; 16], now: u64) -> Result<(), StoreError> {
+        self.store.add_invite(Sha256::digest(code).into(), now.saturating_add(INVITE_SECONDS))
+    }
+
+    /// `POST /v1/identities`. A device of the new identity makes the request. If the identity is
+    /// here already, this works without an invite, as the answer to the first try may be lost.
+    pub fn register(&mut self, proof: &[u8], path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
+        let (caller, signature) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
+        let (code, log) = decode_registration(body).map_err(|_| Refusal::Malformed)?;
+        if let Some(known) = self.store.log(caller.identity)? {
+            return self.check_with(&known, &caller, &signature, "POST", path, body, now);
+        }
+        // Checking a whole log takes a while, so strangers don't get that far.
+        let code = Sha256::digest(code).into();
+        if !self.store.has_invite(code, now)? {
+            return Err(Refusal::BadInvite);
+        }
+        let log = checked(decode_log(log).map_err(|_| Refusal::Malformed)?)?;
+        if log.id() != caller.identity {
+            return Err(Refusal::Malformed);
+        }
+        let session = self.check_with(&log, &caller, &signature, "POST", path, body, now)?;
+        if self.store.register(code, now, &log, recovery_hash(&log))? { Ok(session) } else { Err(Refusal::BadInvite) }
+    }
+
+    /// `GET /v1/identities/{id}/log?from=`. Entries from this position on, as many as fit.
+    pub fn log_from(&self, session: &Session, from: u64) -> Result<Vec<u8>, Refusal> {
+        run(&self.log_of(session)?, from)
+    }
+
+    /// `GET /v1/recovery/{hash}?from=`. The same for someone who has only the recovery key.
+    pub fn recover(&self, recovery: [u8; 32], from: u64) -> Result<Vec<u8>, Refusal> {
+        let identity = self.store.identity_with(recovery)?.ok_or(Refusal::NotFound)?;
+        run(&self.store.log(identity)?.ok_or(Refusal::NotFound)?, from)
+    }
+
+    /// `POST /v1/identities/{id}/log`. Anyone may bring entries, as their signatures speak for
+    /// themselves. `Conflict` means that the relay has something that the sender lacks.
+    pub fn add_entries(&mut self, identity: EntryHash, body: &[u8]) -> Result<(), Refusal> {
+        let mut log = self.store.log(identity)?.ok_or(Refusal::NotFound)?;
+        let new = decode_log_entries(body).map_err(|_| Refusal::Malformed)?;
+        let first = usize::try_from(new.first).map_err(|_| Refusal::Malformed)?;
+        let before = log.entries().get(..first).ok_or(Refusal::Conflict)?;
+        if first + new.entries.len() > MAX_LOG_ENTRIES {
+            return Err(Refusal::TooLarge);
+        }
+        // Entries that don't fit what's here can be from a log that split off earlier.
+        if new.entries.first().is_some_and(|entry| entry.content().previous != before.last().map_or(EntryHash::NONE, Entry::hash)) {
+            return Err(Refusal::Conflict);
+        }
+        let theirs = checked(before.iter().cloned().chain(new.entries))?;
+        match log.merge(&theirs) {
+            MergeOutcome::Unchanged => return Ok(()),
+            MergeOutcome::Extended | MergeOutcome::Replaced => {}
+            MergeOutcome::KeptOurs | MergeOutcome::Conflict | MergeOutcome::DifferentIdentity => {
+                return Err(Refusal::Conflict);
+            }
+        }
+        self.store.save_log(&log, recovery_hash(&log))?;
+        for (id, _) in log.devices().filter(|(_, record)| !record.active) {
+            self.store.remove_prekeys(*id)?;
+        }
+        Ok(())
+    }
+
+    /// `PUT /v1/devices/{id}/prekeys`. Keeps a batch that the caller made for another of its
+    /// owner's devices.
+    pub fn publish_prekeys(&mut self, session: &Session, body: &[u8]) -> Result<(), Refusal> {
+        let log = self.log_of(session)?;
+        let (bytes, signature) = decode_signed_prekeys(body).map_err(|_| Refusal::Malformed)?;
+        let batch = decode_prekeys(bytes).map_err(|_| Refusal::Malformed)?;
+        signed_by_active(&log, batch.device, &prekeys_to_sign(bytes), &signature)?;
+        if batch.device != session.device || batch.sender == batch.device || log.active(&batch.sender).is_none() {
+            return Err(Refusal::Forbidden);
+        }
+        let kind = if batch.is_fallback { PrekeyKind::Fallback } else { PrekeyKind::OneTime };
+        let prekeys = Prekeys { signed: body.into(), time: batch.time, keys: batch.keys.len() as u64, fetched: false };
+        Ok(self.store.save_prekeys(batch.device, batch.sender, kind, &prekeys)?)
+    }
+
+    /// `GET /v1/devices/{id}/prekeys`. The signed batches that the device made for the caller. They
+    /// stay until newer ones come, in case this answer is lost, so the caller must tell by their
+    /// time which it had before.
+    pub fn fetch_prekeys(&mut self, session: &Session, from: DeviceId) -> Result<Vec<Vec<u8>>, Refusal> {
+        if self.log_of(session)?.active(&from).is_none() {
+            return Err(Refusal::NotFound);
+        }
+        let mut batches = Vec::new();
+        for kind in [PrekeyKind::OneTime, PrekeyKind::Fallback] {
+            let Some(mut prekeys) = self.store.prekeys(from, session.device, kind)? else {
+                continue;
+            };
+            if !prekeys.fetched {
+                prekeys.fetched = true;
+                self.store.save_prekeys(from, session.device, kind, &prekeys)?;
+            }
+            batches.push(prekeys.signed);
+        }
+        Ok(batches)
+    }
+
+    /// What each other device could still pick up of the caller's prekeys.
+    pub(crate) fn published(&self, session: &Session, log: &IdentityLog) -> Result<Vec<(DeviceId, PrekeysLeft)>, Refusal> {
+        let others = log.devices().filter(|(id, record)| record.active && **id != session.device);
+        others
+            .map(|(id, _)| {
+                let one_time = self.store.prekeys(session.device, *id, PrekeyKind::OneTime)?.filter(|p| !p.fetched).map_or(0, |p| p.keys);
+                let fallback = self.store.prekeys(session.device, *id, PrekeyKind::Fallback)?.map(|p| p.time);
+                Ok((*id, PrekeysLeft { one_time, fallback }))
+            })
+            .collect()
+    }
+}
+
+/// The newest entry.
+pub(crate) fn head(log: &IdentityLog) -> LogHead {
+    LogHead { sequence: log.entries().len().saturating_sub(1) as u64, hash: log.head() }
+}
+
+/// What a log is found by when every device is lost. Someone who knows the hash can't make the
+/// recovery key from it.
+fn recovery_hash(log: &IdentityLog) -> [u8; 32] {
+    Sha256::digest(log.recovery().signing_key.as_bytes()).into()
+}
+
+fn checked(entries: impl IntoIterator<Item = Entry>) -> Result<IdentityLog, Refusal> {
+    IdentityLog::from_entries(entries).map_err(|_| Refusal::Malformed)
+}
+
+fn run(log: &IdentityLog, from: u64) -> Result<Vec<u8>, Refusal> {
+    let rest = usize::try_from(from).ok().and_then(|from| log.entries().get(from..)).ok_or(Refusal::NotFound)?;
+    let mut size = 0;
+    let fits = rest.iter().take_while(|entry| {
+        size += encode_entry(entry).len();
+        size <= RUN_BYTES
+    });
+    let entries: Vec<_> = fits.cloned().collect();
+    Ok(encode_log_entries(&LogEntries { first: from, is_last: entries.len() == rest.len(), entries }))
+}
