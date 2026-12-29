@@ -231,7 +231,7 @@ private final class Storage: NearbyStorage {
     }
     func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
         _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
-        return try connection.placed(isDone: true)
+        return try connection.placed(result: .done)
     }
 
     func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] { try connection.sayPrekeysLeft(store: store) }

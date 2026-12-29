@@ -10,13 +10,21 @@ use bound_domain::{CHUNK_BYTES, DeviceId, Outcome, Problem, TransferId, Transfer
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};
 
-use crate::{BoundError, DeviceSigner, NearbyStep, Transfers, transfers::write_receipt};
+use crate::{
+    BoundError, DeviceSigner, NearbyStep, Transfers,
+    transfers::{Claim, write_receipt},
+};
+
+/// The most offers that one connection keeps.
+const MAX_OFFERS: usize = 1000;
 
 /// The part of an offer that this device's agreement key opens.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SealedFileKey {
     /// The transfer.
     pub transfer: Vec<u8>,
+    /// The device that sends it. Only its prekeys can fit.
+    pub sender: Vec<u8>,
     /// The ID of the prekey that's needed too, for `find_prekey`.
     pub prekey: Vec<u8>,
     /// The HPKE key share, 65 bytes.
@@ -25,6 +33,17 @@ pub struct SealedFileKey {
     pub ciphertext: Vec<u8>,
     /// The HPKE associated data.
     pub context: Vec<u8>,
+}
+
+/// What came of putting a file where it belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PlaceResult {
+    /// It's there.
+    Done,
+    /// The disk is full.
+    DiskFull,
+    /// The folder can't be used now. The file waits.
+    Unavailable,
 }
 
 /// What a connection knows about files.
@@ -45,7 +64,7 @@ pub(crate) struct Exchange {
     queue: VecDeque<(TransferId, Opened)>,
     arriving: Option<Incoming>,
     /// A file that's here, until the app has put it where it belongs, and its receipt.
-    placing: Option<(TransferId, Vec<u8>)>,
+    placing: Option<(Claim, Vec<u8>)>,
 }
 
 struct Outgoing {
@@ -55,10 +74,9 @@ struct Outgoing {
 }
 
 struct Incoming {
-    id: TransferId,
+    claim: Claim,
     name: String,
     size: u64,
-    file: PartialFile,
 }
 
 impl Exchange {
@@ -81,6 +99,9 @@ impl Exchange {
     /// Says and asks for whatever is new since last time.
     pub fn update(&mut self, session: &mut Session, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
         let Some(other) = session.other().filter(|_| session.is_ready()) else { return Ok(Vec::new()) };
+        if self.is_in_conflict(session)? {
+            return Ok(Vec::new());
+        }
         let all = self.transfers.store.lock().transfers()?;
         let mut steps = Vec::new();
         // Oldest first.
@@ -114,6 +135,8 @@ impl Exchange {
     pub fn handle(&mut self, session: &mut Session, step: Step, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
         let Some(other) = session.other() else { return Ok(Vec::new()) };
         match step {
+            // Which devices belong to the owner is in doubt.
+            Step::Offered(_) | Step::Accepted { .. } if self.is_in_conflict(session)? => Ok(Vec::new()),
             Step::Offered(offer) => self.offered(session, other, *offer, now),
             Step::Accepted { transfer, first } => {
                 let known = self.known(Direction::Sending, transfer, other)?;
@@ -147,12 +170,18 @@ impl Exchange {
             self.sending = None;
             return Vec::new();
         }
-        let Ok(sealed) = bound_store::read_sealed_chunk(&self.transfers.file(Direction::Sending, sending.id), sending.next) else {
-            let id = sending.id;
-            self.sending = None;
-            let store = &self.transfers.store;
-            let _ = store.lock().move_transfer(Direction::Sending, id, TransferState::Waiting, TransferState::Failed(Problem::Damaged), None);
-            return [vec![NearbyStep::TransfersChanged], session.close().into_iter().filter_map(plain).collect()].concat();
+        let sealed = match bound_store::read_sealed_chunk(&self.transfers.file(Direction::Sending, sending.id), sending.next) {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                let id = sending.id;
+                self.sending = None;
+                // Otherwise it may work on the next connection.
+                if error == FileError::Damaged {
+                    let failed = TransferState::Failed(Problem::Damaged);
+                    let _ = self.transfers.store.lock().move_transfer(Direction::Sending, id, TransferState::Waiting, failed, None);
+                }
+                return [vec![NearbyStep::TransfersChanged], session.close().into_iter().filter_map(plain).collect()].concat();
+            }
         };
         let steps = session.chunk(sending.next, &sealed, now);
         sending.next += 1;
@@ -172,8 +201,18 @@ impl Exchange {
     ) -> Result<Vec<NearbyStep>, BoundError> {
         let (Some(other), true) = (session.other(), self.opening.remove(&id)) else { return Ok(Vec::new()) };
         let Some(offer) = self.offers.get(&id) else { return Ok(Vec::new()) };
+        // Opening it took a while, and the same file can have come over another connection.
+        let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
+        if let Some(known) = &known {
+            let is_same = self.transfers.is_same(known, offer)?;
+            let is_over = known.state.is_over() && !matches!(known.state, TransferState::Failed(_));
+            if !is_same || is_over {
+                self.offers.remove(&id);
+                let is_answered = is_same && matches!(known.state, TransferState::Delivered | TransferState::Declined);
+                return if is_answered { self.repeat_receipt(session, known, false) } else { Ok(Vec::new()) };
+            }
+        }
         let opened = found.and_then(|(inner, prekey)| Opened::new(session.log(), offer, inner, &prekey).ok());
-        let known = self.known(Direction::Receiving, id, other)?;
         let Some(opened) = opened else { return self.fail(session, id, known, Problem::CannotOpen, now) };
         let wanted = if save_automatically { TransferState::Accepted } else { TransferState::Waiting };
         let mut steps = Vec::new();
@@ -209,10 +248,21 @@ impl Exchange {
         Ok(steps)
     }
 
-    /// The app put a file where it belongs, or couldn't. Then it waits until [`Self::update`].
-    pub fn placed(&mut self, session: &mut Session, is_done: bool, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
-        let Some((id, receipt)) = self.placing.take().filter(|_| is_done) else { return Ok(Vec::new()) };
-        let transfer = self.transfers.store.lock().transfer(Direction::Receiving, id)?.ok_or(BoundError::Changed)?;
+    /// The app put a file where it belongs, or couldn't.
+    pub fn placed(&mut self, session: &mut Session, result: PlaceResult, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
+        // Nobody else may have the file until this is written down.
+        let Some((claim, receipt)) = self.placing.take() else { return Ok(Vec::new()) };
+        let id = claim.id();
+        let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
+        match result {
+            PlaceResult::Done => {}
+            PlaceResult::Unavailable => return Ok(self.start_next(session, now)),
+            PlaceResult::DiskFull => {
+                PartialFile::delete(&self.transfers.file(Direction::Receiving, id));
+                return self.fail(session, id, known, Problem::NoSpace, now);
+            }
+        }
+        let transfer = known.ok_or(BoundError::Changed)?;
         self.offers.remove(&id);
         self.transfers.end(&transfer, TransferState::Delivered, Some(&receipt))?;
         let sent = session.receipt(id, &receipt, false).into_iter().filter_map(plain).collect();
@@ -223,16 +273,18 @@ impl Exchange {
     fn offered(&mut self, session: &mut Session, other: DeviceId, offer: Offer, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
         let id = offer.preamble.transfer;
         let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
-        if let Some(known) = &known {
-            // The same name for something else could replace what the owner said yes to.
-            let is_same = known.other == other && self.transfers.offer(known)?.is_none_or(|first| first == offer);
-            if !is_same {
-                return Ok(Vec::new());
-            }
+        if let Some(known) = &known
+            && (known.other != other || !self.transfers.is_same(known, &offer)?)
+        {
+            return Ok(Vec::new());
         }
         let answer = bound_client::on_offer(session.log(), self.me, other, &offer, known.as_ref().map(|known| known.state), now);
         match (answer, known) {
             (OnOffer::Ignore, _) => Ok(Vec::new()),
+            // Replacing one that's being opened would mix them up.
+            (OnOffer::Open | OnOffer::Accept | OnOffer::KeepAsking, _) if self.offers.len() >= MAX_OFFERS || self.opening.contains(&id) => {
+                Ok(Vec::new())
+            }
             (OnOffer::Repeat, Some(known)) => self.repeat_receipt(session, &known, false),
             (OnOffer::Open | OnOffer::Accept, _) => {
                 self.offers.insert(id, offer);
@@ -247,14 +299,13 @@ impl Exchange {
 
     /// Asks the app to open an offer, unless that's done or going on.
     fn open(&mut self, id: TransferId) -> Option<NearbyStep> {
-        let is_under_way = self.queue.iter().any(|(queued, _)| *queued == id)
-            || self.arriving.as_ref().is_some_and(|arriving| arriving.id == id)
-            || self.placing.as_ref().is_some_and(|(placing, _)| *placing == id);
+        let is_under_way = self.transfers.is_claimed(id) || self.queue.iter().any(|(queued, _)| *queued == id);
         let offer = self.offers.get(&id).filter(|_| !is_under_way)?;
         let (prekey, sealed) = bound_client::wrapped_for(offer, self.me)?;
         let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
         let key = SealedFileKey {
             transfer: id.0.into(),
+            sender: offer.preamble.sender.0.into(),
             prekey: prekey.0.into(),
             encapsulated_key: encapsulated_key.into(),
             ciphertext: ciphertext.into(),
@@ -268,36 +319,56 @@ impl Exchange {
         if self.arriving.is_some() || self.placing.is_some() || !session.is_ready() {
             return Vec::new();
         }
-        let Some((id, opened)) = self.queue.pop_front() else { return Vec::new() };
-        let (name, size) = (bound_client::safe_file_name(&opened.manifest.name), opened.manifest.size);
-        // If the folder can't be used, the file waits until the next connection.
-        let Ok(file) = PartialFile::open(&self.transfers.file(Direction::Receiving, id), opened.receive()) else { return Vec::new() };
-        let first = file.next_chunk();
-        let is_complete = file.is_complete();
-        self.arriving = Some(Incoming { id, name, size, file });
-        if is_complete {
-            // It was complete before, but couldn't be put where it belongs.
-            return self.complete(session, now).unwrap_or_default();
+        while let Some((id, opened)) = self.queue.pop_front() {
+            let (name, size) = (bound_client::safe_file_name(&opened.manifest.name), opened.manifest.size);
+            // Another connection may have it, or may have finished it. Only look after claiming it.
+            let Some(mut claim) = self.transfers.claim(id) else { continue };
+            let known = self.transfers.store.lock().transfer(Direction::Receiving, id);
+            if !known.is_ok_and(|known| known.is_some_and(|known| known.state == TransferState::Accepted)) {
+                continue;
+            }
+            // If the folder can't be used, the file waits until the next connection.
+            let Ok(file) = claim.open(opened) else { continue };
+            let (first, is_complete) = (file.next_chunk(), file.is_complete());
+            self.arriving = Some(Incoming { claim, name, size });
+            if is_complete {
+                // It was complete before, but couldn't be put where it belongs.
+                return self.complete(session, now).unwrap_or_default();
+            }
+            return session.accept(id, first).into_iter().filter_map(plain).collect();
         }
-        session.accept(id, first).into_iter().filter_map(plain).collect()
+        Vec::new()
+    }
+
+    /// Whether another version of the log is waiting for the owner's decision.
+    fn is_in_conflict(&self, session: &Session) -> Result<bool, BoundError> {
+        Ok(bound_client::load_conflicting(&*self.transfers.store.lock(), session.log())?.is_some())
     }
 
     fn chunk(&mut self, session: &mut Session, id: TransferId, sealed: &[u8], now: u64) -> Result<Vec<NearbyStep>, BoundError> {
-        let Some(arriving) = self.arriving.as_mut().filter(|arriving| arriving.id == id) else { return Ok(Vec::new()) };
-        match arriving.file.append(sealed) {
+        let Some(arriving) = self.arriving.as_mut().filter(|arriving| arriving.claim.id() == id) else { return Ok(Vec::new()) };
+        let Some(file) = arriving.claim.file() else { return Ok(Vec::new()) };
+        match file.append(sealed) {
             Ok(()) => {}
-            Err(FileError::Unavailable) => return Ok(session.close().into_iter().filter_map(plain).collect()),
+            Err(FileError::Unavailable) => {
+                // Some of the chunk may be there, so the file is checked again before it goes on.
+                arriving.claim.take();
+                self.arriving = None;
+                return Ok(session.close().into_iter().filter_map(plain).collect());
+            }
             Err(error) => {
                 let is_full = error == FileError::NoSpace;
+                arriving.claim.take();
                 self.arriving = None;
                 PartialFile::delete(&self.transfers.file(Direction::Receiving, id));
                 let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
                 return self.fail(session, id, known, if is_full { Problem::NoSpace } else { Problem::Damaged }, now);
             }
         }
-        let bytes = (arriving.file.next_chunk() * CHUNK_BYTES).min(arriving.size);
+        let bytes = (file.next_chunk() * CHUNK_BYTES).min(arriving.size);
+        let is_complete = file.is_complete();
         let mut steps = vec![NearbyStep::Progress { transfer: id.0.into(), is_sending: false, bytes }];
-        if arriving.file.is_complete() {
+        if is_complete {
             steps.extend(self.complete(session, now)?);
         }
         Ok(steps)
@@ -305,7 +376,8 @@ impl Exchange {
 
     /// Every chunk is here.
     fn complete(&mut self, session: &mut Session, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
-        let Some(Incoming { id, name, file, .. }) = self.arriving.take() else { return Ok(Vec::new()) };
+        let Some(Incoming { mut claim, name, .. }) = self.arriving.take() else { return Ok(Vec::new()) };
+        let (id, Some(file)) = (claim.id(), claim.take()) else { return Ok(Vec::new()) };
         let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
         match file.finish() {
             Ok(()) => {}
@@ -318,7 +390,7 @@ impl Exchange {
         let Some(offer) = self.offers.get(&id) else { return Ok(Vec::new()) };
         // Signed first. If it can't be signed now, saving the file would only save it twice.
         let receipt = write_receipt(offer, self.me, Outcome::Delivered, now, &*self.signer).ok_or(BoundError::Unavailable)?;
-        self.placing = Some((id, receipt));
+        self.placing = Some((claim, receipt));
         let path = self.transfers.file(Direction::Receiving, id).to_string_lossy().into_owned();
         Ok(vec![NearbyStep::PlaceFile { transfer: id.0.into(), path, name }])
     }
@@ -338,8 +410,9 @@ impl Exchange {
             self.transfers.end(&known, TransferState::Failed(problem), None)?;
             steps.push(NearbyStep::TransfersChanged);
         }
-        let Some(offer) = self.offers.get(&id) else { return Ok(steps) };
-        let receipt = write_receipt(offer, self.me, Outcome::Failed(problem), now, &*self.signer).ok_or(BoundError::Unavailable)?;
+        // If it's tried again, it's offered again.
+        let Some(offer) = self.offers.remove(&id) else { return Ok(steps) };
+        let receipt = write_receipt(&offer, self.me, Outcome::Failed(problem), now, &*self.signer).ok_or(BoundError::Unavailable)?;
         steps.extend(session.receipt(id, &receipt, is_halfway).into_iter().filter_map(plain));
         steps.extend(self.start_next(session, now));
         Ok(steps)
@@ -372,8 +445,8 @@ impl Exchange {
     /// Stops receiving a file. Returns whether some of it was on the way.
     fn drop_incoming(&mut self, id: TransferId) -> bool {
         self.queue.retain(|(queued, _)| *queued != id);
-        self.placing = self.placing.take().filter(|(placing, _)| *placing != id);
-        self.arriving.take_if(|arriving| arriving.id == id).is_some()
+        self.placing = self.placing.take().filter(|(claim, _)| claim.id() != id);
+        self.arriving.take_if(|arriving| arriving.claim.id() == id).is_some()
     }
 
     fn known(&self, direction: Direction, id: TransferId, other: DeviceId) -> Result<Option<Transfer>, BoundError> {

@@ -75,6 +75,7 @@ pub struct PartialFile {
     file: File,
     hashes: File,
     unsealing: Unsealing,
+    length: u64,
 }
 
 impl PartialFile {
@@ -100,7 +101,12 @@ impl PartialFile {
         file.seek(SeekFrom::End(0))?;
         hashes.set_len(unsealing.next_chunk() * 32)?;
         hashes.seek(SeekFrom::End(0))?;
-        Ok(Self { path: path.into(), file, hashes, unsealing })
+        Ok(Self { path: path.into(), file, hashes, unsealing, length: good })
+    }
+
+    /// Whether the file is still on disk.
+    pub fn is_there(&self) -> bool {
+        self.path.exists()
     }
 
     /// The first chunk that's needed.
@@ -117,13 +123,15 @@ impl PartialFile {
     pub fn append(&mut self, sealed: &[u8]) -> Result<(), FileError> {
         let plain = self.unsealing.open(sealed).map_err(|_| FileError::Damaged)?;
         self.file.write_all(&plain)?;
+        self.length += plain.len() as u64;
         Ok(self.hashes.write_all(&Sha256::digest(&plain))?)
     }
 
     /// Checks the whole file and makes sure that it's on disk. If it's the wrong one, it's deleted.
     /// Call [`PartialFile::delete`] once it's where it belongs.
     pub fn finish(self) -> Result<(), FileError> {
-        if !self.unsealing.is_genuine() {
+        // What was checked is what was written. The length shows whether anyone else wrote too.
+        if !self.unsealing.is_genuine() || fs::metadata(&self.path)?.len() != self.length {
             Self::delete(&self.path);
             return Err(FileError::Damaged);
         }
@@ -146,8 +154,15 @@ fn hashes_of(path: &Path) -> PathBuf {
 fn move_over(file: &Path, place: &Path) -> io::Result<()> {
     match fs::rename(file, place) {
         Err(error) if error.kind() == ErrorKind::CrossesDevices => {
-            fs::copy(file, place)?;
-            File::open(place)?.sync_all()?;
+            // Under a hidden name first, so that nobody sees half a file. After a crash, the next
+            // try uses the same one.
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let copy = place.with_file_name(format!(".bound-{name}"));
+            let copied = fs::copy(file, &copy).and_then(|_| File::open(&copy)?.sync_all()).and_then(|()| fs::rename(&copy, place));
+            if copied.is_err() {
+                let _ = fs::remove_file(&copy);
+            }
+            copied?;
             fs::remove_file(file)
         }
         result => result,

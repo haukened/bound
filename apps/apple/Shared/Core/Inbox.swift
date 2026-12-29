@@ -8,4 +8,6 @@ protocol Inbox: Sendable {
     var savesAutomatically: Bool { get }
     /// Moves a file that arrived into the folder. Throws if the folder can't be used now.
     func place(_ file: ArrivedFile) throws
+    /// Forgets where files were saved.
+    func forgetPlaces()
 }

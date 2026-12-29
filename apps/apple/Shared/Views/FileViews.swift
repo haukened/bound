@@ -1,4 +1,6 @@
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// What a file looks like: its picture, or a symbol for its kind.
 struct FilePicture: View {
@@ -26,8 +28,15 @@ struct FilePicture: View {
 
 private extension Image {
     init?(jpegAt path: String) {
-        guard let data = FileManager.default.contents(atPath: path) else { return nil }
-        self.init(picture: data)
+        // It may come from another device, so it's opened only as what it should be, and never large.
+        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil),
+              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+              let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = about[kCGImagePropertyPixelWidth] as? Int, let height = about[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) <= 2048,
+              let picture = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
+        self.init(decorative: picture, scale: 1)
     }
 }
 

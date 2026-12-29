@@ -59,7 +59,7 @@ final class FilesModel {
             for file in all where file.status.isOver { moved[file.id] = nil }
             try await vault.destroySpentPrekeys()
         } catch {
-            log.error("Files not listed: \(error, privacy: .public)")
+            log.error("Files not listed: \(error.kind, privacy: .public)")
         }
     }
 

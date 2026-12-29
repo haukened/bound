@@ -13,7 +13,7 @@ mod pairing;
 mod transfers;
 
 pub use conflict::*;
-pub use exchange::SealedFileKey;
+pub use exchange::{PlaceResult, SealedFileKey};
 pub use nearby::*;
 pub use pairing::*;
 pub use transfers::*;

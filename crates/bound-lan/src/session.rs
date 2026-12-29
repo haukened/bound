@@ -20,6 +20,9 @@ const CANCEL: u8 = 9;
 const PREKEYS_LEFT: u8 = 10;
 const PREKEYS: u8 = 11;
 
+/// The most bytes of offers that wait while this side saves the log.
+const MAX_EARLY: usize = 8 * 1024 * 1024;
+
 /// How long a stranger can hold a connection open.
 const TO_OPEN: Duration = Duration::from_secs(10);
 /// How long either side can say nothing.
@@ -108,6 +111,8 @@ pub struct Session {
     named: BTreeSet<TransferId>,
     /// What arrives now, and the number of its next chunk.
     receiving: Option<(TransferId, u64)>,
+    /// What the other device said about files while this one was still saving the log.
+    early: Vec<(u8, Vec<u8>)>,
 }
 
 impl Session {
@@ -130,6 +135,7 @@ impl Session {
             new_prekeys: Vec::new(),
             named: BTreeSet::new(),
             receiving: None,
+            early: Vec::new(),
         };
         let steps = session.handle(events);
         (session, steps)
@@ -302,6 +308,10 @@ impl Session {
                 Ok(vec![Step::KeepPrekeys(batch)])
             }
             (kind, Some(_)) if self.ready => self.transfer_message(kind, body),
+            (OFFER | CANCEL, Some(_)) if self.early.iter().map(|(_, body)| body.len()).sum::<usize>() + body.len() <= MAX_EARLY => {
+                self.early.push((kind, body.into()));
+                Ok(Vec::new())
+            }
             _ => Err(Failed),
         }
     }
@@ -355,6 +365,9 @@ impl Session {
                     if result == Synced::Ready {
                         self.ready = true;
                         steps.extend(self.left.map(|_| Step::TopUp));
+                        for (kind, body) in core::mem::take(&mut self.early) {
+                            steps.extend(self.transfer_message(kind, &body).unwrap_or_else(|_| self.close()));
+                        }
                     } else {
                         steps.extend(self.close());
                     }

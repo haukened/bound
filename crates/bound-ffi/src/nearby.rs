@@ -12,7 +12,7 @@ use bound_lan::{Me, Role, Session, Step};
 
 use crate::{
     BoundError, BoundStore, Identity, Transfers,
-    exchange::{Exchange, SealedFileKey},
+    exchange::{Exchange, PlaceResult, SealedFileKey},
     number, rng,
 };
 
@@ -286,12 +286,12 @@ impl NearbyConnection {
         exchange.opened(session, id, found, save_automatically, unix_now())
     }
 
-    /// The answer to `PlaceFile`: whether the file is in its folder. If not, it waits.
-    pub fn placed(&self, is_done: bool) -> Result<Vec<NearbyStep>, BoundError> {
+    /// The answer to `PlaceFile`.
+    pub fn placed(&self, result: PlaceResult) -> Result<Vec<NearbyStep>, BoundError> {
         let Running {
             session, exchange, ..
         } = &mut *self.lock();
-        exchange.placed(session, is_done, unix_now())
+        exchange.placed(session, result, unix_now())
     }
 
     /// Keeps the other device's version of the log for the owner to look at. Call on `Conflict`.

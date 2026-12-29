@@ -30,6 +30,7 @@ uniffi = "0.33"
 [dev-dependencies]
 hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "nistp"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
 # Not the workspace's lints: the generated code needs `unsafe`, which they forbid.
 [lints.rust]

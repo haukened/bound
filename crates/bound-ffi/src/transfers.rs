@@ -1,11 +1,13 @@
 //! Files on their way to and from the owner's other devices.
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, SystemTime},
 };
 
-use bound_client::{CannotSend, Direction, FileInfo, Offer, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
+use bound_client::{CannotSend, Direction, FileInfo, Offer, Opened, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
 use bound_domain::{DeviceId, Outcome, Problem, Signature, TransferId, TransferState};
 use bound_store::{FileError, PartialFile};
 
@@ -103,6 +105,9 @@ pub struct SpentPrekey {
     pub prekey: Vec<u8>,
 }
 
+/// A file without a record is only deleted when it's this old, since another process may be making it.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Every transfer that this device knows. Its methods can take long, so call them off the main thread.
 #[derive(uniffi::Object)]
 pub struct Transfers {
@@ -110,6 +115,9 @@ pub struct Transfers {
     outbox: PathBuf,
     arriving: PathBuf,
     thumbnails: PathBuf,
+    /// Arriving files that a connection has claimed, and those that one left halfway. Checking what's
+    /// there of a large file takes long, so that's only done once.
+    claims: Mutex<BTreeMap<TransferId, Option<PartialFile>>>,
 }
 
 #[uniffi::export]
@@ -118,10 +126,17 @@ impl Transfers {
     #[uniffi::constructor]
     pub fn new(store: Arc<BoundStore>, folder: &str) -> Result<Arc<Self>, BoundError> {
         let folder = Path::new(folder);
-        let new = Self { store, outbox: folder.join("Outbox"), arriving: folder.join("Arriving"), thumbnails: folder.join("Thumbnails") };
+        let new = Self {
+            store,
+            outbox: folder.join("Outbox"),
+            arriving: folder.join("Arriving"),
+            thumbnails: folder.join("Thumbnails"),
+            claims: Mutex::default(),
+        };
         for folder in [&new.outbox, &new.arriving, &new.thumbnails] {
             fs::create_dir_all(folder).map_err(FileError::from)?;
         }
+        new.delete_leftovers()?;
         Ok(Arc::new(new))
     }
 
@@ -247,6 +262,49 @@ impl Transfers {
 }
 
 impl Transfers {
+    /// Deletes files that a crash left without a record.
+    fn delete_leftovers(&self) -> Result<(), BoundError> {
+        let all = self.store.lock().transfers()?;
+        for (folder, direction) in [(&self.outbox, Direction::Sending), (&self.arriving, Direction::Receiving)] {
+            for file in fs::read_dir(folder).map_err(FileError::from)?.flatten() {
+                let name = file.file_name();
+                let is_known = all.iter().any(|t| t.direction == direction && name.to_string_lossy().starts_with(&hex(t.id)));
+                let changed = file.metadata().and_then(|about| about.modified()).unwrap_or_else(|_| SystemTime::now());
+                if !is_known && changed.elapsed().is_ok_and(|age| age > LEFT_BEHIND) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn claims(&self) -> MutexGuard<'_, BTreeMap<TransferId, Option<PartialFile>>> {
+        self.claims.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a connection is receiving this file.
+    pub(crate) fn is_claimed(&self, id: TransferId) -> bool {
+        self.claims().get(&id).is_some_and(Option::is_none)
+    }
+
+    /// Lets one connection receive a file. Two devices are often connected twice, and may offer the
+    /// same file on both.
+    pub(crate) fn claim(self: &Arc<Self>, id: TransferId) -> Option<Claim> {
+        let mut claims = self.claims();
+        let file = match claims.get_mut(&id) {
+            Some(free) => Some(free.take()?),
+            None => None,
+        };
+        claims.insert(id, None);
+        Some(Claim { transfers: self.clone(), id, file })
+    }
+
+    /// Whether an offer is the one that a known transfer began with. The same name for something
+    /// else could replace what the owner said yes to.
+    pub(crate) fn is_same(&self, known: &Transfer, offer: &Offer) -> Result<bool, BoundError> {
+        Ok(known.other == offer.preamble.sender && self.offer(known)?.is_none_or(|first| first == *offer))
+    }
+
     fn find(&self, direction: Direction, id: Vec<u8>) -> Result<Transfer, BoundError> {
         let id = TransferId(id.try_into().map_err(|_| BoundError::Invalid)?);
         self.store.lock().transfer(direction, id)?.ok_or(BoundError::Changed)
@@ -302,9 +360,60 @@ impl Transfers {
             store.drop_offer(transfer.direction, transfer.id)?;
         }
         if !state.needs_file() {
+            if transfer.direction == Direction::Receiving {
+                self.claims().retain(|id, file| *id != transfer.id || file.is_none());
+            }
             PartialFile::delete(&self.file(transfer.direction, transfer.id));
         }
+        // Nobody needs to see again what they didn't want or never got.
+        if matches!(state, TransferState::Declined | TransferState::Expired | TransferState::Cancelled) {
+            let _ = fs::remove_file(self.thumbnail(transfer.direction, transfer.id));
+        }
         Ok(())
+    }
+}
+
+/// One connection's right to receive a file. Ends when it's dropped.
+pub(crate) struct Claim {
+    transfers: Arc<Transfers>,
+    id: TransferId,
+    file: Option<PartialFile>,
+}
+
+impl Claim {
+    /// The transfer.
+    pub fn id(&self) -> TransferId {
+        self.id
+    }
+
+    /// The file, which starts with what was there before.
+    pub fn open(&mut self, opened: Opened) -> Result<&mut PartialFile, FileError> {
+        let file = match self.file.take() {
+            Some(file) => file,
+            None => PartialFile::open(&self.transfers.file(Direction::Receiving, self.id), opened.receive())?,
+        };
+        Ok(self.file.insert(file))
+    }
+
+    /// The file, once it's open.
+    pub fn file(&mut self) -> Option<&mut PartialFile> {
+        self.file.as_mut()
+    }
+
+    /// Takes the file out, so that whoever claims it next checks it again.
+    pub fn take(&mut self) -> Option<PartialFile> {
+        self.file.take()
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut claims = self.transfers.claims();
+        match self.file.take() {
+            // Unless the transfer ended meanwhile.
+            Some(file) if file.is_there() => claims.insert(self.id, Some(file)),
+            _ => claims.remove(&self.id),
+        };
     }
 }
 

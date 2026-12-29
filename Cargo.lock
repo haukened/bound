@@ -235,6 +235,7 @@ dependencies = [
  "hpke",
  "p256",
  "rand_core",
+ "rusqlite",
  "uniffi",
 ]
 

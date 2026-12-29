@@ -30,6 +30,8 @@ struct FolderInbox: Inbox {
         remember(place, for: file.transfer)
     }
 
+    func forgetPlaces() { Self.settings.removeObject(forKey: Setting.saved) }
+
     /// Changes the folder to one that the owner picked.
     static func use(_ folder: URL) throws {
         let isScoped = folder.startAccessingSecurityScopedResource()

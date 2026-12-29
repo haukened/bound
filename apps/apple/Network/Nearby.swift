@@ -149,7 +149,7 @@ final class Nearby {
             guard let name = try newName() else { return }
             try link.start(as: name)
         } catch {
-            return log.error("Not looking for devices: \(error, privacy: .public)")
+            return log.error("Not looking for devices: \(error.kind, privacy: .public)")
         }
         self.link = link
         clock = Task { [weak self] in
@@ -263,7 +263,7 @@ final class Nearby {
     private func add(on number: UInt64, _ work: @escaping @Sendable () async throws -> [NearbyStep]) {
         sessions[number]?.worker.add {
             do { return try await work() } catch {
-                log.error("Not done: \(error, privacy: .public)")
+                log.error("Not done: \(error.kind, privacy: .public)")
                 return []
             }
         }
@@ -327,7 +327,7 @@ final class Nearby {
                 source = nil
             } catch {
                 // Usually another connection saved the same change first.
-                log.notice("Not saved: \(error, privacy: .public)")
+                log.notice("Not saved: \(error.kind, privacy: .public)")
                 run(connection.close(), on: number)
             }
         }
@@ -339,7 +339,7 @@ final class Nearby {
                 if isConflict { try await storage.noteConflict(on: connection) } else { try await storage.noteContact(on: connection) }
                 await changed()
             } catch {
-                log.error("Not noted: \(error, privacy: .public)")
+                log.error("Not noted: \(error.kind, privacy: .public)")
             }
         }
     }

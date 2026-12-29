@@ -329,7 +329,9 @@ struct Peer {
     folder: std::path::PathBuf,
     prekeys: Vec<NewPrekeySecrets>,
     saves_automatically: bool,
-    can_place: bool,
+    placing: PlaceResult,
+    /// Happens before the first file key is opened.
+    meanwhile: Option<fn(&Peer, &SealedFileKey)>,
     /// How many chunks it takes before the connection breaks.
     chunks: usize,
 }
@@ -339,7 +341,7 @@ impl Peer {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("Inbox")).unwrap();
         let transfers = Transfers::new(app.store.clone(), folder.to_str().unwrap()).unwrap();
-        Self { app, transfers, folder, prekeys: vec![], saves_automatically: false, can_place: true, chunks: usize::MAX }
+        Self { app, transfers, folder, prekeys: vec![], saves_automatically: false, placing: PlaceResult::Done, meanwhile: None, chunks: usize::MAX }
     }
     fn send(&self, to: &Peer, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
         let path = self.folder.join("original");
@@ -347,6 +349,13 @@ impl Peer {
         let file = FileToSend { path: path.to_str().unwrap().into(), name: name.into(), media_type: "image/heic".into(), thumbnail: Some(b"small".to_vec()), expires_at: now() + 1000 };
         let to = to.app.identity().devices().remove(0).id;
         self.transfers.send(&self.app.identity(), to, file, now(), self.signer(), Arc::new(Patient))
+    }
+    fn restart(&mut self) {
+        self.transfers = Transfers::new(self.app.store.clone(), self.folder.to_str().unwrap()).unwrap();
+    }
+    /// Its data, past all the rules.
+    fn data(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.folder.with_added_extension("sqlite")).unwrap()
     }
     fn signer(&self) -> Arc<TestSigner> {
         Arc::new(TestSigner(self.app.first_key))
@@ -387,14 +396,17 @@ impl Peer {
                 vec![]
             }
             NearbyStep::OpenFileKey { key } => {
+                if let Some(meanwhile) = self.meanwhile.take() {
+                    meanwhile(self, &key);
+                }
                 connection.file_key_opened(key.transfer.clone(), self.open(&key), self.saves_automatically).unwrap()
             }
             NearbyStep::SendMore => connection.send_more(),
             NearbyStep::PlaceFile { path, name, .. } => {
-                if self.can_place {
+                if self.placing == PlaceResult::Done {
                     place_file(&path, self.folder.join("Inbox").to_str().unwrap(), &name).unwrap();
                 }
-                connection.placed(self.can_place).unwrap()
+                connection.placed(self.placing).unwrap()
             }
             NearbyStep::Save { .. } => panic!("both know the same"),
             _ => vec![],
@@ -413,24 +425,35 @@ fn now() -> u64 {
 
 /// Connects two devices until they have nothing to say, or one has had enough. `during` can act
 /// for the owners whenever both are quiet, and returns whether it did.
-fn exchange(one: &mut Peer, two: &mut Peer, mut during: impl FnMut(&Peer, &Peer) -> bool) -> [Vec<NearbyStep>; 2] {
+fn exchange(one: &mut Peer, two: &mut Peer, during: impl FnMut(&Peer, &Peer) -> bool) -> [Vec<NearbyStep>; 2] {
+    exchange_over(1, one, two, during)
+}
+/// The same over several connections, which take turns.
+fn exchange_over(count: usize, one: &mut Peer, two: &mut Peer, mut during: impl FnMut(&Peer, &Peer) -> bool) -> [Vec<NearbyStep>; 2] {
     let name = two.app.identity().advertised_name(1_000).unwrap();
     let secret = one.app.identity().recognize(&name, 1_100).unwrap();
-    let sides = [
-        NearbyConnection::connecting(&one.app.identity(), one.signer(), secret, one.transfers.clone()).unwrap(),
-        NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone()).unwrap(),
-    ];
-    let mut waiting = sides.each_ref().map(|side| side.opened());
+    let connect = |_| {
+        [
+            NearbyConnection::connecting(&one.app.identity(), one.signer(), secret, one.transfers.clone()).unwrap(),
+            NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone()).unwrap(),
+        ]
+    };
+    let connections: Vec<_> = (0..count).map(connect).collect();
+    let mut all_waiting: Vec<_> = connections.iter().map(|sides| sides.each_ref().map(|side| side.opened())).collect();
     let mut done = [vec![], vec![]];
+    let mut turn = 0;
     loop {
-        // The second goes first, so that it breaks off before more is sent.
-        let Some(from) = waiting.iter().rposition(|steps| !steps.is_empty()) else {
+        turn += 1;
+        let Some(number) = (turn..turn + count).map(|n| n % count).find(|n| all_waiting[*n].iter().any(|steps| !steps.is_empty())) else {
             if !during(one, two) {
                 return done;
             }
-            waiting = sides.each_ref().map(|side| side.update_transfers().unwrap());
+            all_waiting = connections.iter().map(|sides| sides.each_ref().map(|side| side.update_transfers().unwrap())).collect();
             continue;
         };
+        let (sides, waiting) = (&connections[number], &mut all_waiting[number]);
+        // The second goes first, so that it breaks off before more is sent.
+        let from = waiting.iter().rposition(|steps| !steps.is_empty()).unwrap();
         let step = waiting[from].remove(0);
         if let NearbyStep::Send { bytes } = &step {
             waiting[1 - from].extend(sides[1 - from].received(bytes));
@@ -541,17 +564,17 @@ fn a_broken_transfer_goes_on_and_is_saved_once() {
     assert!(mac.inbox().is_empty());
 
     // The rest arrives, but the folder is gone. The sender must not hear that it was saved.
-    (mac.chunks, mac.can_place) = (usize::MAX, false);
+    (mac.chunks, mac.placing) = (usize::MAX, PlaceResult::Unavailable);
+    mac.restart();
     let [_, told] = exchange(&mut phone, &mut mac, nobody);
     let arrived = |steps: &[NearbyStep]| steps.iter().filter(|step| matches!(step, NearbyStep::Progress { .. })).count();
     assert_eq!(arrived(&told), 1, "only what was missing");
     assert_eq!((phone.statuses(), mac.statuses()), (vec![TransferStatus::Waiting], vec![TransferStatus::Accepted]));
 
-    mac.can_place = true;
+    mac.placing = PlaceResult::Done;
     let [_, told] = exchange(&mut phone, &mut mac, nobody);
     assert_eq!((arrived(&told), mac.inbox()), (0, vec![("Film.mov".into(), file)]));
     assert_eq!(phone.statuses(), [TransferStatus::Delivered]);
-
 }
 
 #[test]
@@ -581,7 +604,7 @@ fn both_sides_can_say_no() {
     assert_eq!(by_id(&mac)[0], TransferStatus::Cancelled);
     phone.transfers.forget(ids[2].clone(), true).unwrap();
     assert_eq!((phone.statuses().len(), phone.waiting_files()), (2, 0));
-    assert_eq!(std::fs::read_dir(phone.folder.join("Thumbnails")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(phone.folder.join("Thumbnails")).unwrap().count(), 0, "nobody needs to see those again");
 }
 
 #[test]
@@ -624,4 +647,130 @@ fn time_runs_out_on_both_sides() {
         assert_eq!(peer.waiting_files(), 0);
     }
     assert_eq!(mac.transfers.accept(mac.transfers.list(now()).unwrap().remove(0).id), Err(BoundError::Changed));
+}
+
+#[test]
+fn a_file_offered_on_two_connections_comes_once() {
+    let (mut phone, mut mac) = peers("twice");
+    mac.saves_automatically = true;
+    let files = [content(3 * MIB + 9), content(2 * MIB)];
+    for (n, file) in files.iter().enumerate() {
+        phone.send(&mac, &format!("{n}"), file).unwrap();
+    }
+    let [_, told] = exchange_over(2, &mut phone, &mut mac, nobody);
+    let chunks = told.iter().filter(|step| matches!(step, NearbyStep::Progress { .. })).count();
+    assert_eq!(chunks, 6, "nothing is sent twice");
+    let [first, second] = files;
+    assert!(mac.inbox() == [("0".into(), first), ("1".into(), second)]);
+    assert_eq!((phone.statuses(), mac.statuses()), (vec![TransferStatus::Delivered; 2], vec![TransferStatus::Delivered; 2]));
+    assert_eq!((phone.waiting_files(), mac.waiting_files()), (0, 0));
+}
+
+const INSERT: &str = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer)
+    SELECT ?1, 0, other, 'approved.txt', 'text/plain', 8, created_at, expires_at, ?2, offer FROM transfer WHERE id != ?1 LIMIT 1";
+
+#[test]
+fn only_the_offer_that_the_owner_saw_is_saved() {
+    let (mut phone, mut mac) = peers("switched");
+    phone.send(&mac, "approved.txt", b"approved").unwrap();
+    exchange(&mut phone, &mut mac, nobody);
+    phone.send(&mac, "other.pkg", b"something else").unwrap();
+    // The other file comes with an ID that the owner has already said yes to.
+    mac.meanwhile = Some(|mac, key| {
+        assert_eq!(mac.data().execute(INSERT, rusqlite::params![key.transfer, 1]).unwrap(), 1);
+    });
+    exchange(&mut phone, &mut mac, |_, _| false);
+    assert_eq!(mac.statuses(), [TransferStatus::Accepted, TransferStatus::Waiting]);
+    let mut again = 0;
+    exchange(&mut phone, &mut mac, |_, _| {
+        again += 1;
+        again < 3
+    });
+    assert_eq!(mac.inbox(), []);
+}
+
+#[test]
+fn a_saved_file_never_fails_afterwards() {
+    let (mut phone, mut mac) = peers("late");
+    phone.send(&mac, "a", b"1").unwrap();
+    // While the key is looked for, another connection saves the file and destroys the key.
+    mac.prekeys.clear();
+    mac.meanwhile = Some(|mac, key| {
+        let insert = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state)
+            VALUES (?1, 0, ?2, 'a', 'a/b', 1, ?3, ?3, 2)";
+        mac.data().execute(insert, rusqlite::params![key.transfer, key.sender, now() as i64 + 1000]).unwrap();
+        assert_eq!(mac.statuses(), [TransferStatus::Delivered]);
+    });
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!((mac.statuses(), phone.statuses()), (vec![TransferStatus::Delivered], vec![TransferStatus::Waiting]));
+}
+
+#[test]
+fn a_full_disk_is_reported_and_leaves_nothing() {
+    let (mut phone, mut mac) = peers("full");
+    (mac.saves_automatically, mac.placing) = (true, PlaceResult::DiskFull);
+    let sent = phone.send(&mac, "a", b"1").unwrap();
+    exchange(&mut phone, &mut mac, nobody);
+    let failed = TransferStatus::Failed { problem: TransferProblem::NoSpace };
+    assert_eq!((phone.statuses(), mac.statuses(), mac.waiting_files()), (vec![failed], vec![failed], 0));
+    mac.placing = PlaceResult::Done;
+    phone.transfers.retry(sent.id).unwrap();
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!((phone.statuses(), mac.inbox().len()), (vec![TransferStatus::Delivered], 1));
+}
+
+#[test]
+fn nothing_is_received_during_a_conflict() {
+    let (mut phone, mut mac) = peers("in-conflict");
+    mac.saves_automatically = true;
+    // What the log would be if the phone had removed the Mac instead of adding a tablet.
+    let (copies, copy) = store("in-conflict-copy");
+    drop(copies);
+    std::fs::remove_file(&copy).unwrap();
+    phone.data().execute("VACUUM INTO ?1", [&copy]).unwrap();
+    let copies = BoundStore::open(copy.clone()).unwrap();
+    let copied = App::new(1, copies.clone(), phone.app.secrets.clone()).identity();
+    let removal = copied.remove_device(copied.devices().remove(0).id, 300).unwrap();
+    removal.finish(&copies, sign(1, &removal)).unwrap();
+    let (tablets, _) = store("in-conflict-tablet");
+    pair(&mut phone.app, &mut App::new(7, tablets, vec![]), "Tablet");
+    meet((&phone.app.identity(), 1, &phone.app.store), (&mac.app.identity(), 4, &mac.app.store));
+
+    let other: Vec<u8> = rusqlite::Connection::open(&copy).unwrap().query_row("SELECT log FROM identity", [], |row| row.get(0)).unwrap();
+    mac.data().execute("INSERT INTO conflict (only_row, log) VALUES (1, ?1)", [other]).unwrap();
+    assert!(mac.app.identity().conflict().is_some());
+    let mac_id = phone.app.identity().devices().into_iter().find(|device| device.name.as_deref() == Some("My Mac")).unwrap().id;
+    let path = phone.folder.join("original");
+    std::fs::write(&path, b"1").unwrap();
+    let file = FileToSend { path: path.to_str().unwrap().into(), name: "a".into(), media_type: "a/b".into(), thumbnail: None, expires_at: now() + 1000 };
+    phone.transfers.send(&phone.app.identity(), mac_id, file, now(), phone.signer(), Arc::new(Patient)).unwrap();
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!((mac.statuses(), phone.statuses()), (vec![], vec![TransferStatus::Waiting]));
+    mac.data().execute("DELETE FROM conflict", []).unwrap();
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!(phone.statuses(), [TransferStatus::Delivered]);
+}
+
+#[test]
+fn files_without_a_record_are_deleted_after_a_while() {
+    let (phone, mut mac) = peers("leftovers");
+    phone.send(&mac, "a", b"1").unwrap();
+    let sent = phone.transfers.list(now()).unwrap().remove(0);
+    let known: String = sent.id.iter().map(|b| format!("{b:02x}")).collect();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+    let make = |peer: &Peer, name: &str, is_old: bool| {
+        let file = std::fs::File::create(peer.folder.join(name)).unwrap();
+        if is_old {
+            file.set_modified(old).unwrap();
+        }
+    };
+    make(&mac, "Arriving/aa", true);
+    make(&mac, "Arriving/bb", false);
+    make(&mac, "Outbox/cc", true);
+    mac.restart();
+    assert_eq!(mac.waiting_files(), 1, "a new one can still be in use");
+    std::fs::File::open(phone.folder.join("Outbox").join(&known)).unwrap().set_modified(old).unwrap();
+    let mut phone = phone;
+    phone.restart();
+    assert_eq!(phone.waiting_files(), 1);
 }

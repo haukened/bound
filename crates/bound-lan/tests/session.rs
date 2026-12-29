@@ -294,3 +294,20 @@ fn either_side_can_stop() {
     let done = talk(&mut sides, [vec![], sent]);
     assert!(matches!(done[0][..], [Step::Receipt { .. }]) && done[1] == [Step::Close], "{done:?}");
 }
+
+#[test]
+fn an_offer_waits_until_the_log_is_saved() {
+    let (log, secrets) = start();
+    let newer = finish(set_relay(&log, id(PHONE), Some(vec![1; 50]), 300), PHONE);
+    let (phone, hello) = Session::new(Role::Connecting(0), me(PHONE, &newer, &secrets), &mut rng(), START);
+    let (mac, answer) = Session::new(Role::Listening, me(MAC, &log, &secrets), &mut rng(), START);
+    let mut sides = [phone, mac];
+    let done = talk(&mut sides, [hello, answer]);
+    assert_eq!(done, [vec![Step::Synced(Synced::Ready)], vec![Step::Save { sealed_secrets: vec![] }]]);
+    let steps = [sides[0].offer(&offer(1)), sides[0].offer(&offer(2)), sides[0].cancel(TransferId([2; 16]))].concat();
+    assert_eq!(talk(&mut sides, [steps, vec![]]), [vec![], vec![]]);
+    let saved = sides[1].saved();
+    let [_, told] = talk(&mut sides, [vec![], saved]);
+    let [Step::Synced(Synced::Ready), Step::Offered(one), Step::Offered(two), Step::Cancelled(_), ..] = told.as_slice() else { panic!("{told:?}") };
+    assert_eq!([&**one, &**two], [&offer(1), &offer(2)]);
+}

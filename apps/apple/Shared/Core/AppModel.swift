@@ -77,7 +77,7 @@ final class AppModel {
             guard let opened = try await vault.open() else { return stage = .new }
             await show(opened)
         } catch {
-            log.error("Opening failed: \(error, privacy: .public)")
+            log.error("Opening failed: \(error.kind, privacy: .public)")
             stage = .failed
         }
     }
@@ -257,7 +257,7 @@ final class AppModel {
         case BoundError.DiskFull:
             return Problem(title: "\(failure), storage full", detail: nil)
         default:
-            log.error("\(failure, privacy: .public): \(error, privacy: .public)")
+            log.error("\(failure, privacy: .public): \(error.kind, privacy: .public)")
             return Problem(title: failure, detail: "Restart this \(deviceKind), then try again.")
         }
     }
