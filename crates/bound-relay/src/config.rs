@@ -1,0 +1,155 @@
+//! Settings from the environment.
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
+
+use bound_relay_core::Limits;
+use bound_wire::MAX_RELAY_ADDRESS_BYTES;
+use ipnet::IpNet;
+
+/// What the operator chose.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Where devices find the relay, without a slash at the end.
+    pub public_url: String,
+    /// Whose word on client addresses counts.
+    pub trusted_proxies: Vec<IpNet>,
+    /// Where requests come in.
+    pub listen: SocketAddr,
+    /// Where status and metrics are.
+    pub internal_listen: SocketAddr,
+    /// Where all data is.
+    pub data_dir: PathBuf,
+    /// How many requests with bodies are read at once.
+    pub max_concurrent: usize,
+    /// Whether ordinary requests are logged.
+    pub logs_requests: bool,
+    /// What may be kept.
+    pub limits: Limits,
+}
+
+const GB: u64 = 1_000_000_000;
+const DAY: u64 = 24 * 60 * 60;
+
+impl Config {
+    /// Reads the settings. `get` looks one up by name, so tests don't touch the environment.
+    pub fn load(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let number = |name: &str, usual: u64| match get(name) {
+            None => Ok(usual),
+            Some(text) => text.trim().parse().ok().filter(|n| *n > 0).ok_or(format!("{name} must be a whole number above zero")),
+        };
+        let size = |name: &str, usual: u64| match get(name) {
+            None => Ok(usual),
+            Some(text) => read_size(&text).ok_or(format!("{name} must be a size such as 5GB")),
+        };
+        let address = |name: &str, usual: &str| {
+            let text = get(name).unwrap_or_else(|| usual.into());
+            text.trim().parse().map_err(|_| format!("{name} must look like 0.0.0.0:8080"))
+        };
+        Ok(Self {
+            public_url: read_url(get("BOUND_PUBLIC_URL"))?,
+            trusted_proxies: read_proxies(get("BOUND_TRUSTED_PROXIES"))?,
+            listen: address("BOUND_LISTEN", "0.0.0.0:8080")?,
+            internal_listen: address("BOUND_INTERNAL_LISTEN", "0.0.0.0:9090")?,
+            data_dir: data_dir(&get),
+            max_concurrent: usize::try_from(number("BOUND_MAX_CONCURRENT", 32)?).unwrap_or(usize::MAX).min(10_000),
+            logs_requests: match get("BOUND_LOG_LEVEL").as_deref().map(str::trim) {
+                None | Some("info") => true,
+                Some("warn") => false,
+                Some(_) => return Err("BOUND_LOG_LEVEL must be info or warn".into()),
+            },
+            limits: Limits {
+                file_bytes: size("BOUND_MAX_FILE_SIZE", 5 * GB)?,
+                identity_bytes: size("BOUND_IDENTITY_QUOTA", 20 * GB)?,
+                total_bytes: get("BOUND_MAX_STORAGE").map(|_| size("BOUND_MAX_STORAGE", 0)).transpose()?,
+                free_bytes: size("BOUND_MIN_FREE_DISK", 5 * GB)?,
+                lifetime: number("BOUND_MAX_LIFETIME_DAYS", 30)?.min(30) * DAY,
+                unfinished: usize::try_from(number("BOUND_MAX_UNFINISHED", 20)?).unwrap_or(usize::MAX),
+            },
+        })
+    }
+}
+
+/// Where all data is. Commands other than the server need it too.
+pub fn data_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    get("BOUND_DATA_DIR").unwrap_or_else(|| "/data".into()).into()
+}
+
+/// Reads `5GB`, `512 MB` or a number of bytes.
+fn read_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, unit) = text.split_at_checked(digits)?;
+    let unit = match unit.trim() {
+        "" | "B" => 1,
+        "MB" => 1_000_000,
+        "GB" => GB,
+        "TB" => 1000 * GB,
+        _ => return None,
+    };
+    number.parse::<u64>().ok()?.checked_mul(unit).filter(|size| *size > 0)
+}
+
+/// Reads the relay's address. Devices sign it, so there must be only one way to write it.
+pub fn read_url(value: Option<String>) -> Result<String, String> {
+    let value = value.ok_or("BOUND_PUBLIC_URL is required")?;
+    let url = value.trim().trim_end_matches('/');
+    let host = url.strip_prefix("https://").ok_or("BOUND_PUBLIC_URL must start with https://")?;
+    let is_plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b".-:[]".contains(&c);
+    if host.is_empty() || !host.bytes().all(is_plain) || url.len() > MAX_RELAY_ADDRESS_BYTES || url.ends_with(":443") {
+        return Err("BOUND_PUBLIC_URL must be only a host in lowercase, such as https://relay.example".into());
+    }
+    Ok(url.into())
+}
+
+fn read_proxies(value: Option<String>) -> Result<Vec<IpNet>, String> {
+    let value = value.ok_or("BOUND_TRUSTED_PROXIES is required")?;
+    let mut proxies = Vec::new();
+    for item in value.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+        let net = item.parse().or_else(|_| item.parse::<IpAddr>().map(IpNet::from));
+        let net: IpNet = net.map_err(|_| "BOUND_TRUSTED_PROXIES must list IP addresses or CIDR ranges")?;
+        if net.prefix_len() < if net.addr().is_ipv4() { 8 } else { 16 } {
+            return Err("BOUND_TRUSTED_PROXIES contains a range that is too broad".into());
+        }
+        proxies.push(net);
+    }
+    if proxies.is_empty() { Err("BOUND_TRUSTED_PROXIES must not be empty".into()) } else { Ok(proxies) }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const URL: (&str, &str) = ("BOUND_PUBLIC_URL", "https://relay.example/");
+    const PROXY: (&str, &str) = ("BOUND_TRUSTED_PROXIES", "172.30.0.1, 10.0.0.0/8,::1");
+
+    fn load(pairs: &[(&str, &str)]) -> Result<Config, String> {
+        // The last one counts.
+        Config::load(|name| pairs.iter().rev().find(|(known, _)| *known == name).map(|(_, value)| value.to_string()))
+    }
+
+    #[test]
+    fn two_settings_are_enough() {
+        let config = load(&[URL, PROXY]).unwrap();
+        assert_eq!((config.public_url.as_str(), config.trusted_proxies.len()), ("https://relay.example", 3));
+        assert_eq!((config.limits.file_bytes, config.limits.total_bytes, config.limits.lifetime), (5 * GB, None, 30 * DAY));
+        assert!(load(&[PROXY]).unwrap_err().contains("BOUND_PUBLIC_URL"));
+        assert!(load(&[URL]).unwrap_err().contains("BOUND_TRUSTED_PROXIES"));
+    }
+
+    #[test]
+    fn unsafe_or_unclear_settings_are_refused() {
+        for bad in ["", " , ", "caddy", "0.0.0.0/0", "::/0", "0.0.0.0/1,128.0.0.0/1", "*"] {
+            assert!(load(&[URL, ("BOUND_TRUSTED_PROXIES", bad)]).is_err(), "{bad}");
+        }
+        for bad in ["", "relay.example", "http://relay.example", "https://", "https://Relay.example", "https://a.example/path", "https://a@b", "https://a.example:443"] {
+            assert!(load(&[PROXY, ("BOUND_PUBLIC_URL", bad)]).is_err(), "{bad}");
+        }
+        for bad in ["0", "-1", "5 GiB", "GB", "99999999999TB"] {
+            assert!(load(&[URL, PROXY, ("BOUND_MAX_STORAGE", bad)]).is_err(), "{bad}");
+        }
+        assert_eq!(load(&[URL, PROXY, ("BOUND_MAX_STORAGE", " 512 MB")]).unwrap().limits.total_bytes, Some(512_000_000));
+    }
+}

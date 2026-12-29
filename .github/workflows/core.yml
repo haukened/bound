@@ -35,4 +35,4 @@ jobs:
         working-directory: /home/runner/work/src
         run: |
           rustup target add aarch64-unknown-none
-          cargo build --locked -p bound-domain -p bound-wire -p bound-client --target aarch64-unknown-none
+          cargo build --locked -p bound-domain -p bound-wire -p bound-client -p bound-relay-core --target aarch64-unknown-none

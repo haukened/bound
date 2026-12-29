@@ -16,20 +16,20 @@ Each entry contains: `version`, `sequence`, `previous_hash`, `time`, `type`, `bo
 Rules for accepting a log:
 
 1. Sequence numbers are continuous and hashes link.
-2. Every signer was active immediately before the entry. A new device also signs its own enrollment.
+2. Every signer was active immediately before the entry. A new device also signs its own enrollment, and a new recovery key its own arrival. Otherwise someone could present another person's recovery key as theirs.
 3. If two valid entries share a sequence number, stop using the log for new transfers.
 4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop. [Settling a conflict](identity.md#conflicts-and-stolen-devices) uses this: the recovery key signs an existing entry again, in place of its device. A device that has the same entry with both signers keeps the recovery key's.
 5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
 6. A device with any restriction can't sign log entries that change devices or policy. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
 
-**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, and a log at most 4,096 entries.
+**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 1,024 entries. From entry 512 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
 
 ```text
 log        = [entry, ...]
 entry      = [content, [[signer, signature], ...]]
 content    = [1, sequence, previous_hash, time, type, body]
-signer     = device ID, or null for the recovery key
+signer     = device ID, null for the recovery key, or true for the new recovery key in type 4
 device     = [signing_key, agreement_key, admin_key, protection, sealed_name]
 policy     = [may_send, may_receive, may_use_relay]
 ```
@@ -186,7 +186,6 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 |---|---|---|
 | Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size |
 | Wrapped keys | Yes (cannot open) | For each device: recipient type, device ID, prekey ID, wrapped file key |
-| Upload authorization | Yes | Sender signature over the hash of the parts above |
 | Payload | No | File in 1 MiB chunks |
 | Manifest | No | Name, type, size, SHA-256 of the original, thumbnail, sender signature |
 
@@ -205,7 +204,7 @@ manifest     = [name, media type, size, SHA-256, thumbnail or null]
 
 - These use the same strict encoding as the [identity log](#identity-log). Suite 1 is the one described here. Lengths are of the encrypted sections. The number of parts follows from them.
 - Transfer and prekey IDs are 16 bytes. Wrapped keys are in order of their device IDs, 1 to 256 of them, with no device twice.
-- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The upload authorization signs `bound/v1/transfer/upload` and that hash. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
+- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
 - The manifest is encrypted as one AES-256-GCM message with an all-zero nonce, since its key is used once. Inside are its encoded length (4 bytes, big-endian), the signature, the encoded manifest, and zeros up to a multiple of 1,024 bytes, so its length doesn't give away the name's.
 - The HKDF labels are `bound/v1/transfer/payload` and `bound/v1/transfer/manifest`, with an empty salt.
 - A name is at most 1,024 bytes, a media type 255 and a thumbnail 64 KiB.
@@ -247,7 +246,7 @@ The label is `bound/v1/lan/connecting` or `bound/v1/lan/listening`, for the side
 
 TLS only shows that the other side holds its key. Comparing logs shows whether that key belongs to the owner. Until then, only log entries are exchanged.
 
-**Comparing logs.** Both sides send `log_head`, and answer the other's first one with `log_entries`: everything after that entry, or the whole log if they don't know it. Entries are sent in runs of up to 512 KiB. Each side then applies the [log rules](#identity-log) to what arrived.
+**Comparing logs.** Both sides send `log_head`, and answer the other's first one with `log_entries`: everything after that entry, or the whole log if they don't know it. Entries are sent in runs of up to 256 KiB. Each side then applies the [log rules](#identity-log) to what arrived.
 
 - Whoever learned something saves it, new owner secrets first, and sends `log_head` again. That tells the other side that this device is up to date.
 - A removed device gets entries only up to its own removal, so it learns that it was removed and nothing later. The connection then closes.
@@ -291,35 +290,83 @@ Two devices often have two connections, because both sides connect. The receiver
 
 ## Relay API
 
-HTTPS only. Requests carry a device signature over method, path, body hash, timestamp and nonce. The relay checks the key against the identity log. There are two exceptions:
+HTTPS only. Requests carry a device signature, in the header `Bound-Request`. The relay checks the key against the identity log.
 
-- **Uploads** use authorization prepared in advance, so iOS can send them without the app running.
+```text
+Bound-Request = base64url([1, identity ID, device ID, time, nonce, signature])
+signed        = "bound/v1/relay/request" || [relay address, method, path and query, SHA-256 of the body,
+                                             identity ID, device ID, time, nonce]
+```
+
+- The relay's address is the scheme and host the owner entered, such as `https://relay.example`. It stops one relay from repeating a request at another.
+- The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time. It remembers up to 5,000 requests for each identity, then answers `429`. A restart forgets them, so until 5 minutes later, someone who could read a request inside TLS could repeat it once.
+
+There are two exceptions:
+
+- **Uploads** use [their own header](#uploading-in-parts), prepared in advance, so iOS can send them without the app running. Repeating one is harmless.
 - **Log entries** are authorized by their own signatures, so a recovering device that isn't in the log yet can submit them. Size and rate are limited.
 
 | Request | Purpose |
 |---|---|
 | `POST /v1/identities` | Register an identity with a setup code |
-| `GET`, `POST /v1/identities/{id}/log` | Read or append log entries |
-| `GET /v1/recovery/{hash}` | Find a log by hash of the recovery public key |
+| `GET /v1/identities/{id}/log?from=` | Read log entries, from a position on |
+| `POST /v1/identities/{id}/log` | Append log entries |
+| `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key |
 | `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
-| `GET /v1/transfers/{id}/parts` | List the parts the relay already has |
-| `GET /v1/inbox?wait=60` | List waiting transfers; long-poll |
-| `GET /v1/transfers/{id}` | Download, with byte ranges |
+| `GET /v1/inbox?after=&wait=60` | What waits for this device; long-poll |
+| `GET /v1/transfers/{id}/offer` | Read part 0, before the owner decides |
 | `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease |
+| `GET /v1/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
 | `POST /v1/transfers/{id}/receipt` | Submit the receipt |
-| `GET /v1/transfers/{id}/status` | Sender checks progress |
+| `GET /v1/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v1/transfers/{id}` | Sender cancels |
+
+**Inbox.** The answer is `[1, newest, [transfer IDs], log head, [[device, prekeys left]]]`. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
+
+**Lease.** The answer to a claim is the number of seconds it lasts, as clocks can differ. A lease can't be renewed once the transfer has expired.
+
+**Ranges.** Only `Range: bytes=<first>-` is accepted. The relay checks the lease again before each stored part.
+
+**Prekeys.** For each pair of devices, the relay keeps the newest batch of one-time keys and the newest fallback key. It returns a batch again when asked again, as the first answer may have been lost, so the sender must remember which keys it has used.
+
+**Refusals** have a status and one word as plain text:
+
+| Response | Word | Meaning |
+|---|---|---|
+| `400` | `malformed` | Not a valid request |
+| `401` | `unauthorized`, `wrong_time`, `replayed` | The signature isn't an active device's, or the request is too old or came before |
+| `401` | `removed` | The device was removed from its identity |
+| `403` | `bad_invite`, `forbidden` | The setup code doesn't work, or policy forbids it |
+| `404` | `not_found` | It doesn't exist, or isn't for this device |
+| `409` | `conflict` | Something else is there already, or another device has the lease |
+| `410` | `gone` | The transfer is over |
+| `413`, `429`, `507` | `too_large`, `too_many`, `full` | A limit is reached. Only `429` and `507` can work later |
+| `500`, `503` | `broken`, `stopping` | The relay has a problem or is stopping; retry later |
+
+### Setup code
+
+A relay's setup code is `BOUND1R:` followed by `[1, relay address, 16 random bytes]` in base45, like a [pairing code](#with-a-qr-code). Apps refuse it where they expect a device or a person, and the reverse. It is valid for 24 hours and works once. The relay stores only its SHA-256.
+
+The body of `POST /v1/identities` is the code and the whole log. Registering an identity that the relay already has succeeds without a valid code, if one of its devices signed the request, because the first answer may have been lost.
 
 ### Uploading in parts
 
 Many proxies and hosts limit request size. Cloudflare's Free and Pro plans, for example, allow [100 MB](https://developers.cloudflare.com/workers/platform/limits/index.md). Bound therefore never sends more than one part per request.
 
-- **Part 0** holds the preamble, wrapped keys, upload authorization and manifest. It is at most 1 MiB.
+- **Part 0** holds the preamble, wrapped keys and manifest, as in the LAN's offer. It is at most 1 MiB.
 - **Parts 1 to n** are consecutive slices of the encrypted payload. Each is 64 MiB except the last. Relays must accept 64 MiB parts.
-- Every request carries the preamble and upload authorization in headers, plus the part's SHA-256 and a sender signature over transfer ID, part number and hash. All of this is prepared during encryption, so parts can arrive **in any order** with no earlier request needed.
+- Every part carries the header `Bound-Part`, prepared and signed during encryption, so parts can arrive **in any order** with no earlier request needed:
+
+```text
+Bound-Part = base64url([1, preamble, part number, length, SHA-256, signature])
+signed     = "bound/v1/relay/part" || [preamble, part number, length, SHA-256]
+```
+
+- The preamble in part 0 must be the one in its header. The wrapped keys and the manifest are covered by the sender's signature inside the manifest, which only the recipient can check.
 - The relay checks the signatures, sender status, policy and limits **before reading the body**. It checks the hash afterwards and discards a part that doesn't match.
-- Sending the same part twice is harmless. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
+- For a part with a valid signature, the relay reads the whole body even if it doesn't need it. Closing the connection early could keep the answer from the device, which would then send the part again and again.
+- Sending the same part twice is harmless. While one is arriving, a newer try replaces it, because the older connection is probably dead. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
 - The transfer becomes **Stored** when every part is safely on disk. The response to whichever part completes it says so. If that response is lost, the sender asks for the status.
 
 Resuming inside a part with the [IETF resumable upload draft](https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/) is optional and not needed for v0.1.
@@ -329,9 +376,11 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 | `201` | Part saved and transfer complete (**Stored**) |
 | `202` | Part saved, others missing |
 | `200` | Already had this part |
+| `400` | `malformed`, or `interrupted` if the body stopped coming or a newer try replaced this one. Send it again after `interrupted` |
 | `401` | Device unknown, removed or signature invalid |
 | `403` | Blocked by policy |
 | `409` | Different content already exists for this part or transfer |
+| `410` | The transfer was cancelled, expired or answered |
 | `413` | Part or transfer too large |
 | `429` | Too many requests or unfinished uploads; retry later |
 | `507` | Inbox full |

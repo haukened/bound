@@ -46,6 +46,6 @@ pub use store::{
 };
 pub use sync::{LogSync, Synced, SyncStep};
 pub use transfer::{
-    FileKey, Payload, manifest_to_sign, open_manifest, seal_manifest, sealed_manifest_bytes, upload_to_sign,
+    FileKey, Payload, manifest_to_sign, open_manifest, seal_manifest, sealed_manifest_bytes,
 };
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};

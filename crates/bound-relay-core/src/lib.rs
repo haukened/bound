@@ -1,0 +1,112 @@
+//! What a relay accepts, keeps and hands out. It decides; the adapters around it speak HTTP and
+//! keep the data.
+//!
+//! The time is always passed in, in seconds since 1970, and `no_std` keeps files, sockets and
+//! clocks out. The encrypted files themselves never pass through here.
+#![no_std]
+
+extern crate alloc;
+
+mod access;
+mod identities;
+mod ports;
+mod transfers;
+
+use alloc::string::String;
+
+use access::Nonces;
+
+pub use access::Session;
+pub use identities::{INVITE_SECONDS, MAX_LOG_BYTES, hash_invite};
+pub use ports::{
+    Claim, End, How, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, RelayStore, StoreError, Transfer,
+};
+pub use transfers::{Arrival, PartTicket, Saved, Totals};
+
+/// Why a request was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// It isn't a valid request.
+    Malformed,
+    /// No active device made it, or not in this form.
+    Unauthorized,
+    /// It was made too long ago or too far ahead, by this relay's clock.
+    WrongTime,
+    /// The same request came before.
+    Replayed,
+    /// The device was removed from its identity.
+    Removed,
+    /// The invite is wrong, used or too old.
+    BadInvite,
+    /// The device, or the one it wants to reach, may not do this.
+    Forbidden,
+    /// There is no such thing, or it's not for this device.
+    NotFound,
+    /// Something else is there already, or another device has it now.
+    Conflict,
+    /// The transfer is over.
+    Gone,
+    /// It's larger than this relay allows.
+    TooLarge,
+    /// Too much at once. Try later.
+    TooMany,
+    /// There's no room now.
+    Full,
+    /// The relay couldn't read or save its data.
+    Broken,
+}
+
+impl From<StoreError> for Refusal {
+    fn from(_: StoreError) -> Self {
+        Self::Broken
+    }
+}
+
+/// What the operator allows. Sizes are in bytes, times in seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The largest file, before encryption.
+    pub file_bytes: u64,
+    /// What each identity may keep here.
+    pub identity_bytes: u64,
+    /// What all of them may keep here together.
+    pub total_bytes: Option<u64>,
+    /// What stays free on the disk.
+    pub free_bytes: u64,
+    /// How long a transfer can wait.
+    pub lifetime: u64,
+    /// How many unfinished uploads an identity can have.
+    pub unfinished: usize,
+}
+
+/// A relay, given where it keeps its data. Calls must come one at a time.
+pub struct Relay<S, P> {
+    store: S,
+    parts: P,
+    address: String,
+    limits: Limits,
+    nonces: Nonces,
+}
+
+impl<S: RelayStore, P: PartStore> Relay<S, P> {
+    /// A relay at this address, such as `https://relay.example`.
+    pub fn new(store: S, parts: P, address: String, limits: Limits) -> Self {
+        Self {
+            store,
+            parts,
+            address,
+            limits,
+            nonces: Nonces::default(),
+        }
+    }
+
+    /// Where the records are.
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
+    /// Where the parts are.
+    pub fn parts(&self) -> &P {
+        &self.parts
+    }
+}

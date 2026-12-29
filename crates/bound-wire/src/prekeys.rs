@@ -91,6 +91,11 @@ pub fn decode_prekeys_left(bytes: &[u8]) -> Result<PrekeysLeft, Malformed> {
     if encode_prekeys_left(&left) == bytes { Ok(left) } else { Err(Malformed::NotCanonical) }
 }
 
+/// What a device signs for an encoded batch.
+pub fn prekeys_to_sign(batch: &[u8]) -> Vec<u8> {
+    [b"bound/v1/prekeys".as_slice(), batch].concat()
+}
+
 /// Joins an encoded batch with its signature.
 pub fn encode_signed_prekeys(batch: &[u8], signature: &Signature) -> Vec<u8> {
     encode(|e| e.array(2)?.bytes(batch)?.bytes(&signature.0)?.ok())

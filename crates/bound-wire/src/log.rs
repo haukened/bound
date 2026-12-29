@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use bound_domain::{
-    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signature, Signed, Signer,
+    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, MAX_LOG_ENTRIES, Policy, RecoveryKeys, SealedSecret, Signature, Signed, Signer,
 };
 use minicbor::{Decoder, data::Type};
 
@@ -12,8 +12,8 @@ const LABEL: &[u8] = b"bound/v1/log-entry";
 
 /// The largest entry accepted.
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
-/// The most entries accepted in one log.
-pub const MAX_LOG_ENTRIES: usize = 4096;
+/// The longest encrypted name or relay address. Real ones are at most 284 bytes.
+const MAX_SEALED_TEXT_BYTES: usize = 512;
 
 /// A new entry, ready to be signed.
 pub struct UnsignedEntry {
@@ -107,6 +107,7 @@ fn write_signer(e: &mut Writer, signer: Signer) -> Written {
     match signer {
         Signer::Device(id) => e.bytes(&id.0)?,
         Signer::Recovery => e.null()?,
+        Signer::NewRecovery => e.bool(true)?,
     };
     Ok(())
 }
@@ -178,8 +179,8 @@ fn read_entry(d: &mut Decoder) -> Result<Entry, Malformed> {
     expect_array(d, 2)?;
     let content = read_content(d)?;
     let count = d.array()?.ok_or(Malformed::NotCanonical)?;
-    // No entry type needs more than two.
-    if count > 2 {
+    // Replacing the recovery key needs the most: a device, the old key and the new one.
+    if count > 3 {
         return Err(Malformed::Invalid);
     }
     let mut signatures = Vec::new();
@@ -219,12 +220,15 @@ fn read_change(d: &mut Decoder) -> Result<Change, Malformed> {
         2 => Change::Revoke { device: DeviceId(exact(d.bytes()?)?), sealed_secrets: read_sealed_secrets(d)? },
         3 => Change::SetPolicy { device: DeviceId(exact(d.bytes()?)?), policy: read_policy(d)? },
         4 => Change::ReplaceRecoveryKey { recovery: read_recovery(d)?, sealed_secrets: d.bytes()?.to_vec() },
-        5 => Change::SetRelay { sealed_relay: read_optional(d)?.map(<[u8]>::to_vec) },
+        5 => Change::SetRelay { sealed_relay: read_optional(d)?.map(sealed_text).transpose()? },
         _ => return Err(Malformed::Invalid),
     })
 }
 
 fn read_signer(d: &mut Decoder) -> Result<Signer, Malformed> {
+    if d.datatype()? == Type::Bool {
+        return if d.bool()? { Ok(Signer::NewRecovery) } else { Err(Malformed::Invalid) };
+    }
     Ok(match read_optional(d)? {
         Some(id) => Signer::Device(DeviceId(exact(id)?)),
         None => Signer::Recovery,
@@ -257,8 +261,12 @@ fn read_device(d: &mut Decoder) -> Result<Device, Malformed> {
             1 => KeyProtection::Software,
             _ => return Err(Malformed::Invalid),
         },
-        sealed_name: d.bytes()?.to_vec(),
+        sealed_name: sealed_text(d.bytes()?)?,
     })
+}
+
+fn sealed_text(bytes: &[u8]) -> Result<Vec<u8>, Malformed> {
+    if bytes.len() > MAX_SEALED_TEXT_BYTES { Err(Malformed::TooLarge) } else { Ok(bytes.to_vec()) }
 }
 
 fn read_policy(d: &mut Decoder) -> Result<Policy, Malformed> {

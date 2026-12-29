@@ -1,0 +1,254 @@
+//! A relay in memory, and devices that sign what they say to it.
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+
+use bound_domain::*;
+use bound_relay_core::*;
+use bound_wire::*;
+use p256::ecdsa::{SigningKey, signature::Signer as _};
+use sha2::{Digest, Sha256};
+
+pub const NOW: u64 = 1_800_000_000;
+pub const MIB: u64 = 1024 * 1024;
+pub const ADDRESS: &str = "https://relay.example";
+
+#[derive(Default)]
+pub struct Memory {
+    logs: BTreeMap<EntryHash, (Arc<IdentityLog>, [u8; 32])>,
+    invites: BTreeMap<[u8; 32], u64>,
+    transfers: BTreeMap<TransferId, Transfer>,
+    prekeys: BTreeMap<PrekeysOf, Prekeys>,
+    number: u64,
+}
+
+impl RelayStore for Memory {
+    fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError> {
+        Ok(self.logs.get(&identity).map(|(log, _)| log.clone()))
+    }
+    fn save_log(&mut self, log: &IdentityLog, recovery: [u8; 32]) -> Result<(), StoreError> {
+        *self.logs.get_mut(&log.id()).ok_or(StoreError)? = (Arc::new(log.clone()), recovery);
+        Ok(())
+    }
+    fn identity_with(&self, recovery: [u8; 32]) -> Result<Option<EntryHash>, StoreError> {
+        Ok(self.logs.iter().find(|(_, (_, hash))| *hash == recovery).map(|(id, _)| *id))
+    }
+    fn add_invite(&mut self, code: [u8; 32], expires_at: u64) -> Result<(), StoreError> {
+        self.invites.insert(code, expires_at);
+        Ok(())
+    }
+    fn has_invite(&self, code: [u8; 32], now: u64) -> Result<bool, StoreError> {
+        Ok(self.invites.get(&code).is_some_and(|end| *end > now))
+    }
+    fn register(&mut self, code: [u8; 32], now: u64, log: &IdentityLog, recovery: [u8; 32]) -> Result<bool, StoreError> {
+        let valid = self.has_invite(code, now)?;
+        if valid {
+            self.invites.remove(&code);
+            self.logs.insert(log.id(), (Arc::new(log.clone()), recovery));
+        }
+        Ok(valid)
+    }
+    fn transfer(&self, id: TransferId) -> Result<Option<Transfer>, StoreError> {
+        Ok(self.transfers.get(&id).cloned())
+    }
+    fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError> {
+        Ok(self.transfers.values().filter(|t| t.end.is_none()).cloned().collect())
+    }
+    fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
+        self.transfers.remove(&id);
+        Ok(())
+    }
+    fn save_transfer(&mut self, transfer: &Transfer) -> Result<(), StoreError> {
+        self.transfers.insert(transfer.preamble.transfer, transfer.clone());
+        Ok(())
+    }
+    fn next_number(&mut self) -> Result<u64, StoreError> {
+        self.number += 1;
+        Ok(self.number)
+    }
+    fn forget(&mut self, ended: u64, now: u64) -> Result<(), StoreError> {
+        self.transfers.retain(|_, t| t.preamble.expires_at >= now || t.end.as_ref().is_none_or(|end| end.at >= ended));
+        self.invites.retain(|_, end| *end > now);
+        Ok(())
+    }
+    fn save_prekeys(&mut self, whose: &PrekeysOf, prekeys: &Prekeys) -> Result<(), StoreError> {
+        self.prekeys.insert(*whose, prekeys.clone());
+        Ok(())
+    }
+    fn prekeys(&self, whose: &PrekeysOf) -> Result<Option<Prekeys>, StoreError> {
+        Ok(self.prekeys.get(whose).cloned())
+    }
+    fn remove_prekeys(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError> {
+        self.prekeys.retain(|whose, _| whose.identity != identity || whose.from != device && whose.sender != device);
+        Ok(())
+    }
+}
+
+/// A disk that only counts.
+#[derive(Clone)]
+pub struct Disk(pub Rc<RefCell<(u64, Vec<TransferId>)>>);
+
+impl PartStore for Disk {
+    fn free_bytes(&self) -> Result<u64, StoreError> {
+        Ok(self.0.borrow().0)
+    }
+    fn has(&self, transfer: TransferId, _: &Part) -> Result<bool, StoreError> {
+        Ok(self.0.borrow().1.contains(&transfer))
+    }
+    fn remove(&mut self, transfer: TransferId) -> Result<(), StoreError> {
+        self.0.borrow_mut().1.retain(|id| *id != transfer);
+        Ok(())
+    }
+    fn transfers(&self) -> Result<Vec<TransferId>, StoreError> {
+        Ok(self.0.borrow().1.clone())
+    }
+}
+
+/// Device `n` has keys 3n, 3n+1 and 3n+2.
+pub fn key(n: u8) -> SigningKey {
+    SigningKey::from_slice(&[n; 32]).unwrap()
+}
+pub fn public(n: u8) -> PublicKey {
+    PublicKey::from_compressed(key(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+}
+pub fn sign_with(n: u8, bytes: &[u8]) -> Signature {
+    let signature: p256::ecdsa::Signature = key(n).sign(bytes);
+    Signature(signature.to_bytes().into())
+}
+pub fn device(n: u8) -> Device {
+    Device {
+        signing_key: public(3 * n),
+        agreement_key: public(3 * n + 1),
+        admin_key: public(3 * n + 2),
+        protection: KeyProtection::Hardware,
+        sealed_name: vec![n; 40],
+    }
+}
+pub fn id(n: u8) -> DeviceId {
+    device(n).id()
+}
+
+pub const RECOVERY: u8 = 200;
+/// `None` stands for the recovery key.
+pub fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> Entry {
+    let sequence = log.map_or(0, |log| log.entries().len() as u64);
+    let previous = log.map_or(EntryHash::NONE, IdentityLog::head);
+    let unsigned = UnsignedEntry::new(EntryContent { sequence, previous, claimed_time: NOW + sequence, change });
+    let sign = |by: &Option<u8>| match by {
+        Some(n) => Signed { by: Signer::Device(id(*n)), signature: sign_with(3 * n + 2, unsigned.signed_bytes()) },
+        None => Signed { by: Signer::Recovery, signature: sign_with(RECOVERY, unsigned.signed_bytes()) },
+    };
+    let signatures = by.iter().map(sign).collect();
+    unsigned.with_signatures(signatures)
+}
+pub fn started(n: u8) -> IdentityLog {
+    let recovery = RecoveryKeys { signing_key: public(RECOVERY), agreement_key: public(RECOVERY + 1) };
+    IdentityLog::start(entry(None, Change::Create { device: device(n), recovery, sealed_secrets: vec![8; 60] }, &[Some(n), None])).unwrap()
+}
+pub fn and(log: &IdentityLog, change: Change, by: &[Option<u8>]) -> IdentityLog {
+    let mut longer = log.clone();
+    longer.append(entry(Some(log), change, by)).unwrap();
+    longer
+}
+pub fn enroll(log: &IdentityLog, n: u8, policy: Policy) -> IdentityLog {
+    and(log, Change::Enroll { device: device(n), policy }, &[Some(1), Some(n)])
+}
+pub fn revoke(log: &IdentityLog, n: u8, by: Option<u8>) -> IdentityLog {
+    let sealed_secrets = log.readers_without(&id(n)).map(|to| SealedSecret { to, sealed: vec![9; 60] }).collect();
+    and(log, Change::Revoke { device: id(n), sealed_secrets }, &[by])
+}
+/// Device 1, and 2 which may do anything.
+pub fn two_devices() -> IdentityLog {
+    enroll(&started(1), 2, Policy::UNRESTRICTED)
+}
+/// The entries from this position on.
+pub fn entries(log: &IdentityLog, from: usize) -> Vec<u8> {
+    encode_log_entries(&LogEntries { first: from as u64, is_last: true, entries: log.entries()[from..].to_vec() })
+}
+
+pub type Tested = Relay<Memory, Disk>;
+
+pub fn limits() -> Limits {
+    Limits { file_bytes: 500 * MIB, identity_bytes: 2000 * MIB, total_bytes: None, free_bytes: 100 * MIB, lifetime: 30 * 86400, unfinished: 5 }
+}
+pub fn relay_with(limits: Limits) -> (Tested, Disk) {
+    let disk = Disk(Rc::new(RefCell::new((10_000 * MIB, vec![]))));
+    (Relay::new(Memory::default(), disk.clone(), ADDRESS.into(), limits), disk)
+}
+
+pub fn proof(identity: EntryHash, n: u8, time: u64, nonce: u8, request: (&str, &str, &[u8])) -> Vec<u8> {
+    let caller = Caller { identity, device: id(n), time, nonce: [nonce; 16] };
+    let request = Request { relay: ADDRESS, method: request.0, path: request.1, body: Sha256::digest(request.2).into() };
+    encode_caller(&caller, &sign_with(3 * n, &request_to_sign(&request, &caller)))
+}
+pub fn register(relay: &mut Tested, log: &IdentityLog, by: u8, code: [u8; 16], nonce: u8) -> Result<Session, Refusal> {
+    let body = encode_registration(&code, &encode_log(log.entries()));
+    relay.register(&proof(log.id(), by, NOW, nonce, ("POST", "/v1/identities", &body)), "/v1/identities", &body, NOW)
+}
+
+/// A relay with this identity, and a session for each of the first two devices.
+pub fn with_identity(log: &IdentityLog, limits: Limits) -> (Tested, Disk, Session, Session) {
+    let (mut relay, disk) = relay_with(limits);
+    relay.invite(&[1; 16], NOW).unwrap();
+    let one = register(&mut relay, log, 1, [1; 16], 1).unwrap();
+    (relay, disk, one, Session { device: id(2), ..one })
+}
+
+/// A transfer that device 1 sends to device 2.
+#[derive(Clone)]
+pub struct Upload {
+    pub preamble: Preamble,
+    pub offer: Vec<u8>,
+}
+impl Upload {
+    pub fn new(log: &IdentityLog, n: u8, payload_bytes: u64) -> Self {
+        Self::to(log, n, payload_bytes, 2)
+    }
+    pub fn to(log: &IdentityLog, n: u8, payload_bytes: u64, to: u8) -> Self {
+        let preamble = Preamble {
+            transfer: TransferId([n; 16]),
+            sender: id(1),
+            recipient: log.id(),
+            expires_at: NOW + 7 * 86400,
+            payload_bytes,
+            manifest_bytes: 100,
+            part_bytes: PART_BYTES,
+        };
+        Self::with(preamble, to)
+    }
+    pub fn with(preamble: Preamble, to: u8) -> Self {
+        let keys = vec![WrappedKey { device: id(to), prekey: PrekeyId([1; 16]), sealed: vec![1; 145] }];
+        let offer = encode_offer(&Offer { preamble: preamble.clone(), keys, manifest: vec![0; 100] });
+        Self { preamble, offer }
+    }
+    pub fn id(&self) -> TransferId {
+        self.preamble.transfer
+    }
+    pub fn part(&self, number: u64) -> UploadPart {
+        let part = PART_BYTES.get();
+        let (bytes, hash) = match number {
+            0 => (self.offer.len() as u64, Sha256::digest(&self.offer).into()),
+            n => ((self.preamble.payload_bytes - (n - 1) * part).min(part), [n as u8; 32]),
+        };
+        UploadPart { preamble: self.preamble.clone(), number, bytes, hash }
+    }
+    pub fn header(part: &UploadPart, by: u8) -> Vec<u8> {
+        encode_upload_part(part, &sign_with(3 * by, &part_to_sign(part)))
+    }
+    pub fn arrive(&self, relay: &mut Tested, number: u64, now: u64) -> Result<Arrival, Refusal> {
+        relay.part_arrives(self.id(), number, &Self::header(&self.part(number), 1), now)
+    }
+    pub fn send(&self, relay: &mut Tested, disk: &Disk, number: u64, now: u64) -> Result<Saved, Refusal> {
+        let Arrival::Read(ticket) = self.arrive(relay, number, now)? else { panic!("here already") };
+        disk.0.borrow_mut().1.push(self.id());
+        relay.part_saved(&ticket, (number == 0).then_some(&self.offer), now)
+    }
+    pub fn send_all(&self, relay: &mut Tested, disk: &Disk) {
+        for number in 0..=self.preamble.parts() {
+            self.send(relay, disk, number, NOW).unwrap();
+        }
+    }
+    pub fn receipt(&self, outcome: Outcome, by: u8) -> Vec<u8> {
+        let offer = Sha256::digest(&self.offer).into();
+        let receipt = encode_receipt(&Receipt { transfer: self.id(), offer, outcome, time: NOW, device: id(by) });
+        encode_signed_receipt(&receipt, &sign_with(3 * by, &receipt_to_sign(&receipt)))
+    }
+}

@@ -113,6 +113,11 @@ pub fn decode_receipt(bytes: &[u8]) -> Result<Receipt, Malformed> {
     if encode_receipt(&receipt) == bytes { Ok(receipt) } else { Err(Malformed::NotCanonical) }
 }
 
+/// What a receiving device signs for an encoded receipt.
+pub fn receipt_to_sign(receipt: &[u8]) -> Vec<u8> {
+    [b"bound/v1/transfer/receipt".as_slice(), receipt].concat()
+}
+
 /// Joins a receipt with its signature.
 pub fn encode_signed_receipt(receipt: &[u8], signature: &Signature) -> Vec<u8> {
     encode(|e| e.array(2)?.bytes(receipt)?.bytes(&signature.0)?.ok())

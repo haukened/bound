@@ -81,8 +81,8 @@ fn a_manifest_belongs_to_one_sender_and_transfer() {
     let others = [WrappedKey { device: DeviceId([8; 32]), ..keys[0].clone() }];
     assert_eq!(open(&preamble, &others, 1), Err(Refused));
 
-    // A signature that lets a relay accept the upload says nothing about the file.
-    let wrong = seal_manifest(&key, &manifest, &sign(1, &upload_to_sign(&preamble, &keys))).unwrap();
+    // The sender signed something else.
+    let wrong = seal_manifest(&key, &manifest, &sign(1, b"something else")).unwrap();
     assert_eq!(open_manifest(&key, &preamble, &keys, &public(1), &wrong), Err(Refused));
     // A size that doesn't match the payload.
     let lying = Manifest { size: 6, ..manifest };

@@ -1,0 +1,29 @@
+#!/bin/bash
+# Checks the image as it will be hosted: read-only, no capabilities, limited memory.
+# Usage: container-check.sh <image>
+set -u
+image=$1 name=bound-relay-check port=18083 fail=0
+ok() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fail=1; fi; }
+status() { curl -s -o /dev/null -w '%{http_code}' "127.0.0.1:$port$1"; }
+healthy() { for _ in $(seq 45); do health=$(docker inspect --format '{{.State.Health.Status}}' $name); [ "$health" = healthy ] && return; sleep 1; done; }
+trap 'docker rm -f $name >/dev/null 2>&1; docker volume rm $name >/dev/null 2>&1' EXIT
+
+ok "runs as" "$(docker inspect --format '{{.Config.User}}' "$image")" 10001:10001
+docker run --rm "$image" >/dev/null 2>&1
+ok "doesn't start without settings" $? 1
+docker run -d --name $name --read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m \
+  -v $name:/data -p 127.0.0.1:$port:8080 \
+  -e BOUND_PUBLIC_URL=https://relay.example -e BOUND_TRUSTED_PROXIES=192.0.2.1 -e BOUND_MIN_FREE_DISK=100MB "$image" >/dev/null || exit 1
+healthy
+ok "health" "$health" healthy
+ok "healthz" "$(status /healthz)" 200
+ok "strangers get nothing" "$(status /v1/inbox)" 401
+ok "metrics aren't on the public port" "$(status /metrics)" 404
+ok "makes an invite while running" "$(docker exec $name /bound-relay invite | grep -c '^BOUND1R:')" 1
+docker restart $name >/dev/null
+healthy
+ok "opens its data again" "$(status /healthz) $health" "200 healthy"
+docker stop $name >/dev/null
+ok "clean stop" "$(docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' $name)" "0 false"
+[ $fail = 0 ] || docker logs --tail 20 $name
+exit $fail

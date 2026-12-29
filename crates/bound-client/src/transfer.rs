@@ -93,11 +93,6 @@ pub fn sealed_manifest_bytes(manifest: &Manifest) -> Result<u32, Refused> {
     u32::try_from(signed_manifest_bytes(encoded) as u64 + CHUNK_OVERHEAD).map_err(|_| Refused)
 }
 
-/// What the sender signs to let a relay accept the upload.
-pub fn upload_to_sign(preamble: &Preamble, keys: &[WrappedKey]) -> Vec<u8> {
-    [b"bound/v1/transfer/upload".as_slice(), &header_hash(preamble, keys)].concat()
-}
-
 /// What the sender signs about the file. It covers who the transfer is for, so a recipient can't
 /// pass it on as if it were for someone else.
 pub fn manifest_to_sign(preamble: &Preamble, keys: &[WrappedKey], manifest: &Manifest) -> Result<Vec<u8>, Refused> {

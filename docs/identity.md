@@ -21,7 +21,7 @@ Each entry holds a sequence number and the hash of the previous entry.
 | Enroll device | An active device and the new device, or the recovery key and the new device |
 | Revoke device | An active device or the recovery key |
 | Set device policy (may send, may receive, may use relay) | An active device or the recovery key |
-| Replace recovery key | Current recovery key and an active device |
+| Replace recovery key | Current recovery key, new recovery key and an active device |
 | Change inbox relay | An active device or the recovery key |
 
 A device with any restriction can't sign changes to devices or policy. Otherwise it could lift its own restriction.

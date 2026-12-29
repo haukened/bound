@@ -149,6 +149,8 @@ pub enum Signer {
     Device(DeviceId),
     /// The recovery key.
     Recovery,
+    /// The recovery key that an entry brings, which proves that whoever replaced the old one has it.
+    NewRecovery,
 }
 
 /// A signature and who claims to have made it.

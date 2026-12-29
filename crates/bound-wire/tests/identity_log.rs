@@ -32,6 +32,8 @@ enum By {
     Dev(u8),
     /// The recovery key made from this number.
     Rec(u8),
+    /// The same, as the one that an entry brings.
+    New(u8),
 }
 use By::*;
 
@@ -46,6 +48,7 @@ fn sign(content: EntryContent, by: &[By]) -> Entry {
             let (by, key) = match b {
                 Dev(n) => (Signer::Device(device(*n).id()), Key::new(3 * n + 2)),
                 Rec(n) => (Signer::Recovery, Key::new(*n)),
+                New(n) => (Signer::NewRecovery, Key::new(*n)),
             };
             let s: p256::ecdsa::Signature = key.0.sign(unsigned.signed_bytes());
             Signed { by, signature: Signature(s.to_bytes().into()) }
@@ -144,8 +147,11 @@ fn changes_need_the_right_signers() {
     rejects(&log, revoke(3), &[Dev(1)], NoSuchDevice);
     rejects(&log, restrict(2), &[Rec(NEW_REC)], BadSignature);
     rejects(&log, replace_recovery(), &[Dev(1)], WrongSigners);
-    rejects(&log, replace_recovery(), &[Rec(REC)], WrongSigners);
-    rejects(&log, replace_recovery(), &[Dev(1), Rec(NEW_REC)], BadSignature);
+    rejects(&log, replace_recovery(), &[Rec(REC), New(NEW_REC)], WrongSigners);
+    // Nobody can pass off a key that they don't have.
+    rejects(&log, replace_recovery(), &[Dev(1), Rec(REC)], WrongSigners);
+    rejects(&log, replace_recovery(), &[Dev(1), Rec(REC), New(REC)], BadSignature);
+    rejects(&log, replace_recovery(), &[Dev(1), Rec(NEW_REC), New(NEW_REC)], BadSignature);
 }
 
 #[test]
@@ -165,12 +171,12 @@ fn removed_and_restricted_devices_lose_their_powers() {
 
 #[test]
 fn old_recovery_key_stops_working() {
-    let log = with(&two_devices(), replace_recovery(), &[Dev(1), Rec(REC)]);
+    let log = with(&two_devices(), replace_recovery(), &[Dev(1), Rec(REC), New(NEW_REC)]);
     assert_eq!(*log.recovery(), recovery(NEW_REC));
     rejects(&log, revoke(1), &[Rec(REC)], RejectedEntry::BadSignature);
     with(&log, revoke(1), &[Rec(NEW_REC)]);
     let back = Change::ReplaceRecoveryKey { recovery: recovery(REC), sealed_secrets: vec![] };
-    rejects(&log, back, &[Dev(1), Rec(NEW_REC)], RejectedEntry::KeyReused);
+    rejects(&log, back, &[Dev(1), Rec(NEW_REC), New(REC)], RejectedEntry::KeyReused);
 }
 
 #[test]
@@ -278,7 +284,7 @@ fn signing_the_same_change_again_is_not_a_conflict() {
 fn a_replaced_recovery_key_cannot_undo_its_replacement() {
     use MergeOutcome::*;
     let base = two_devices();
-    let replaced = with(&base, replace_recovery(), &[Dev(1), Rec(REC)]);
+    let replaced = with(&base, replace_recovery(), &[Dev(1), Rec(REC), New(NEW_REC)]);
     let thief = with(&base, revoke(1), &[Rec(REC)]);
     let mut ours = replaced.clone();
     assert_eq!(ours.merge(&thief), KeptOurs);
@@ -309,7 +315,7 @@ fn every_kind() -> IdentityLog {
         (restrict(2), &[Dev(1)]),
         (Change::SetRelay { sealed_relay: Some(vec![7; 80]) }, &[Dev(1)]),
         (Change::SetRelay { sealed_relay: None }, &[Dev(1)]),
-        (replace_recovery(), &[Dev(1), Rec(REC)]),
+        (replace_recovery(), &[Dev(1), Rec(REC), New(NEW_REC)]),
         (revoke(2), &[Rec(NEW_REC)]),
     ])
 }
@@ -392,4 +398,18 @@ fn shared_vectors_match() {
         std::fs::write(path, &json).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), json);
+}
+
+#[test]
+fn a_device_cant_fill_the_log_to_stay_in_it() {
+    let relay = || Change::SetRelay { sealed_relay: None };
+    let mut log = two_devices();
+    while log.entries().len() < MAX_LOG_ENTRIES / 2 {
+        log = with(&log, relay(), &[Dev(2)]);
+    }
+    rejects(&log, relay(), &[Dev(2)], RejectedEntry::Full);
+    rejects(&log, enroll(3), &[Dev(1), Dev(3)], RejectedEntry::Full);
+    with(&log, relay(), &[Rec(REC)]);
+    let log = with(&log, replace_recovery(), &[Dev(1), Rec(REC), New(NEW_REC)]);
+    with(&log, revoke(2), &[Dev(1)]);
 }

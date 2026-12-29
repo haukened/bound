@@ -9,6 +9,9 @@ pub const CHUNK_BYTES: u64 = 1024 * 1024;
 /// What encryption adds to each chunk.
 pub const CHUNK_OVERHEAD: u64 = 16;
 
+/// How much of an encrypted file each upload to a relay holds. Only the last holds less.
+pub const PART_BYTES: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).unwrap();
+
 /// Names a transfer. Random, and kept when it's sent again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TransferId(pub [u8; 16]);

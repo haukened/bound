@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use bound_domain::{DeviceId, Preamble, PrekeyId, PublicKey, Signature, WrappedKey, is_signed_by};
-use bound_wire::{PrekeysLeft, UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys};
+use bound_wire::{PrekeysLeft, UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys, prekeys_to_sign};
 use hpke::{Deserializable, Kem as _, Serializable, kem::DhP256HkdfSha256};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -119,7 +119,7 @@ impl NewPrekeys {
 
     /// What to sign with the device's signing key.
     pub fn to_sign(&self) -> Vec<u8> {
-        to_sign(&encode_prekeys(&self.batch))
+        prekeys_to_sign(&encode_prekeys(&self.batch))
     }
 
     /// The batch to publish.
@@ -143,15 +143,11 @@ impl PrekeyBatch {
     /// Reads a batch that the device with this signing key made for `me`.
     pub fn read(bytes: &[u8], signature: &Signature, signing_key: &PublicKey, me: DeviceId) -> Result<Self, Refused> {
         let batch = decode_prekeys(bytes).map_err(|_| Refused)?;
-        if batch.device != DeviceId::of(signing_key) || batch.sender != me || !is_signed_by(signing_key, &to_sign(bytes), signature) {
+        if batch.device != DeviceId::of(signing_key) || batch.sender != me || !is_signed_by(signing_key, &prekeys_to_sign(bytes), signature) {
             return Err(Refused);
         }
         Ok(Self { time: batch.time, is_fallback: batch.is_fallback, prekeys: batch.keys.into_iter().map(Prekey).collect() })
     }
-}
-
-fn to_sign(encoded: &[u8]) -> Vec<u8> {
-    [b"bound/v1/prekeys".as_slice(), encoded].concat()
 }
 
 /// Locks a file key so that only this device can open it, and only while it has the prekey.

@@ -1,0 +1,418 @@
+//! Encrypted files on their way.
+use alloc::{vec, vec::Vec};
+
+use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
+use bound_wire::{
+    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, UploadPart, decode_offer, decode_receipt, decode_signed_receipt, decode_upload_part, part_to_sign,
+    receipt_to_sign,
+};
+
+use crate::{
+    Claim, End, How, Part, PartStore, Refusal, Relay, RelayStore, Session, StoreError, Transfer, access::signed_by_active, identities::head,
+};
+
+/// How long a device may take to get a transfer before it has to ask again.
+const LEASE_SECONDS: u64 = 10 * 60;
+/// How long the end of a transfer is remembered.
+const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
+/// How far ahead a sender may set the end: 30 days, and one for clocks that differ. The end is
+/// remembered until then at least, so without a limit that could be forever.
+const LONGEST_AHEAD: u64 = 31 * 24 * 60 * 60;
+
+/// Permission to upload one part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartTicket {
+    /// The transfer.
+    pub transfer: TransferId,
+    /// Whose transfer it is.
+    pub identity: EntryHash,
+    /// What to expect. Refuse anything longer or shorter, or with another hash.
+    pub part: Part,
+}
+
+/// What to do with a part that's about to arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// Read it, save it where a power loss can't touch it, and call [`Relay::part_saved`].
+    Read(PartTicket),
+    /// It's here already.
+    Known,
+}
+
+/// What a saved part means for its transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// Others are missing.
+    Partly,
+    /// That was the last one. The transfer now waits for the recipient.
+    Stored,
+}
+
+/// What's on the relay. Without anything that names a device or a transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// Transfers with missing parts, and the bytes that are here.
+    pub uploading: (u64, u64),
+    /// Complete transfers, and their bytes.
+    pub stored: (u64, u64),
+    /// Transfers that a device is getting now, and their bytes.
+    pub claimed: (u64, u64),
+    /// The room set aside for all of them.
+    pub reserved_bytes: u64,
+    /// When the next one ends.
+    pub next_expiry: Option<u64>,
+}
+
+impl Transfer {
+    /// The room it may take while it isn't over.
+    fn reserved(&self) -> u64 {
+        self.preamble.payload_bytes.saturating_add(MAX_FIRST_PART_BYTES)
+    }
+
+    fn arrived(&self) -> u64 {
+        self.parts.iter().map(|part| part.bytes).sum()
+    }
+
+    fn claimed_at(&self, now: u64) -> Option<DeviceId> {
+        self.claim.filter(|claim| claim.until > now).map(|claim| claim.device)
+    }
+
+    fn part(&self, number: u64) -> Option<&Part> {
+        self.parts.iter().find(|part| part.number == number)
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = u64> {
+        0..=self.preamble.parts()
+    }
+}
+
+impl<S: RelayStore, P: PartStore> Relay<S, P> {
+    /// `PUT /v1/transfers/{id}/parts/{n}`, before the body is read. Takes the decoded `Bound-Part`
+    /// header.
+    pub fn part_arrives(&mut self, id: TransferId, number: u64, header: &[u8], now: u64) -> Result<Arrival, Refusal> {
+        let (part, signature) = decode_upload_part(header).map_err(|_| Refusal::Malformed)?;
+        let preamble = &part.preamble;
+        if (preamble.transfer, part.number) != (id, number) {
+            return Err(Refusal::Malformed);
+        }
+        // For now, people only send to their own devices.
+        let log = self.store.log(preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
+        let sender = signed_by_active(&log, preamble.sender, &part_to_sign(&part), &signature)?;
+        if !may_send(sender.policy) {
+            return Err(Refusal::Forbidden);
+        }
+        let new = Part { number, bytes: part.bytes, hash: part.hash };
+        let read = Arrival::Read(PartTicket { transfer: id, identity: preamble.recipient, part: new });
+        if let Some(transfer) = self.store.transfer(id)? {
+            if transfer.preamble != *preamble {
+                return Err(Refusal::Conflict);
+            }
+            if is_over(&transfer, now) {
+                return Err(Refusal::Gone);
+            }
+            return match transfer.part(number) {
+                Some(old) if *old == new => Ok(Arrival::Known),
+                Some(_) => Err(Refusal::Conflict),
+                None => Ok(read),
+            };
+        }
+        let transfer = self.make_room(&part, now)?;
+        self.store.save_transfer(&transfer)?;
+        Ok(read)
+    }
+
+    /// Checks a new transfer against the limits.
+    fn make_room(&self, part: &UploadPart, now: u64) -> Result<Transfer, Refusal> {
+        let preamble = part.preamble.clone();
+        if preamble.part_bytes != PART_BYTES || preamble.expires_at > now.saturating_add(LONGEST_AHEAD) {
+            return Err(Refusal::Malformed);
+        }
+        if preamble.expires_at <= now {
+            return Err(Refusal::Gone);
+        }
+        if encrypted_bytes(self.limits.file_bytes).is_some_and(|most| preamble.payload_bytes > most) {
+            return Err(Refusal::TooLarge);
+        }
+        let expires_at = preamble.expires_at.min(now.saturating_add(self.limits.lifetime));
+        let transfer = Transfer { preamble, expires_at, recipients: vec![], parts: vec![], stored: None, claim: None, end: None };
+
+        let all = self.store.open_transfers()?;
+        let ours = || all.iter().filter(|t| t.preamble.recipient == transfer.preamble.recipient);
+        if ours().filter(|t| t.stored.is_none()).count() >= self.limits.unfinished {
+            return Err(Refusal::TooMany);
+        }
+        let new = transfer.reserved();
+        let fits = |used: u64, most: u64| used.saturating_add(new) <= most;
+        let to_come: u64 = all.iter().filter(|t| t.stored.is_none()).map(|t| t.reserved().saturating_sub(t.arrived())).sum();
+        if !fits(ours().map(Transfer::reserved).sum(), self.limits.identity_bytes)
+            || self.limits.total_bytes.is_some_and(|most| !fits(all.iter().map(Transfer::reserved).sum(), most))
+            || !fits(to_come.saturating_add(self.limits.free_bytes), self.parts.free_bytes()?)
+        {
+            return Err(Refusal::Full);
+        }
+        Ok(transfer)
+    }
+
+    /// A part is safely saved, and is what the ticket says. Part 0 is also needed here. If this
+    /// refuses it, delete the part, except after `Broken`: it may be recorded all the same.
+    pub fn part_saved(&mut self, ticket: &PartTicket, first: Option<&[u8]>, now: u64) -> Result<Saved, Refusal> {
+        let mut transfer = self.store.transfer(ticket.transfer)?.ok_or(Refusal::Gone)?;
+        if is_over(&transfer, now) {
+            return Err(Refusal::Gone);
+        }
+        match transfer.part(ticket.part.number) {
+            // It arrived twice at once.
+            Some(old) if *old == ticket.part => {
+                return Ok(if transfer.stored.is_some() { Saved::Stored } else { Saved::Partly });
+            }
+            Some(_) => return Err(Refusal::Conflict),
+            None => {}
+        }
+        // Things can have changed during a long upload.
+        let log = self.store.log(transfer.preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
+        if !may_send(log.active(&transfer.preamble.sender).ok_or(Refusal::Removed)?.policy) {
+            return Err(Refusal::Forbidden);
+        }
+        if ticket.part.number == 0 {
+            let offer = decode_offer(first.ok_or(Refusal::Malformed)?).map_err(|_| Refusal::Malformed)?;
+            if offer.preamble != transfer.preamble {
+                return Err(Refusal::Malformed);
+            }
+            transfer.recipients = offer.keys.iter().map(|key| key.device).collect();
+            if !transfer.recipients.iter().all(|id| may_receive(&log, id)) {
+                return Err(Refusal::Forbidden);
+            }
+        }
+        transfer.parts.push(ticket.part);
+        transfer.parts.sort_unstable_by_key(|part| part.number);
+        if transfer.parts.len() as u64 == transfer.preamble.parts() + 1 {
+            transfer.stored = Some(self.store.next_number()?);
+        }
+        self.store.save_transfer(&transfer)?;
+        Ok(if transfer.stored.is_some() { Saved::Stored } else { Saved::Partly })
+    }
+
+    /// `GET /v1/inbox?after=&wait=`. The caller waits, and asks again, while there's nothing newer
+    /// than `after`.
+    pub fn inbox(&self, session: &Session, after: u64, now: u64) -> Result<Inbox, Refusal> {
+        let log = self.log_of(session)?;
+        let mut waiting: Vec<_> = match may_receive(&log, &session.device) {
+            true => self.store.open_transfers()?.into_iter().filter(|t| is_for(t, session) && !is_over(t, now)).collect(),
+            false => vec![],
+        };
+        waiting.retain(|t| t.stored.is_some());
+        waiting.sort_unstable_by_key(|t| t.stored);
+        let newest = waiting.last().and_then(|t| t.stored).unwrap_or(0).max(after);
+        let waiting = waiting.into_iter().map(|t| t.preamble.transfer).collect();
+        Ok(Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)? })
+    }
+
+    /// `GET /v1/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.
+    pub fn offer(&self, session: &Session, id: TransferId, now: u64) -> Result<Part, Refusal> {
+        let transfer = self.waiting_for(session, id)?;
+        if is_over(&transfer, now) {
+            return Err(Refusal::Gone);
+        }
+        transfer.part(0).copied().ok_or(Refusal::Broken)
+    }
+
+    /// `POST /v1/transfers/{id}/claim`. Returns when the claim lapses. Ask again before that to
+    /// keep it, unless the transfer's time is up.
+    pub fn claim(&mut self, session: &Session, id: TransferId, now: u64) -> Result<u64, Refusal> {
+        let mut transfer = self.waiting_for(session, id)?;
+        if transfer.expires_at <= now {
+            return Err(Refusal::Gone);
+        }
+        if transfer.claimed_at(now).is_some_and(|device| device != session.device) {
+            return Err(Refusal::Conflict);
+        }
+        let until = now.saturating_add(LEASE_SECONDS);
+        transfer.claim = Some(Claim { device: session.device, until });
+        self.store.save_transfer(&transfer)?;
+        Ok(until)
+    }
+
+    /// `DELETE /v1/transfers/{id}/claim`.
+    pub fn release(&mut self, session: &Session, id: TransferId) -> Result<(), Refusal> {
+        let mut transfer = self.waiting_for(session, id)?;
+        if transfer.claim.is_some_and(|claim| claim.device == session.device) {
+            transfer.claim = None;
+            self.store.save_transfer(&transfer)?;
+        }
+        Ok(())
+    }
+
+    /// `GET /v1/transfers/{id}/payload`. The parts of the encrypted file, for whoever has claimed
+    /// it. Ask again before each part, as the claim can lapse.
+    pub fn payload(&self, session: &Session, id: TransferId, now: u64) -> Result<Vec<Part>, Refusal> {
+        let transfer = self.waiting_for(session, id)?;
+        match transfer.claimed_at(now) {
+            Some(device) if device == session.device => Ok(transfer.parts.into_iter().filter(|part| part.number > 0).collect()),
+            _ if is_over(&transfer, now) => Err(Refusal::Gone),
+            _ => Err(Refusal::Conflict),
+        }
+    }
+
+    /// `POST /v1/transfers/{id}/receipt`. Returns the outcome if this ended the transfer, and
+    /// nothing if it was over already.
+    pub fn answer(&mut self, session: &Session, id: TransferId, body: &[u8], now: u64) -> Result<Option<Outcome>, Refusal> {
+        let log = self.log_of(session)?;
+        let (bytes, signature) = decode_signed_receipt(body).map_err(|_| Refusal::Malformed)?;
+        let receipt = decode_receipt(bytes).map_err(|_| Refusal::Malformed)?;
+        signed_by_active(&log, receipt.device, &receipt_to_sign(bytes), &signature)?;
+        let mut transfer = self.store.transfer(id)?.filter(|t| is_for(t, session)).ok_or(Refusal::NotFound)?;
+        // An offer is part 0, so their hashes are the same.
+        let is_same_offer = transfer.part(0).is_some_and(|part| part.hash == receipt.offer);
+        if receipt.device != session.device || receipt.transfer != id || !is_same_offer {
+            return Err(Refusal::Malformed);
+        }
+        if let Some(End { how: How::Answered(before), .. }) = &transfer.end {
+            let before = decode_signed_receipt(before).ok().and_then(|(bytes, _)| decode_receipt(bytes).ok());
+            match before.map(|receipt| receipt.outcome) {
+                Some(outcome) if outcome == receipt.outcome => return Ok(None),
+                // It can have come another way after all.
+                Some(Outcome::Failed(_)) => {}
+                _ => return Err(Refusal::Conflict),
+            }
+        } else if transfer.end.is_some() && receipt.outcome != Outcome::Delivered {
+            return Err(Refusal::Gone);
+        }
+        let is_first = transfer.end.is_none();
+        transfer.end = Some(End { at: now, how: How::Answered(body.into()) });
+        self.finish(transfer)?;
+        Ok(is_first.then_some(receipt.outcome))
+    }
+
+    /// `GET /v1/transfers/{id}/status`, for the sender.
+    pub fn status(&self, session: &Session, id: TransferId, now: u64) -> Result<RelayStatus, Refusal> {
+        let transfer = self.sent_by(session, id)?;
+        Ok(match &transfer.end {
+            Some(End { how: How::Answered(receipt), .. }) => RelayStatus::Answered(receipt.clone()),
+            Some(End { how: How::Cancelled, .. }) => RelayStatus::Cancelled,
+            Some(End { how: How::Expired, .. }) => RelayStatus::Expired,
+            None if is_over(&transfer, now) => RelayStatus::Expired,
+            None if transfer.claimed_at(now).is_some() => RelayStatus::Claimed,
+            None if transfer.stored.is_some() => RelayStatus::Stored,
+            None => RelayStatus::Uploading(transfer.numbers().filter(|number| transfer.part(*number).is_none()).collect()),
+        })
+    }
+
+    /// `DELETE /v1/transfers/{id}`, for the sender. Returns whether this ended it.
+    pub fn cancel(&mut self, session: &Session, id: TransferId, now: u64) -> Result<bool, Refusal> {
+        let mut transfer = self.sent_by(session, id)?;
+        match &transfer.end {
+            Some(End { how: How::Answered(_), .. }) => return Err(Refusal::Conflict),
+            Some(_) => return Ok(false),
+            None if transfer.claimed_at(now).is_some() => return Err(Refusal::Conflict),
+            None => {}
+        }
+        transfer.end = Some(End { at: now, how: How::Cancelled });
+        self.finish(transfer)?;
+        Ok(true)
+    }
+
+    /// Ends what has expired and forgets what ended long ago. Call it every minute. Returns how
+    /// many expired.
+    pub fn clean_up(&mut self, now: u64) -> Result<u64, StoreError> {
+        let mut expired = 0;
+        for mut transfer in self.store.open_transfers()? {
+            if is_over(&transfer, now) {
+                transfer.end = Some(End { at: now, how: How::Expired });
+                self.finish(transfer).map_err(|_| StoreError)?;
+                expired += 1;
+            } else if transfer.stored.is_none() && !self.is_active(&transfer)? {
+                // A removed device can't finish or cancel it, and it would keep its room.
+                transfer.end = Some(End { at: now, how: How::Cancelled });
+                self.finish(transfer).map_err(|_| StoreError)?;
+            }
+        }
+        self.store.forget(now.saturating_sub(REMEMBER_SECONDS), now)?;
+        Ok(expired)
+    }
+
+    /// Whether the sender is still one of its owner's devices.
+    fn is_active(&self, transfer: &Transfer) -> Result<bool, StoreError> {
+        let log = self.store.log(transfer.preamble.recipient)?;
+        Ok(log.is_some_and(|log| log.active(&transfer.preamble.sender).is_some()))
+    }
+
+    /// Deletes parts that a crash left behind, and forgets transfers whose parts are gone, as after
+    /// restoring only the records. Their senders then learn that they aren't here. Returns how many
+    /// it forgot. Only call it before the first request.
+    pub fn remove_leftovers(&mut self) -> Result<u64, StoreError> {
+        let mut lost = 0;
+        for transfer in self.store.open_transfers()? {
+            let id = transfer.preamble.transfer;
+            for part in &transfer.parts {
+                if !self.parts.has(id, part)? {
+                    self.store.forget_transfer(id)?;
+                    lost += 1;
+                    break;
+                }
+            }
+        }
+        for id in self.parts.transfers()? {
+            if self.store.transfer(id)?.is_none_or(|transfer| transfer.end.is_some()) {
+                self.parts.remove(id)?;
+            }
+        }
+        Ok(lost)
+    }
+
+    /// What's here.
+    pub fn totals(&self, now: u64) -> Result<Totals, StoreError> {
+        let mut totals = Totals::default();
+        for transfer in self.store.open_transfers()? {
+            let group = match transfer.stored {
+                None => &mut totals.uploading,
+                Some(_) if transfer.claimed_at(now).is_some() => &mut totals.claimed,
+                Some(_) => &mut totals.stored,
+            };
+            group.0 += 1;
+            group.1 += transfer.arrived();
+            totals.reserved_bytes += transfer.reserved();
+            totals.next_expiry = Some(totals.next_expiry.map_or(transfer.expires_at, |next| next.min(transfer.expires_at)));
+        }
+        Ok(totals)
+    }
+
+    /// Records the end first. If deleting the parts fails, or never happens, the next start does it.
+    fn finish(&mut self, mut transfer: Transfer) -> Result<(), Refusal> {
+        transfer.claim = None;
+        self.store.save_transfer(&transfer)?;
+        Ok(self.parts.remove(transfer.preamble.transfer)?)
+    }
+
+    /// A complete transfer for this device that hasn't ended.
+    fn waiting_for(&self, session: &Session, id: TransferId) -> Result<Transfer, Refusal> {
+        let log = self.log_of(session)?;
+        let transfer = self.store.transfer(id)?.filter(|t| is_for(t, session) && t.stored.is_some()).ok_or(Refusal::NotFound)?;
+        if !may_receive(&log, &session.device) {
+            return Err(Refusal::Forbidden);
+        }
+        if transfer.end.is_some() { Err(Refusal::Gone) } else { Ok(transfer) }
+    }
+
+    fn sent_by(&self, session: &Session, id: TransferId) -> Result<Transfer, Refusal> {
+        self.log_of(session)?;
+        self.store.transfer(id)?.filter(|t| t.preamble.sender == session.device).ok_or(Refusal::NotFound)
+    }
+}
+
+/// Whether its time is up. A device that's getting it may finish until its claim lapses.
+fn is_over(transfer: &Transfer, now: u64) -> bool {
+    transfer.end.is_some() || transfer.expires_at <= now && transfer.claimed_at(now).is_none()
+}
+
+fn is_for(transfer: &Transfer, session: &Session) -> bool {
+    let recipient: EntryHash = transfer.preamble.recipient;
+    recipient == session.identity && transfer.recipients.contains(&session.device)
+}
+
+fn may_send(policy: Policy) -> bool {
+    policy.may_send && policy.may_use_relay
+}
+
+fn may_receive(log: &IdentityLog, device: &DeviceId) -> bool {
+    log.active(device).is_some_and(|record| record.policy.may_receive && record.policy.may_use_relay)
+}

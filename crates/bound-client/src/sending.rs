@@ -1,8 +1,7 @@
 //! From a file to something that can be offered on any route.
 use alloc::{string::String, vec, vec::Vec};
-use core::num::NonZeroU64;
 
-use bound_domain::{DeviceId, IdentityLog, Manifest, Preamble, Signature, TransferId, encrypted_bytes};
+use bound_domain::{DeviceId, IdentityLog, Manifest, PART_BYTES, Preamble, Signature, TransferId, encrypted_bytes};
 use bound_wire::Offer;
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -13,9 +12,6 @@ use crate::{
     prekeys::{Prekey, wrap_key},
     transfer::{FileKey, Payload, manifest_to_sign, seal_manifest, sealed_manifest_bytes},
 };
-
-/// How much of the payload each upload to a relay holds.
-const PART_BYTES: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).unwrap();
 
 /// A file that's about to be sent.
 #[derive(Clone, Debug, PartialEq, Eq)]

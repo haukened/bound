@@ -10,25 +10,34 @@ mod base45;
 mod cbor;
 mod enrollment;
 mod frame;
+mod header;
 mod log;
 mod pairing;
 mod prekeys;
 mod receipt;
+mod relay;
 mod sync;
 mod transfer;
 
 pub use cbor::Malformed;
 pub use enrollment::{EnrollmentMessage, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment};
 pub use frame::{Frame, FrameReader, TooLong, write_frame};
-pub use log::{MAX_ENTRY_BYTES, MAX_LOG_ENTRIES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
-pub use pairing::{MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, write_device_code, write_person_code};
+pub use header::{read_header, write_header};
+pub use bound_domain::MAX_LOG_ENTRIES;
+pub use log::{MAX_ENTRY_BYTES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
+pub use pairing::{MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, read_relay_code, write_device_code, write_person_code, write_relay_code};
 pub use prekeys::{
     MAX_PREKEYS, PrekeysLeft, UnsignedPrekeys, decode_prekeys, decode_prekeys_left, decode_signed_prekeys, encode_prekeys, encode_prekeys_left,
-    encode_signed_prekeys,
+    encode_signed_prekeys, prekeys_to_sign,
 };
 pub use receipt::{
     Offer, decode_accept, decode_cancel, decode_offer, decode_receipt, decode_signed_receipt, encode_accept, encode_cancel, encode_offer,
-    encode_receipt, encode_signed_receipt,
+    encode_receipt, encode_signed_receipt, receipt_to_sign,
+};
+pub use relay::{
+    Caller, Inbox, Invite, MAX_FIRST_PART_BYTES, MAX_RELAY_ADDRESS_BYTES, RelayStatus, Request, UploadPart, decode_caller, decode_inbox, decode_invite,
+    decode_batches, decode_registration, decode_relay_status, decode_upload_part, encode_batches, encode_caller, encode_inbox, encode_invite, encode_registration, encode_relay_status,
+    encode_upload_part, part_to_sign, request_to_sign,
 };
 pub use sync::{LogEntries, LogHead, decode_log_entries, decode_log_head, encode_log_entries, encode_log_head};
 pub use transfer::{

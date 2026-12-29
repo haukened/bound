@@ -1,0 +1,131 @@
+//! Who gets in, and what the relay keeps about them.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, dead_code)]
+
+mod common;
+use bound_domain::*;
+use bound_relay_core::*;
+use bound_wire::*;
+use common::*;
+use sha2::{Digest, Sha256};
+
+fn read(bytes: Vec<u8>) -> Vec<Entry> {
+    decode_log_entries(&bytes).unwrap().entries
+}
+
+#[test]
+fn an_invite_lets_one_identity_in() {
+    let (mut relay, _) = relay_with(limits());
+    let log = two_devices();
+    assert_eq!(register(&mut relay, &log, 1, [1; 16], 1), Err(Refusal::BadInvite));
+    relay.invite(&[1; 16], NOW).unwrap();
+    relay.invite(&[2; 16], NOW - 86400).unwrap();
+    assert_eq!(register(&mut relay, &log, 1, [2; 16], 2), Err(Refusal::BadInvite), "too old");
+    // Someone who isn't in the log can't use it up.
+    assert_eq!(register(&mut relay, &log, 9, [1; 16], 3), Err(Refusal::Unauthorized));
+    let session = register(&mut relay, &log, 1, [1; 16], 4).unwrap();
+    assert_eq!(read(relay.log_from(&session, 1).unwrap()), log.entries()[1..]);
+    // The answer can be lost, so the same identity may try again.
+    assert_eq!(register(&mut relay, &log, 2, [1; 16], 5), Ok(Session { device: id(2), ..session }));
+    assert_eq!(register(&mut relay, &started(4), 4, [1; 16], 6), Err(Refusal::BadInvite), "used");
+}
+
+#[test]
+fn only_a_devices_own_fresh_requests_count() {
+    let log = two_devices();
+    let (mut relay, _, session, _) = with_identity(&log, limits());
+    let get = ("GET", "/v1/inbox", b"".as_slice());
+    let mut check = |n, time, nonce, request, now| relay.check(&proof(log.id(), n, time, nonce, request), get.0, get.1, get.2, now);
+    assert_eq!(check(1, NOW, 10, get, NOW), Ok(session));
+    assert_eq!(check(1, NOW, 10, get, NOW), Err(Refusal::Replayed));
+    assert_eq!(check(2, NOW, 10, get, NOW).map(|s| s.device), Ok(id(2)), "each device counts for itself");
+    assert_eq!(check(3, NOW, 11, get, NOW), Err(Refusal::Unauthorized));
+    for other in [("PUT", get.1, get.2), (get.0, "/v1/inbox?wait=60", get.2), (get.0, get.1, b"x".as_slice())] {
+        assert_eq!(check(1, NOW, 12, other, NOW), Err(Refusal::Unauthorized));
+    }
+    assert_eq!(check(1, NOW, 13, get, NOW + 301), Err(Refusal::WrongTime));
+    assert_eq!(check(1, NOW + 301, 13, get, NOW), Err(Refusal::WrongTime));
+    // It's remembered for as long as it could be repeated.
+    assert_eq!(check(1, NOW + 300, 14, get, NOW), Ok(session));
+    assert_eq!(check(1, NOW + 300, 14, get, NOW + 600), Err(Refusal::Replayed));
+    assert_eq!(check(1, NOW + 300, 14, get, NOW + 601), Err(Refusal::WrongTime));
+}
+
+#[test]
+fn logs_follow_the_devices() {
+    let log = two_devices();
+    let (mut relay, _, one, two) = with_identity(&log, limits());
+    let longer = enroll(&log, 3, Policy::UNRESTRICTED);
+    assert_eq!(relay.add_entries(log.id(), &entries(&longer, 2)), Ok(true));
+    assert_eq!(relay.add_entries(log.id(), &entries(&longer, 0)), Ok(false));
+    assert_eq!(read(relay.log_from(&one, 0).unwrap()), longer.entries());
+    assert_eq!(relay.log_from(&one, 4), Err(Refusal::NotFound));
+
+    // Another version from before, and one that starts after what's here.
+    let split = enroll(&log, 4, Policy::UNRESTRICTED);
+    assert_eq!(relay.add_entries(log.id(), &entries(&split, 2)), Err(Refusal::Conflict));
+    let split = enroll(&split, 5, Policy::UNRESTRICTED);
+    assert_eq!(relay.add_entries(log.id(), &entries(&split, 3)), Err(Refusal::Conflict));
+    assert_eq!(relay.add_entries(started(4).id(), &entries(&split, 3)), Err(Refusal::NotFound));
+
+    // The recovery key overrules what's here. A removed device is refused and learns why.
+    let settled = revoke(&log, 2, None);
+    relay.add_entries(log.id(), &entries(&settled, 2)).unwrap();
+    assert_eq!(relay.log_from(&two, 0), Err(Refusal::Removed));
+    let get = ("GET", "/", b"".as_slice());
+    assert_eq!(relay.check(&proof(log.id(), 2, NOW, 9, get), get.0, get.1, get.2, NOW), Err(Refusal::Removed));
+
+    let hash = Sha256::digest(public(RECOVERY).as_bytes()).into();
+    assert_eq!(read(relay.recover(hash, 0).unwrap()), settled.entries());
+    assert_eq!(relay.recover([0; 32], 0), Err(Refusal::NotFound));
+}
+
+#[test]
+fn devices_leave_prekeys_for_each_other() {
+    let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
+    let (mut relay, _, one, two) = with_identity(&log, limits());
+    let batch = |from: u8, to: u8, time, is_fallback| {
+        let bytes = encode_prekeys(&UnsignedPrekeys { device: id(from), sender: id(to), time, is_fallback, keys: vec![public(50)] });
+        encode_signed_prekeys(&bytes, &sign_with(3 * from, &prekeys_to_sign(&bytes)))
+    };
+    let left = |relay: &Tested| relay.inbox(&two, 0, NOW).unwrap().prekeys.into_iter().find(|(device, _)| *device == id(1)).unwrap().1;
+    assert_eq!(left(&relay), PrekeysLeft { one_time: 0, fallback: None });
+    relay.publish_prekeys(&two, &batch(2, 1, NOW, false)).unwrap();
+    relay.publish_prekeys(&two, &batch(2, 1, NOW, true)).unwrap();
+    assert_eq!(left(&relay), PrekeysLeft { one_time: 1, fallback: Some(NOW) });
+
+    // If the answer is lost, the next one is the same. But the relay asks for more.
+    let both = vec![batch(2, 1, NOW, false), batch(2, 1, NOW, true)];
+    assert_eq!(relay.fetch_prekeys(&one, id(2)), Ok(both.clone()));
+    assert_eq!(relay.fetch_prekeys(&one, id(2)), Ok(both));
+    assert_eq!(left(&relay), PrekeysLeft { one_time: 0, fallback: Some(NOW) });
+    assert_eq!(relay.fetch_prekeys(&Session { device: id(3), ..one }, id(2)), Ok(vec![]), "they're not for device 3");
+
+    assert_eq!(relay.publish_prekeys(&one, &batch(2, 3, NOW, false)), Err(Refusal::Forbidden), "not its own");
+    assert_eq!(relay.publish_prekeys(&two, &batch(2, 9, NOW, false)), Err(Refusal::Forbidden), "for a stranger");
+    relay.add_entries(log.id(), &entries(&revoke(&log, 2, Some(1)), 3)).unwrap();
+    assert_eq!(relay.fetch_prekeys(&one, id(2)), Err(Refusal::NotFound));
+}
+
+#[test]
+fn another_identity_cant_claim_a_device() {
+    let log = two_devices();
+    let (mut relay, _, one, two) = with_identity(&log, limits());
+    let bytes = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![public(50)] });
+    let batch = encode_signed_prekeys(&bytes, &sign_with(6, &prekeys_to_sign(&bytes)));
+    relay.publish_prekeys(&two, &batch).unwrap();
+
+    // Someone else adds a device that has our device's public key, and removes it.
+    relay.invite(&[2; 16], NOW).unwrap();
+    let theirs = started(4);
+    register(&mut relay, &theirs, 4, [2; 16], 1).unwrap();
+    let stolen = Device { admin_key: public(100), agreement_key: public(101), ..device(2) };
+    let mut enrolled = entry(Some(&theirs), Change::Enroll { device: stolen, policy: Policy::UNRESTRICTED }, &[Some(4)]);
+    let own = Signed { by: Signer::Device(id(2)), signature: sign_with(100, enrolled.signed_bytes()) };
+    let both = [enrolled.signatures(), &[own]].concat();
+    enrolled = UnsignedEntry::new(enrolled.content().clone()).with_signatures(both);
+    let mut longer = theirs.clone();
+    longer.append(enrolled).unwrap();
+    let longer = revoke(&longer, 2, Some(4));
+    relay.add_entries(theirs.id(), &entries(&longer, 1)).unwrap();
+    assert_eq!(relay.fetch_prekeys(&one, id(2)), Ok(vec![batch]));
+}
