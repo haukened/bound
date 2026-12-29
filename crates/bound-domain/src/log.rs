@@ -21,7 +21,7 @@ pub enum RejectedEntry {
     WrongSigners,
     /// A signer isn't an active device.
     InactiveSigner,
-    /// A restricted device tried to change devices or policy.
+    /// A restricted device tried to change devices, policy or the relay.
     RestrictedSigner,
     /// A signature doesn't match.
     BadSignature,
@@ -189,7 +189,7 @@ impl IdentityLog {
                 self.recovery = *recovery;
             }
             Change::SetRelay { sealed_relay } => {
-                let approver = self.sole_signer(&entry, None, false)?;
+                let approver = self.sole_signer(&entry, None, true)?;
                 check_signatures(&entry, &[approver])?;
                 self.sealed_relay = sealed_relay.clone();
             }

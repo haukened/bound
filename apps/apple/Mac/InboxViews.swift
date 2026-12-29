@@ -16,7 +16,7 @@ struct InboxSetupView: View {
         } buttons: {
             Button("Continue") {
                 isChosen = true
-                Task { await Notices.ask() }
+                Task { await NotificationsRow.ask() }
             }
             .buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
         }
@@ -30,7 +30,7 @@ struct SettingsView: View {
                 FolderRow(title: "Inbox folder")
                 SaveAutomaticallyRow()
                 OpenAtLoginRow()
-                NotificationsRow()
+                NotificationsRow(setting: Notices.setting, store: FolderInbox.settings)
             }
             RecoveryKeyCard()
             RelayCard()
@@ -102,35 +102,5 @@ private struct OpenAtLoginRow: View {
         if isOn { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
         status = SMAppService.mainApp.status
         if isOn, status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-    }
-}
-
-private struct NotificationsRow: View {
-    @AppStorage(Notices.setting, store: FolderInbox.settings) private var isWanted = true
-    @State private var isAllowed: Bool?
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        SwitchRow(
-            title: "Notifications", detail: isAllowed == false ? "Turned off in System Settings" : nil,
-            isOn: Binding(get: { isWanted && isAllowed == true }, set: change)
-        )
-        .task(id: scenePhase) { await check() }
-    }
-
-    private func check() async {
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        isAllowed = status == .notDetermined ? nil : status != .denied
-    }
-
-    private func change(to isOn: Bool) {
-        isWanted = isOn
-        guard isOn else { return }
-        Task {
-            await Notices.ask()
-            await check()
-            if isAllowed == false { openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
-        }
     }
 }

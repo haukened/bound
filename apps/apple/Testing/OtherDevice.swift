@@ -95,7 +95,11 @@ final class OtherDevice {
         let keys = keys[0]
         let transfers = storage.kept
         let nearby = Nearby(
-            storage: storage, changed: { [weak self] in try? self?.load() },
+            storage: storage,
+            changed: { [weak self] in
+                guard let self, (try? load()) != nil, let identity else { return }
+                self.nearby?.use(identity, signer: Signer(key: keys), transfers: transfers)
+            },
             hasWork: { [weak self] device in
                 self?.files.contains { $0.device == device && $0.status == ($0.isSending ? .waiting : .accepted) } == true
             },
@@ -135,6 +139,8 @@ final class OtherDevice {
     var isOnline: Bool { relay?.status == .online }
 
     var deviceCount: Int { identity?.devices().count ?? 0 }
+    /// The IDs of the other devices.
+    var others: [Data] { identity?.devices().filter { !$0.isThisDevice }.map(\.id) ?? [] }
     var isInConflict: Bool { identity?.conflict() != nil }
     var isRemoved: Bool { identity?.isRemoved() ?? false }
     /// Whether the app has sent keys to encrypt files with.
@@ -169,7 +175,7 @@ final class OtherDevice {
     }
 
     func load() throws {
-        identity = try store.identity(keys: publicKeys, secrets: secrets.map(\.bytes))
+        identity = try store.identity(keys: publicKeys, secrets: (secrets + storage.secrets).map(\.bytes))
     }
 
     func stop() {
@@ -245,6 +251,8 @@ private final class Storage: NearbyStorage, RelayStorage {
     var savesAutomatically = false
     private let agreement: P256.KeyAgreement.PrivateKey
     private var prekeys: [Data] = []
+    /// Those that came when others were removed.
+    private(set) var secrets: [NewSecret] = []
 
     init(store: BoundStore, folder: URL, agreement: P256.KeyAgreement.PrivateKey) {
         (self.store, self.agreement) = (store, agreement)
@@ -266,6 +274,14 @@ private final class Storage: NearbyStorage, RelayStorage {
             privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/transfer/device".utf8), encapsulatedKey: key.encapsulatedKey
         )
         return OpenedFileKey(inner: try recipient.open(key.ciphertext, authenticating: key.context), prekey: Data(batch[start..<start + 32]))
+    }
+    private func open(_ sealed: [SealedOwnerSecret]) throws {
+        for secret in sealed {
+            var recipient = try HPKE.Recipient(
+                privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/owner-secrets".utf8), encapsulatedKey: secret.encapsulatedKey
+            )
+            secrets.append(NewSecret(number: secret.number, bytes: try recipient.open(secret.ciphertext)))
+        }
     }
     func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
         _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
@@ -290,13 +306,12 @@ private final class Storage: NearbyStorage, RelayStorage {
         try connection.keepPrekeys(store: store)
         batches += 1
     }
-    /// With only two devices, one is always removed by the other, so no new secret ever arrives.
     func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) throws -> [NearbyStep] {
-        precondition(secrets.isEmpty)
+        try open(secrets)
         return try connection.save(store: store)
     }
     func save(_ connection: RelayConnection, secrets: [SealedOwnerSecret]) throws {
-        precondition(secrets.isEmpty)
+        try open(secrets)
         try connection.save(store: store)
     }
     func noteConflict(on connection: RelayConnection) throws { try connection.noteConflict(store: store) }

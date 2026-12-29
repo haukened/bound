@@ -24,7 +24,7 @@ Each entry holds a sequence number and the hash of the previous entry.
 | Replace recovery key | Current recovery key, new recovery key and an active device |
 | Change inbox relay | An active device or the recovery key |
 
-A device with any restriction can't sign changes to devices or policy. Otherwise it could lift its own restriction.
+A device with any restriction can't sign changes to devices, policy or the relay. Otherwise it could lift its own restriction, or move the owner's files to another relay.
 
 Changes signed by a device use its admin key, which requires user presence (biometric or passcode) every time.
 

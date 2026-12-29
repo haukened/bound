@@ -9,9 +9,13 @@ final class ShareController: UIViewController {
         let items = (extensionContext?.inputItems as? [NSExtensionItem])?.flatMap { $0.attachments ?? [] } ?? []
         let model = AppModel()
         let host = UIHostingController(rootView: ShareView(model: model, items: items) { [weak self] in
-            // Lets a file that's on its way finish, if iOS allows.
-            Task { await model.moved(toBackground: true) }
-            self?.extensionContext?.completeRequest(returningItems: nil)
+            Task {
+                // iOS goes on with it from here.
+                await model.relay.handOver()
+                // Lets a file that's going directly finish, if iOS allows.
+                Task { await model.moved(toBackground: true) }
+                self?.extensionContext?.completeRequest(returningItems: nil)
+            }
         })
         addChild(host)
         host.view.frame = view.bounds
@@ -36,6 +40,8 @@ private struct ShareView: View {
             case .ready(let identity):
                 if identity.devices().count < 2 {
                     message("No devices", "Open Bound to add a device.")
+                } else if identity.receivers.isEmpty {
+                    message("Sending is turned off", "Change it on another of your devices.")
                 } else if model.isInConflict {
                     message("Sending paused", "Open Bound to go on.")
                 } else if let files {

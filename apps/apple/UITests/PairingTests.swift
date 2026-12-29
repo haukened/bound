@@ -54,6 +54,28 @@ final class PairingTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
     }
 
+    /// Setting up offers a relay once, and goes on without one.
+    func testSkipTheRelay() throws {
+        createIdentity()
+        saveWords()
+        let (mac, tablet) = (try OtherDevice(), try OtherDevice())
+        defer { mac.stop(); tablet.stop() }
+        try add(mac, "My Mac", endsSetup: true)
+        app.buttons["Enter code"].tap()
+        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 30))
+        capture("33-type")
+        app.buttons["Skip"].tap()
+        XCTAssertTrue(row("My Mac").waitForExistence(timeout: 30))
+
+        app.tabBars.buttons["You"].tap()
+        try add(tablet, "Tablet", replaces: "My Mac")
+        XCTAssertFalse(row("My Mac").exists)
+        app.tabBars.buttons["You"].tap()
+        app.buttons["Add a relay"].tap()
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["Skip"].exists)
+    }
+
     func testBeingRemovedByAnotherDevice() throws {
         createIdentity()
         app.buttons["Later"].tap()

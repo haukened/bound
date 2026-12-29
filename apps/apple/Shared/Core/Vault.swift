@@ -76,6 +76,30 @@ actor Vault: NearbyStorage, RelayStorage {
         for name in try keychain.names() where name.hasPrefix(Item.words) { try keychain.delete(name) }
     }
 
+    /// Adds this device to an identity that the recovery key found, and removes the devices that are
+    /// lost. Also returns whether any couldn't be removed.
+    func rejoin(_ found: FoundIdentity, named name: String, removing lost: [Data], confirmed context: LAContext) throws -> (Opened, hasFailed: Bool) {
+        try startOver()
+        let keys = try OwnKeys.make()
+        let new = try found.join(keys: keys.publicKeys(), name: name, now: UInt64(Date.now.timeIntervalSince1970))
+        let signature = try keys.signChange(new.change.toSign(), confirmed: context)
+
+        // As with a new identity, the log comes last.
+        try keychain.save(PropertyListEncoder().encode(keys), as: Item.keys)
+        for secret in new.secrets { try save(secret) }
+        var opened = Opened(identity: try new.change.finish(store: openStore(), signature: signature), recoveryKeySaved: true)
+        var hasFailed = false
+        for device in lost {
+            do {
+                opened = try remove(device, confirmed: context)
+            } catch {
+                log.error("Not removed", .error(error))
+                hasFailed = true
+            }
+        }
+        return (opened, hasFailed)
+    }
+
     /// Makes keys for a device that's about to join an identity.
     func prepareToJoin() throws -> DeviceKeys {
         try startOver()
@@ -90,8 +114,13 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     /// Removes one of the owner's other devices, and replaces the secret it knew.
-    func remove(_ device: DeviceInfo, confirmed context: LAContext) throws -> Opened {
-        try change(confirmed: context) { try $0.removeDevice(device: device.id, now: $1) }
+    func remove(_ device: Data, confirmed context: LAContext) throws -> Opened {
+        try change(confirmed: context) { try $0.removeDevice(device: device, now: $1) }
+    }
+
+    /// Changes what one of the owner's other devices may do.
+    func limit(_ device: Data, to rules: DeviceRules, confirmed context: LAContext) throws -> Opened {
+        try change(confirmed: context) { try $0.setRules(device: device, rules: rules, now: $1) }
     }
 
     /// Tells all the owner's devices to use a relay that already let the owner in.

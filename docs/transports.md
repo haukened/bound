@@ -15,7 +15,7 @@ Status: draft
 1. **Check policy first.** If this sender and destination aren't allowed, stop. No route is tried.
 2. Look for the destination on the LAN for up to 2 seconds.
 3. If found, transfer directly with the share sheet or app open.
-4. Otherwise, if the relay is allowed, hand the transfer file to the system for background upload.
+4. Otherwise, if the relay is allowed, hand the missing parts of the transfer file to the system for background upload. This happens while Bound is on screen, or as it leaves, because iOS puts off uploads that start later.
 5. If the relay is allowed, step 3 also schedules a background upload of the **same file and transfer ID**, starting 2 minutes later. It is cancelled when the LAN receipt arrives. If the user closes the share sheet or the LAN transfer breaks, delivery continues without the app. If both arrive, the receiver keeps one.
 6. If there is no relay, or it isn't allowed, keep the transfer in the outbox.
 

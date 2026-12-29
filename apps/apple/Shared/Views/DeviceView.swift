@@ -15,6 +15,20 @@ struct DeviceView: View {
 
     private var added: Date { Date(timeIntervalSince1970: TimeInterval(device.added)) }
 
+    private var identity: Identity? { if case .ready(let identity) = model.stage { identity } else { nil } }
+    private var canChange: Bool { identity?.canChangeDevices() ?? false }
+    /// As they are now, not as they were when this screen opened.
+    private var rules: DeviceRules { identity?.devices().first { $0.id == device.id }?.rules ?? device.rules }
+
+    /// Goes back by itself if the owner doesn't confirm.
+    private func rule(_ rule: WritableKeyPath<DeviceRules, Bool>) -> Binding<Bool> {
+        Binding(get: { rules[keyPath: rule] }, set: { isOn in
+            var changed = rules
+            changed[keyPath: rule] = isOn
+            Task { await model.limit(device, to: changed) }
+        })
+    }
+
     var body: some View {
         Screen(device.shownName) {
             Card {
@@ -25,11 +39,18 @@ struct DeviceView: View {
                     .accessibilityElement(children: .combine)
                 if !device.inHardware { Row(title: "Software keys") {} }
             }
+            Card {
+                SwitchRow(title: "Can send", isOn: rule(\.sends))
+                SwitchRow(title: "Can receive", isOn: rule(\.receives))
+                SwitchRow(title: "Can use a relay", detail: rules.usesRelay ? nil : "Only sends and receives nearby", isOn: rule(\.usesRelay))
+            }
+            .disabled(!canChange || model.busy)
+            if !canChange { Text("This \(deviceKind) has limits, so it can't change your devices. Use another one.") }
         } buttons: {
             #if os(iOS)
-            if case .ready(let identity) = model.stage { SendButton(identity: identity, device: device) }
+            if let identity, identity.receivers.contains(where: { $0.id == device.id }) { SendButton(identity: identity, device: device) }
             #endif
-            Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy)
+            if canChange { Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy) }
         }
         .alert("Remove \(device.shownName)?", isPresented: $asking) {
             Button("Cancel", role: .cancel) {}

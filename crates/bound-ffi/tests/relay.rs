@@ -297,6 +297,108 @@ fn a_removed_relay_tells_the_others() {
     assert_eq!(mac.identity().relay(), None);
 }
 
+/// Asks the relay for the identity of these words.
+fn find(relay: &TestRelay, words: &str) -> Result<Arc<FoundIdentity>, RecoveryError> {
+    let recovery = Recovery::start(words, " Relay.Example/ ")?;
+    loop {
+        let request = recovery.request()?;
+        assert_eq!((request.proof.as_str(), request.body.len()), ("", 0));
+        let (status, body) = relay.ask(&request);
+        if let Some(found) = recovery.answered(status, &body)? {
+            return Ok(found);
+        }
+    }
+}
+
+#[test]
+fn a_new_phone_recovers_the_identity() {
+    let relay = TestRelay::new("recover");
+    let (phone, mac, words) = using(&relay, "relay-recover");
+    relay.visit(&phone);
+    relay.visit(&mac);
+
+    let found = find(&relay, &words).unwrap();
+    let names: Vec<_> = found.devices().into_iter().map(|device| device.name.unwrap()).collect();
+    assert_eq!(names, ["My iPhone", "My Mac"]);
+
+    // Whoever has the lost phone removes the Mac, before the new phone tells the relay.
+    let theirs = phone.identity().remove_device(mac.identity().devices()[0].id.clone(), 300).unwrap();
+    let thief = App::new(1, phone.store.clone(), [phone.secrets.clone(), vec![theirs.new_secret().unwrap().bytes]].concat());
+    change(&thief, theirs);
+    relay.visit(&thief);
+
+    let joining = found.join(keys(10), "New iPhone".into(), 400).unwrap();
+    assert_eq!(joining.secrets.iter().map(|secret| secret.number).collect::<Vec<_>>(), [0]);
+    let mut new = App::new(10, store("relay-recover-new").0, joining.secrets.into_iter().map(|secret| secret.bytes).collect());
+    change(&new, joining.change);
+    assert_eq!(new.identity().relay().as_deref(), Some("relay.example"));
+    for lost in found.devices() {
+        let removal = new.identity().remove_device(lost.id, 401).unwrap();
+        new.secrets.push(removal.new_secret().unwrap().bytes);
+        change(&new, removal);
+    }
+    let left: Vec<_> = new.identity().devices().into_iter().map(|device| device.name.unwrap()).collect();
+    assert_eq!(left, ["New iPhone"]);
+
+    // The relay doesn't know this phone until it brings its log, and that overrules the other's.
+    assert!(relay.visit(&new) == [RelayStep::Connected, UNUSED]);
+    assert!(relay.visit(&new) == [RelayStep::Connected, UNUSED]);
+    assert!(relay.visit(&thief) == [REFUSED]);
+    assert!(relay.visit(&mac) == [REFUSED]);
+    assert_eq!(find(&relay, &words).unwrap().devices().len(), 1, "the key still works");
+}
+
+#[test]
+fn limits_hold_on_every_route() {
+    let relay = TestRelay::new("rules");
+    let (phone, mac, _) = using(&relay, "relay-rules");
+    let id_of_mac = mac.identity().devices()[0].id.clone();
+    let all = DeviceRules { sends: true, receives: true, uses_relay: true };
+    let limit = |rules| {
+        change(&phone, phone.identity().set_rules(id_of_mac.clone(), rules, 300).unwrap());
+        meet((&phone.identity(), 1, &phone.store), (&mac.identity(), 4, &mac.store));
+        assert_eq!(mac.identity().devices()[0].rules, rules);
+    };
+    limit(DeviceRules { uses_relay: false, ..all });
+    let open = || RelayConnection::open(&mac.identity(), Arc::new(TestSigner(4)), no_transfers(&mac.store)).err();
+    assert_eq!(open(), Some(BoundError::NotAllowed));
+
+    // It can't lift its own limit, or change anything else.
+    assert!(phone.identity().can_change_devices() && !mac.identity().can_change_devices());
+    assert_eq!(mac.identity().set_rules(id_of_mac.clone(), all, 301).err(), Some(BoundError::NotAllowed));
+    let stop = mac.identity().stop_using_relay(301).unwrap();
+    assert_eq!(stop.finish(&mac.store, sign(4, &stop)).err(), Some(BoundError::Invalid));
+
+    limit(all);
+    assert_eq!(open(), None);
+}
+
+#[test]
+fn recovery_says_what_is_wrong() {
+    let relay = TestRelay::new("recover-wrong");
+    let (.., words) = using(&relay, "relay-recover-wrong");
+    let swapped = words.split(' ').rev().collect::<Vec<_>>().join(" ");
+    assert!(are_recovery_words(&words.to_uppercase()) && !are_recovery_words("hello"));
+    assert_eq!(find(&relay, "hello").err(), Some(RecoveryError::WrongWords));
+    // One in 256 reversed keys has a right checksum by chance.
+    if !are_recovery_words(&swapped) {
+        assert_eq!(find(&relay, &swapped).err(), Some(RecoveryError::WrongWords));
+    }
+    assert_eq!(Recovery::start(&words, "http://relay.example").err(), Some(RecoveryError::WrongAddress));
+
+    let stranger = new_identity(keys(7), "Stranger".into(), 100).unwrap();
+    assert_eq!(find(&relay, &stranger.words.join(" ")).err(), Some(RecoveryError::NotFound));
+
+    let answered = |status, body: &[u8]| Recovery::start(&words, "relay.example").unwrap().answered(status, body).err();
+    assert_eq!(answered(503, b"stopping"), Some(RecoveryError::Offline));
+    assert_eq!(answered(429, b"too_many"), Some(RecoveryError::Offline));
+    assert_eq!(answered(200, b"<html>"), Some(RecoveryError::Damaged));
+    // A relay that answers with someone else's identity.
+    let (_, theirs) = relay.ask(&Recovery::start(&words, "relay.example").unwrap().request().unwrap());
+    let other = Recovery::start(&stranger.words.join(" "), "relay.example").unwrap();
+    assert_eq!(other.answered(200, &theirs).err(), Some(RecoveryError::Damaged));
+}
+
 /// A phone's outbox, and what it sends from.
 struct Outbox {
     identity: Arc<Identity>,
@@ -375,6 +477,129 @@ fn a_file_goes_to_the_relay_in_parts() {
     relay.visit_with(&phone, &outbox.transfers, vec![], 0);
     assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
     outbox.transfers.forget(file.id, true).unwrap();
+}
+
+/// A phone whose system uploads files by itself, as iOS does.
+struct Phone<'a> {
+    relay: &'a TestRelay,
+    connection: Arc<RelayConnection>,
+    /// What the system still has.
+    system: Vec<(Vec<u8>, RelayUpload)>,
+    not_before: u64,
+}
+impl<'a> Phone<'a> {
+    fn open(relay: &'a TestRelay, phone: &App, outbox: &Outbox, system: Vec<(Vec<u8>, RelayUpload)>) -> Self {
+        let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1)), outbox.transfers.clone()).unwrap();
+        connection.use_system_uploads(system.iter().map(|(id, _)| id.clone()).collect());
+        Self { relay, connection, system, not_before: 0 }
+    }
+    /// Does everything but the uploads.
+    fn carry_out(&mut self, mut steps: Vec<RelayStep>) {
+        while !steps.is_empty() {
+            match steps.remove(0) {
+                RelayStep::Ask { request } if request.waits == 0 => {
+                    let (status, body) = self.relay.ask(&request);
+                    steps.extend(self.connection.answered(request.number, status, &body));
+                }
+                RelayStep::HandOver { transfer, uploads, not_before, .. } => {
+                    assert!(!self.system.iter().any(|(id, _)| *id == transfer), "never twice");
+                    self.not_before = not_before;
+                    self.system.extend(uploads.into_iter().map(|upload| (transfer.clone(), upload)));
+                }
+                RelayStep::TakeBack { transfer } => self.system.retain(|(id, _)| *id != transfer),
+                RelayStep::Upload { .. } | RelayStep::Ended { .. } => panic!(),
+                _ => {}
+            }
+        }
+    }
+    /// The system finishes its first upload, with this answer or the relay's.
+    fn finish_one(&mut self, answer: Option<Option<u16>>) {
+        let (id, upload) = self.system.remove(0);
+        let (status, body) = match answer {
+            Some(status) => (status, vec![]),
+            None => {
+                let (status, body) = self.relay.upload(&upload);
+                (Some(status), body)
+            }
+        };
+        let left = self.system.iter().filter(|(other, _)| *other == id).count();
+        let steps = self.connection.system_finished(id, upload.part, status, &body, left as u32);
+        self.carry_out(steps);
+    }
+}
+
+#[test]
+fn the_system_uploads_while_the_app_is_closed() {
+    let relay = TestRelay::new("system");
+    let (phone, mac, _) = using(&relay, "relay-system");
+    let outbox = Outbox::new(&phone, "system");
+    let sent = outbox.send(&phone, &mac, 70_000_000).unwrap();
+
+    // It goes to the system even though the relay hasn't answered yet.
+    let mut app = Phone::open(&relay, &phone, &outbox, vec![]);
+    let steps = app.connection.update_transfers(vec![]);
+    app.carry_out(steps);
+    assert_eq!(app.system.iter().map(|(_, upload)| upload.part).collect::<Vec<_>>(), [0, 1, 2]);
+    let again = app.connection.update_transfers(vec![]);
+    app.carry_out(again);
+    assert_eq!(app.system.len(), 3);
+
+    // The app is closed. One part arrives, one is lost, and one is still waiting when it opens again.
+    let mut system = app.system;
+    assert_eq!(relay.upload(&system.remove(0).1).0, 202);
+    system.remove(0);
+    let mut app = Phone::open(&relay, &phone, &outbox, system);
+    let steps = app.connection.start();
+    app.carry_out(steps);
+    let steps = app.connection.update_transfers(vec![]);
+    app.carry_out(steps);
+    assert_eq!(app.system.len(), 1, "the system has the file, so nothing is added");
+    app.finish_one(None);
+    assert_eq!(app.system.iter().map(|(_, upload)| upload.part).collect::<Vec<_>>(), [1], "only what the relay lacks");
+    app.finish_one(None);
+    assert!(app.system.is_empty());
+    assert_eq!(outbox.copy(&sent.id), RelayCopy::Everything);
+}
+
+#[test]
+fn the_system_takes_no_more_than_it_should() {
+    let relay = TestRelay::new("system-stop");
+    let (phone, mac, _) = using(&relay, "relay-system-stop");
+    let outbox = Outbox::new(&phone, "system-stop");
+    let mac_id = mac.identity().devices().remove(0).id;
+    let sent = outbox.send(&phone, &mac, 1000).unwrap();
+    let mut app = Phone::open(&relay, &phone, &outbox, vec![]);
+    let steps = app.connection.start();
+    app.carry_out(steps);
+
+    // It starts later if the file can go directly.
+    let steps = app.connection.update_transfers(vec![mac_id.clone()]);
+    app.carry_out(steps);
+    assert_eq!((app.system.len(), app.not_before), (2, sent.created_at + 120));
+    outbox.transfers.cancel(sent.id).unwrap();
+    let steps = app.connection.update_transfers(vec![mac_id]);
+    app.carry_out(steps);
+    assert!(app.system.is_empty(), "cancelled");
+
+    // Without an answer, it's tried again, but not forever.
+    let sent = outbox.send(&phone, &mac, 1000).unwrap();
+    let steps = app.connection.update_transfers(vec![]);
+    app.carry_out(steps);
+    let mut tries = 0;
+    while !app.system.is_empty() {
+        app.finish_one(Some(if tries % 2 == 0 { None } else { Some(502) }));
+        tries += 1;
+        assert!(tries < 20);
+    }
+    assert_eq!(tries, 6, "three times two parts");
+    assert_eq!(outbox.copy(&sent.id), RelayCopy::Something);
+
+    // Once the relay has refused one part, the others are of no use.
+    outbox.send(&phone, &mac, 1000).unwrap();
+    let steps = app.connection.update_transfers(vec![]);
+    app.carry_out(steps);
+    app.finish_one(Some(Some(507)));
+    assert!(app.system.is_empty());
 }
 
 #[test]

@@ -13,7 +13,7 @@ struct SendView: View {
 
     init(files: [PickedFile], identity: Identity, first: DeviceInfo? = nil, close: @escaping () -> Void) {
         (self.files, self.identity, self.close) = (files, identity, close)
-        let others = identity.devices().filter { !$0.isThisDevice }
+        let others = identity.receivers
         _chosen = State(initialValue: first ?? (others.count == 1 ? others.first : nil))
     }
 
@@ -38,7 +38,7 @@ struct SendView: View {
             }
             .accessibilityElement(children: .combine)
             Card {
-                ForEach(identity.devices().filter { !$0.isThisDevice }, id: \.id) { device in
+                ForEach(identity.receivers, id: \.id) { device in
                     let isChosen = chosen?.id == device.id
                     Button { chosen = device } label: {
                         Row(title: device.shownName, detail: model.nearby.devices.contains(device.id) ? "Nearby" : nil, symbol: "laptopcomputer") {
@@ -166,6 +166,9 @@ struct FileView: View {
             if receiver(of: file) != nil { Text("Choose the file again. Bound didn't keep a copy.") }
         } buttons: {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
+            if file.isSending, file.status == .waiting, reach == .needsWiFi, CellularRule.usual != .never {
+                Button("Send now") { model.relay.sendNow(file.id) }.buttonStyle(close == nil ? .boundMain : .boundSoft)
+            }
             if file.isSending, file.status == .waiting {
                 Button("Cancel") { Task { await model.files.cancel(file) } }.buttonStyle(.boundSoft)
             }
@@ -180,16 +183,17 @@ struct FileView: View {
     /// Whom it can be sent to again, if this one is of no use any more.
     private func receiver(of file: TransferInfo) -> DeviceInfo? {
         guard close == nil, file.isSending, file.needsAnother else { return nil }
-        return identity.devices().first { $0.id == file.device }
+        return identity.receivers.first { $0.id == file.device }
     }
 
     /// Only where there's something to do.
     private func advice(_ reach: TransferInfo.Reach, _ device: String) -> String? {
         switch reach {
         case .away: "Open Bound on \(device) near this \(deviceKind). It will be sent then."
+        case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(device) near this \(deviceKind)."
+        case .turnedOff: "Change it in \(device), under Devices."
         case .tooLarge: "Send it when \(device) is nearby."
-        case .relay: "Keep Bound open until it's sent."
-        case .nearby, .relayOffline, .relayFull: nil
+        case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull: nil
         }
     }
 }

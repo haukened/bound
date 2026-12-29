@@ -44,7 +44,9 @@ final class FilesModel {
 
     /// What needs an answer from the owner.
     var waiting: [TransferInfo] { all.filter(\.asksOwner) }
-    var isMoving: Bool { isPreparing || all.contains { !$0.status.isOver && moved[$0.id] != nil } }
+    var isMoving: Bool { isPreparing || all.contains { !$0.status.isOver && moved[$0.id] != nil && !bySystem.contains($0.id) } }
+    /// Files that iOS goes on with while Bound is closed.
+    @ObservationIgnored private var bySystem: Set<Data> = []
 
     @ObservationIgnored private let vault: Vault
     @ObservationIgnored weak var nearby: Nearby?
@@ -73,7 +75,16 @@ final class FilesModel {
 
     func forgetAll() { (all, moved) = ([], [:]) }
 
-    func note(_ progress: FileProgress) { moved[progress.transfer] = progress.bytes }
+    func note(_ progress: FileProgress) {
+        moved[progress.transfer] = progress.bytes
+        if progress.isBySystem { bySystem.insert(progress.transfer) } else { bySystem.remove(progress.transfer) }
+    }
+
+    /// The system still has to send this much of a file.
+    func noteLeft(_ left: UInt64, of transfer: Data) {
+        guard let file = all.first(where: { $0.id == transfer && $0.isSending }), !file.status.isOver, !file.isSent else { return }
+        note(FileProgress(isBySystem: true, transfer: transfer, isSending: true, bytes: file.size - min(left, file.size)))
+    }
 
     func hasWork(with device: Data) -> Bool {
         all.contains { $0.device == device && ($0.isSending ? $0.status == .waiting : $0.status == .accepted) }
@@ -177,6 +188,22 @@ private final class Patient: SealingProgress {
     func sealed(bytes: UInt64) -> Bool { true }
 }
 
+extension Identity {
+    /// The devices that send and receive a file, unless one was removed.
+    func ends(of file: TransferInfo) -> (sender: DeviceInfo, receiver: DeviceInfo)? {
+        let devices = devices()
+        guard let me = devices.first(where: \.isThisDevice), let other = devices.first(where: { $0.id == file.device }) else { return nil }
+        return file.isSending ? (me, other) : (other, me)
+    }
+
+    /// The other devices that this one may send to.
+    var receivers: [DeviceInfo] {
+        let devices = devices()
+        guard devices.first(where: \.isThisDevice)?.rules.sends == true else { return [] }
+        return devices.filter { !$0.isThisDevice && $0.rules.receives }
+    }
+}
+
 extension TransferStatus {
     var isOver: Bool { self != .waiting && self != .accepted }
 }
@@ -198,6 +225,12 @@ extension TransferInfo {
     /// How its device can be reached now, or why it can't.
     enum Reach: Equatable {
         case nearby, relay, relayOffline, relayFull, away
+        /// The owner keeps one of the two away from the relay.
+        case onlyNearby
+        /// It's too large to go over a cellular network without asking.
+        case needsWiFi
+        /// The owner turned this direction off.
+        case turnedOff
         case tooLarge(limit: UInt64?)
     }
 
@@ -219,7 +252,9 @@ extension TransferInfo {
             case .relayFull: "Not sent, relay full"
             case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
             case .tooLarge(nil): "Not sent, too large"
-            case .away: "Not sent, \(deviceName) not nearby"
+            case .needsWiFi: "Waiting for Wi-Fi"
+            case .turnedOff: "Not sent, turned off for \(deviceName)"
+            case .away, .onlyNearby: "Not sent, \(deviceName) not nearby"
             }
         case .waiting where relayCopy == .over && !isNearby: "No longer available"
         case .waiting: "\(kind), \(shownSize)"
@@ -227,7 +262,8 @@ extension TransferInfo {
         case .accepted: switch reach {
             case .nearby, .relay: "Receiving"
             case .relayOffline: "Not received, relay offline"
-            case .away, .relayFull, .tooLarge: "Not received, \(deviceName) not nearby"
+            case .turnedOff: "Not received, turned off for \(deviceName)"
+            case .away, .onlyNearby, .needsWiFi, .relayFull, .tooLarge: "Not received, \(deviceName) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"

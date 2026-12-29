@@ -10,6 +10,7 @@ mod conflict;
 mod exchange;
 mod nearby;
 mod pairing;
+mod recovery;
 mod relay;
 mod relay_files;
 mod relay_inbox;
@@ -19,6 +20,7 @@ pub use conflict::*;
 pub use exchange::{PlaceResult, SealedFileKey};
 pub use nearby::*;
 pub use pairing::*;
+pub use recovery::*;
 pub use relay::*;
 pub use transfers::*;
 
@@ -30,7 +32,7 @@ use std::{
 };
 
 use bound_client::{Contact, ContactStore, LoadError, RecoveryKey, StoreError};
-use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, PublicKey, RecoveryKeys, Signature};
+use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, PublicKey, RecoveryKeys, Signature};
 use bound_store::SqliteStore;
 use getrandom::SysRng;
 use rand_core::UnwrapErr;
@@ -130,6 +132,19 @@ pub struct DeviceInfo {
     pub last_contact: Option<u64>,
     /// Whether it may not have heard yet that another device was removed.
     pub may_miss_a_removal: bool,
+    /// What the owner lets it do.
+    pub rules: DeviceRules,
+}
+
+/// What a device may do. Every device and the relay enforce it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceRules {
+    /// May send files.
+    pub sends: bool,
+    /// May receive files.
+    pub receives: bool,
+    /// May use the owner's relay.
+    pub uses_relay: bool,
 }
 
 /// Bound's data on this device. Make one per process.
@@ -227,6 +242,28 @@ impl Identity {
         NewRecoveryKey::new(change, &new)
     }
 
+    /// Whether this device may change the owner's devices and relay. One with any limit may not, so
+    /// that it can't lift its own.
+    pub fn can_change_devices(&self) -> bool {
+        self.log.active(&self.me).is_some_and(|me| !me.policy.is_restricted())
+    }
+
+    /// Starts changing what a device may do.
+    pub fn set_rules(&self, device: Vec<u8>, rules: DeviceRules, now: u64) -> Result<Arc<PendingChange>, BoundError> {
+        if !self.can_change_devices() {
+            return Err(BoundError::NotAllowed);
+        }
+        let device = DeviceId(device.try_into().map_err(|_| BoundError::Invalid)?);
+        self.log.active(&device).ok_or(BoundError::Invalid)?;
+        let policy = Policy { may_send: rules.sends, may_receive: rules.receives, may_use_relay: rules.uses_relay };
+        let change = bound_client::set_policy(&self.log, self.me, device, policy, now);
+        Ok(Arc::new(PendingChange {
+            to_sign: change.to_sign().to_vec(),
+            new_secret: None,
+            rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets: self.secrets.clone() })),
+        }))
+    }
+
     /// Starts removing a device.
     pub fn remove_device(&self, device: Vec<u8>, now: u64) -> Result<Arc<PendingChange>, BoundError> {
         let device = DeviceId(device.try_into().map_err(|_| BoundError::Invalid)?);
@@ -263,6 +300,11 @@ impl Identity {
             is_this_device: id == self.me,
             last_contact: contact.map(|contact| contact.time),
             may_miss_a_removal: id != self.me && bound_client::may_miss_a_removal(&self.log, contact.and_then(|contact| contact.head)),
+            rules: DeviceRules {
+                sends: record.policy.may_send,
+                receives: record.policy.may_receive,
+                uses_relay: record.policy.may_use_relay,
+            },
         })
     }
 }

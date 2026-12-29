@@ -27,6 +27,8 @@ struct ArrivedFile: Sendable {
 
 /// How far a file is.
 struct FileProgress: Sendable {
+    /// Whether iOS goes on with it while Bound is closed.
+    var isBySystem = false
     let transfer: Data
     let isSending: Bool
     let bytes: UInt64

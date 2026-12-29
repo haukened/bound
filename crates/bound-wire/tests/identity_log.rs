@@ -167,6 +167,7 @@ fn removed_and_restricted_devices_lose_their_powers() {
     rejects(&restricted, lift, &[Dev(2)], RestrictedSigner);
     rejects(&restricted, enroll(3), &[Dev(2), Dev(3)], RestrictedSigner);
     rejects(&restricted, revoke(1), &[Dev(2)], RestrictedSigner);
+    rejects(&restricted, Change::SetRelay { sealed_relay: None }, &[Dev(2)], RestrictedSigner);
 }
 
 #[test]

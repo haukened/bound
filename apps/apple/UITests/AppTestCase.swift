@@ -74,9 +74,9 @@ class AppTestCase: XCTestCase {
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: folder).appending(path: "\(name).png"))
     }
 
-    /// A device that can be opened, and says how its keys are kept.
+    /// A device that can be opened. It says how its keys are kept, or that it has yet to hear of a removal.
     func row(_ name: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name), Software keys")).firstMatch
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "\(name), Software keys", "\(name), Not updated")).firstMatch
     }
 
     func openScanner() {
@@ -107,7 +107,8 @@ class AppTestCase: XCTestCase {
     }
 
     /// Writes the recovery key down, from the screen that shows it.
-    func saveWords() {
+    @discardableResult
+    func saveWords() -> [String] {
         let words = shownWords()
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.textFields.element(boundBy: 2).waitForExistence(timeout: 30))
@@ -119,10 +120,12 @@ class AppTestCase: XCTestCase {
         }
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
+        return words
     }
 
     /// Adds another device, which shows its code.
-    func add(_ device: OtherDevice, _ name: String) throws {
+    /// With `endsSetup`, Bound then offers a relay.
+    func add(_ device: OtherDevice, _ name: String, endsSetup: Bool = false, replaces old: String? = nil) throws {
         app.buttons["Add a device"].tap()
         if name == "My Mac" { allowCamera() }
         XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
@@ -130,7 +133,20 @@ class AppTestCase: XCTestCase {
         XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
         app.buttons["Add"].tap()
         confirmIfAsked()
-        XCTAssertTrue(row(name).waitForExistence(timeout: 30))
+        if name != "My Mac" {
+            // With others already there, it may have taken the place of one of them.
+            XCTAssertTrue(app.staticTexts["\(name) added"].waitForExistence(timeout: 30))
+            if let old {
+                capture("34-replaced")
+                app.buttons["\(old), Remove"].tap()
+                XCTAssertTrue(app.alerts["Remove \(old)?"].waitForExistence(timeout: 30))
+                app.alerts.buttons["Remove"].tap()
+                confirmIfAsked()
+            } else {
+                app.buttons["Keep all"].tap()
+            }
+        }
+        XCTAssertTrue(endsSetup ? app.staticTexts["Add a relay"].waitForExistence(timeout: 30) : row(name).waitForExistence(timeout: 30))
         wait(for: "\(name) to finish") { device.finished }
     }
 
