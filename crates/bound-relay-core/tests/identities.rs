@@ -55,8 +55,8 @@ fn logs_follow_the_devices() {
     let log = two_devices();
     let (mut relay, _, one, two) = with_identity(&log, limits());
     let longer = enroll(&log, 3, Policy::UNRESTRICTED);
-    relay.add_entries(log.id(), &entries(&longer, 2)).unwrap();
-    relay.add_entries(log.id(), &entries(&longer, 0)).unwrap();
+    assert_eq!(relay.add_entries(log.id(), &entries(&longer, 2)), Ok(true));
+    assert_eq!(relay.add_entries(log.id(), &entries(&longer, 0)), Ok(false));
     assert_eq!(read(relay.log_from(&one, 0).unwrap()), longer.entries());
     assert_eq!(relay.log_from(&one, 4), Err(Refusal::NotFound));
 
@@ -104,4 +104,28 @@ fn devices_leave_prekeys_for_each_other() {
     assert_eq!(relay.publish_prekeys(&two, &batch(2, 9, NOW, false)), Err(Refusal::Forbidden), "for a stranger");
     relay.add_entries(log.id(), &entries(&revoke(&log, 2, Some(1)), 3)).unwrap();
     assert_eq!(relay.fetch_prekeys(&one, id(2)), Err(Refusal::NotFound));
+}
+
+#[test]
+fn another_identity_cant_claim_a_device() {
+    let log = two_devices();
+    let (mut relay, _, one, two) = with_identity(&log, limits());
+    let bytes = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![public(50)] });
+    let batch = encode_signed_prekeys(&bytes, &sign_with(6, &prekeys_to_sign(&bytes)));
+    relay.publish_prekeys(&two, &batch).unwrap();
+
+    // Someone else adds a device that has our device's public key, and removes it.
+    relay.invite(&[2; 16], NOW).unwrap();
+    let theirs = started(4);
+    register(&mut relay, &theirs, 4, [2; 16], 1).unwrap();
+    let stolen = Device { admin_key: public(100), agreement_key: public(101), ..device(2) };
+    let mut enrolled = entry(Some(&theirs), Change::Enroll { device: stolen, policy: Policy::UNRESTRICTED }, &[Some(4)]);
+    let own = Signed { by: Signer::Device(id(2)), signature: sign_with(100, enrolled.signed_bytes()) };
+    let both = [enrolled.signatures(), &[own]].concat();
+    enrolled = UnsignedEntry::new(enrolled.content().clone()).with_signatures(both);
+    let mut longer = theirs.clone();
+    longer.append(enrolled).unwrap();
+    let longer = revoke(&longer, 2, Some(4));
+    relay.add_entries(theirs.id(), &entries(&longer, 1)).unwrap();
+    assert_eq!(relay.fetch_prekeys(&one, id(2)), Ok(vec![batch]));
 }

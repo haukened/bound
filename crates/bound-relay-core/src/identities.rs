@@ -1,18 +1,20 @@
 //! Identities, their logs and their devices' prekeys.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MergeOutcome};
+use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry};
 use bound_wire::{
-    LogEntries, LogHead, MAX_LOG_ENTRIES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_registration,
-    decode_signed_prekeys, encode_entry, encode_log_entries, prekeys_to_sign,
+    LogEntries, LogHead, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_registration,
+    decode_signed_prekeys, encode_entry, encode_log, encode_log_entries, prekeys_to_sign,
 };
 use sha2::{Digest, Sha256};
 
-use crate::{PartStore, PrekeyKind, Prekeys, Refusal, Relay, RelayStore, Session, StoreError, access::signed_by_active};
+use crate::{PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError, access::signed_by_active};
 
 /// The most entry bytes in one answer.
-const RUN_BYTES: usize = 512 * 1024;
-/// How long an invite works.
+const RUN_BYTES: usize = 256 * 1024;
+/// The largest log. Logs don't count towards what an identity may keep here, and one with ten
+/// devices takes about 5 KB.
+pub const MAX_LOG_BYTES: usize = 1024 * 1024;
 /// How long an invite works.
 pub const INVITE_SECONDS: u64 = 24 * 60 * 60;
 
@@ -40,7 +42,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if !self.store.has_invite(code, now)? {
             return Err(Refusal::BadInvite);
         }
-        let log = checked(decode_log(log).map_err(|_| Refusal::Malformed)?)?;
+        if log.len() > MAX_LOG_BYTES {
+            return Err(Refusal::TooLarge);
+        }
+        let log = decode_log(log).ok().and_then(|entries| IdentityLog::from_entries(entries).ok()).ok_or(Refusal::Malformed)?;
         if log.id() != caller.identity {
             return Err(Refusal::Malformed);
         }
@@ -50,22 +55,25 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 
     /// `GET /v1/identities/{id}/log?from=`. Entries from this position on, as many as fit.
     pub fn log_from(&self, session: &Session, from: u64) -> Result<Vec<u8>, Refusal> {
-        run(&self.log_of(session)?, from)
+        let log = self.log_of(session)?;
+        run(&log, from)
     }
 
     /// `GET /v1/recovery/{hash}?from=`. The same for someone who has only the recovery key.
     pub fn recover(&self, recovery: [u8; 32], from: u64) -> Result<Vec<u8>, Refusal> {
         let identity = self.store.identity_with(recovery)?.ok_or(Refusal::NotFound)?;
-        run(&self.store.log(identity)?.ok_or(Refusal::NotFound)?, from)
+        let log = self.store.log(identity)?.ok_or(Refusal::NotFound)?;
+        run(&log, from)
     }
 
     /// `POST /v1/identities/{id}/log`. Anyone may bring entries, as their signatures speak for
-    /// themselves. `Conflict` means that the relay has something that the sender lacks.
-    pub fn add_entries(&mut self, identity: EntryHash, body: &[u8]) -> Result<(), Refusal> {
-        let mut log = self.store.log(identity)?.ok_or(Refusal::NotFound)?;
+    /// themselves. Returns whether there was anything new. `Conflict` means that the relay has
+    /// something that the sender lacks.
+    pub fn add_entries(&mut self, identity: EntryHash, body: &[u8]) -> Result<bool, Refusal> {
+        let ours = self.store.log(identity)?.ok_or(Refusal::NotFound)?;
         let new = decode_log_entries(body).map_err(|_| Refusal::Malformed)?;
         let first = usize::try_from(new.first).map_err(|_| Refusal::Malformed)?;
-        let before = log.entries().get(..first).ok_or(Refusal::Conflict)?;
+        let before = ours.entries().get(..first).ok_or(Refusal::Conflict)?;
         if first + new.entries.len() > MAX_LOG_ENTRIES {
             return Err(Refusal::TooLarge);
         }
@@ -73,19 +81,34 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if new.entries.first().is_some_and(|entry| entry.content().previous != before.last().map_or(EntryHash::NONE, Entry::hash)) {
             return Err(Refusal::Conflict);
         }
-        let theirs = checked(before.iter().cloned().chain(new.entries))?;
+        // Checking signatures takes long, so that's only done for entries that aren't here.
+        if ours.entries().get(first..first + new.entries.len()) == Some(new.entries.as_slice()) {
+            return Ok(false);
+        }
+        let mut new = new.entries.into_iter();
+        let mut theirs = match ours.first(first) {
+            Some(log) => log,
+            None => IdentityLog::start(new.next().ok_or(Refusal::Malformed)?).map_err(|_| Refusal::Malformed)?,
+        };
+        for entry in new {
+            theirs.append(entry).map_err(|why| if why == RejectedEntry::Full { Refusal::TooLarge } else { Refusal::Malformed })?;
+        }
+        let mut log = (*ours).clone();
         match log.merge(&theirs) {
-            MergeOutcome::Unchanged => return Ok(()),
+            MergeOutcome::Unchanged => return Ok(false),
             MergeOutcome::Extended | MergeOutcome::Replaced => {}
             MergeOutcome::KeptOurs | MergeOutcome::Conflict | MergeOutcome::DifferentIdentity => {
                 return Err(Refusal::Conflict);
             }
         }
+        if encode_log(log.entries()).len() > MAX_LOG_BYTES {
+            return Err(Refusal::TooLarge);
+        }
         self.store.save_log(&log, recovery_hash(&log))?;
         for (id, _) in log.devices().filter(|(_, record)| !record.active) {
-            self.store.remove_prekeys(*id)?;
+            self.store.remove_prekeys(identity, *id)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `PUT /v1/devices/{id}/prekeys`. Keeps a batch that the caller made for another of its
@@ -100,7 +123,8 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
         let kind = if batch.is_fallback { PrekeyKind::Fallback } else { PrekeyKind::OneTime };
         let prekeys = Prekeys { signed: body.into(), time: batch.time, keys: batch.keys.len() as u64, fetched: false };
-        Ok(self.store.save_prekeys(batch.device, batch.sender, kind, &prekeys)?)
+        let whose = PrekeysOf { identity: session.identity, from: batch.device, sender: batch.sender, kind };
+        Ok(self.store.save_prekeys(&whose, &prekeys)?)
     }
 
     /// `GET /v1/devices/{id}/prekeys`. The signed batches that the device made for the caller. They
@@ -112,12 +136,13 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
         let mut batches = Vec::new();
         for kind in [PrekeyKind::OneTime, PrekeyKind::Fallback] {
-            let Some(mut prekeys) = self.store.prekeys(from, session.device, kind)? else {
+            let whose = PrekeysOf { identity: session.identity, from, sender: session.device, kind };
+            let Some(mut prekeys) = self.store.prekeys(&whose)? else {
                 continue;
             };
             if !prekeys.fetched {
                 prekeys.fetched = true;
-                self.store.save_prekeys(from, session.device, kind, &prekeys)?;
+                self.store.save_prekeys(&whose, &prekeys)?;
             }
             batches.push(prekeys.signed);
         }
@@ -129,8 +154,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let others = log.devices().filter(|(id, record)| record.active && **id != session.device);
         others
             .map(|(id, _)| {
-                let one_time = self.store.prekeys(session.device, *id, PrekeyKind::OneTime)?.filter(|p| !p.fetched).map_or(0, |p| p.keys);
-                let fallback = self.store.prekeys(session.device, *id, PrekeyKind::Fallback)?.map(|p| p.time);
+                let of = |kind| PrekeysOf { identity: session.identity, from: session.device, sender: *id, kind };
+                let one_time = self.store.prekeys(&of(PrekeyKind::OneTime))?.filter(|p| !p.fetched).map_or(0, |p| p.keys);
+                let fallback = self.store.prekeys(&of(PrekeyKind::Fallback))?.map(|p| p.time);
                 Ok((*id, PrekeysLeft { one_time, fallback }))
             })
             .collect()
@@ -146,10 +172,6 @@ pub(crate) fn head(log: &IdentityLog) -> LogHead {
 /// recovery key from it.
 fn recovery_hash(log: &IdentityLog) -> [u8; 32] {
     Sha256::digest(log.recovery().signing_key.as_bytes()).into()
-}
-
-fn checked(entries: impl IntoIterator<Item = Entry>) -> Result<IdentityLog, Refusal> {
-    IdentityLog::from_entries(entries).map_err(|_| Refusal::Malformed)
 }
 
 fn run(log: &IdentityLog, from: u64) -> Result<Vec<u8>, Refusal> {

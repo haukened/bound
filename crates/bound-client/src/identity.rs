@@ -32,9 +32,9 @@ impl PendingChange {
         Self { log: Some(log.clone()), entry: UnsignedEntry::new(content), signer, signed: Vec::new() }
     }
 
-    fn signed_by(mut self, recovery: &RecoveryKey) -> Result<Self, Refused> {
+    fn signed_by(mut self, by: Signer, recovery: &RecoveryKey) -> Result<Self, Refused> {
         let signature = recovery.sign(self.entry.signed_bytes())?;
-        self.signed.push(Signed { by: Signer::Recovery, signature });
+        self.signed.push(Signed { by, signature });
         Ok(self)
     }
 
@@ -75,7 +75,7 @@ impl NewIdentity {
             sealed_secrets: seal_secrets(core::slice::from_ref(&secret), &public.agreement_key, rng)?,
         };
         let entry = UnsignedEntry::new(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time, change });
-        let pending = PendingChange { log: None, entry, signer: id, signed: Vec::new() }.signed_by(&recovery)?;
+        let pending = PendingChange { log: None, entry, signer: id, signed: Vec::new() }.signed_by(Signer::Recovery, &recovery)?;
         Ok(Self { pending, recovery, secret })
     }
 }
@@ -95,6 +95,7 @@ pub fn remove_device(
             let key = match to {
                 Signer::Recovery => log.recovery().agreement_key,
                 Signer::Device(id) => log.active(&id).ok_or(Refused)?.device.agreement_key,
+                Signer::NewRecovery => return Err(Refused),
             };
             Ok(SealedSecret { to, sealed: seal_secrets(core::slice::from_ref(&secret), &key, rng)? })
         })
@@ -130,7 +131,7 @@ pub fn replace_recovery_key(
     let recovery = new.public()?;
     let sealed_secrets = seal_secrets(secrets, &recovery.agreement_key, rng)?;
     let change = Change::ReplaceRecoveryKey { recovery, sealed_secrets };
-    Ok((PendingChange::new(log, me, claimed_time, change).signed_by(current)?, new))
+    Ok((PendingChange::new(log, me, claimed_time, change).signed_by(Signer::Recovery, current)?.signed_by(Signer::NewRecovery, &new)?, new))
 }
 
 /// Joins an identity with its recovery key, after losing every device. Returns the owner's secrets
@@ -150,7 +151,7 @@ pub fn recover(
     let id = DeviceId::of(&device.signing_key);
     let sealed_name = seal_name(secrets.last().ok_or(Refused)?, &id, name, rng)?;
     let change = Change::Enroll { device: device.with_sealed_name(sealed_name), policy: Policy::UNRESTRICTED };
-    Ok((PendingChange::new(log, id, claimed_time, change).signed_by(recovery)?, secrets))
+    Ok((PendingChange::new(log, id, claimed_time, change).signed_by(Signer::Recovery, recovery)?, secrets))
 }
 
 /// The current recovery key can open the secrets in the entry that introduced it, and one more in

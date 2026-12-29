@@ -12,15 +12,15 @@ use std::{
 
 use axum::{
     Router,
-    body::{Body, BodyDataStream, Bytes},
+    body::{Body, BodyDataStream, Bytes, HttpBody as _},
     extract::{ConnectInfo, MatchedPath, Path, Query, Request, State},
-    http::{HeaderMap, HeaderName, StatusCode, header},
+    http::{HeaderMap, HeaderName, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use bound_domain::{DeviceId, EntryHash, Outcome, PART_BYTES, TransferId};
-use bound_relay_core::{Arrival, Part, PartTicket, Refusal, Relay, Saved, Session};
+use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, Refusal, Relay, Saved, Session};
 use bound_wire::{MAX_FIRST_PART_BYTES, encode_batches, encode_inbox, encode_relay_status, read_header};
 use futures_util::{StreamExt as _, stream};
 use serde_json::json;
@@ -33,11 +33,12 @@ use tokio::{
 use crate::{
     client_ip::{client_ip, looks_like_unlisted_proxy, shorten},
     config::Config,
-    gate::Gate,
+    gate::{Crowd, Gate, client},
     hex, log,
     metrics::Counters,
     parts::{DiskParts, NotSaved},
     store::SqliteStore,
+    turns::Turns,
     unhex,
 };
 
@@ -48,14 +49,29 @@ pub const REQUEST: HeaderName = HeaderName::from_static("bound-request");
 /// What an uploaded part is, and the sender's signature.
 pub const PART: HeaderName = HeaderName::from_static("bound-part");
 
-/// How long a body may stand still.
-const IDLE_BODY: Duration = Duration::from_secs(120);
-/// The same, for what the relay reads only to be polite.
+/// How long a part may stand still, and how fast it must be on the whole, in bytes per second.
+const IDLE_PART: Duration = Duration::from_secs(120);
+const SLOWEST_PART: u64 = 16 * 1024;
+/// How long any other body may take.
+const LONGEST_BODY: Duration = Duration::from_secs(60);
+/// How long a body may stand still, and how long it may take, that the relay reads only so that the
+/// device gets its answer.
 const IDLE_REST: Duration = Duration::from_secs(10);
+const LONGEST_REST: Duration = Duration::from_secs(600);
+/// How long a request may still send that was refused at the door.
+const LONGEST_REFUSED: Duration = Duration::from_secs(1);
+/// Other bodies to read at once: small ones, logs, and those only read to be polite.
+const MAX_SMALL_BODIES: usize = 256;
+const MAX_LOG_BODIES: usize = 8;
+const MAX_RESTS: usize = 16;
+/// How many of those one client may send at once.
+const MAX_BODIES_EACH: usize = 4;
+/// How often a download checks that the device still has the transfer.
+const CHECK_CLAIM: Duration = Duration::from_secs(30);
 /// The longest that a request for the inbox waits.
 const LONGEST_WAIT: u64 = 60;
 /// The largest log, or part of one, in a request.
-const MAX_LOG_BODY: usize = 4 * 1024 * 1024;
+const MAX_LOG_BODY: usize = MAX_LOG_BYTES + 1024;
 const MAX_BODY: usize = 64 * 1024;
 /// How much of a file is read at once.
 const READ_BYTES: usize = 256 * 1024;
@@ -65,7 +81,14 @@ pub struct App {
     pub(crate) config: Config,
     relay: Mutex<Relay<SqliteStore, DiskParts>>,
     parts: DiskParts,
-    bodies: Semaphore,
+    /// Parts to receive at once. Only the owner's devices ever take a place.
+    uploads: Semaphore,
+    uploads_each: Crowd<EntryHash>,
+    turns: Turns,
+    small_bodies: Semaphore,
+    log_bodies: Semaphore,
+    rests: Semaphore,
+    bodies_each: Crowd<String>,
     gate: Gate,
     pub(crate) counters: Counters,
     /// Changes whenever a device could find something new.
@@ -87,11 +110,20 @@ impl App {
     /// Starts with what's stored.
     pub fn new(config: Config, store: SqliteStore, parts: DiskParts) -> Result<Arc<Self>, String> {
         let mut relay = Relay::new(store, parts.clone(), config.public_url.clone(), config.limits.clone());
-        relay.remove_leftovers().map_err(|_| "leftover files can't be deleted")?;
+        let lost = relay.remove_leftovers().map_err(|_| "leftover files can't be deleted")?;
+        if lost > 0 {
+            log::warn("transfers_lost", json!({ "count": lost, "reason": "their files are missing" }));
+        }
         let mut salt = [0; 16];
         getrandom::fill(&mut salt).map_err(|_| "there's no randomness")?;
         Ok(Arc::new(Self {
-            bodies: Semaphore::new(config.max_concurrent),
+            uploads: Semaphore::new(config.max_concurrent),
+            uploads_each: Crowd::default(),
+            turns: Turns::default(),
+            small_bodies: Semaphore::new(MAX_SMALL_BODIES),
+            log_bodies: Semaphore::new(MAX_LOG_BODIES),
+            rests: Semaphore::new(MAX_RESTS),
+            bodies_each: Crowd::default(),
             config,
             relay: Mutex::new(relay),
             parts,
@@ -167,6 +199,9 @@ pub fn public(app: Arc<App>) -> Router {
 struct Refused(Refusal);
 #[derive(Clone, Copy)]
 struct By(DeviceId);
+/// Goes along with a request: whom it comes from.
+#[derive(Clone, Copy)]
+struct From(IpAddr);
 
 fn refuse(refusal: Refusal) -> Response {
     use Refusal::*;
@@ -189,6 +224,11 @@ fn refuse(refusal: Refusal) -> Response {
     let mut response = (status, word).into_response();
     response.extensions_mut().insert(Refused(refusal));
     response
+}
+
+/// Not a refusal, as nobody did anything wrong.
+fn interrupted() -> Response {
+    (StatusCode::BAD_REQUEST, "interrupted").into_response()
 }
 
 fn stopping() -> Response {
@@ -224,7 +264,7 @@ fn ip_of(app: &App, request: &Request) -> IpAddr {
 }
 
 /// Logs and counts every request, by its route and never by its address.
-async fn record(State(app): Shared, request: Request, next: Next) -> Response {
+async fn record(State(app): Shared, mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let (ip, route) = (ip_of(&app, &request), route_of(&request));
     let method = Some(request.method().as_str()).filter(|method| method.len() <= 7).unwrap_or("OTHER").to_owned();
@@ -233,6 +273,7 @@ async fn record(State(app): Shared, request: Request, next: Next) -> Response {
     let _ = getrandom::fill(&mut id);
     let id = hex(&id);
 
+    request.extensions_mut().insert(From(ip));
     let response = next.run(request).await;
     let status = response.status().as_u16();
     app.counters.request(&route, status, started.elapsed());
@@ -255,15 +296,25 @@ async fn record(State(app): Shared, request: Request, next: Next) -> Response {
     response
 }
 
+/// Who asked, as `record` found out.
+fn ip_from(request: &Request) -> IpAddr {
+    request.extensions().get().map_or(IpAddr::from([0, 0, 0, 0]), |From(ip)| *ip)
+}
+
 async fn hold_back(State(app): Shared, request: Request, next: Next) -> Response {
-    let (ip, route) = (ip_of(&app, &request), route_of(&request));
-    // An upload is signed, though not as a request.
-    let is_open = !request.headers().contains_key(REQUEST) && !request.headers().contains_key(PART);
+    let (ip, route) = (ip_from(&request), route_of(&request));
+    // Anyone may use these. The others need a signature, whatever the headers say.
+    let is_open = route == "/v1/recovery/{hash}" || route == "/v1/identities/{id}/log" && request.method() == Method::POST;
     if app.gate.is_closed(ip) || is_open && !app.gate.may_ask(ip) {
         app.security("rate_limited", "too many requests", ip, &route, 429, "");
+        read_little(request.into_body()).await;
         return refuse(Refusal::TooMany);
     }
-    if app.is_stopping() { stopping() } else { next.run(request).await }
+    if app.is_stopping() {
+        read_little(request.into_body()).await;
+        return stopping();
+    }
+    next.run(request).await
 }
 
 impl App {
@@ -288,12 +339,23 @@ fn proof(headers: &HeaderMap, name: HeaderName) -> Result<Vec<u8>, Response> {
     value.to_str().ok().and_then(read_header).ok_or_else(|| refuse(Refusal::Malformed))
 }
 
-/// Reads a small body.
-async fn read_body(app: &App, body: Body, most: usize) -> Result<Bytes, Response> {
-    let _permit = app.bodies.try_acquire().map_err(|_| refuse(Refusal::TooMany))?;
-    let read = tokio::time::timeout(IDLE_BODY, axum::body::to_bytes(body, most)).await;
-    // Too long, too slow or broken off.
-    read.ok().and_then(Result::ok).ok_or_else(|| refuse(Refusal::Malformed))
+/// Reads the body of a request that isn't a part. Nobody has checked yet who sends it.
+async fn read_body(app: &App, ip: IpAddr, body: Body, most: usize) -> Result<Bytes, Response> {
+    // Most requests have none, and they must work even if others keep the relay busy.
+    if body.is_end_stream() {
+        return Ok(Bytes::new());
+    }
+    if most == 0 {
+        return Err(refuse(Refusal::Malformed));
+    }
+    let places = if most == MAX_LOG_BODY { &app.log_bodies } else { &app.small_bodies };
+    let (Some(_place), Ok(_permit)) = (app.bodies_each.enter(client(ip), MAX_BODIES_EACH), places.try_acquire()) else {
+        read_little(body).await;
+        return Err(refuse(Refusal::TooMany));
+    };
+    let read = tokio::time::timeout(LONGEST_BODY, axum::body::to_bytes(body, most)).await.map_err(|_| interrupted())?;
+    // Too long or broken off.
+    read.map_err(|_| refuse(Refusal::Malformed))
 }
 
 /// Reads a signed request, then has the relay check who made it and answer.
@@ -303,9 +365,9 @@ async fn signed<T>(
     most: usize,
     act: impl FnOnce(&mut Relay<SqliteStore, DiskParts>, &Session, &[u8]) -> Result<T, Refusal>,
 ) -> Result<(Session, T), Response> {
-    let proof = proof(request.headers(), REQUEST)?;
+    let (proof, ip) = (proof(request.headers(), REQUEST)?, ip_from(&request));
     let (head, body) = request.into_parts();
-    let body = read_body(app, body, most).await?;
+    let body = read_body(app, ip, body, most).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
     app.relay(|relay| {
         let session = relay.check(&proof, head.method.as_str(), path, &body, now())?;
@@ -328,9 +390,9 @@ struct Start {
 }
 
 async fn register(State(app): Shared, request: Request) -> Answer {
-    let proof = proof(request.headers(), REQUEST)?;
+    let (proof, ip) = (proof(request.headers(), REQUEST)?, ip_from(&request));
     let (head, body) = request.into_parts();
-    let body = read_body(&app, body, MAX_LOG_BODY).await?;
+    let body = read_body(&app, ip, body, MAX_LOG_BODY).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
     let session = app.relay(|relay| relay.register(&proof, path, &body, now())).map_err(refuse)?;
     Ok(by(session, StatusCode::CREATED))
@@ -346,11 +408,13 @@ async fn read_log(State(app): Shared, Path(identity): Path<String>, Query(Start 
 }
 
 /// Needs no signature, as the entries have their own.
-async fn add_entries(State(app): Shared, Path(identity): Path<String>, body: Body) -> Answer {
+async fn add_entries(State(app): Shared, Path(identity): Path<String>, request: Request) -> Answer {
     let identity = EntryHash(id(&identity)?);
-    let body = read_body(&app, body, MAX_LOG_BODY).await?;
-    app.relay(|relay| relay.add_entries(identity, &body)).map_err(refuse)?;
-    app.tell();
+    let ip = ip_from(&request);
+    let body = read_body(&app, ip, request.into_body(), MAX_LOG_BODY).await?;
+    if app.relay(|relay| relay.add_entries(identity, &body)).map_err(refuse)? {
+        app.tell();
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -392,49 +456,93 @@ async fn inbox(State(app): Shared, Query(Waiting { after, wait }): Query<Waiting
     let end = tokio::time::sleep(Duration::from_secs(wait.min(LONGEST_WAIT)));
     tokio::pin!(end);
     let mut found = first.clone();
-    while found.newest <= after && found == first {
-        tokio::select! {
-            () = &mut end => break,
-            _ = stop.wait_for(|stop| *stop) => break,
-            _ = news.changed() => {}
-        }
+    let mut is_over = false;
+    while !is_over && found.newest <= after && found == first {
+        is_over = tokio::select! {
+            () = &mut end => true,
+            _ = stop.wait_for(|stop| *stop) => true,
+            _ = news.changed() => false,
+        };
         found = app.relay(|relay| relay.inbox(&session, after, now())).map_err(refuse)?;
     }
     Ok(by(session, encode_inbox(&found)))
 }
 
 /// Everything is decided from the headers before the body is saved.
-async fn upload(State(app): Shared, Path((transfer, part)): Path<(String, u64)>, headers: HeaderMap, body: Body) -> Answer {
+async fn upload(State(app): Shared, Path((transfer, number)): Path<(String, u64)>, request: Request) -> Answer {
     let transfer = TransferId(id(&transfer)?);
-    let header = proof(&headers, PART)?;
-    let _permit = app.bodies.try_acquire().map_err(|_| refuse(Refusal::TooMany))?;
-    let mut body = body.into_data_stream();
-    let answer = match app.relay(|relay| relay.part_arrives(transfer, part, &header, now())) {
+    let (header, ip) = (proof(request.headers(), PART)?, ip_from(&request));
+    let length = length_of(request.headers());
+    let mut body = request.into_body().into_data_stream();
+    let arrives = || app.relay(|relay| relay.part_arrives(transfer, number, &header, now()));
+    let answer = match arrives() {
         // Strangers can't keep the relay busy.
         Err(refusal @ (Refusal::Malformed | Refusal::Unauthorized)) => return Err(refuse(refusal)),
         Err(refusal) => Err(refuse(refusal)),
         Ok(Arrival::Known) => Ok(StatusCode::OK.into_response()),
-        Ok(Arrival::Read(ticket)) => match length_of(&headers) {
-            Some(length) if length != ticket.part.bytes => Err(refuse(Refusal::Malformed)),
-            _ => save(&app, &ticket, &mut body).await,
-        },
+        Ok(Arrival::Read(ticket)) if length.is_some_and(|length| length != ticket.part.bytes) => Err(refuse(Refusal::Malformed)),
+        Ok(Arrival::Read(ticket)) => take(&app, &ticket, arrives, &mut body).await,
     };
-    // Closing the connection while a device still sends can keep the answer from it. It would then
-    // send the same part again and again.
-    let mut left = PART_BYTES.get();
-    while let Ok(Some(Ok(bytes))) = tokio::time::timeout(IDLE_REST, body.next()).await {
-        match left.checked_sub(bytes.len() as u64) {
-            Some(less) => left = less,
-            None => break,
-        }
-    }
+    read_rest(&app, ip, &mut body).await;
     answer
+}
+
+/// The same as [`read_rest`] for a request that was refused at the door. It's too short to need a
+/// place, so it also works when the relay is busy.
+async fn read_little(body: Body) {
+    let mut left = MAX_LOG_BODY;
+    let mut body = body.into_data_stream();
+    let read = async {
+        while let Some(Ok(bytes)) = body.next().await {
+            let Some(less) = left.checked_sub(bytes.len()) else { break };
+            left = less;
+        }
+    };
+    let _ = tokio::time::timeout(LONGEST_REFUSED, read).await;
+}
+
+/// Closing the connection while a device still sends can keep the answer from it. It would then
+/// send the same part again and again.
+async fn read_rest(app: &App, ip: IpAddr, body: &mut BodyDataStream) {
+    let (Some(_place), Ok(_permit)) = (app.bodies_each.enter(client(ip), MAX_BODIES_EACH), app.rests.try_acquire()) else { return };
+    let mut left = PART_BYTES.get();
+    let read = async {
+        while let Ok(Some(Ok(bytes))) = tokio::time::timeout(IDLE_REST, body.next()).await {
+            match left.checked_sub(bytes.len() as u64) {
+                Some(less) => left = less,
+                None => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LONGEST_REST, read).await;
+}
+
+/// Receives a part, alone.
+async fn take(app: &App, ticket: &PartTicket, arrives: impl Fn() -> Result<Arrival, Refusal>, body: &mut BodyDataStream) -> Answer {
+    // The other half is for other identities, if there are any.
+    let most = app.config.max_concurrent.div_ceil(2);
+    let _place = app.uploads_each.enter(ticket.identity, most).ok_or_else(|| refuse(Refusal::TooMany))?;
+    let _permit = app.uploads.try_acquire().map_err(|_| refuse(Refusal::TooMany))?;
+    let turn = app.turns.take((ticket.transfer, ticket.part.number)).await.ok_or_else(interrupted)?;
+    // The one before may have saved it after all.
+    match arrives().map_err(refuse)? {
+        Arrival::Known => return Ok(StatusCode::OK.into_response()),
+        Arrival::Read(_) => {}
+    }
+    tokio::select! {
+        biased;
+        () = turn.lost() => Err(interrupted()),
+        answer = save(app, ticket, body) => answer,
+    }
 }
 
 async fn save(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> Answer {
     let first = receive(app, ticket, body).await?;
     let saved = app.relay(|relay| relay.part_saved(ticket, first.as_deref(), now())).map_err(|refusal| {
-        app.parts.delete(ticket);
+        // It may be recorded all the same. If not, the next try or the end of the transfer clears it.
+        if refusal != Refusal::Broken {
+            app.parts.delete(ticket);
+        }
         refuse(refusal)
     })?;
     app.counters.part();
@@ -456,9 +564,8 @@ async fn receive(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> R
     };
     let mut first = (ticket.part.number == 0 && ticket.part.bytes <= MAX_FIRST_PART_BYTES).then(Vec::new);
     let mut file = app.parts.write(ticket).await.map_err(refuse_part)?;
-    // An interrupted upload isn't an attack, so it's not one of the refusals.
-    let interrupted = || (StatusCode::BAD_REQUEST, "interrupted").into_response();
-    while let Some(bytes) = tokio::time::timeout(IDLE_BODY, body.next()).await.map_err(|_| interrupted())? {
+    let end = tokio::time::Instant::now() + LONGEST_BODY + Duration::from_secs(ticket.part.bytes / SLOWEST_PART);
+    while let Some(bytes) = tokio::time::timeout_at(end.min(tokio::time::Instant::now() + IDLE_PART), body.next()).await.map_err(|_| interrupted())? {
         let bytes = bytes.map_err(|_| interrupted())?;
         file.add(&bytes).await.map_err(refuse_part)?;
         app.counters.received(bytes.len());
@@ -509,7 +616,7 @@ async fn payload(State(app): Shared, Path(transfer): Path<String>, request: Requ
         }
         before = end;
     }
-    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None };
+    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now() };
     let body = Body::from_stream(stream::try_unfold(reading, |mut reading| async {
         Ok::<_, std::io::Error>(reading.next().await?.map(|bytes| (bytes, reading)))
     }));
@@ -531,11 +638,19 @@ struct Reading {
     transfer: TransferId,
     needed: std::collections::VecDeque<(Part, u64)>,
     file: Option<tokio::fs::File>,
+    /// When the relay last said that the device may go on.
+    checked: Instant,
 }
 
 impl Reading {
     async fn next(&mut self) -> std::io::Result<Option<Bytes>> {
         loop {
+            if self.file.is_none() || self.checked.elapsed() > CHECK_CLAIM {
+                // The claim may have lapsed, or the device was removed.
+                let still = self.app.relay(|relay| relay.payload(&self.session, self.transfer, now()));
+                still.map_err(|_| std::io::Error::other("no longer allowed"))?;
+                self.checked = Instant::now();
+            }
             if let Some(file) = &mut self.file {
                 let mut bytes = Vec::with_capacity(READ_BYTES);
                 if file.take(READ_BYTES as u64).read_to_end(&mut bytes).await? > 0 {
@@ -545,9 +660,6 @@ impl Reading {
                 self.file = None;
             }
             let Some((part, start)) = self.needed.pop_front() else { return Ok(None) };
-            // The claim may have lapsed since the last part.
-            let still = self.app.relay(|relay| relay.payload(&self.session, self.transfer, now()));
-            still.map_err(|_| std::io::Error::other("no longer allowed"))?;
             let mut file = tokio::fs::File::open(self.app.parts.path(self.transfer, &part)).await?;
             file.seek(SeekFrom::Start(start)).await?;
             self.file = Some(file);
@@ -579,6 +691,7 @@ async fn answer(State(app): Shared, Path(transfer): Path<String>, request: Reque
             Outcome::Failed(_) => "failed",
         };
         app.counters.finished(result, 1);
+        app.tell();
     }
     Ok(by(session, StatusCode::NO_CONTENT))
 }

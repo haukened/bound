@@ -179,8 +179,8 @@ fn another_identity_or_nonsense_is_refused() {
 fn a_long_log_takes_several_messages() {
     let (mut log, secret, _) = start();
     let old = log.clone();
-    let big = vec![9; 60_000];
-    for _ in 0..20 {
+    let big = vec![9; 512];
+    for _ in 0..450 {
         log = finish(set_relay(&log, id(PHONE), Some(big.clone()), 300), PHONE);
     }
     let _ = secret;

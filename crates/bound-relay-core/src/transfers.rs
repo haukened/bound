@@ -15,12 +15,17 @@ use crate::{
 const LEASE_SECONDS: u64 = 10 * 60;
 /// How long the end of a transfer is remembered.
 const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
+/// How far ahead a sender may set the end: 30 days, and one for clocks that differ. The end is
+/// remembered until then at least, so without a limit that could be forever.
+const LONGEST_AHEAD: u64 = 31 * 24 * 60 * 60;
 
 /// Permission to upload one part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartTicket {
     /// The transfer.
     pub transfer: TransferId,
+    /// Whose transfer it is.
+    pub identity: EntryHash,
     /// What to expect. Refuse anything longer or shorter, or with another hash.
     pub part: Part,
 }
@@ -97,7 +102,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             return Err(Refusal::Forbidden);
         }
         let new = Part { number, bytes: part.bytes, hash: part.hash };
-        let read = Arrival::Read(PartTicket { transfer: id, part: new });
+        let read = Arrival::Read(PartTicket { transfer: id, identity: preamble.recipient, part: new });
         if let Some(transfer) = self.store.transfer(id)? {
             if transfer.preamble != *preamble {
                 return Err(Refusal::Conflict);
@@ -119,7 +124,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Checks a new transfer against the limits.
     fn make_room(&self, part: &UploadPart, now: u64) -> Result<Transfer, Refusal> {
         let preamble = part.preamble.clone();
-        if preamble.part_bytes != PART_BYTES {
+        if preamble.part_bytes != PART_BYTES || preamble.expires_at > now.saturating_add(LONGEST_AHEAD) {
             return Err(Refusal::Malformed);
         }
         if preamble.expires_at <= now {
@@ -149,7 +154,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     }
 
     /// A part is safely saved, and is what the ticket says. Part 0 is also needed here. If this
-    /// refuses it, delete the part.
+    /// refuses it, delete the part, except after `Broken`: it may be recorded all the same.
     pub fn part_saved(&mut self, ticket: &PartTicket, first: Option<&[u8]>, now: u64) -> Result<Saved, Refusal> {
         let mut transfer = self.store.transfer(ticket.transfer)?.ok_or(Refusal::Gone)?;
         if is_over(&transfer, now) {
@@ -315,20 +320,43 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
                 transfer.end = Some(End { at: now, how: How::Expired });
                 self.finish(transfer).map_err(|_| StoreError)?;
                 expired += 1;
+            } else if transfer.stored.is_none() && !self.is_active(&transfer)? {
+                // A removed device can't finish or cancel it, and it would keep its room.
+                transfer.end = Some(End { at: now, how: How::Cancelled });
+                self.finish(transfer).map_err(|_| StoreError)?;
             }
         }
         self.store.forget(now.saturating_sub(REMEMBER_SECONDS), now)?;
         Ok(expired)
     }
 
-    /// Deletes parts that a crash left behind. Only call it before the first request.
-    pub fn remove_leftovers(&mut self) -> Result<(), StoreError> {
+    /// Whether the sender is still one of its owner's devices.
+    fn is_active(&self, transfer: &Transfer) -> Result<bool, StoreError> {
+        let log = self.store.log(transfer.preamble.recipient)?;
+        Ok(log.is_some_and(|log| log.active(&transfer.preamble.sender).is_some()))
+    }
+
+    /// Deletes parts that a crash left behind, and forgets transfers whose parts are gone, as after
+    /// restoring only the records. Their senders then learn that they aren't here. Returns how many
+    /// it forgot. Only call it before the first request.
+    pub fn remove_leftovers(&mut self) -> Result<u64, StoreError> {
+        let mut lost = 0;
+        for transfer in self.store.open_transfers()? {
+            let id = transfer.preamble.transfer;
+            for part in &transfer.parts {
+                if !self.parts.has(id, part)? {
+                    self.store.forget_transfer(id)?;
+                    lost += 1;
+                    break;
+                }
+            }
+        }
         for id in self.parts.transfers()? {
             if self.store.transfer(id)?.is_none_or(|transfer| transfer.end.is_some()) {
                 self.parts.remove(id)?;
             }
         }
-        Ok(())
+        Ok(lost)
     }
 
     /// What's here.

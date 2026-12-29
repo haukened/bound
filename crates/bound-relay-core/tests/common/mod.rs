@@ -1,5 +1,5 @@
 //! A relay in memory, and devices that sign what they say to it.
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use bound_domain::*;
 use bound_relay_core::*;
@@ -13,19 +13,19 @@ pub const ADDRESS: &str = "https://relay.example";
 
 #[derive(Default)]
 pub struct Memory {
-    logs: BTreeMap<EntryHash, (IdentityLog, [u8; 32])>,
+    logs: BTreeMap<EntryHash, (Arc<IdentityLog>, [u8; 32])>,
     invites: BTreeMap<[u8; 32], u64>,
     transfers: BTreeMap<TransferId, Transfer>,
-    prekeys: BTreeMap<(DeviceId, DeviceId, PrekeyKind), Prekeys>,
+    prekeys: BTreeMap<PrekeysOf, Prekeys>,
     number: u64,
 }
 
 impl RelayStore for Memory {
-    fn log(&self, identity: EntryHash) -> Result<Option<IdentityLog>, StoreError> {
+    fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError> {
         Ok(self.logs.get(&identity).map(|(log, _)| log.clone()))
     }
     fn save_log(&mut self, log: &IdentityLog, recovery: [u8; 32]) -> Result<(), StoreError> {
-        *self.logs.get_mut(&log.id()).ok_or(StoreError)? = (log.clone(), recovery);
+        *self.logs.get_mut(&log.id()).ok_or(StoreError)? = (Arc::new(log.clone()), recovery);
         Ok(())
     }
     fn identity_with(&self, recovery: [u8; 32]) -> Result<Option<EntryHash>, StoreError> {
@@ -42,7 +42,7 @@ impl RelayStore for Memory {
         let valid = self.has_invite(code, now)?;
         if valid {
             self.invites.remove(&code);
-            self.logs.insert(log.id(), (log.clone(), recovery));
+            self.logs.insert(log.id(), (Arc::new(log.clone()), recovery));
         }
         Ok(valid)
     }
@@ -51,6 +51,10 @@ impl RelayStore for Memory {
     }
     fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError> {
         Ok(self.transfers.values().filter(|t| t.end.is_none()).cloned().collect())
+    }
+    fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
+        self.transfers.remove(&id);
+        Ok(())
     }
     fn save_transfer(&mut self, transfer: &Transfer) -> Result<(), StoreError> {
         self.transfers.insert(transfer.preamble.transfer, transfer.clone());
@@ -65,15 +69,15 @@ impl RelayStore for Memory {
         self.invites.retain(|_, end| *end > now);
         Ok(())
     }
-    fn save_prekeys(&mut self, from: DeviceId, sender: DeviceId, kind: PrekeyKind, prekeys: &Prekeys) -> Result<(), StoreError> {
-        self.prekeys.insert((from, sender, kind), prekeys.clone());
+    fn save_prekeys(&mut self, whose: &PrekeysOf, prekeys: &Prekeys) -> Result<(), StoreError> {
+        self.prekeys.insert(*whose, prekeys.clone());
         Ok(())
     }
-    fn prekeys(&self, from: DeviceId, sender: DeviceId, kind: PrekeyKind) -> Result<Option<Prekeys>, StoreError> {
-        Ok(self.prekeys.get(&(from, sender, kind)).cloned())
+    fn prekeys(&self, whose: &PrekeysOf) -> Result<Option<Prekeys>, StoreError> {
+        Ok(self.prekeys.get(whose).cloned())
     }
-    fn remove_prekeys(&mut self, device: DeviceId) -> Result<(), StoreError> {
-        self.prekeys.retain(|(from, sender, _), _| *from != device && *sender != device);
+    fn remove_prekeys(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError> {
+        self.prekeys.retain(|whose, _| whose.identity != identity || whose.from != device && whose.sender != device);
         Ok(())
     }
 }
@@ -85,6 +89,9 @@ pub struct Disk(pub Rc<RefCell<(u64, Vec<TransferId>)>>);
 impl PartStore for Disk {
     fn free_bytes(&self) -> Result<u64, StoreError> {
         Ok(self.0.borrow().0)
+    }
+    fn has(&self, transfer: TransferId, _: &Part) -> Result<bool, StoreError> {
+        Ok(self.0.borrow().1.contains(&transfer))
     }
     fn remove(&mut self, transfer: TransferId) -> Result<(), StoreError> {
         self.0.borrow_mut().1.retain(|id| *id != transfer);
@@ -121,7 +128,7 @@ pub fn id(n: u8) -> DeviceId {
 
 pub const RECOVERY: u8 = 200;
 /// `None` stands for the recovery key.
-fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> Entry {
+pub fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> Entry {
     let sequence = log.map_or(0, |log| log.entries().len() as u64);
     let previous = log.map_or(EntryHash::NONE, IdentityLog::head);
     let unsigned = UnsignedEntry::new(EntryContent { sequence, previous, claimed_time: NOW + sequence, change });

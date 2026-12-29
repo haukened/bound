@@ -1,6 +1,6 @@
 //! Slows down addresses that keep getting things wrong or ask too much.
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::IpAddr,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
@@ -53,9 +53,54 @@ impl Gate {
             *since = Some(Instant::now());
             all.clear();
         }
-        let key = if ip.is_ipv4() { ip.to_string() } else { shorten(ip) };
-        act(all.entry(key).or_default())
+        act(all.entry(client(ip)).or_default())
     }
+}
+
+/// Counts what's going on for each address or identity at the same time, so that one can't take
+/// every place.
+pub struct Crowd<K>(Mutex<BTreeMap<K, usize>>);
+
+impl<K> Default for Crowd<K> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Ord + Clone> Crowd<K> {
+    /// Takes one of `most` places, for as long as the result is kept.
+    pub fn enter(&self, key: K, most: usize) -> Option<Place<'_, K>> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = all.entry(key.clone()).or_default();
+        if *count >= most {
+            return None;
+        }
+        *count += 1;
+        Some(Place { crowd: self, key })
+    }
+}
+
+/// A place in a [`Crowd`].
+pub struct Place<'a, K: Ord + Clone> {
+    crowd: &'a Crowd<K>,
+    key: K,
+}
+
+impl<K: Ord + Clone> Drop for Place<'_, K> {
+    fn drop(&mut self) {
+        let mut all = self.crowd.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// What counts as one client: an address, or a network for IPv6.
+pub fn client(ip: IpAddr) -> String {
+    if ip.is_ipv4() { ip.to_string() } else { shorten(ip) }
 }
 
 #[cfg(test)]
@@ -73,5 +118,16 @@ mod tests {
         (0..MAX_FAILURES).for_each(|_| gate.failed(a));
         assert!(gate.is_closed(b) && !gate.is_closed(c));
         assert_eq!((0..100).filter(|_| gate.may_ask(c)).count(), MAX_OPEN_REQUESTS as usize);
+    }
+
+    #[test]
+    fn places_are_free_again() {
+        let crowd = Crowd::default();
+        let (a, b) = (crowd.enter("a", 2), crowd.enter("a", 2));
+        assert!(a.is_some() && b.is_some() && crowd.enter("a", 2).is_none() && crowd.enter("b", 2).is_some());
+        drop(a);
+        assert!(crowd.enter("a", 2).is_some());
+        drop(b);
+        assert!(crowd.0.lock().unwrap().is_empty());
     }
 }

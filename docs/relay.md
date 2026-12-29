@@ -22,11 +22,11 @@ One container, one data volume, SQLite for records and plain files for transfers
 | `BOUND_MIN_FREE_DISK` | 5 GB |
 | `BOUND_MAX_STORAGE` | None; total for all identities |
 | `BOUND_MAX_UNFINISHED` | 20 unfinished uploads per identity |
-| `BOUND_MAX_CONCURRENT` | 32 requests with bodies at once |
+| `BOUND_MAX_CONCURRENT` | 32 file parts arriving at once, half of them for one identity |
 
-**TLS:** the relay sits behind a reverse proxy that provides a certificate the phone already trusts. The documentation includes a complete example with automatic certificates. Proxies must allow 64 MiB request bodies, slow uploads and 60-second waiting requests. No proxy login page may sit in front, because iOS can't complete one in the background.
+**TLS:** the relay sits behind a reverse proxy that provides a certificate the phone already trusts. The documentation includes a complete example with automatic certificates. They must also limit how long a client may take to send its headers, and how many connections it may have, because the relay doesn't. Proxies must allow 64 MiB request bodies, slow uploads and 60-second waiting requests. No proxy login page may sit in front, because iOS can't complete one in the background.
 
-**Trusted proxies:** the relay won't start if `BOUND_TRUSTED_PROXIES` is missing, invalid, or covers every address. It believes `X-Forwarded-For` and `X-Forwarded-Proto` only when the direct connection comes from a listed address. It then reads `X-Forwarded-For` from right to left and uses the first address that isn't a listed proxy. Otherwise it ignores both headers. The proxy must overwrite, not append to, values sent by clients. The result is used for rate limits and security events.
+**Trusted proxies:** the relay won't start if `BOUND_TRUSTED_PROXIES` is missing, invalid, or covers every address. It believes `X-Forwarded-For` only when the direct connection comes from a listed address. It then reads `X-Forwarded-For` from right to left and uses the first address that isn't a listed proxy. Otherwise it ignores the header. The proxy must overwrite, not append to, values sent by clients. The result is used for rate limits and security events.
 
 **Builds:** one image with separate native builds for `linux/amd64` and `linux/arm64`. Each is a single static binary (musl) in an otherwise empty image. Builds target any 64-bit CPU of that type; encryption and hashing detect faster CPU instructions when they run, so there is no build per CPU model.
 
@@ -140,7 +140,7 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 ## Maintenance
 
 - **Backup:** `bound-relay backup` writes identity logs and settings. Waiting transfers are left out by default.
-- **Restore:** devices push any log entries the backup is missing on next contact.
+- **Restore:** devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
 - **Upgrade:** replace the container. Database changes run at start, after an automatic copy. An unsupported downgrade stops with an explanation.
 - **Remove an identity:** `bound-relay remove <identity>` deletes its log, transfers and status records.
 - **Moving relays:** an owner registers with the new relay and adds a "change inbox relay" entry. Waiting transfers aren't moved.

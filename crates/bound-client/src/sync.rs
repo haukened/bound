@@ -12,7 +12,7 @@ use bound_wire::{LogEntries, LogHead, MAX_LOG_ENTRIES, decode_log_entries, decod
 use crate::{Failed, secrets::sealed_secrets};
 
 /// The most entry bytes in one message, which leaves plenty of room below the 1 MiB limit.
-const RUN_BYTES: usize = 512 * 1024;
+const RUN_BYTES: usize = 256 * 1024;
 
 /// What to do next.
 #[derive(Clone, Debug, PartialEq, Eq)]

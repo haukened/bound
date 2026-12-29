@@ -44,6 +44,16 @@ impl Folder {
         let folders = std::fs::read_dir(self.0.join("transfers")).unwrap();
         folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap().count()).sum()
     }
+    /// What a stopped upload leaves is deleted a moment after its answer.
+    async fn soon_has(&self, files: usize) {
+        for _ in 0..100 {
+            if self.files() == files {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(self.files(), files);
+    }
 }
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -345,4 +355,91 @@ async fn status_is_only_inside_and_stopping_lets_go() {
     assert!(started.elapsed() < Duration::from_secs(10));
     server.signed(&log, 2, "GET", "/v1/inbox", b"").await.is(503, "stopping");
     ask(server.inside, "GET", "/readyz", &[], b"").await.is(503, "draining: shutting down\n");
+}
+
+/// Sends the start of a request, and leaves the rest of its body to come.
+async fn begin(to: SocketAddr, method: &str, path: &str, header: (&str, &str), length: usize, body: &[u8]) -> TcpStream {
+    let mut stream = TcpStream::connect(to).await.unwrap();
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: relay\r\nContent-Length: {length}\r\n{}: {}\r\n\r\n", header.0, header.1);
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    stream
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_senders_cant_keep_the_relay_busy() {
+    let folder = Folder::new("slow");
+    let (server, log) = with_identity(&folder.0).await;
+    let revoked = common::revoke(&log, 2, Some(1));
+    let path = format!("/v1/identities/{}/log", hex(&log.id().0));
+    assert_eq!(ask(server.outside, "POST", &path, &[], &common::entries(&revoked, 2)).await.status, 204);
+
+    let file = File::new(&log, 7, 50_000);
+    let mut theirs = file.part(1);
+    theirs.preamble.sender = common::id(2);
+    let removed = write_header(&encode_upload_part(&theirs, &sign_with(6, &part_to_sign(&theirs))));
+    let mut open = Vec::new();
+    for _ in 0..40 {
+        open.push(begin(server.outside, "POST", &format!("{}/receipt", file.path()), ("Bound-Request", "AA"), 100, b"x").await);
+        open.push(begin(server.outside, "PUT", &format!("{}/parts/1", file.path()), ("Bound-Part", &removed), 50_000, b"x").await);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(server.signed(&log, 1, "GET", "/v1/inbox", b"").await.status, 200);
+    assert_eq!(server.put(&file, 1, file.body(1)).await.status, 202);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_try_replaces_an_older_one() {
+    let folder = Folder::new("again");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 7, 50_000);
+    let part = file.part(1);
+    let header = write_header(&encode_upload_part(&part, &sign_with(3, &part_to_sign(&part))));
+    let path = format!("{}/parts/1", file.path());
+    // The phone changed networks, and the relay doesn't know yet that this one is dead.
+    let _dead = begin(server.outside, "PUT", &path, ("Bound-Part", &header), 50_000, &file.bytes[..20_000]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(folder.files(), 1);
+    assert_eq!(server.put(&file, 1, file.body(1)).await.status, 202);
+    folder.soon_has(1).await;
+
+    // Many at once end with one good copy.
+    let first = file.part(0);
+    let header = write_header(&encode_upload_part(&first, &sign_with(3, &part_to_sign(&first))));
+    let path = format!("{}/parts/0", file.path());
+    let headers = [("Bound-Part", header)];
+    let all = futures_util::future::join_all((0..8).map(|_| ask(server.outside, "PUT", &path, &headers, file.body(0)))).await;
+    assert!(all.iter().all(|reply| matches!(reply.status, 200 | 201 | 400)) && all.iter().any(|reply| reply.status < 300));
+    assert_eq!(server.status(&log, &file).await, RelayStatus::Stored);
+    folder.soon_has(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anyone_may_ask_only_so_often() {
+    let folder = Folder::new("open");
+    let (server, log) = with_identity(&folder.0).await;
+    let path = format!("/v1/identities/{}/log", hex(&log.id().0));
+    let body = common::entries(&log, 0);
+    let mut accepted = 0;
+    for _ in 0..70 {
+        accepted += u32::from(ask(server.outside, "POST", &path, &[("Bound-Request", "x".into())], &body).await.status == 204);
+    }
+    assert_eq!(accepted, 60, "a header that isn't a signature changes nothing");
+    assert_eq!(server.signed(&log, 1, "GET", "/v1/inbox", b"").await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_without_files_dont_count() {
+    let folder = Folder::new("lost");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 7, 1000);
+    for number in 0..=1 {
+        assert!(server.put(&file, number, file.body(number)).await.status < 300);
+    }
+    server.app.stop();
+    drop(server);
+    std::fs::remove_dir_all(folder.0.join("transfers")).unwrap();
+    let server = start(&folder.0).await;
+    server.signed(&log, 1, "GET", &format!("{}/status", file.path()), b"").await.is(404, "not_found");
+    assert_eq!(server.put(&file, 1, file.body(1)).await.status, 202, "it can be sent again");
 }

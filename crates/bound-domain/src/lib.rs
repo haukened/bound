@@ -15,7 +15,7 @@ mod transfer;
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
 pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signed, Signer};
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
-pub use log::{DeviceRecord, IdentityLog, MergeOutcome, RejectedEntry, RejectedLog};
+pub use log::{DeviceRecord, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};
 pub use pairing::{
     Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses, TypedCode,
 };

@@ -1,5 +1,5 @@
 //! What the relay needs from the place where it keeps its data.
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, Preamble, TransferId};
 
@@ -89,11 +89,25 @@ pub enum PrekeyKind {
     Fallback,
 }
 
+/// Which batch of prekeys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PrekeysOf {
+    /// The identity of both devices.
+    pub identity: EntryHash,
+    /// The device that made it, and receives.
+    pub from: DeviceId,
+    /// The device that sends with it.
+    pub sender: DeviceId,
+    /// Which sort.
+    pub kind: PrekeyKind,
+}
+
 /// Keeps the relay's records. Each call either happens as a whole and survives a power loss, or
 /// changes nothing.
 pub trait RelayStore {
-    /// An identity's log.
-    fn log(&self, identity: EntryHash) -> Result<Option<IdentityLog>, StoreError>;
+    /// An identity's log. It's needed for every request, and checking one takes long, so keep some
+    /// that were checked.
+    fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError>;
 
     /// Replaces an identity's log, which must be there already. `recovery` is the hash to find it by.
     fn save_log(&mut self, log: &IdentityLog, recovery: [u8; 32]) -> Result<(), StoreError>;
@@ -117,6 +131,9 @@ pub trait RelayStore {
     /// Every transfer that isn't over.
     fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError>;
 
+    /// Forgets a transfer at once.
+    fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError>;
+
     /// Adds or replaces a transfer.
     fn save_transfer(&mut self, transfer: &Transfer) -> Result<(), StoreError>;
 
@@ -127,14 +144,15 @@ pub trait RelayStore {
     /// invites that no longer work.
     fn forget(&mut self, ended: u64, now: u64) -> Result<(), StoreError>;
 
-    /// Keeps a batch from one device for another, instead of the one before.
-    fn save_prekeys(&mut self, from: DeviceId, sender: DeviceId, kind: PrekeyKind, prekeys: &Prekeys) -> Result<(), StoreError>;
+    /// Keeps a batch from one device for another, instead of the one before. Both belong to this
+    /// identity. Another identity can claim to have the same devices, so keep the two apart.
+    fn save_prekeys(&mut self, whose: &PrekeysOf, prekeys: &Prekeys) -> Result<(), StoreError>;
 
     /// The batch from one device for another.
-    fn prekeys(&self, from: DeviceId, sender: DeviceId, kind: PrekeyKind) -> Result<Option<Prekeys>, StoreError>;
+    fn prekeys(&self, whose: &PrekeysOf) -> Result<Option<Prekeys>, StoreError>;
 
-    /// Deletes all batches from or for a device.
-    fn remove_prekeys(&mut self, device: DeviceId) -> Result<(), StoreError>;
+    /// Deletes all batches from or for a device of this identity.
+    fn remove_prekeys(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError>;
 }
 
 /// Keeps the parts. Writing and reading them is up to the adapters, as they're too large to pass
@@ -142,6 +160,9 @@ pub trait RelayStore {
 pub trait PartStore {
     /// How much room there is.
     fn free_bytes(&self) -> Result<u64, StoreError>;
+
+    /// Whether a part is there with its full length.
+    fn has(&self, transfer: TransferId, part: &Part) -> Result<bool, StoreError>;
 
     /// Deletes a transfer's parts, if there are any.
     fn remove(&mut self, transfer: TransferId) -> Result<(), StoreError>;

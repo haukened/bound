@@ -1,8 +1,8 @@
 //! The relay's records in one SQLite file. Nothing outside this file knows it's SQLite.
-use std::{path::Path, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, TransferId};
-use bound_relay_core::{Claim, End, How, Part, PrekeyKind, Prekeys, RelayStore, StoreError, Transfer};
+use bound_relay_core::{Claim, End, How, Part, PrekeyKind, Prekeys, PrekeysOf, RelayStore, StoreError, Transfer};
 use bound_wire::{decode_log, decode_preamble, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -16,7 +16,8 @@ const UPGRADES: &[&str] = &["
     CREATE TABLE identity (
         id BLOB PRIMARY KEY CHECK (length(id) = 32),
         recovery BLOB NOT NULL CHECK (length(recovery) = 32),
-        log BLOB NOT NULL
+        log BLOB NOT NULL,
+        devices INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX identity_by_recovery ON identity (recovery);
     CREATE TABLE invite (
@@ -45,6 +46,7 @@ const UPGRADES: &[&str] = &["
         PRIMARY KEY (transfer, number)
     ) STRICT;
     CREATE TABLE prekeys (
+        identity BLOB NOT NULL REFERENCES identity (id) ON DELETE CASCADE,
         device BLOB NOT NULL CHECK (length(device) = 32),
         sender BLOB NOT NULL CHECK (length(sender) = 32),
         is_fallback INTEGER NOT NULL,
@@ -52,7 +54,7 @@ const UPGRADES: &[&str] = &["
         time INTEGER NOT NULL,
         keys INTEGER NOT NULL,
         fetched INTEGER NOT NULL,
-        PRIMARY KEY (device, sender, is_fallback)
+        PRIMARY KEY (identity, device, sender, is_fallback)
     ) STRICT;
     CREATE TABLE counter (
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
@@ -61,8 +63,15 @@ const UPGRADES: &[&str] = &["
     INSERT INTO counter VALUES (1, 0);
 "];
 
+/// How many checked logs to keep in memory.
+const MAX_KNOWN_LOGS: usize = 100;
+
 /// The relay's records.
-pub struct SqliteStore(Connection);
+pub struct SqliteStore {
+    db: Connection,
+    /// Logs that were checked, as that takes long. Only this process ever changes one.
+    known: RefCell<BTreeMap<EntryHash, Arc<IdentityLog>>>,
+}
 
 impl SqliteStore {
     /// Opens the file, or creates it. Says why in words that the operator can use.
@@ -76,29 +85,33 @@ impl SqliteStore {
         db.pragma_update(None, "fullfsync", true).map_err(reason)?;
         db.pragma_update(None, "foreign_keys", true).map_err(reason)?;
         upgrade(&mut db)?;
-        Ok(Self(db))
+        Ok(Self { db, known: RefCell::default() })
     }
 
     /// How many identities there are, and how many active devices they have.
     pub fn count_identities(&self) -> Result<(u64, u64), StoreError> {
-        let mut query = self.0.prepare("SELECT log FROM identity").map_err(failed)?;
-        let logs = query.query_map([], |row| row.get::<_, Vec<u8>>(0)).map_err(failed)?;
-        let mut counts = (0, 0);
-        for log in logs {
-            counts.0 += 1;
-            counts.1 += read_log(&log.map_err(failed)?)?.devices().filter(|(_, record)| record.active).count() as u64;
+        let read = |row: &Row| Ok((unsigned(row, 0)?, unsigned(row, 1)?));
+        self.db.query_row("SELECT count(*), coalesce(sum(devices), 0) FROM identity", [], read).map_err(failed)
+    }
+
+    fn know(&self, log: IdentityLog) -> Arc<IdentityLog> {
+        let mut known = self.known.borrow_mut();
+        if known.len() >= MAX_KNOWN_LOGS {
+            known.clear();
         }
-        Ok(counts)
+        let log = Arc::new(log);
+        known.insert(log.id(), log.clone());
+        log
     }
 
     fn read_transfers(&self, condition: &str, values: impl rusqlite::Params) -> Result<Vec<Transfer>, StoreError> {
         let sql = format!(
             "SELECT id, preamble, expires_at, recipients, stored, claimed_by, claimed_until, ended_at, ending, receipt FROM transfer WHERE {condition}"
         );
-        let mut query = self.0.prepare(&sql).map_err(failed)?;
+        let mut query = self.db.prepare(&sql).map_err(failed)?;
         let rows = query.query_map(values, |row| Ok(read_transfer(row))).map_err(failed)?;
         let mut transfers = rows.collect::<Result<Result<Vec<_>, _>, _>>().map_err(failed)??;
-        let mut query = self.0.prepare("SELECT number, bytes, hash FROM part WHERE transfer = ?1 ORDER BY number").map_err(failed)?;
+        let mut query = self.db.prepare("SELECT number, bytes, hash FROM part WHERE transfer = ?1 ORDER BY number").map_err(failed)?;
         for transfer in &mut transfers {
             let read = |row: &Row| Ok(Part { number: unsigned(row, 0)?, bytes: unsigned(row, 1)?, hash: row.get(2)? });
             let parts = query.query_map([transfer.preamble.transfer.0], read).map_err(failed)?;
@@ -128,41 +141,50 @@ fn upgrade(db: &mut Connection) -> Result<(), String> {
 }
 
 impl RelayStore for SqliteStore {
-    fn log(&self, identity: EntryHash) -> Result<Option<IdentityLog>, StoreError> {
-        let mut query = self.0.prepare("SELECT log FROM identity WHERE id = ?1").map_err(failed)?;
+    fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError> {
+        if let Some(log) = self.known.borrow().get(&identity) {
+            return Ok(Some(log.clone()));
+        }
+        let mut query = self.db.prepare("SELECT log FROM identity WHERE id = ?1").map_err(failed)?;
         let log: Option<Vec<u8>> = query.query_row([identity.0], |row| row.get(0)).optional().map_err(failed)?;
-        log.map(|log| read_log(&log)).transpose()
+        log.map(|log| Ok(self.know(read_log(&log)?))).transpose()
     }
 
     fn save_log(&mut self, log: &IdentityLog, recovery: [u8; 32]) -> Result<(), StoreError> {
-        let values = params![log.id().0, recovery, encode_log(log.entries())];
-        let changed = self.0.execute("UPDATE identity SET recovery = ?2, log = ?3 WHERE id = ?1", values).map_err(failed)?;
-        if changed == 1 { Ok(()) } else { Err(StoreError) }
+        // If saving fails, what's on disk counts.
+        self.known.borrow_mut().remove(&log.id());
+        let values = params![log.id().0, recovery, encode_log(log.entries()), signed(active(log))];
+        let changed = self.db.execute("UPDATE identity SET recovery = ?2, log = ?3, devices = ?4 WHERE id = ?1", values).map_err(failed)?;
+        if changed != 1 {
+            return Err(StoreError);
+        }
+        self.know(log.clone());
+        Ok(())
     }
 
     fn identity_with(&self, recovery: [u8; 32]) -> Result<Option<EntryHash>, StoreError> {
         let read = |row: &Row| row.get(0).map(EntryHash);
-        self.0.query_row("SELECT id FROM identity WHERE recovery = ?1 LIMIT 1", [recovery], read).optional().map_err(failed)
+        self.db.query_row("SELECT id FROM identity WHERE recovery = ?1 LIMIT 1", [recovery], read).optional().map_err(failed)
     }
 
     fn add_invite(&mut self, code: [u8; 32], expires_at: u64) -> Result<(), StoreError> {
-        self.0.execute("INSERT INTO invite (code, expires_at) VALUES (?1, ?2)", params![code, signed(expires_at)]).map_err(failed)?;
+        self.db.execute("INSERT INTO invite (code, expires_at) VALUES (?1, ?2)", params![code, signed(expires_at)]).map_err(failed)?;
         Ok(())
     }
 
     fn has_invite(&self, code: [u8; 32], now: u64) -> Result<bool, StoreError> {
         let sql = "SELECT EXISTS (SELECT 1 FROM invite WHERE code = ?1 AND expires_at > ?2)";
-        self.0.query_row(sql, params![code, signed(now)], |row| row.get(0)).map_err(failed)
+        self.db.query_row(sql, params![code, signed(now)], |row| row.get(0)).map_err(failed)
     }
 
     fn register(&mut self, code: [u8; 32], now: u64, log: &IdentityLog, recovery: [u8; 32]) -> Result<bool, StoreError> {
-        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let used = change.execute("DELETE FROM invite WHERE code = ?1 AND expires_at > ?2", params![code, signed(now)]).map_err(failed)?;
         if used == 0 {
             return Ok(false);
         }
-        let values = params![log.id().0, recovery, encode_log(log.entries())];
-        change.execute("INSERT INTO identity (id, recovery, log) VALUES (?1, ?2, ?3)", values).map_err(failed)?;
+        let values = params![log.id().0, recovery, encode_log(log.entries()), signed(active(log))];
+        change.execute("INSERT INTO identity (id, recovery, log, devices) VALUES (?1, ?2, ?3, ?4)", values).map_err(failed)?;
         change.commit().map_err(failed)?;
         Ok(true)
     }
@@ -175,6 +197,11 @@ impl RelayStore for SqliteStore {
         self.read_transfers("ended_at IS NULL", [])
     }
 
+    fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM transfer WHERE id = ?1", [id.0]).map_err(failed)?;
+        Ok(())
+    }
+
     fn save_transfer(&mut self, transfer: &Transfer) -> Result<(), StoreError> {
         let Transfer { preamble, expires_at, recipients, parts, stored, claim, end } = transfer;
         let (ending, receipt) = match end.as_ref().map(|end| &end.how) {
@@ -183,7 +210,7 @@ impl RelayStore for SqliteStore {
             Some(How::Cancelled) => (Some(1), None),
             Some(How::Answered(receipt)) => (Some(2), Some(receipt)),
         };
-        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let sql = "INSERT INTO transfer
             (id, preamble, their_expiry, expires_at, recipients, stored, claimed_by, claimed_until, ended_at, ending, receipt)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -212,35 +239,43 @@ impl RelayStore for SqliteStore {
     }
 
     fn next_number(&mut self) -> Result<u64, StoreError> {
-        self.0.query_row("UPDATE counter SET last = last + 1 RETURNING last", [], |row| unsigned(row, 0)).map_err(failed)
+        self.db.query_row("UPDATE counter SET last = last + 1 RETURNING last", [], |row| unsigned(row, 0)).map_err(failed)
     }
 
     fn forget(&mut self, ended: u64, now: u64) -> Result<(), StoreError> {
-        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let now = signed(now);
         change.execute("DELETE FROM transfer WHERE ended_at < ?1 AND their_expiry < ?2", [signed(ended), now]).map_err(failed)?;
         change.execute("DELETE FROM invite WHERE expires_at <= ?1", [now]).map_err(failed)?;
         change.commit().map_err(failed)
     }
 
-    fn save_prekeys(&mut self, from: DeviceId, sender: DeviceId, kind: PrekeyKind, prekeys: &Prekeys) -> Result<(), StoreError> {
-        let sql = "INSERT OR REPLACE INTO prekeys (device, sender, is_fallback, signed, time, keys, fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+    fn save_prekeys(&mut self, whose: &PrekeysOf, prekeys: &Prekeys) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO prekeys (identity, device, sender, is_fallback, signed, time, keys, fetched)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+        let PrekeysOf { identity, from, sender, kind } = whose;
         let Prekeys { signed: batch, time, keys, fetched } = prekeys;
-        let values = params![from.0, sender.0, kind == PrekeyKind::Fallback, batch, signed(*time), signed(*keys), fetched];
-        self.0.execute(sql, values).map_err(failed)?;
+        let values = params![identity.0, from.0, sender.0, *kind == PrekeyKind::Fallback, batch, signed(*time), signed(*keys), fetched];
+        self.db.execute(sql, values).map_err(failed)?;
         Ok(())
     }
 
-    fn prekeys(&self, from: DeviceId, sender: DeviceId, kind: PrekeyKind) -> Result<Option<Prekeys>, StoreError> {
-        let sql = "SELECT signed, time, keys, fetched FROM prekeys WHERE device = ?1 AND sender = ?2 AND is_fallback = ?3";
+    fn prekeys(&self, whose: &PrekeysOf) -> Result<Option<Prekeys>, StoreError> {
+        let sql = "SELECT signed, time, keys, fetched FROM prekeys WHERE identity = ?1 AND device = ?2 AND sender = ?3 AND is_fallback = ?4";
         let read = |row: &Row| Ok(Prekeys { signed: row.get(0)?, time: unsigned(row, 1)?, keys: unsigned(row, 2)?, fetched: row.get(3)? });
-        self.0.query_row(sql, params![from.0, sender.0, kind == PrekeyKind::Fallback], read).optional().map_err(failed)
+        let PrekeysOf { identity, from, sender, kind } = whose;
+        self.db.query_row(sql, params![identity.0, from.0, sender.0, *kind == PrekeyKind::Fallback], read).optional().map_err(failed)
     }
 
-    fn remove_prekeys(&mut self, device: DeviceId) -> Result<(), StoreError> {
-        self.0.execute("DELETE FROM prekeys WHERE device = ?1 OR sender = ?1", [device.0]).map_err(failed)?;
+    fn remove_prekeys(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError> {
+        let sql = "DELETE FROM prekeys WHERE identity = ?1 AND (device = ?2 OR sender = ?2)";
+        self.db.execute(sql, [identity.0, device.0]).map_err(failed)?;
         Ok(())
     }
+}
+
+fn active(log: &IdentityLog) -> u64 {
+    log.devices().filter(|(_, record)| record.active).count() as u64
 }
 
 fn read_log(bytes: &[u8]) -> Result<IdentityLog, StoreError> {

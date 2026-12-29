@@ -232,6 +232,34 @@ fn a_crash_leaves_nothing_behind() {
     ended.send_all(&mut relay, &disk);
     relay.cancel(&one, ended.id(), NOW).unwrap();
     disk.0.borrow_mut().1.extend([ended.id(), TransferId([9; 16])]);
-    relay.remove_leftovers().unwrap();
+    assert_eq!(relay.remove_leftovers(), Ok(0));
     assert_eq!(disk.0.borrow().1, [kept.id(); 2]);
+
+    // Restoring only the records leaves transfers without parts. The sender has to learn that.
+    disk.0.borrow_mut().1.clear();
+    assert_eq!(relay.remove_leftovers(), Ok(1));
+    assert_eq!(relay.status(&one, kept.id(), NOW), Err(Refusal::NotFound));
+}
+
+#[test]
+fn a_removed_device_leaves_no_unfinished_uploads() {
+    let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
+    let (mut relay, disk, ..) = with_identity(&log, limits());
+    let [unfinished, stored] = [1, 2].map(|n| Upload::new(&log, n, MIB));
+    unfinished.send(&mut relay, &disk, 0, NOW).unwrap();
+    stored.send_all(&mut relay, &disk);
+    relay.add_entries(log.id(), &entries(&revoke(&log, 1, Some(2)), 3)).unwrap();
+    assert_eq!(relay.clean_up(NOW), Ok(0));
+    assert_eq!(disk.0.borrow().1, [stored.id(); 2], "what it sent before still arrives");
+    let totals = relay.totals(NOW).unwrap();
+    assert_eq!((totals.uploading.0, totals.stored.0), (0, 1));
+}
+
+#[test]
+fn nobody_sets_an_end_that_never_comes() {
+    let log = two_devices();
+    let (mut relay, ..) = with_identity(&log, limits());
+    let ending = |expires_at| Upload::with(Preamble { expires_at, ..Upload::new(&log, 1, MIB).preamble }, 2);
+    assert_eq!(ending(NOW + 32 * 86400).arrive(&mut relay, 0, NOW), Err(Refusal::Malformed));
+    assert!(ending(NOW + 30 * 86400).arrive(&mut relay, 0, NOW).is_ok());
 }

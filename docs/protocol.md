@@ -16,20 +16,20 @@ Each entry contains: `version`, `sequence`, `previous_hash`, `time`, `type`, `bo
 Rules for accepting a log:
 
 1. Sequence numbers are continuous and hashes link.
-2. Every signer was active immediately before the entry. A new device also signs its own enrollment.
+2. Every signer was active immediately before the entry. A new device also signs its own enrollment, and a new recovery key its own arrival. Otherwise someone could present another person's recovery key as theirs.
 3. If two valid entries share a sequence number, stop using the log for new transfers.
 4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop. [Settling a conflict](identity.md#conflicts-and-stolen-devices) uses this: the recovery key signs an existing entry again, in place of its device. A device that has the same entry with both signers keeps the recovery key's.
 5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
 6. A device with any restriction can't sign log entries that change devices or policy. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
 
-**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, and a log at most 4,096 entries.
+**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 1,024 entries. From entry 512 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
 
 ```text
 log        = [entry, ...]
 entry      = [content, [[signer, signature], ...]]
 content    = [1, sequence, previous_hash, time, type, body]
-signer     = device ID, or null for the recovery key
+signer     = device ID, null for the recovery key, or true for the new recovery key in type 4
 device     = [signing_key, agreement_key, admin_key, protection, sealed_name]
 policy     = [may_send, may_receive, may_use_relay]
 ```
@@ -246,7 +246,7 @@ The label is `bound/v1/lan/connecting` or `bound/v1/lan/listening`, for the side
 
 TLS only shows that the other side holds its key. Comparing logs shows whether that key belongs to the owner. Until then, only log entries are exchanged.
 
-**Comparing logs.** Both sides send `log_head`, and answer the other's first one with `log_entries`: everything after that entry, or the whole log if they don't know it. Entries are sent in runs of up to 512 KiB. Each side then applies the [log rules](#identity-log) to what arrived.
+**Comparing logs.** Both sides send `log_head`, and answer the other's first one with `log_entries`: everything after that entry, or the whole log if they don't know it. Entries are sent in runs of up to 256 KiB. Each side then applies the [log rules](#identity-log) to what arrived.
 
 - Whoever learned something saves it, new owner secrets first, and sends `log_head` again. That tells the other side that this device is up to date.
 - A removed device gets entries only up to its own removal, so it learns that it was removed and nothing later. The connection then closes.
@@ -299,7 +299,7 @@ signed        = "bound/v1/relay/request" || [relay address, method, path and que
 ```
 
 - The relay's address is the scheme and host the owner entered, such as `https://relay.example`. It stops one relay from repeating a request at another.
-- The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time.
+- The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time. It remembers up to 5,000 requests for each identity, then answers `429`. A restart forgets them, so until 5 minutes later, someone who could read a request inside TLS could repeat it once.
 
 There are two exceptions:
 
@@ -366,7 +366,7 @@ signed     = "bound/v1/relay/part" || [preamble, part number, length, SHA-256]
 - The preamble in part 0 must be the one in its header. The wrapped keys and the manifest are covered by the sender's signature inside the manifest, which only the recipient can check.
 - The relay checks the signatures, sender status, policy and limits **before reading the body**. It checks the hash afterwards and discards a part that doesn't match.
 - For a part with a valid signature, the relay reads the whole body even if it doesn't need it. Closing the connection early could keep the answer from the device, which would then send the part again and again.
-- Sending the same part twice is harmless. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
+- Sending the same part twice is harmless. While one is arriving, a newer try replaces it, because the older connection is probably dead. An interrupted part is sent again from its start, so at most 64 MiB is repeated.
 - The transfer becomes **Stored** when every part is safely on disk. The response to whichever part completes it says so. If that response is lost, the sender asks for the status.
 
 Resuming inside a part with the [IETF resumable upload draft](https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/) is optional and not needed for v0.1.
@@ -376,6 +376,7 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 | `201` | Part saved and transfer complete (**Stored**) |
 | `202` | Part saved, others missing |
 | `200` | Already had this part |
+| `400` | `malformed`, or `interrupted` if the body stopped coming or a newer try replaced this one. Send it again after `interrupted` |
 | `401` | Device unknown, removed or signature invalid |
 | `403` | Blocked by policy |
 | `409` | Different content already exists for this part or transfer |

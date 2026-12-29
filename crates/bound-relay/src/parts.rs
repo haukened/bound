@@ -62,15 +62,24 @@ impl DiskParts {
         self.of(transfer).join(format!("{}-{}", part.number, hex(&part.hash)))
     }
 
-    /// Starts writing a part.
+    /// Starts writing a part. Whoever asked can disappear at any time, but what was started on disk
+    /// goes on. So the file belongs to a [`NewPart`] from the start, which then deletes it.
     pub async fn write(&self, ticket: &PartTicket) -> Result<NewPart, NotSaved> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let folder = self.of(ticket.transfer);
-        tokio::fs::create_dir_all(&folder).await?;
-        let place = self.path(ticket.transfer, &ticket.part);
+        let (all, ticket) = (self.folder.clone(), *ticket);
+        let (folder, place) = (self.of(ticket.transfer), self.path(ticket.transfer, &ticket.part));
         let path = place.with_added_extension(format!("{}.new", COUNT.fetch_add(1, Relaxed)));
-        let file = tokio::fs::File::create_new(&path).await?;
-        Ok(NewPart { file, hasher: Sha256::new(), left: ticket.part.bytes, ticket: *ticket, folder, place, path })
+        on_disk(move || {
+            match fs::create_dir(&folder) {
+                // Without this, a power loss could take the whole folder with it.
+                Ok(()) => fs::File::open(&all)?.sync_all()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            let file = fs::File::create_new(&path)?.into();
+            Ok(NewPart { file: Some(file), hasher: Sha256::new(), left: ticket.part.bytes, ticket, folder, place, path })
+        })
+        .await
     }
 
     /// Deletes a part that the relay didn't want after all.
@@ -81,9 +90,15 @@ impl DiskParts {
     }
 }
 
+/// Works on the disk to the end, even if nobody waits for it anymore.
+async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, NotSaved> + Send + 'static) -> Result<T, NotSaved> {
+    tokio::task::spawn_blocking(work).await.unwrap_or(Err(NotSaved::Broken))
+}
+
 /// A part that's being written. Deleted unless it's finished.
 pub struct NewPart {
-    file: tokio::fs::File,
+    /// Only missing while it's being finished.
+    file: Option<tokio::fs::File>,
     hasher: Sha256,
     left: u64,
     ticket: PartTicket,
@@ -97,7 +112,8 @@ impl NewPart {
     pub async fn add(&mut self, bytes: &[u8]) -> Result<(), NotSaved> {
         self.left = self.left.checked_sub(bytes.len() as u64).ok_or(NotSaved::Different)?;
         self.hasher.update(bytes);
-        Ok(self.file.write_all(bytes).await?)
+        let file = self.file.as_mut().ok_or(NotSaved::Broken)?;
+        Ok(file.write_all(bytes).await?)
     }
 
     /// Checks the whole part, and returns once a power loss can't touch it.
@@ -106,12 +122,16 @@ impl NewPart {
         if self.left > 0 || hash != self.ticket.part.hash {
             return Err(NotSaved::Different);
         }
-        self.file.flush().await?;
-        self.file.sync_all().await?;
-        tokio::fs::rename(&self.path, &self.place).await?;
-        // Without this, the file could be there under neither name.
-        tokio::fs::File::open(&self.folder).await?.sync_all().await?;
-        Ok(())
+        let mut file = self.file.take().ok_or(NotSaved::Broken)?;
+        file.flush().await?;
+        let file = file.into_std().await;
+        on_disk(move || {
+            file.sync_all()?;
+            fs::rename(&self.path, &self.place)?;
+            // Without this, the file could be there under neither name.
+            Ok(fs::File::open(&self.folder)?.sync_all()?)
+        })
+        .await
     }
 }
 
@@ -126,6 +146,14 @@ impl PartStore for DiskParts {
     fn free_bytes(&self) -> Result<u64, StoreError> {
         let about = rustix::fs::statvfs(&self.folder).map_err(|error| failed(&error.into()))?;
         Ok(about.f_bavail.saturating_mul(about.f_frsize))
+    }
+
+    fn has(&self, transfer: TransferId, part: &Part) -> Result<bool, StoreError> {
+        match fs::metadata(self.path(transfer, part)) {
+            Ok(file) => Ok(file.len() == part.bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(failed(&error)),
+        }
     }
 
     fn remove(&mut self, transfer: TransferId) -> Result<(), StoreError> {
@@ -148,4 +176,37 @@ impl PartStore for DiskParts {
 fn failed(error: &io::Error) -> StoreError {
     log::error("storage_error", serde_json::json!({ "reason": error.kind().to_string() }));
     StoreError
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::{future::Future as _, pin::pin, task::{Context, Waker}, time::Duration};
+
+    use bound_domain::EntryHash;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn nothing_stays_of_a_part_nobody_waits_for() {
+        let folder = std::env::temp_dir().join(format!("bound-parts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let parts = DiskParts::open(&folder).unwrap();
+        let transfer = TransferId([1; 16]);
+        let ticket = PartTicket { identity: EntryHash([2; 32]), transfer, part: Part { number: 1, bytes: 5, hash: [3; 32] } };
+        for steps in 0..40 {
+            // The device goes away at some step of creating the file.
+            let mut write = pin!(parts.write(&ticket));
+            for _ in 0..=steps % 8 {
+                if write.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+        let is_empty = || fs::read_dir(parts.of(transfer)).is_ok_and(|mut files| files.next().is_none());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(is_empty());
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

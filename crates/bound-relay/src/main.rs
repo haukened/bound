@@ -1,5 +1,7 @@
 //! Starts a relay, or lets someone in.
-use std::{net::SocketAddr, path::Path, process::ExitCode, time::Duration};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path, process::ExitCode, time::Duration};
 
 use bound_relay::{
     config::{Config, data_dir, read_url},
@@ -99,9 +101,15 @@ fn invite() -> Result<(), String> {
 /// Lets a container check itself, as the image has no other programs.
 async fn healthcheck() -> Result<(), String> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let port = setting("BOUND_INTERNAL_LISTEN").and_then(|text| text.trim().parse::<SocketAddr>().ok()).map_or(9090, |address| address.port());
+    let address = setting("BOUND_INTERNAL_LISTEN").and_then(|text| text.trim().parse::<SocketAddr>().ok());
+    let mut address = address.unwrap_or(SocketAddr::from(([127, 0, 0, 1], 9090)));
+    match address {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => address.set_ip(Ipv4Addr::LOCALHOST.into()),
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() => address.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => {}
+    }
     let check = async {
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
         stream.write_all(b"GET /livez HTTP/1.0\r\n\r\n").await?;
         let mut start = [0; 12];
         stream.read_exact(&mut start).await?;
