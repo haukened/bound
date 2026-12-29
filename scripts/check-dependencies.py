@@ -11,7 +11,7 @@ ALLOWED = {
     "bound-client": {"bound-domain", "bound-wire", "aes-gcm", "bip39", "hkdf", "hmac", "hpke", "p256", "rand_core", "sha2"},
     "bound-lan": {"bound-client", "bound-domain", "bound-wire", "p256", "rand_core", "rustls"},
     "bound-store": {"bound-client", "bound-domain", "rusqlite"},
-    "bound-ffi": {"bound-client", "bound-domain", "bound-store", "getrandom", "rand_core", "uniffi"},
+    "bound-ffi": {"bound-client", "bound-domain", "bound-lan", "bound-store", "getrandom", "rand_core", "uniffi"},
 }
 
 metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))

@@ -5,6 +5,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_bound-pair._tcp</string>
+		<string>_bound._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Scans the code on your other device.</string>

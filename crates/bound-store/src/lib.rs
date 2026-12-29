@@ -2,19 +2,26 @@
 
 use std::{path::Path, time::Duration};
 
-use bound_client::{IdentityStore, SavedLog, StoreError};
-use bound_domain::EntryHash;
+use bound_client::{Contact, ContactStore, IdentityStore, SavedLog, StoreError};
+use bound_domain::{DeviceId, EntryHash};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 /// Tells Bound's files from other SQLite files: "Bnd1".
 const APPLICATION_ID: i32 = 0x426e_6431;
 
 /// Each step brings the file from the version before it. Never change one that has shipped.
-const UPGRADES: &[&str] = &["CREATE TABLE identity (
-    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
-    head BLOB NOT NULL CHECK (length(head) = 32),
-    log BLOB NOT NULL
-) STRICT;"];
+const UPGRADES: &[&str] = &[
+    "CREATE TABLE identity (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        head BLOB NOT NULL CHECK (length(head) = 32),
+        log BLOB NOT NULL
+    ) STRICT;",
+    "CREATE TABLE contact (
+        device BLOB PRIMARY KEY CHECK (length(device) = 32),
+        time INTEGER NOT NULL,
+        head BLOB CHECK (length(head) = 32)
+    ) STRICT;",
+];
 
 /// A client's data in a SQLite file.
 pub struct SqliteStore(Connection);
@@ -71,6 +78,25 @@ impl IdentityStore for SqliteStore {
             }
         };
         if saved.map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
+    }
+}
+
+impl ContactStore for SqliteStore {
+    fn contacts(&self) -> Result<Vec<(DeviceId, Contact)>, StoreError> {
+        let mut query = self.0.prepare("SELECT device, time, head FROM contact").map_err(failed)?;
+        let read = |row: &rusqlite::Row| {
+            let head: Option<[u8; 32]> = row.get(2)?;
+            Ok((DeviceId(row.get(0)?), Contact { time: row.get::<_, i64>(1)?.unsigned_abs(), head: head.map(EntryHash) }))
+        };
+        query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn note_contact(&mut self, device: DeviceId, contact: Contact) -> Result<(), StoreError> {
+        let sql = "INSERT INTO contact (device, time, head) VALUES (?1, ?2, ?3)
+            ON CONFLICT DO UPDATE SET time = excluded.time, head = coalesce(excluded.head, head)";
+        let time = i64::try_from(contact.time).unwrap_or(i64::MAX);
+        self.0.execute(sql, params![device.0, time, contact.head.map(|head| head.0)]).map_err(failed)?;
+        Ok(())
     }
 }
 

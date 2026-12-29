@@ -92,6 +92,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | Proposed | SQLite for records and plain files for encrypted data, on clients and relay |
 | Proposed | Dependencies point to the domain; storage sits behind ports and can be replaced ([0002](decisions/0002-dependencies-point-to-the-domain.md)) |
 | Proposed | Typed codes use CPace, in a small module on the P-256 library ([0003](decisions/0003-cpace-for-typed-codes.md)) |
+| Proposed | TLS for direct connections runs in the shared core, with plain keys instead of certificates ([0004](decisions/0004-tls-in-the-core.md)) |
 | 2026-12-28 | Uploads are split into parts under 100 MB, so any proxy or host works. 64 MiB until P2 is measured |
 | 2026-12-28 | The relay requires an explicit list of trusted proxies |
 | 2026-12-28 | The relay logs JSON to stdout and stderr, with full client addresses only in security events, and has internal status and metrics endpoints |

@@ -29,6 +29,6 @@ pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use recovery::{RecoveryKey, WrongWords};
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, secret_for};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
-pub use store::{IdentityStore, LoadError, SavedLog, StoreError, load_identity, save_identity};
+pub use store::{Contact, ContactStore, IdentityStore, LoadError, SavedLog, StoreError, load_identity, may_miss_a_removal, save_identity};
 pub use sync::{LogSync, Synced, SyncStep};
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};

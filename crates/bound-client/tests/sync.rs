@@ -227,3 +227,16 @@ fn a_greeting_needs_a_shared_secret_and_cannot_be_reflected() {
     assert!(Greeting::new(true, &mut rng()).receive_nonce(&nonce).is_ok());
     assert!(phone.receive_nonce(&nonce).is_err());
 }
+
+#[test]
+fn a_device_that_may_have_missed_a_removal_is_noticed() {
+    let (old, secret, _) = start();
+    assert!(!may_miss_a_removal(&old, None), "nothing to miss");
+    let (mut new, _) = remove(&old, PHONE, TABLET);
+    let removal = new.head();
+    enroll(&mut new, PHONE, NEW_PHONE, &secret);
+    assert!(may_miss_a_removal(&new, None));
+    assert!(may_miss_a_removal(&new, Some(old.head())));
+    assert!(!may_miss_a_removal(&new, Some(removal)));
+    assert!(!may_miss_a_removal(&new, Some(new.head())));
+}

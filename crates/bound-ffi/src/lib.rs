@@ -6,17 +6,20 @@
 //! An app must save a change's `new_secret` before it finishes the change. A secret nobody needs
 //! does no harm, but a log without its secret can't be read.
 
+mod nearby;
 mod pairing;
 
+pub use nearby::*;
 pub use pairing::*;
 
 use std::{
+    collections::BTreeMap,
     fmt,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
 
-use bound_client::{LoadError, RecoveryKey, StoreError};
+use bound_client::{Contact, ContactStore, LoadError, RecoveryKey, StoreError};
 use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, PublicKey, RecoveryKeys, Signature};
 use bound_store::SqliteStore;
 use getrandom::SysRng;
@@ -109,6 +112,10 @@ pub struct DeviceInfo {
     pub in_hardware: bool,
     /// Whether it's the device this runs on.
     pub is_this_device: bool,
+    /// The last direct connection with it, in seconds since 1970.
+    pub last_contact: Option<u64>,
+    /// Whether it may not have heard yet that another device was removed.
+    pub may_miss_a_removal: bool,
 }
 
 /// Bound's data on this device. Make one per process.
@@ -133,10 +140,10 @@ impl BoundStore {
         let me = keys.to_device()?.with_sealed_name(Vec::new()).id();
         let secrets = secrets.into_iter().map(|s| s.try_into().map(OwnerSecret).map_err(|_| BoundError::Invalid));
         let mut secrets = secrets.collect::<Result<Vec<_>, _>>()?;
-        Ok(log.map(|log| {
-            secrets.truncate(newest_secret(&log) + 1);
-            Arc::new(Identity { log, me, secrets })
-        }))
+        let Some(log) = log else { return Ok(None) };
+        secrets.truncate(newest_secret(&log) + 1);
+        let contacts = self.lock().contacts()?.into_iter().collect();
+        Ok(Some(Arc::new(Identity { log, me, secrets, contacts })))
     }
 }
 
@@ -153,13 +160,24 @@ pub struct Identity {
     log: IdentityLog,
     me: DeviceId,
     secrets: Vec<OwnerSecret>,
+    contacts: BTreeMap<DeviceId, Contact>,
 }
 
 #[uniffi::export]
 impl Identity {
+    /// Whether another device removed this one. It can then only be set up again.
+    pub fn is_removed(&self) -> bool {
+        self.log.active(&self.me).is_none()
+    }
+
     /// The permanent ID, 32 bytes.
     pub fn id(&self) -> Vec<u8> {
         self.log.id().0.to_vec()
+    }
+
+    /// Changes whenever the identity does.
+    pub fn head(&self) -> Vec<u8> {
+        self.log.head().0.to_vec()
     }
 
     /// The devices in it now: this one first, then the others in the order they were added.
@@ -167,6 +185,12 @@ impl Identity {
         let mut devices: Vec<_> = self.log.entries().iter().filter_map(|entry| self.describe(&entry.content().change)).collect();
         devices.sort_by_key(|device| !device.is_this_device);
         devices
+    }
+
+    /// Whether any other device was ever added. Look for them even if all were removed: a removed
+    /// device only learns of it from the others.
+    pub fn had_others(&self) -> bool {
+        self.log.entries().iter().any(|entry| matches!(entry.content().change, Change::Enroll { .. }))
     }
 
     /// Which recovery key is in use, as [`NewRecoveryKey::key_id`] names it.
@@ -209,6 +233,7 @@ impl Identity {
         let (Change::Create { device, .. } | Change::Enroll { device, .. }) = change else { return None };
         let id = device.id();
         let record = self.log.active(&id)?;
+        let contact = self.contacts.get(&id);
         // Only the right secret opens it, so trying them all needs no order.
         let name = self.secrets.iter().find_map(|secret| bound_client::open_name(secret, &id, &device.sealed_name).ok());
         Some(DeviceInfo {
@@ -217,6 +242,8 @@ impl Identity {
             added: record.claimed_added,
             in_hardware: device.protection == KeyProtection::Hardware,
             is_this_device: id == self.me,
+            last_contact: contact.map(|contact| contact.time),
+            may_miss_a_removal: id != self.me && bound_client::may_miss_a_removal(&self.log, contact.and_then(|contact| contact.head)),
         })
     }
 }
@@ -264,7 +291,8 @@ impl PendingChange {
         let rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(BoundError::Finished)?;
         let log = rest.change.finish(signature)?;
         bound_client::save_identity(&mut *store.lock(), rest.before.as_ref(), &log)?;
-        Ok(Arc::new(Identity { log, me: rest.me, secrets: rest.secrets }))
+        let contacts = store.lock().contacts()?.into_iter().collect();
+        Ok(Arc::new(Identity { log, me: rest.me, secrets: rest.secrets, contacts }))
     }
 }
 

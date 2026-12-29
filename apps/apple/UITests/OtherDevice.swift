@@ -13,6 +13,8 @@ final class OtherDevice {
     private let agreement = P256.KeyAgreement.PrivateKey()
     private let store: BoundStore
     private var identity: Identity?
+    private var secrets: [NewSecret] = []
+    private var nearby: Nearby?
     private var pairing: Pairing?
     private var link: PairingLink?
     private var clock: Task<Void, Never>?
@@ -25,6 +27,7 @@ final class OtherDevice {
         store = try BoundStore.open(path: folder.appending(path: "bound.sqlite").path)
         if let name {
             let change = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000).change
+            secrets = [change.newSecret()!]
             identity = try change.finish(store: store, signature: sign(change.toSign()))
         }
     }
@@ -45,7 +48,35 @@ final class OtherDevice {
         return pairing.digits()!
     }
 
+    /// Goes on the network as one of the owner's devices, once paired.
+    func meetOthers() throws {
+        let keys = keys[0]
+        let storage = Storage(store: store)
+        let nearby = Nearby(storage: storage) { [weak self] in try? self?.load() }
+        self.nearby = nearby
+        try load()
+        nearby.use(identity!, signer: Signer(key: keys))
+    }
+
+    var isRemoved: Bool { identity?.isRemoved() ?? false }
+    var isNearAnother: Bool { nearby?.devices.isEmpty == false }
+
+    /// Removes the app's device.
+    func removeOther() throws {
+        let other = identity!.devices().first { !$0.isThisDevice }!
+        let change = try identity!.removeDevice(device: other.id, now: UInt64(Date.now.timeIntervalSince1970))
+        secrets.append(change.newSecret()!)
+        _ = try change.finish(store: store, signature: sign(change.toSign()))
+        try load()
+        nearby?.use(identity!, signer: Signer(key: keys[0]))
+    }
+
+    private func load() throws {
+        identity = try store.identity(keys: publicKeys, secrets: secrets.map(\.bytes))
+    }
+
     func stop() {
+        nearby?.stop()
         clock?.cancel()
         link?.stop()
     }
@@ -53,10 +84,10 @@ final class OtherDevice {
     private func handle(_ event: PairingLink.Event) {
         guard let pairing else { return }
         switch event {
-        case .listening, .notAllowed: break
-        case .opened(let connection): run(pairing.opened(connection: connection))
-        case .received(let connection, let bytes): run(pairing.received(connection: connection, bytes: bytes))
-        case .closed(let connection): pairing.closed(connection: connection)
+        case .listening, .connection(.notAllowed): break
+        case .connection(.opened(let connection)): run(pairing.opened(connection: connection))
+        case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes))
+        case .connection(.closed(let connection)): pairing.closed(connection: connection)
         }
     }
 
@@ -70,7 +101,9 @@ final class OtherDevice {
                 askedAbout = name
                 run(pairing.accept(now: UInt64(Date.now.timeIntervalSince1970)))
             case .sign(let bytes): run(pairing.signed(signature: try! sign(bytes)))
-            case .save: run(try! pairing.save(store: store))
+            case .save(let new):
+                secrets += new
+                run(try! pairing.save(store: store))
             case .finished: finished = true
             case .ended(let ending): self.ending = ending
             case .hideCode, .waitFor: break
@@ -88,4 +121,22 @@ final class OtherDevice {
     }
 
     private func sign(_ bytes: Data) throws -> Data { try keys[1].signature(for: bytes).rawRepresentation }
+}
+
+private final class Signer: DeviceSigner {
+    let key: P256.Signing.PrivateKey
+    init(key: P256.Signing.PrivateKey) { self.key = key }
+    func sign(message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
+}
+
+private struct Storage: NearbyStorage {
+    let store: BoundStore
+    /// With only two devices, one is always removed by the other, so no new secret ever arrives.
+    func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) throws -> [NearbyStep] {
+        precondition(secrets.isEmpty)
+        return try connection.save(store: store)
+    }
+    func noteContact(on connection: NearbyConnection) throws {
+        try connection.noteContact(store: store, now: UInt64(Date.now.timeIntervalSince1970))
+    }
 }

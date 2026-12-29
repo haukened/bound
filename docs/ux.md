@@ -89,12 +89,13 @@ Three tabs: Home, History and You. People joins them in the next release.
 
 ## Managing devices
 
-Each device's own screen has its last contact and the date it was added, with **Send** (iPhone) and **Remove**. It says "Software keys" if its keys aren't in secure hardware.
+Each device's own screen has its last contact and the date it was added, with **Send** (iPhone) and **Remove**. It says "Software keys" if its keys aren't in secure hardware. Last contact is "Nearby", "Today" or a date.
 
 | Task | Text | Button |
 |---|---|---|
 | Remove | "Remove My Mac?", then "Files it already saved stay on it." | **Remove**, in red |
 | Removed, but another device doesn't know yet | "Not updated" on that device's row | |
+| This device was removed by another | "This iPhone was removed", then "Another of your devices removed it." | **Start again** |
 | Changed in two places | "Sending paused, devices changed twice", then each change with the device and time | **Keep this one**, then "Enter your 24 words" |
 | Replace the recovery key, from its row in You | "Your old recovery key will stop working.", a field for the current 24 words, and "Without these words it can't be replaced. You'd have to set up Bound again." | **Replace**, then the new words as in setup |
 | Recover | "Enter your 24 words", then the relay address | **Continue** |
@@ -120,7 +121,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | File over the relay's limit | Not sent, over 5 GB | |
 | Over the cellular limit | Not sent, waiting for Wi-Fi | **Send now** |
 | Closed in the App Switcher | Not sent, Bound was closed | **Resume** |
-| Local Network turned off | Local Network is off | **Settings** |
+| Local Network turned off | Local Network is off, on Home | **Settings** |
 | Turned off by policy | Not sent, turned off for My Mac | |
 | Too late to cancel | Not cancelled, already received | |
 | Inbox folder missing (Mac) | Not saved, folder missing | **Choose folder** |

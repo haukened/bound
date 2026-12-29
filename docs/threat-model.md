@@ -37,7 +37,7 @@ Status: draft, not independently reviewed
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
-| Tracking on local networks | Rotating tags; proof of discovery key before revealing device keys | E3-01 |
+| Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys | E3-01 |
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
 | Harmful filename or content | Safe names, verification, quarantine mark, never auto-open | E5-04, E5-05 |

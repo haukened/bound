@@ -1,5 +1,5 @@
 //! What an app does, called the way an app calls it.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::sync::Arc;
 
@@ -152,8 +152,60 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     let change = identity.remove_device(id, 300).unwrap();
     assert_eq!(change.new_secret().unwrap().number, 1);
     phone.secrets.push(change.new_secret().unwrap().bytes);
+    let before = phone.store.identity(keys(1), phone.secrets.clone()).unwrap().unwrap();
+    let macs = mac.store.identity(keys(4), mac.secrets.clone()).unwrap().unwrap();
+
+    // They meet on a network first.
+    let done = meet((&before, 1, &phone.store), (&macs, 4, &mac.store));
+    assert_eq!(done, [[NearbyStep::Ready { device: macs.devices().remove(0).id }, NearbyStep::OtherIsCurrent],
+        [NearbyStep::Ready { device: before.devices().remove(0).id }, NearbyStep::OtherIsCurrent]]);
+    let seen = phone.store.identity(keys(1), phone.secrets.clone()).unwrap().unwrap().devices().remove(1);
+    assert_eq!((seen.last_contact, seen.may_miss_a_removal), (Some(500), false));
+
     change.finish(&phone.store, sign(1, &change)).unwrap();
     assert_eq!(names(&phone), ["My iPhone"]);
+    let after = phone.store.identity(keys(1), phone.secrets.clone()).unwrap().unwrap();
+    assert!(!macs.is_removed());
+    // The phone is alone now, but still has to tell the Mac.
+    assert!(after.had_others());
+    let done = meet((&after, 1, &phone.store), (&macs, 4, &mac.store));
+    assert_eq!(done, [[NearbyStep::OtherRemoved, NearbyStep::Close], [NearbyStep::ThisRemoved, NearbyStep::Close]]);
+    assert!(mac.store.identity(keys(4), mac.secrets.clone()).unwrap().unwrap().is_removed());
+}
+
+struct TestSigner(u8);
+impl DeviceSigner for TestSigner {
+    fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
+        let signature: p256::ecdsa::Signature = key(self.0).sign(&message);
+        Some(signature.to_bytes().to_vec())
+    }
+}
+
+/// The first device connects to the second. Returns what each app was told.
+fn meet(one: (&Identity, u8, &BoundStore), two: (&Identity, u8, &BoundStore)) -> [Vec<NearbyStep>; 2] {
+    let name = two.0.advertised_name(1_000).unwrap();
+    let secret = one.0.recognize(&name, 1_100).unwrap();
+    let sides = [
+        NearbyConnection::connecting(one.0, Arc::new(TestSigner(one.1)), secret).unwrap(),
+        NearbyConnection::accepting(two.0, Arc::new(TestSigner(two.1))).unwrap(),
+    ];
+    let stores = [one.2, two.2];
+    let mut waiting = sides.each_ref().map(|side| side.opened());
+    let mut told = [vec![], vec![]];
+    while let Some(from) = waiting.iter().position(|steps| !steps.is_empty()) {
+        match waiting[from].remove(0) {
+            NearbyStep::Send { bytes } => waiting[1 - from].extend(sides[1 - from].received(&bytes)),
+            NearbyStep::Save { secrets } => {
+                assert_eq!(secrets, []);
+                waiting[from].extend(sides[from].save(stores[from]).unwrap());
+            }
+            other => {
+                sides[from].note_contact(stores[from], 500).unwrap();
+                told[from].push(other);
+            }
+        }
+    }
+    told
 }
 
 #[test]

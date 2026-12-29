@@ -229,6 +229,7 @@ version = "0.1.0"
 dependencies = [
  "bound-client",
  "bound-domain",
+ "bound-lan",
  "bound-store",
  "getrandom 0.4.4",
  "p256",

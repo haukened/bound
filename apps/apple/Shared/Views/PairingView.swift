@@ -51,7 +51,7 @@ struct PairingView: View {
                 if let detail = problem.detail { Text(detail) }
             } buttons: {
                 if opensSettings {
-                    Button("Settings") { openURL(privacySettings) }.buttonStyle(.boundMain)
+                    Button("Settings") { openURL(localNetworkSettings) }.buttonStyle(.boundMain)
                     Button("Retry") { pairing.start(pairing.entry) }.buttonStyle(.boundSoft)
                 } else {
                     startAgain
@@ -136,15 +136,16 @@ struct PairingView: View {
         "iphone"
         #endif
     }
-
-    private var privacySettings: URL {
-        #if os(iOS)
-        URL(string: UIApplication.openSettingsURLString)!
-        #else
-        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
-        #endif
-    }
 }
+
+/// Where the user can let Bound use the local network again.
+let localNetworkSettings: URL = {
+    #if os(iOS)
+    URL(string: UIApplication.openSettingsURLString)!
+    #else
+    URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
+    #endif
+}()
 
 /// Bound's one loud warning. There's no way to go on.
 struct CodeUsedTwiceWarning: View {

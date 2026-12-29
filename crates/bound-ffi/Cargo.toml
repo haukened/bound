@@ -21,6 +21,7 @@ required-features = ["bindgen"]
 [dependencies]
 bound-client = { path = "../bound-client" }
 bound-domain = { path = "../bound-domain" }
+bound-lan = { path = "../bound-lan" }
 bound-store = { path = "../bound-store" }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = { version = "0.10", default-features = false }

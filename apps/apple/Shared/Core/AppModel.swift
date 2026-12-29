@@ -12,6 +12,8 @@ final class AppModel {
         case loading
         case new
         case ready(Identity)
+        /// Another device removed this one.
+        case removed
         /// The data on this device can't be opened.
         case failed
     }
@@ -32,23 +34,47 @@ final class AppModel {
     /// Adding a device, while that's on screen.
     private(set) var pairing: PairingModel?
 
-    private let vault = Vault()
+    /// The owner's other devices on this network.
+    let nearby: Nearby
+
+    private let vault: Vault
+    private var inBackground = false
+
+    init() {
+        let vault = Vault()
+        self.vault = vault
+        weak var model: AppModel?
+        nearby = Nearby(storage: vault) { await model?.load() }
+        model = self
+    }
 
     func load() async {
         do {
             guard let opened = try await vault.open() else { return stage = .new }
-            show(opened)
+            await show(opened)
         } catch {
             log.error("Opening failed: \(error, privacy: .public)")
             stage = .failed
         }
     }
 
+    /// iOS ends connections soon after the app leaves the screen.
+    func moved(toBackground: Bool) async {
+        guard toBackground != inBackground else { return }
+        inBackground = toBackground
+        if toBackground { nearby.stop() } else if case .ready = stage { await load() }
+    }
+
+    /// After being removed, goes back to the start. What's here is cleared once setup begins.
+    func startOver() {
+        stage = .new
+    }
+
     func create(named name: String) async {
         await run("Not set up") {
             let context = try await confirmOwner("set up this \(deviceKind)")
             let (opened, words) = try await self.vault.create(named: name, confirmed: context)
-            self.show(opened)
+            await self.show(opened)
             self.words = words
         }
     }
@@ -71,7 +97,7 @@ final class AppModel {
         var removed = false
         await run("Not removed") {
             let context = try await confirmOwner("remove \(device.shownName)")
-            self.show(try await self.vault.remove(device, confirmed: context))
+            await self.show(try await self.vault.remove(device, confirmed: context))
             removed = true
         }
         return removed
@@ -105,7 +131,7 @@ final class AppModel {
             let context = try await confirmOwner("replace your recovery key")
             do {
                 let (opened, words) = try await self.vault.replaceRecoveryKey(current, confirmed: context)
-                self.show(opened)
+                await self.show(opened)
                 self.words = words
             } catch BoundError.WrongWords {
                 correct = false
@@ -126,9 +152,17 @@ final class AppModel {
         }
     }
 
-    private func show(_ opened: Vault.Opened) {
+    private func show(_ opened: Vault.Opened) async {
         recoveryKeySaved = opened.recoveryKeySaved
+        guard !opened.identity.isRemoved() else {
+            nearby.stop()
+            return stage = .removed
+        }
         stage = .ready(opened.identity)
+        // With no other device ever, there's nobody to look for, and no reason to ask for Local
+        // Network. A removed one still has to hear about it.
+        guard opened.identity.hadOthers(), !inBackground else { return nearby.stop() }
+        if let signer = try? await vault.signer(), !inBackground { nearby.use(opened.identity, signer: signer) }
     }
 
     private func run(_ failure: String, _ work: () async throws -> Void) async {

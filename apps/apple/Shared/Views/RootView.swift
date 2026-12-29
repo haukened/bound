@@ -5,6 +5,7 @@ struct RootView<Main: View>: View {
     @ViewBuilder let main: (Identity) -> Main
 
     @State private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var model = model
@@ -16,6 +17,11 @@ struct RootView<Main: View>: View {
         .tint(.boundLink)
         .environment(model)
         .task { await model.load() }
+        #if os(iOS)
+        .onChange(of: scenePhase) {
+            if scenePhase != .inactive { Task { await model.moved(toBackground: scenePhase == .background) } }
+        }
+        #endif
         .alert(
             model.problem?.title ?? "",
             isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } }),
@@ -36,6 +42,12 @@ struct RootView<Main: View>: View {
                 RecoveryKeyView(words: words, identityID: identity.id())
             } else {
                 main(identity)
+            }
+        case .removed:
+            Screen("This \(deviceKind) was removed") {
+                Text("Another of your devices removed it.")
+            } buttons: {
+                Button("Start again") { model.startOver() }.buttonStyle(.boundMain)
             }
         case .failed:
             Screen("Bound can't open its data") {
@@ -60,6 +72,8 @@ struct DeviceCards: View {
 /// One card with a row for each device. Needs `DeviceNavigation` around it.
 struct DeviceList: View {
     let devices: [DeviceInfo]
+    @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Card {
@@ -69,15 +83,27 @@ struct DeviceList: View {
                         .accessibilityElement(children: .combine)
                 } else {
                     NavigationLink(value: device) {
-                        Row(title: device.shownName, detail: detail(of: device), symbol: symbol(for: device)) { Chevron() }
+                        Row(title: device.shownName, detail: detail(of: device), value: model.nearby.devices.contains(device.id) ? "Nearby" : nil, symbol: symbol(for: device)) { Chevron() }
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
+        if !model.nearby.isAllowed {
+            Card {
+                Button {
+                    openURL(localNetworkSettings)
+                } label: {
+                    Row(title: "Local Network is off", detail: "Bound can't find your devices.", value: "Settings") {}
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
-    private func detail(of device: DeviceInfo) -> String? { device.inHardware ? nil : "Software keys" }
+    private func detail(of device: DeviceInfo) -> String? {
+        device.mayMissARemoval ? "Not updated" : device.inHardware ? nil : "Software keys"
+    }
 
     private func symbol(for device: DeviceInfo) -> String {
         #if os(iOS)

@@ -2,7 +2,7 @@ import Foundation
 import LocalAuthentication
 
 /// Everything Bound keeps on this device: keys and secrets in the keychain, the rest in SQLite.
-actor Vault {
+actor Vault: NearbyStorage {
     struct Opened: Sendable {
         let identity: Identity
         let recoveryKeySaved: Bool
@@ -91,6 +91,21 @@ actor Vault {
         return try Opened(identity: removed, recoveryKeySaved: !keychain.names().contains(Item.words(removed.recoveryKeyId())))
     }
 
+    func signer() throws -> OwnSigner {
+        try OwnSigner(current().keys)
+    }
+
+    /// Saves what another device knew and this one didn't.
+    func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) throws -> [NearbyStep] {
+        guard let keys = try savedKeys() else { throw BoundError.Unavailable }
+        for secret in secrets { try save(keys.open(secret)) }
+        return try connection.save(store: openStore())
+    }
+
+    func noteContact(on connection: NearbyConnection) throws {
+        try connection.noteContact(store: openStore(), now: UInt64(Date.now.timeIntervalSince1970))
+    }
+
     /// Saves what both devices agreed on, and returns what to do next.
     func finish(_ pairing: Pairing, saving secrets: [NewSecret]) throws -> [PairingStep] {
         // As in setup, the log comes last.
@@ -120,9 +135,10 @@ actor Vault {
         try keychain.read(Item.keys).map { try PropertyListDecoder().decode(OwnKeys.self, from: $0) }
     }
 
-    /// Clears what an unfinished setup or a deleted app left behind. Never touches a working identity.
+    /// Clears what an unfinished setup or a deleted app left behind, or an identity this device was
+    /// removed from. Never touches a working one.
     private func startOver() throws {
-        guard try open() == nil else { throw BoundError.Changed }
+        if let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
         store = nil
         for name in try keychain.names() { try keychain.delete(name) }
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
