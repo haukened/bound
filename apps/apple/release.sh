@@ -6,6 +6,9 @@ cd "$(dirname "$0")"
 root=$(cd ../.. && pwd -P)
 out=$PWD/Release
 bundle=us.hauken.bound
+# The Developer ID profile for the Mac app. The owner makes it once, under this name.
+mac_profile="Bound Mac"
+profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 
 usage() {
   cat <<'END'
@@ -73,11 +76,30 @@ archive_and_export() {
   plutil -create xml1 "$options"
   plutil -insert method -string "$4" "$options"
   plutil -insert destination -string export "$options"
-  plutil -insert signingStyle -string automatic "$options"
+  if [ "$1" = mac ]; then
+    # With an API key, automatic signing asks Apple to sign with Developer ID, which it refuses.
+    plutil -insert signingStyle -string manual "$options"
+    plutil -insert signingCertificate -string "Developer ID Application" "$options"
+    plutil -insert provisioningProfiles -json "{\"$bundle\": \"$mac_profile\"}" "$options"
+  else
+    plutil -insert signingStyle -string automatic "$options"
+  fi
   plutil -insert teamID -string "$BOUND_TEAM_ID" "$options"
   if [ "$1" = iphone ]; then plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"; fi
   xcodebuild -quiet -exportArchive -archivePath "$place/Bound.xcarchive" -exportPath "$place/export" \
     -exportOptionsPlist "$options" "${access[@]}"
+}
+
+# Whether Xcode has the Mac app's profile, and it hasn't expired.
+has_mac_profile() {
+  local file
+  for file in "$profiles"/*.provisionprofile; do
+    [ -f "$file" ] && security cms -D -i "$file" > "$work/profile.plist" 2>/dev/null || continue
+    [ "$(plist "$work/profile.plist" Name)" = "$mac_profile" ] || continue
+    [ "$(plist "$work/profile.plist" TeamIdentifier.0)" = "$BOUND_TEAM_ID" ] || continue
+    [[ $(plist "$work/profile.plist" ExpirationDate) > $(date -u +%Y-%m-%dT%H:%M:%SZ) ]] && return
+  done
+  return 1
 }
 
 # check_bundle <app or extension> <Info.plist> <folder with resources> <bundle ID>
@@ -138,9 +160,10 @@ case "$1" in
   build-mac)
     credentials
     build_settings
-    # Before the long build. Xcode would otherwise ask Apple to sign, which may refuse a key.
+    # Before the long build.
     security find-identity -v -p codesigning | grep -q "Developer ID Application: .*($BOUND_TEAM_ID)" \
       || fail "This Mac's keychain has no Developer ID Application certificate for your team"
+    has_mac_profile || fail "Xcode has no valid profile named $mac_profile for your team. docs/licensing-and-release.md says how to make it"
     archive_and_export mac BoundMac macOS developer-id
     app=$out/mac/export/Bound.app
     check_bundle "$app" "$app/Contents/Info.plist" "$app/Contents/Resources" "$bundle"

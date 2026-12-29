@@ -86,6 +86,7 @@ In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/re
 - [ ] App ID `us.hauken.bound`, for the iPhone and Mac apps, with App Groups set to that group
 - [ ] App ID `us.hauken.bound.share`, for the share sheet, with the same App Groups setting
 - [ ] A **Developer ID Application** certificate, in the keychain of the Mac that builds. Only the Account Holder can [create one](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+- [ ] A **Developer ID** profile for `us.hauken.bound` with that certificate, named `Bound Mac`. Download it on the Mac that builds and put it in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`
 - [ ] The iPhone and the Mac under Devices. *Unconfirmed:* Xcode needs one of each to sign the archives
 
 In [App Store Connect](https://appstoreconnect.apple.com):
@@ -97,10 +98,7 @@ In [App Store Connect](https://appstoreconnect.apple.com):
 - [ ] App privacy: "Data Not Collected", and the address of a privacy policy
 - [ ] In TestFlight, a group of testers. A public link needs Apple's beta review first
 
-Not yet tried with a real account:
-
-- *Unconfirmed:* automatic signing for Developer ID with an API key. Developers [report](https://developer.apple.com/forums/thread/776036) that Apple's own cloud certificate fails there, so `release.sh` insists on one in the keychain.
-- *Unconfirmed:* that Xcode makes a Developer ID profile with the keychain group. Without one the Mac app can't save its keys, so `release.sh` stops if it's missing.
+Tried with a real account on 2026-12-29: with an Admin key, Xcode makes the iPhone app's certificate and profiles by itself. For the Mac app, Apple refuses to sign in the cloud with an API key, so `release.sh` uses the certificate and the profile above.
 
 ### App privacy
 
