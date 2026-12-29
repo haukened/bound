@@ -398,8 +398,7 @@ async fn a_newer_try_replaces_an_older_one() {
     let path = format!("{}/parts/1", file.path());
     // The phone changed networks, and the relay doesn't know yet that this one is dead.
     let _dead = begin(server.outside, "PUT", &path, ("Bound-Part", &header), 50_000, &file.bytes[..20_000]).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(folder.files(), 1);
+    folder.soon_has(1).await;
     assert_eq!(server.put(&file, 1, file.body(1)).await.status, 202);
     folder.soon_has(1).await;
 
