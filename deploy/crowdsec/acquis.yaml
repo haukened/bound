@@ -1,0 +1,6 @@
+# Where CrowdSec finds the relay's log. The name is what `docker compose ps` shows.
+source: docker
+container_name:
+  - deploy-relay-1
+labels:
+  type: bound-relay

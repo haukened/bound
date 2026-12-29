@@ -1,0 +1,53 @@
+# `device_removed` and a wrong clock are left out on purpose: those are probably the owner's own
+# devices, at the owner's address.
+type: leaky
+name: bound/relay-bad-requests
+description: "Many requests to a Bound relay without a valid signature"
+filter: "evt.Meta.service == 'bound-relay' && (evt.Meta.log_type == 'request_malformed' || evt.Meta.log_type == 'auth_failed' && evt.Meta.reason != 'wrong_time')"
+groupby: evt.Meta.source_ip
+# The relay itself slows an address down after 20 in a minute.
+capacity: 10
+leakspeed: 30s
+blackhole: 5m
+labels:
+  service: bound-relay
+  label: "Bound relay bad requests"
+  behavior: "http:bruteforce"
+  classification: [attack.T1110]
+  confidence: 3
+  spoofable: 0
+  remediation: true
+---
+type: leaky
+name: bound/relay-guessing
+description: "Guessing invites or recovery keys of a Bound relay"
+filter: "evt.Meta.service == 'bound-relay' && evt.Meta.log_type in ['invite_failed', 'recovery_lookup_failed']"
+groupby: evt.Meta.source_ip
+capacity: 4
+leakspeed: 5m
+blackhole: 5m
+labels:
+  service: bound-relay
+  label: "Bound relay guessing"
+  behavior: "http:bruteforce"
+  classification: [attack.T1110]
+  confidence: 3
+  spoofable: 0
+  remediation: true
+---
+type: leaky
+name: bound/relay-flood
+description: "Goes on asking a Bound relay after being told to wait"
+filter: "evt.Meta.service == 'bound-relay' && evt.Meta.log_type == 'rate_limited'"
+groupby: evt.Meta.source_ip
+capacity: 100
+leakspeed: 6s
+blackhole: 5m
+labels:
+  service: bound-relay
+  label: "Bound relay flood"
+  behavior: "http:dos"
+  classification: [attack.T1498]
+  confidence: 2
+  spoofable: 0
+  remediation: true

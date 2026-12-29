@@ -65,6 +65,22 @@ Proxies usually log addresses and paths. Bound puts no names or secrets in paths
 
 All settings are in [relay.md](relay.md#deployment).
 
+## Ban attackers
+
+The relay slows down an address that keeps failing. If you use [CrowdSec](https://docs.crowdsec.net) on the server, it can ban such addresses completely. In `bound/deploy/crowdsec`:
+
+```sh
+sudo cp acquis.yaml /etc/crowdsec/acquis.d/bound-relay.yaml
+sudo cp parser.yaml /etc/crowdsec/parsers/s01-parse/bound-relay.yaml
+sudo cp scenarios.yaml /etc/crowdsec/scenarios/bound-relay.yaml
+sudo systemctl restart crowdsec
+```
+
+- `acquis.yaml` reads the log of the container `deploy-relay-1`. Change the name if `docker compose ps` shows another.
+- CrowdSec only decides. A bouncer enforces it, and it must also cover traffic to containers, which skips the usual firewall rules (`DOCKER-USER` with iptables).
+- Removed devices and devices with a wrong clock are never banned, as they're probably yours.
+- With your own proxy, check `BOUND_TRUSTED_PROXIES` first. If it's wrong, CrowdSec could ban the proxy, and with it everyone.
+
 ## If something is wrong
 
 | You see | Try |

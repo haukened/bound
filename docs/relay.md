@@ -77,7 +77,7 @@ Tools such as CrowdSec can ban abusive addresses by reading these events. They h
 
 | Event | Meaning | Suggested use |
 |---|---|---|
-| `auth_failed` | Missing, invalid or replayed signature or token | Ban after repeats |
+| `auth_failed` | Missing, invalid or replayed signature or token | Ban after repeats, except with the reason `wrong_time`: may be the owner's own device |
 | `invite_failed` | Wrong, used or expired invite | Ban after a few |
 | `recovery_lookup_failed` | Unknown recovery hash | Ban after a few |
 | `request_malformed` | Not a valid Bound request | Ban after repeats |
@@ -88,7 +88,7 @@ Ordinary results such as a full inbox, a conflict or an expired transfer aren't 
 
 `client_ip` follows the trusted-proxy rules above. If those are wrong, a tool could ban the proxy and block everyone, so the relay warns at start-up and in its status when a private address that isn't a trusted proxy sends forwarding headers.
 
-Other events contain only a shortened address (/24 for IPv4, /48 for IPv6). The deployment guide includes a tested CrowdSec parser and scenario.
+Other events contain only a shortened address (/24 for IPv4, /48 for IPv6). The deployment guide includes [a tested CrowdSec parser and scenarios](running-a-relay.md#ban-attackers).
 
 **The reverse proxy has its own logs**, which usually include full client addresses and URLs. Bound never puts secrets, invite codes or names in URLs, but transfer and device IDs do appear. The deployment guide tells operators how to shorten or turn off these logs.
 
