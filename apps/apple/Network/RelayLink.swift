@@ -52,6 +52,8 @@ final class RelayLink {
     @ObservationIgnored private var connection: RelayConnection?
     /// Whether files may go now.
     @ObservationIgnored private var isReady = false
+    /// Whether the connection is the last one to a relay that was removed.
+    @ObservationIgnored private var isLeaving = false
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var requests: [UInt32: Task<Void, Never>] = [:]
     @ObservationIgnored private var retry: Task<Void, Never>?
@@ -80,7 +82,8 @@ final class RelayLink {
         if address != self.address { usage = nil }
         if address != self.address || self.identity == nil { status = .connecting }
         self.address = address
-        guard address != nil else { return stop() }
+        guard address != nil else { return leave(for: identity, signer: signer) }
+        isLeaving = false
         (self.identity, self.signer) = (identity, signer)
         failures = 0
         connect()
@@ -93,8 +96,27 @@ final class RelayLink {
         }
     }
 
+    /// Tells the relay that it isn't used any more, so that the owner's other devices hear of it. If
+    /// that fails, they still learn it when they're near.
+    private func leave(for new: Identity, signer: any DeviceSigner) {
+        guard let old = identity, old.relay() != nil else {
+            if !isLeaving { stop() }
+            return
+        }
+        stop()
+        isLeaving = true
+        opening = Task { [weak self] in
+            guard let self, let transfers = try? await storage.transfers(), !Task.isCancelled,
+                  let connection = try? RelayConnection.leave(before: old, identity: new, signer: signer, transfers: transfers)
+            else { return }
+            self.connection = connection
+            run(connection) { connection.start() }
+        }
+    }
+
     /// Ends the connection. `address` stays, to be shown.
     func stop() {
+        isLeaving = false
         end()
         watch?.cancel()
         (watch, identity, signer) = (nil, nil, nil)
@@ -136,6 +158,7 @@ final class RelayLink {
 
     /// Other devices get a moment to be found first, as files go to them directly.
     private func connected() {
+        guard !isLeaving else { return stop() }
         (status, failures, notTaken, onlineSince) = (.online, 0, [:], .now)
         opening = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -294,6 +317,7 @@ final class RelayLink {
     }
 
     private func ended(_ problem: RelayProblem) {
+        guard !isLeaving else { return stop() }
         end()
         log.notice("Ended: \(String(describing: problem), privacy: .public)")
         failures += 1

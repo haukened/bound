@@ -276,6 +276,27 @@ fn problems_are_told_apart() {
     assert_eq!(RelayCode::read(&pairing.code_text(vec![]).unwrap()).err(), Some(RelayCodeError::ForPairing));
 }
 
+#[test]
+fn a_removed_relay_tells_the_others() {
+    let relay = TestRelay::new("farewell");
+    let (phone, mac, _) = using(&relay, "relay-farewell");
+    relay.visit(&phone);
+    relay.visit(&mac);
+
+    let before = phone.identity();
+    change(&phone, before.stop_using_relay(300).unwrap());
+    let last = RelayConnection::leave(&before, &phone.identity(), Arc::new(TestSigner(1)), no_transfers(&phone.store)).unwrap();
+    let mut steps = last.start();
+    while steps != [RelayStep::Connected] {
+        let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
+        let (status, body) = relay.ask(request);
+        steps = last.answered(request.number, status, &body).into_iter().filter(|step| !matches!(step, RelayStep::Ask { request } if request.waits > 0)).collect();
+    }
+
+    assert!(relay.visit(&mac) == [RelayStep::Save { secrets: vec![] }]);
+    assert_eq!(mac.identity().relay(), None);
+}
+
 /// A phone's outbox, and what it sends from.
 struct Outbox {
     identity: Arc<Identity>,

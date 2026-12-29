@@ -95,6 +95,8 @@ final class RelayTests: AppTestCase {
         app.alerts.buttons["Remove"].tap()
         confirmIfAsked()
         XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        // The Mac isn't near, so it hears of this through the relay.
+        wait(for: "the Mac to stop using the relay") { mac.relayAddress == nil }
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["Add a relay"].waitForExistence(timeout: 30))
         app.tabBars.buttons["Home"].tap()
