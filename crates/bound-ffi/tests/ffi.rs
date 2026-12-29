@@ -64,6 +64,7 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     assert_eq!(Pairing::scanned(&party, "https://example.com").err(), Some(CodeError::NotBound));
     let phone = Pairing::scanned(&party, &text).unwrap();
     assert!(phone.may_be_other(&mac.service_name().unwrap()));
+    assert_eq!(phone.bluetooth_service(), mac.bluetooth_service());
     let at = |ip: &str| vec![AttachedNetwork { ip: ip.into(), prefix: 24 }];
     assert_eq!(phone.nearby_addresses(at("192.168.1.9")), [address("192.168.1.5")]);
     assert_eq!(phone.nearby_addresses(at("192.168.2.9")), []);

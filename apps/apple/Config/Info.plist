@@ -7,6 +7,8 @@
 		<string>_bound-pair._tcp</string>
 		<string>_bound._tcp</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Adds devices without shared Wi-Fi.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scans the codes of your devices and your relay.</string>
 	<key>NSLocalNetworkUsageDescription</key>
