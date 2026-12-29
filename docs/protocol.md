@@ -327,6 +327,8 @@ There are two exceptions:
 
 **Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
+**Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. Files that the relay still has expire there.
+
 **Receiving.** A device reads the offer of each waiting transfer once per connection and treats it like one from the local network. When its owner has accepted, it claims the transfer, continues after its last verified chunk, renews the lease every 4 minutes, and sends the receipt after saving the file. If the disk is full or the folder is missing, it releases the lease and tries again later. A damaged file is fetched once more before a `failed` receipt ends the transfer.
 
 If a transfer that waited is no longer in the inbox, the device asks for its offer. `410` means that it ended there, and `404` that the relay lost it. Neither ends the transfer on the device, because only the relay says so, and it can be wrong. The sender can still offer it directly, or upload it again after a `404`.

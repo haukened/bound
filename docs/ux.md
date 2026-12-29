@@ -101,7 +101,7 @@ The row says "Add a relay" while there's none. Until the recovery key is saved, 
 | Confirm | "Use relay.example?", then "It keeps files until your devices get them. It can't read them." | **Use**, **Cancel** |
 | Result | "Relay added" with the address, then "If you lose all your devices, you need this address and your recovery key." | **Done**, **Print** |
 
-Adding and removing need Face ID, Touch ID or passcode. **Remove** asks "Remove relay.example?", then "Your devices can then send only when they're near each other."
+Adding and removing need Face ID, Touch ID or passcode. **Remove** asks "Remove relay.example?", then "Your devices can then send only when they're near each other." If the relay still has files from this device, "A file you sent hasn't arrived yet." or "2 files you sent haven't arrived yet." comes first. Those files stay on the device, and go directly once the other one is near.
 
 ## Managing devices
 

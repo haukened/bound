@@ -294,26 +294,14 @@ impl RelayConnection {
     /// not use it.
     #[uniffi::constructor]
     pub fn open(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
-        let relay = bound_client::relay_address(&identity.log, &identity.secrets).ok_or(BoundError::NotAllowed)?;
-        if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
-            return Err(BoundError::NotAllowed);
-        }
-        Ok(Arc::new(Self(Mutex::new(Running {
-            relay,
-            log: identity.log.clone(),
-            me: identity.me,
-            signer,
-            asked: BTreeMap::new(),
-            next: 1,
-            arriving: LogFromRelay::default(),
-            merged: None,
-            conflicting: None,
-            has_sent_log: false,
-            is_connected: false,
-            newest: 0,
-            files: Files::new(transfers.clone()),
-            incoming: Incoming::new(transfers),
-        }))))
+        Self::to_relay_of(identity, identity, signer, transfers)
+    }
+
+    /// Connects to the relay that was in use `before`, to leave word there that it isn't any more.
+    /// Close it on `Connected`: it's done then.
+    #[uniffi::constructor]
+    pub fn leave(before: &Identity, identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
+        Self::to_relay_of(before, identity, signer, transfers)
     }
 
     /// What to do first.
@@ -405,6 +393,29 @@ impl RelayConnection {
 }
 
 impl RelayConnection {
+    fn to_relay_of(before: &Identity, identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
+        let relay = bound_client::relay_address(&before.log, &before.secrets).ok_or(BoundError::NotAllowed)?;
+        if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
+            return Err(BoundError::NotAllowed);
+        }
+        Ok(Arc::new(Self(Mutex::new(Running {
+            relay,
+            log: identity.log.clone(),
+            me: identity.me,
+            signer,
+            asked: BTreeMap::new(),
+            next: 1,
+            arriving: LogFromRelay::default(),
+            merged: None,
+            conflicting: None,
+            has_sent_log: false,
+            is_connected: false,
+            newest: 0,
+            files: Files::new(transfers.clone()),
+            incoming: Incoming::new(transfers),
+        }))))
+    }
+
     fn lock(&self) -> MutexGuard<'_, Running> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

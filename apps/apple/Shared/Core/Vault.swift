@@ -317,8 +317,7 @@ actor Vault: NearbyStorage, RelayStorage {
         inbox.forgetPlaces()
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         for name in ["Outbox", "Arriving", "Thumbnails"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
-        let transfers = try transfers()
-        for file in try transfers.list(now: UInt64(Date.now.timeIntervalSince1970)) { try transfers.forget(id: file.id, isSending: file.isSending) }
+        try transfers().forgetAll()
     }
 
     /// Every file on its way to or from this device.

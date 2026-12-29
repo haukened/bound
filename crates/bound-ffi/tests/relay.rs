@@ -276,8 +276,30 @@ fn problems_are_told_apart() {
     assert_eq!(RelayCode::read(&pairing.code_text(vec![]).unwrap()).err(), Some(RelayCodeError::ForPairing));
 }
 
+#[test]
+fn a_removed_relay_tells_the_others() {
+    let relay = TestRelay::new("farewell");
+    let (phone, mac, _) = using(&relay, "relay-farewell");
+    relay.visit(&phone);
+    relay.visit(&mac);
+
+    let before = phone.identity();
+    change(&phone, before.stop_using_relay(300).unwrap());
+    let last = RelayConnection::leave(&before, &phone.identity(), Arc::new(TestSigner(1)), no_transfers(&phone.store)).unwrap();
+    let mut steps = last.start();
+    while steps != [RelayStep::Connected] {
+        let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
+        let (status, body) = relay.ask(request);
+        steps = last.answered(request.number, status, &body).into_iter().filter(|step| !matches!(step, RelayStep::Ask { request } if request.waits > 0)).collect();
+    }
+
+    assert!(relay.visit(&mac) == [RelayStep::Save { secrets: vec![] }]);
+    assert_eq!(mac.identity().relay(), None);
+}
+
 /// A phone's outbox, and what it sends from.
 struct Outbox {
+    identity: Arc<Identity>,
     folder: PathBuf,
     transfers: Arc<Transfers>,
 }
@@ -286,7 +308,7 @@ impl Outbox {
         let folder = std::env::temp_dir().join(format!("bound-ffi-outbox-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        Self { transfers: Transfers::new(phone.store.clone(), folder.to_str().unwrap()).unwrap(), folder }
+        Self { identity: phone.identity(), transfers: Transfers::new(phone.store.clone(), folder.to_str().unwrap()).unwrap(), folder }
     }
     fn send(&self, phone: &App, mac: &App, bytes: usize) -> Result<TransferInfo, BoundError> {
         let path = self.folder.join("Holiday.mov");
@@ -302,7 +324,7 @@ impl Outbox {
         self.transfers.send(&phone.identity(), device, file, http::now(), Arc::new(TestSigner(1)), Arc::new(Quiet))
     }
     fn copy(&self, id: &[u8]) -> RelayCopy {
-        self.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == id).unwrap().relay_copy
+        self.transfers.list(&self.identity, http::now()).unwrap().into_iter().find(|file| file.id == id).unwrap().relay_copy
     }
 }
 impl Drop for Outbox {
@@ -344,7 +366,7 @@ fn a_file_goes_to_the_relay_in_parts() {
     let told = relay.visit_with(&phone, &outbox.transfers, vec![], 1);
     assert!(told.contains(&progress(64 * MIB as u64 + 5)) && told.contains(&RelayStep::TransfersChanged));
     assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Everything, 3));
-    assert_eq!(outbox.transfers.list(http::now()).unwrap()[0].status, TransferStatus::Waiting, "sent isn't delivered");
+    assert_eq!(outbox.transfers.list(&outbox.identity, http::now()).unwrap()[0].status, TransferStatus::Waiting, "sent isn't delivered");
     relay.visit_with(&phone, &outbox.transfers, vec![], 0);
 
     // Once cancelled, it stays in the list until the relay knows.
@@ -367,6 +389,24 @@ fn a_file_can_be_cancelled_right_after_it_was_sent() {
     };
     relay.visit_and(&phone, &outbox.transfers, vec![], usize::MAX, Some(&cancel));
     assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+}
+
+#[test]
+fn files_go_directly_once_the_relay_is_removed() {
+    let relay = TestRelay::new("removed");
+    let (phone, mac, _) = using(&relay, "relay-removed");
+    let mut outbox = Outbox::new(&phone, "removed");
+    let [kept, cancelled] = [(); 2].map(|()| outbox.send(&phone, &mac, 100).unwrap().id);
+    relay.visit_with(&phone, &outbox.transfers, vec![], 9);
+    outbox.transfers.cancel(cancelled.clone()).unwrap();
+    assert_eq!((outbox.copy(&kept), outbox.copy(&cancelled)), (RelayCopy::Everything, RelayCopy::Everything));
+
+    change(&phone, phone.identity().stop_using_relay(300).unwrap());
+    outbox.identity = phone.identity();
+    assert_eq!((outbox.copy(&kept), outbox.copy(&cancelled)), (RelayCopy::Nothing, RelayCopy::Nothing));
+    outbox.transfers.forget(cancelled, true).unwrap();
+    outbox.transfers.forget_all().unwrap();
+    assert!(outbox.transfers.list(&outbox.identity, http::now()).unwrap().is_empty());
 }
 
 #[test]
@@ -421,7 +461,7 @@ struct Mac<'a> {
 }
 impl<'a> Mac<'a> {
     fn status(&self) -> Vec<TransferStatus> {
-        self.inbox.transfers.list(http::now()).unwrap().into_iter().map(|file| file.status).collect()
+        self.inbox.transfers.list(&self.app.identity(), http::now()).unwrap().into_iter().map(|file| file.status).collect()
     }
     /// Visits the relay, and goes offline after this many bytes of files. The last chunk of the first
     /// few downloads arrives damaged. Returns what arrived, and where each download began.
@@ -466,7 +506,7 @@ impl<'a> Mac<'a> {
                 RelayStep::PlaceFile { path, name, .. } => {
                     assert_eq!(name, "Holiday.mov");
                     // Its time runs out just now, but it's here.
-                    self.inbox.transfers.list(http::now() + 7200).unwrap();
+                    self.inbox.transfers.list(&self.app.identity(), http::now() + 7200).unwrap();
                     if self.place == PlaceResult::Done {
                         placed.push(std::fs::read(path).unwrap());
                     }
@@ -512,7 +552,7 @@ fn a_file_arrives_through_the_relay() {
     assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]), "only once");
 
     visit();
-    let sent = outbox.transfers.list(http::now()).unwrap().remove(0);
+    let sent = outbox.transfers.list(&outbox.identity, http::now()).unwrap().remove(0);
     assert_eq!((sent.id, sent.status, sent.relay_copy), (file.id, TransferStatus::Delivered, RelayCopy::Over));
 }
 
@@ -522,7 +562,7 @@ fn the_owner_decides_about_a_file_from_the_relay() {
     let (phone, outbox, mut mac) = ready(&relay, "decides");
     mac.saves_automatically = false;
     let visit = || drop(relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX));
-    let status = |id: &[u8]| outbox.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == id).unwrap().status;
+    let status = |id: &[u8]| outbox.transfers.list(&outbox.identity, http::now()).unwrap().into_iter().find(|file| file.id == id).unwrap().status;
 
     let first = outbox.send(&phone, &mac.app, 5).unwrap().id;
     visit();
@@ -556,7 +596,7 @@ fn the_owner_decides_about_a_file_from_the_relay() {
     visit();
     mac.visit(usize::MAX, 0);
     // Only the relay said so, so the sender could still offer it directly.
-    let latest = mac.inbox.transfers.list(http::now()).unwrap().remove(0);
+    let latest = mac.inbox.transfers.list(&mac.app.identity(), http::now()).unwrap().remove(0);
     assert_eq!((latest.status, latest.relay_copy), (TransferStatus::Waiting, RelayCopy::Over));
 }
 
@@ -597,7 +637,7 @@ fn a_file_can_arrive_damaged_or_be_lost() {
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
     assert_eq!(mac.visit(usize::MAX, 9), (vec![], vec![0, 0]));
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
-    let sent = outbox.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == bad).unwrap();
+    let sent = outbox.transfers.list(&outbox.identity, http::now()).unwrap().into_iter().find(|file| file.id == bad).unwrap();
     assert_eq!(sent.status, TransferStatus::Failed { problem: TransferProblem::Damaged });
 }
 
