@@ -86,7 +86,8 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-28 | Shared Rust core and Rust relay; Swift and SwiftUI on Apple; Kotlin on Android; Windows undecided |
 | 2026-12-28 | One repository for clients, relay and docs |
 | 2026-12-28 | Ports and adapters, with slow or remote work returned as effects ([0001](decisions/0001-effects-for-slow-work.md)) |
-| Proposed | SQLite and local disk for the relay |
+| Proposed | SQLite for records and plain files for encrypted data, on clients and relay |
+| Proposed | Dependencies point to the domain; storage sits behind ports and can be replaced ([0002](decisions/0002-dependencies-point-to-the-domain.md)) |
 | 2026-12-28 | Uploads are split into parts under 100 MB, so any proxy or host works. 64 MiB until P2 is measured |
 | 2026-12-28 | The relay requires an explicit list of trusted proxies |
 | 2026-12-28 | The relay logs JSON to stdout and stderr, with full client addresses only in security events, and has internal status and metrics endpoints |

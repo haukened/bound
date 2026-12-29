@@ -21,10 +21,13 @@ Security-critical logic is written once, in Rust. The apps call it through gener
 
 The core follows ports and adapters, with one change: **slow or remote work isn't called through a port. The core returns it as an effect, and the platform carries it out.** The reasons are in [decision 0001](decisions/0001-effects-for-slow-work.md).
 
+**All dependencies point to the domain** ([decision 0002](decisions/0002-dependencies-point-to-the-domain.md)).
+
 | Layer | Contents |
 |---|---|
-| Domain | Identity log, policy, file format, signature checks. No I/O |
-| Application | Use cases: enroll, send, receive, remove, recover. Transfer state machine |
+| Domain | Identity log, policy, transfer rules, signature checks. No I/O, and no knowledge of encodings, storage or platforms |
+| Wire | Converts between outside bytes and domain types. No I/O |
+| Application | Use cases: enroll, send, receive, remove, recover. Transfer state machine. Defines the ports |
 | Driving adapters | Share extension, apps, command line, tests. The relay's HTTP API drives the relay |
 | Driven adapters | Platform code that implements ports and carries out effects |
 
@@ -32,15 +35,41 @@ The core follows ports and adapters, with one change: **slow or remote work isn'
 
 ### Ports
 
-| Port | Purpose | Apple adapter |
+| Port | Purpose | First adapter |
 |---|---|---|
-| `DeviceKeys` | Sign and perform key agreement with background-usable keys. Private keys never cross the boundary | Secure Enclave |
-| `IdentityStore` | Read and append log entries | SQLite |
-| `TransferStore` | Save transfer state and pending effects together | SQLite |
+| `DeviceKeys` | Sign and perform key agreement with background-usable keys. Private keys never cross the boundary | Secure Enclave (Swift) |
+| `IdentityStore` | Read and append log entries | SQLite (`bound-store`) |
+| `TransferStore` | Save transfer state and pending effects together | SQLite (`bound-store`) |
 | `FileSource`, `FileSink` | Read and write files in chunks | File handles |
 | `Clock`, `Random` | Time and secure randomness | System |
 
 Every port has an in-memory version for tests.
+
+### The wire boundary
+
+`bound-wire` is the anti-corruption layer. Everything from a network, QR code or file passes through it before the core sees it.
+
+- It checks version, size, structure and encoding, and returns either a complete domain value or an error. Nothing half-checked gets through.
+- Signatures and log hashes cover encoded bytes, so a decoded value keeps the exact bytes it came from. The domain checks the signature against those and never needs to know the encoding.
+- Domain types can't be serialized directly. A field added to one can't reach the network or disk by accident.
+- Storage adapters map to their own records in the same way. A stored record is not a domain type.
+
+### Storage
+
+| Data | Clients | Relay |
+|---|---|---|
+| Identity logs, transfer records, pending effects or leases | SQLite | SQLite |
+| Encrypted file data | Plain files | Plain files |
+
+File data never goes in the database. The database holds each file's ID, state, size and hashes.
+
+**What makes storage replaceable:**
+
+- Ports are written in Bound's terms, such as "save this transfer and its effects if it is still at version 7". They expose no SQL, rows, paths, connections or transactions.
+- Errors are Bound's own: not found, version conflict, full, unavailable or damaged.
+- One contract test suite per port covers atomic saving, version conflicts, two processes at once, a crash midway, and a full disk. The in-memory and SQLite versions both run it, except that tests of crashes, separate processes and disks apply only to versions that keep data. A replacement must pass it too.
+- Adapters are chosen in one place: `bound-ffi` for the apps, and the `bound-relay` program for the relay.
+- Schema and upgrades belong to the adapter.
 
 ### Effects
 
@@ -80,7 +109,17 @@ SwiftUI views show state and send events. They don't get extra layers.
 
 ### The relay
 
-The relay is a separate application, not a client. It shares `bound-domain` for logs, signatures and formats, but has no transfer client states or effects. Its only ports are storage and time.
+The relay is a separate application, not a client. It shares `bound-domain` and `bound-wire`, but has no transfer client states or effects. `bound-relay-core` holds its rules and defines its ports:
+
+| Port | Purpose | First adapter |
+|---|---|---|
+| `RelayStore` | Logs, transfer records, quotas, leases, receipts | SQLite |
+| `PartStore` | Write, read and delete encrypted parts | Local disk |
+| `Clock`, `Random` | Time and secure randomness | System |
+
+HTTP is a driving adapter. Records and parts are separate ports so that parts could move to object storage alone.
+
+The two can't be saved in one transaction, so order matters. A part is written and flushed first, then recorded. When deleting, the record goes first. A crash can therefore leave an unused part, which cleanup removes, but never a record of a part that doesn't exist.
 
 ### Key agreement across the boundary
 
@@ -92,10 +131,13 @@ One repository holds everything, because clients and relay share a protocol that
 
 ```
 crates/
-  bound-domain/    identity log, policy, formats, signature checks
-  bound-client/    use cases, transfer states, ports, effects
-  bound-ffi/       Swift and Kotlin bindings
-  bound-relay/     server and container file
+  bound-domain/      identity log, policy, transfer rules, signature checks
+  bound-wire/        encodings, transfer file layout, LAN messages
+  bound-client/      use cases, transfer states, ports, effects
+  bound-store/       SQLite adapter for the client's storage ports
+  bound-ffi/         Swift and Kotlin bindings; chooses the client's adapters
+  bound-relay-core/  relay rules and ports
+  bound-relay/       HTTP, SQLite and disk adapters, start-up, container file
 apps/
   apple/           iOS app, share extension, macOS app, shared Swift package
   android/         added when work starts
@@ -107,15 +149,21 @@ docs/
 
 ### Allowed dependencies
 
-| Crate or app | May depend on |
-|---|---|
-| `bound-domain` | No other Bound crate; no network, database, async runtime or platform library |
-| `bound-client` | `bound-domain` |
-| `bound-ffi` | `bound-client`, `bound-domain` |
-| `bound-relay` | `bound-domain` only |
-| `apps/*` | `bound-ffi` bindings only |
+| Crate or app | May depend on these Bound crates | Network, database, async or platform libraries |
+|---|---|---|
+| `bound-domain` | None | No |
+| `bound-wire` | `bound-domain` | No |
+| `bound-client` | `bound-domain`, `bound-wire` | No |
+| `bound-relay-core` | `bound-domain`, `bound-wire` | No |
+| `bound-store` | `bound-client`, `bound-domain` | Database only |
+| `bound-ffi` | `bound-client`, `bound-store`, `bound-domain` | As needed |
+| `bound-relay` | `bound-relay-core`, `bound-domain`, `bound-wire` | As needed |
+| `apps/*` | `bound-ffi` bindings only | As needed |
 
-CI fails if these are broken.
+CI fails if these are broken. Checking dependencies isn't enough, because Rust's standard library can open files and sockets and read the clock. So:
+
+- `bound-domain` and `bound-wire` are `no_std`, where those don't exist. CI also builds them for a target without a standard library, which catches a dependency that brings it back.
+- In `bound-client` and `bound-relay-core`, lint rules reject direct use of files, sockets, threads, processes, environment variables and the clock.
 
 ### Build and release
 

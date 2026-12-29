@@ -34,8 +34,8 @@ M2 · Size S · Depends on: E3-02 · Spec: [routes](../transports.md#choosing-a-
 
 M2 · Size M · Depends on: E3-02 · Spec: [LAN](../protocol.md#lan)
 
-- Given the connection drops at 60%, when it returns, then sending resumes from the last verified chunk.
-- Given the partial file on the receiver is damaged, then it restarts from the last good chunk.
+- Given the connection drops at 60%, when it returns, then sending resumes at the first chunk the receiver hasn't verified.
+- Given the partial file on the receiver is damaged, then sending resumes at the first damaged chunk.
 - Given the transfer expired meanwhile, then the receiver refuses to resume and deletes the partial file.
 
 ## E3-05 Fall back to the relay

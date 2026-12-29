@@ -19,6 +19,7 @@ Index of the epic files. Each story has acceptance criteria that include at leas
 | [E1-08](e1-identity.md) | Replace my recovery key | M | E1-02, E1-05 |
 | [E3-01](e3-lan.md) | Find my devices privately | M | E1-03 |
 | [E9-04](e9-release.md) | Share protocol test vectors | M | none |
+| [E9-07](e9-release.md) | Keep the core free of I/O and storage replaceable | M | none |
 
 ## M2 (16 stories)
 
