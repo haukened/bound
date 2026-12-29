@@ -16,6 +16,12 @@ Anyone can still use, change, share, self-host and build Bound, including for th
 
 **Decision (2026-12-28):** don't grant a general app store permission. One can be added later, but can't be withdrawn from versions people already have. If the owner stops maintaining Bound, they can transfer the role or add the permission.
 
+## Versions
+
+Bound uses [semantic versioning](https://semver.org). The relay and the Apple apps have separate versions and tags, such as `relay-v0.1.0` and `apple-v0.1.0`. Before 1.0, a new minor version may break compatibility, and its release notes say so.
+
+The protocol has its own whole-number version. Each release states which protocol versions it supports, and that decides whether an app and a relay work together.
+
 ## Contributions
 
 Contributors accept a [contributor license agreement](../CLA.md) (CLA) on their first pull request. [CONTRIBUTING.md](../CONTRIBUTING.md) explains it.

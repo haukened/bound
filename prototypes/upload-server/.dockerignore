@@ -1,2 +1,4 @@
 target
 tests
+container-check.sh
+smoke.sh
