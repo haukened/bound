@@ -39,14 +39,19 @@ struct DeviceView: View {
     }
 }
 
-/// Lets rows inside open a device's own screen.
+/// Lets rows inside open a device's own screen, or the choice between two versions.
 struct DeviceNavigation<Content: View>: View {
     @ViewBuilder let content: Content
+    @Environment(AppModel.self) private var model
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
-            content.navigationDestination(for: DeviceInfo.self) { DeviceView(device: $0) }
+        NavigationStack(path: $path) {
+            content
+                .navigationDestination(for: DeviceInfo.self) { DeviceView(device: $0) }
+                .navigationDestination(for: ConflictStep.self) { $0.screen }
         }
+        .onChange(of: model.isInConflict) { if !model.isInConflict { path = NavigationPath() } }
     }
 }
 

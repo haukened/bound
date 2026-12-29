@@ -18,7 +18,7 @@ Rules for accepting a log:
 1. Sequence numbers are continuous and hashes link.
 2. Every signer was active immediately before the entry. A new device also signs its own enrollment.
 3. If two valid entries share a sequence number, stop using the log for new transfers.
-4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop.
+4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop. [Settling a conflict](identity.md#conflicts-and-stolen-devices) uses this: the recovery key signs an existing entry again, in place of its device. A device that has the same entry with both signers keeps the recovery key's.
 5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
 6. A device with any restriction can't sign log entries that change devices or policy. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
@@ -233,7 +233,8 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 
 - Whoever learned something saves it, new owner secrets first, and sends `log_head` again. That tells the other side that this device is up to date.
 - A removed device gets entries only up to its own removal, so it learns that it was removed and nothing later. The connection then closes.
-- If the logs conflict, neither side changes its log, and the connection closes.
+- If the logs conflict, neither side changes its log, and the connection closes. A device that this side has removed doesn't count.
+- Entries from the last one that the recovery key signed in place of a device are always sent, even if the heads are equal. The head doesn't cover signatures, so it can't show whether the other side knows.
 - A device keeps the time of its last contact with each other one, and the newest entry that device is known to have. That's how it can say that another device may not know about a removal yet.
 
 **Exchange.**

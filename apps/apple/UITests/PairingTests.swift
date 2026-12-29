@@ -74,6 +74,67 @@ final class PairingTests: AppTestCase {
         XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 30))
     }
 
+    func testChangesMadeApartAreSettledWithTheRecoveryKey() throws {
+        createIdentity()
+        let words = shownWords()
+        app.buttons["Later"].tap()
+        let (mac, tablet) = try (OtherDevice(), OtherDevice())
+        defer { mac.stop(); tablet.stop() }
+        try add(mac, "My Mac")
+
+        // Neither hears of the other's change.
+        try mac.load()
+        try mac.removeOther()
+        app.tabBars.buttons["You"].tap()
+        try add(tablet, "Tablet")
+        try mac.meetOthers()
+
+        let paused = app.buttons["Sending paused, Devices changed twice"]
+        XCTAssertTrue(paused.waitForExistence(timeout: 30))
+        // The Mac removed this iPhone, so nothing it says can pause the Mac.
+        XCTAssertFalse(mac.isInConflict)
+        capture("34-paused")
+        paused.tap()
+        let ours = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Added Tablet, On this iPhone'")).firstMatch
+        XCTAssertTrue(ours.waitForExistence(timeout: 30))
+        capture("35-conflict")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Removed ' AND label CONTAINS ', On My Mac, '")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["Keep this one"].isEnabled)
+        ours.tap()
+        wait(for: "the choice to show") { ours.isSelected }
+        capture("35-chosen")
+        app.buttons["Keep this one"].tap()
+
+        let field = app.descendants(matching: .any)["Recovery key"].firstMatch
+        XCTAssertTrue(app.staticTexts["Enter your 24 words"].waitForExistence(timeout: 30))
+        field.tap()
+        field.typeText((["wrong"] + words.dropFirst()).joined(separator: " "))
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.staticTexts["Wrong words"].waitForExistence(timeout: 30))
+        let wrong = app.descendants(matching: .any)["Recovery key, Wrong words"].firstMatch
+        wrong.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 250) + words.joined(separator: " "))
+        capture("36-conflict-key")
+        app.buttons["Continue"].tap()
+
+        let isBack = row("Tablet").waitForExistence(timeout: 30)
+        capture("37-settled")
+        XCTAssertTrue(isBack)
+        XCTAssertFalse(paused.exists)
+        wait(for: "the other device to keep the same") { mac.deviceCount == 3 }
+    }
+
+    private func add(_ device: OtherDevice, _ name: String) throws {
+        app.buttons["Add a device"].tap()
+        if name == "My Mac" { allowCamera() }
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        try type(device.showDigits(name: name))
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(row(name).waitForExistence(timeout: 30))
+        wait(for: "\(name) to finish") { device.finished }
+    }
+
     func testJoinAnotherDevice() throws {
         let mac = try OtherDevice(setUpAs: "My Mac")
         defer { mac.stop() }

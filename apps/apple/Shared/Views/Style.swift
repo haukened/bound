@@ -191,6 +191,18 @@ struct Row<Trailing: View>: View {
     }
 }
 
+/// Whether something in a list is chosen.
+struct SelectionMark: View {
+    let selected: Bool
+
+    var body: some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.title2)
+            .foregroundStyle(selected ? Color.white : .boundTextSecondary, Color.boundCobalt)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Marks a row that opens something.
 struct Chevron: View {
     var body: some View {

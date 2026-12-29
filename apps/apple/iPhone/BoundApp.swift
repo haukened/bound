@@ -28,6 +28,7 @@ private struct HomeView: View {
     var body: some View {
         let others = identity.devices().filter { !$0.isThisDevice }
         Screen(others.isEmpty ? "No devices" : "Home") {
+            ConflictCard(identity: identity)
             if !others.isEmpty { DeviceList(devices: others) }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {

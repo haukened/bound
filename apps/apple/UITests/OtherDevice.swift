@@ -58,6 +58,8 @@ final class OtherDevice {
         nearby.use(identity!, signer: Signer(key: keys))
     }
 
+    var deviceCount: Int { identity?.devices().count ?? 0 }
+    var isInConflict: Bool { identity?.conflict() != nil }
     var isRemoved: Bool { identity?.isRemoved() ?? false }
     var isNearAnother: Bool { nearby?.devices.isEmpty == false }
 
@@ -71,7 +73,7 @@ final class OtherDevice {
         nearby?.use(identity!, signer: Signer(key: keys[0]))
     }
 
-    private func load() throws {
+    func load() throws {
         identity = try store.identity(keys: publicKeys, secrets: secrets.map(\.bytes))
     }
 
@@ -136,6 +138,7 @@ private struct Storage: NearbyStorage {
         precondition(secrets.isEmpty)
         return try connection.save(store: store)
     }
+    func noteConflict(on connection: NearbyConnection) throws { try connection.noteConflict(store: store) }
     func noteContact(on connection: NearbyConnection) throws {
         try connection.noteContact(store: store, now: UInt64(Date.now.timeIntervalSince1970))
     }
