@@ -8,9 +8,9 @@ Take a photo on a walk, share it to your Mac, and put your phone away. The Mac i
 
 ## Scope
 
-**In:** iPhone share extension and app, Mac receiving app, self-hosted relay, QR enrollment, recovery key, LAN and relay delivery, expiry, receipts, device removal, basic policy.
+**In:** iPhone share extension and app, Mac receiving app, self-hosted relay, adding devices by QR or typed code over Wi-Fi or Bluetooth, recovery key, LAN and relay delivery, expiry, receipts, device removal, basic policy.
 
-**Out:** sending to other people, Android and Windows apps, offline radio transfer, sending from Mac, push gateway, branding, managed hosting, clipboard sync, admin console.
+**Out:** sending to other people, Android and Windows apps, offline radio transfer of files, NFC, sending from Mac, push gateway, branding, managed hosting, clipboard sync, admin console.
 
 ## Documents
 
@@ -35,7 +35,7 @@ Take a photo on a walk, share it to your Mac, and put your phone away. The Mac i
 | Milestone | Done when |
 |---|---|
 | **M0 Prototypes** | The questions below are answered on real devices and `protocol.md` is updated |
-| **M1 Identity** | An iPhone and Mac join one identity over LAN, and either can remove the other. A conflict can be resolved and the recovery key replaced |
+| **M1 Identity** | An iPhone and Mac join one identity over Wi-Fi, and over Bluetooth with no network, and either can remove the other. A conflict can be resolved and the recovery key replaced |
 | **M2 LAN** | A photo arrives byte for byte with internet off and no relay |
 | **M3 Relay** | The walk-home scenario passes; recovery after losing every device works |
 | **M4 Hardening** | Every acceptance test below passes and review findings are resolved |
@@ -56,11 +56,11 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | P8 | Can a Rust HPKE library use a Secure Enclave key? | Matches CryptoKit test vectors | Do wrapping in Swift |
 | P9 | Can iPhone and Android exchange a file with no shared network? | 100 MB over Wi-Fi Aware or an Android-hosted network | Doesn't block v0.1; record results for the next release |
 | P10 | Do local network records expose the device's hostname, and can we require proof of the discovery key before TLS? | A stranger's capture shows no name or lasting identifier | Use a different discovery or handshake design; otherwise document the exposure |
-| P11 | Can iPhone and Mac complete enrollment over Bluetooth after a QR scan, with no network? | 20 of 20 in under 15 seconds | Doesn't block v0.1; consider two-way QR |
+| P11 | Can iPhone and Mac exchange the enrollment messages over Bluetooth after a QR scan, with no network, whichever one shows the code? | 20 of 20 in under 15 seconds | Try the opposite Bluetooth roles, then reconsider Bluetooth for v0.1 |
 
 **Test equipment:** an iPhone on iOS 26 and a **physical** Mac on macOS 26. A virtual machine is fine for building, but not for Secure Enclave, sleep, Bluetooth or local network results. P1 to P3 also need a public HTTPS server.
 
-**Order:** P1 to P3 are postponed to the first TestFlight build of the real app, which will carry the upload test. They must pass **before the iPhone's relay sending (E4-01) is built**, because failure changes its design. M1 and M2 don't depend on them. P9 and P11 can run at any time.
+**Order:** P1 to P3 are postponed to the first TestFlight build of the real app, which will carry the upload test. They must pass **before the iPhone's relay sending (E4-01) is built**, because failure changes its design. M1 and M2 don't depend on them. P11 must pass before adding devices over Bluetooth (E1-11) is built. P9 can run at any time.
 
 **Results so far:** the upload code works in a simulator against the hosted test server's software: parts, order, resuming and uploading while the app is closed. A simulator doesn't lock, limit memory or manage power like an iPhone, so P1 to P3 stay open.
 
@@ -97,7 +97,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | Proposed | One encrypted format shared by LAN and relay |
 | 2026-12-28 | 24-word recovery key |
 | 2026-12-28 | Defaults, all configurable: 7-day expiry, 5 GB per file and 20 GB per identity on a relay, 200 MB cellular threshold |
-| 2026-12-28 | v0.1 adds devices on one local network. QR with Bluetooth is planned next |
+| 2026-12-29 | v0.1 adds devices by QR, or by typed code when nothing can scan, over Wi-Fi or Bluetooth. NFC waits. Replaces comparing codes on one local network (2026-12-28) |
 | 2026-12-28 | CLA version 1.0 is in effect. Every contributor accepts it before their first merge |
 | 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
 | 2026-12-29 | The Bound design system decides how the apps look and sound, over any other document |

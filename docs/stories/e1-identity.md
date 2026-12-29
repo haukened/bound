@@ -25,13 +25,13 @@ M1 · Size M · Depends on: E1-01 · Spec: [recovery](../identity.md#recovery)
 
 M1 · Size L · Depends on: E1-01 · Spec: [enrollment](../protocol.md#enrollment)
 
-- Given both devices are on the same network with internet off, when I scan, compare codes and confirm, then both list each other.
-- Given the codes differ and I reject, then the attempt ends, nothing is added on either device, and a [full-screen warning](../ux.md#different-codes) with no way to continue is shown.
+- Given both devices are on the same network with internet off, when I scan and approve, then both list each other.
+- Given either device is the new one, then the same scan works, and the existing device asks for Face ID, Touch ID or passcode.
+- Given the new device showed the code, then it also asks me to confirm which device it's joining.
+- Given I don't approve or don't pass the presence check, then nothing is added on either device.
 - Given a session is over 5 minutes old or already used, then scanning it fails with "Not added, code expired".
-- Given someone else scans a photo of the QR code, then the attempt can't finish without my confirmation on both devices.
-- Given I don't pass Face ID, Touch ID or passcode, then the device isn't added.
-- Given I can't scan, then I can type the 8-character code instead.
-- Given the devices aren't on the same network, then I'm told that they must be.
+- Given a second device uses the same QR code before I approve, then nothing is added and a [full-screen warning](../ux.md#code-used-twice) with no way to continue is shown.
+- Given the connection drops and the same device reconnects, then it continues without that warning.
 
 ## E1-04 See my devices
 **As an** owner **I want** to see my devices and how they're protected **so that** I can spot a problem.
@@ -92,3 +92,24 @@ M3 · Size S · Depends on: E1-03, E1-06 · Spec: [moving to a new phone](../arc
 - Given a phone restored from backup, when I open Bound, then I can add it from my Mac or use my recovery key.
 - Given Bound's data exists without its keys, then it doesn't appear set up and nothing can be sent.
 - Given I've added the new phone, then I'm offered to remove the old one.
+
+## E1-10 Add a device by typing a code
+**As an** owner **I want** to type a code when nothing can scan **so that** I can add a computer from another computer.
+
+M1 · Size M · Depends on: E1-03 · Spec: [typed code](../protocol.md#with-a-typed-code)
+
+- Given one device shows 8 digits, when I type them on the other and approve, then both list each other.
+- Given I type a wrong code, then the attempt ends with "Not added, wrong code" and the next one has a new code.
+- Given someone records the whole exchange, then they can't work out the code or read the messages.
+- Given camera access is denied on a phone, then I can use a code instead.
+
+## E1-11 Add a device over Bluetooth
+**As an** owner **I want** to add a device without shared Wi-Fi **so that** it works on guest networks and with no network.
+
+M1 · Size L · Depends on: E1-03, E1-10 · Spec: [Wi-Fi and Bluetooth](../protocol.md#wi-fi-and-bluetooth)
+
+- Given Wi-Fi is off on both devices, when I scan or type a code and approve, then both list each other.
+- Given a network that keeps devices apart, then Bluetooth is used without asking me.
+- Given Bluetooth is off or refused, then Wi-Fi is used alone. If neither is available, I see "Not added, Wi-Fi and Bluetooth off".
+- Given someone scans for Bluetooth nearby, then they see no name or identifier that lasts beyond the session.
+- Given a nearby device answers without the QR secret or typed code, then the connection closes and no prompt appears.

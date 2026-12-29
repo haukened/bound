@@ -17,7 +17,7 @@ Status: draft, not independently reviewed
 | Relay operator, or someone who compromises the relay | See IP addresses, timing, sizes, device counts and results; delay, withhold or delete transfers; withhold log updates | Read files or manifests; forge senders, receipts or devices; add a device |
 | Network observer | See that Bound is in use, and traffic timing and volume | Read or alter transfers |
 | Nearby stranger | Detect that some device runs Bound on the same network | Identify the owner or device, recognize it later, or prompt it |
-| Someone who photographs an enrollment QR code | Try to join the session | Enroll a device if the owner compares codes |
+| Someone who photographs an enrollment QR code | Try to join the session before the owner's device does | Read or alter the owner's session; join without the owner's approval; stay unnoticed if the owner's device also connects |
 | Malicious contact (next release) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
 | Thief with a locked device | Attack the operating system | Use the device keys |
 | Thief with an unlocked device | Read saved files; send and accept as the owner until removed | Change the device list without the passcode or biometrics; extract hardware keys |
@@ -30,7 +30,9 @@ Status: draft, not independently reviewed
 |---|---|---|
 | Relay reads files | Encryption before upload; no keys on the relay | E4-01, E9-05 |
 | Relay lies about delivery | Sender checks the signed receipt | E6-02 |
-| QR interception | Commitment and matching codes on both devices | E1-03 |
+| QR interception | The QR code carries a fresh public key and a one-time secret; approval on the existing device; a second device using the code stops both | E1-03 |
+| Guessing or overhearing a typed code | PAKE; one attempt per code | E1-10 |
+| Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
 | Tracking on local networks | Rotating tags; proof of discovery key before revealing device keys | E3-01 |
@@ -47,6 +49,7 @@ Status: draft, not independently reviewed
 ## Known limits
 
 - "Zero knowledge" is not an accurate description of the relay. Say **end-to-end encrypted: the relay can't read your files**.
+- Someone who photographs a QR code, connects first **and** blocks the owner's own device from connecting is added if the owner approves anyway. The owner's device never shows that it's waiting for approval, which is the only sign.
 - Removing a device isn't immediate for devices that are offline or served by a dishonest relay.
 - A removed device keeps files it already saved, and could open waiting files that were already wrapped for it if it obtained them.
 - Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.

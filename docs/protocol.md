@@ -49,15 +49,45 @@ Two devices that change the log while apart create a conflict. To make this rare
 
 ## Enrollment
 
-Both devices must be on the same local network. Either side may show the QR code; the other scans it. The device already in the identity is **E**, the new one **N**.
+The device already in the identity is **E**, the new one **N**. Either can be the one that shows. If there's a phone, it scans the other device's QR code. If nothing can scan, one device shows a short code and the other types it.
 
-1. The QR code carries the protocol version, the displaying device's role, a fresh public key, a random 128-bit session ID and its LAN address. Instead of scanning, the user can type an 8-character code that only locates the session; keys are then exchanged in step 2 and protected by the comparison in step 3.
-2. Both connect over an encrypted channel. The scanner first sends a **commitment** to its fresh public key and nonce, then the displayer sends its nonce, then the scanner reveals. This prevents an attacker from searching for a matching code.
-3. Both derive a 6-digit code from the whole exchange and display it. **The user confirms the codes match on both devices.**
-4. N sends its device public keys and name. E adds an enroll entry, with user presence. N countersigns. New devices are unrestricted unless the user chooses otherwise here.
-5. E sends the complete log, relay details and the discovery key, encrypted to N.
+**Being nearby or on the same network proves nothing.** Only the QR code or typed code does.
 
-A session is single-use and expires after 5 minutes. A photographed QR code alone is not enough to join or hijack a session, provided the user compares the codes.
+### With a QR code
+
+1. The showing device makes a fresh key pair and a random 256-bit secret. The QR code carries the protocol version, the device's role (E or N), the fresh public key, the secret, a random 128-bit session ID and its local addresses.
+2. The scanning device connects and opens an HPKE channel to that public key in pre-shared key mode, using the secret. This proves to the scanner that it reached the device whose screen it saw, and to the other device that the scanner saw its screen. Keys for replies come from the HPKE exporter.
+
+### With a typed code
+
+1. The showing device displays 8 digits. The first two find the session and are public. The other six are the secret.
+2. Both run a password-authenticated key exchange (PAKE) with the six digits. Someone listening can't work them out, and an attacker gets one guess in a million.
+3. **One wrong code ends the session.** The next attempt gets a new code.
+
+### Then, either way
+
+1. Each side sends its device name, and N its device public keys, inside the channel.
+2. The scanning or typing device shows that it's waiting for approval.
+3. E shows N's name and asks for approval with user presence. If N is the one that showed the code, N's user must also confirm E's name, so that someone who photographed the code can't pull N into another identity.
+4. E adds an enroll entry and N countersigns it. New devices are unrestricted unless the user chooses otherwise here.
+5. E sends the complete log, relay details and the discovery key.
+
+**A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned, because someone else has seen the code. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
+
+A session is single-use and expires after 5 minutes. Its key and secret are then erased.
+
+### Wi-Fi and Bluetooth
+
+Both carry the same messages, framed as in [LAN](#lan). The connecting device tries both at once and uses the first that works.
+
+- **Wi-Fi:** the scanner uses the addresses in the QR code, or finds the session by Bonjour.
+- **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service whose UUID is the session ID, or is derived from the two public digits of a typed code. It sends no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
+- Bluetooth is only for adding devices. Files don't travel over it.
+
+### Undecided
+
+- Which PAKE: SPAKE2 ([RFC 9382](https://www.rfc-editor.org/rfc/rfc9382)) or CPace. It depends on which has a reviewed Rust library.
+- The visual style of the QR code.
 
 ## Transfer file
 
@@ -91,7 +121,7 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 **Discovery.** Devices advertise `_bound._tcp` with a random instance name and a tag: HMAC of the current 15-minute period under the identity's discovery key. Only the owner's devices recognize it. The discovery key is replaced whenever a device is removed. The removal entry contains the new key, wrapped for each remaining device. Devices keep recognizing the previous tag until every remaining device has synced, so one that missed the removal can still be found and told.
 
-**Before TLS.** A TLS server reveals its certificate, and so its permanent key, to anyone who connects. Therefore both sides first prove they know the discovery key (a MAC over fresh nonces from both), or the session ID during enrollment. Without that proof, the connection closes with nothing revealed.
+**Before TLS.** A TLS server reveals its certificate, and so its permanent key, to anyone who connects. Therefore both sides first prove they know the discovery key (a MAC over fresh nonces from both), or, while adding a device, use the [enrollment](#enrollment) channel instead of TLS. Without that proof, the connection closes with nothing revealed.
 
 **Connection.** TLS 1.3 with mutual authentication. Certificates are self-signed with each device's signing key and are accepted only if that key is active in the identity log. There are no certificate authorities. If the key isn't in the local log, the connection may be used **only** to exchange log entries. It becomes a normal connection if a valid extension of the log shows the device is active.
 
@@ -179,4 +209,4 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 ## Compatibility
 
-`test-vectors/` holds fixed inputs and outputs for logs, enrollment codes, wrapping, transfer files, receipts and invalid cases. Every implementation must pass all of them.
+`test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, receipts and invalid cases. Every implementation must pass all of them.
