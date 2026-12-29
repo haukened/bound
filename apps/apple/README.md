@@ -18,5 +18,6 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 | `UITests` | Tests that drive the iPhone app in the simulator. For pairing, the test itself is the second device, on the real network |
 
 - Debug builds read `BOUND_PROFILE`. Each value has its own data and keychain items, so tests and several copies on one computer stay apart.
+- The Mac app's debug build has its own bundle ID. macOS decides about local network access by bundle ID, for apps in the simulator too. With a shared ID, the iPhone app in the simulator finds nothing while macOS waits for an answer about the Mac app.
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there.
 - An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team.
