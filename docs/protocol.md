@@ -259,9 +259,11 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 
 1. Compare logs, as above.
 2. Sender offers the preamble, wrapped keys and manifest.
-3. Receiver replies accept (with the number of the first chunk it needs), decline, or already received.
+3. Receiver replies `accept` with the number of the first chunk it needs, or a receipt if it declines or already has the file. While its owner decides, it says nothing, and the connection may close.
 4. Sender streams the payload chunks from that number.
 5. Receiver verifies, saves and returns a receipt.
+
+The sender offers every transfer that waits for a device each time they connect, and an offer can be repeated without harm. So if the owner accepts later, the receiver just connects again.
 
 **Resuming.** The receiver keeps a SHA-256 of every chunk it has verified and saved. Before replying, it checks its partial file against them and asks for the first missing or damaged chunk. It doesn't trust the partial file's length.
 
@@ -271,12 +273,10 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 |---|---|---|
 | 1 | `log_head` | `[sequence number, hash]` of the newest entry |
 | 2 | `log_entries` | `[sequence number of the first, whether this is the last run, entries]` |
-| 3 | `offer` | Preamble, wrapped keys and manifest |
-| 4 | `accept` | Transfer ID, first chunk needed |
-| 5 | `decline` | Transfer ID, reason |
-| 6 | `already_received` | The earlier receipt |
+| 3 | `offer` | `[preamble, wrapped keys, encrypted manifest]`, each as encoded bytes |
+| 4 | `accept` | `[transfer ID, first chunk needed]` |
 | 7 | `chunk` | 8-byte chunk number, then the encrypted chunk |
-| 8 | `receipt` | Receipt |
+| 8 | `receipt` | `[receipt, signature]` |
 | 9 | `cancel` | Transfer ID |
 | 10 | `prekeys_left` | `[one-time prekeys left, time of the fallback or null]` |
 | 11 | `prekeys` | `[batch, signature]` |
@@ -336,7 +336,7 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 
 ## Receipts
 
-A receipt contains the transfer ID, the manifest hash, the result (`delivered`, `declined` or `failed` with a reason), the time and the device ID, signed by the receiving device. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
+A receipt is `[1, transfer ID, offer hash, result, problem, time, device ID]`, signed by the receiving device over `bound/v1/transfer/receipt` and those bytes. The offer hash is the SHA-256 of the encoded `offer`, so a receipt covers everything the sender said. The result is 0 for `delivered`, 1 for `declined` or 2 for `failed`. Only `failed` has a problem, otherwise it's null: 1 means the device no longer has the key, 2 that the file was damaged, and 3 that the disk is full. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
 
 The receiver records completed transfer IDs before sending the receipt, and keeps them until 30 days after expiry. If it sees the ID again, it resends the receipt without saving another file.
 

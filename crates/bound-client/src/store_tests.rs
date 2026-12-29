@@ -3,13 +3,19 @@
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-use bound_domain::{DeviceId, EntryHash};
+use bound_domain::{DeviceId, EntryHash, Problem, TransferId, TransferState};
 
-use crate::{ConflictStore, Contact, ContactStore, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError};
+use crate::{
+    ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
+    TransferStore, keeps_offer,
+};
 
 /// Keeps data only as long as the program runs.
 #[derive(Default)]
-pub struct MemoryStore(Option<SavedLog>, BTreeMap<DeviceId, Contact>, Option<Vec<u8>>, BTreeMap<DeviceId, KeptPrekeys>);
+pub struct MemoryStore(Option<SavedLog>, BTreeMap<DeviceId, Contact>, Option<Vec<u8>>, BTreeMap<DeviceId, KeptPrekeys>, Vec<KeptTransfer>);
+
+/// A transfer, its offer and its receipt.
+type KeptTransfer = (Transfer, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// One-time prekeys, then the fallback and when it was made.
 type KeptPrekeys = (Vec<Prekey>, Option<(u64, Prekey)>);
@@ -97,6 +103,111 @@ pub fn check_prekeys(store: &mut impl PrekeyStore, prekeys: &[Prekey; 5]) {
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
     assert_eq!(store.take_prekey(device), Ok(Some(new)));
     assert_eq!((store.take_prekey(other), store.take_prekey(other)), (Ok(Some(three)), Ok(None)));
+}
+
+/// Encrypts and decrypts a file with this size and hash.
+pub fn sealing(size: u64, hash: [u8; 32]) -> (crate::Sealing, crate::Unsealing) {
+    crate::Sealing::for_tests(size, hash).unwrap()
+}
+
+impl MemoryStore {
+    fn find(&self, direction: Direction, id: TransferId) -> Option<&KeptTransfer> {
+        self.4.iter().find(|(transfer, ..)| (transfer.direction, transfer.id) == (direction, id))
+    }
+}
+
+impl TransferStore for MemoryStore {
+    fn transfers(&self) -> Result<Vec<Transfer>, StoreError> {
+        let mut all: Vec<_> = self.4.iter().rev().map(|(transfer, ..)| transfer.clone()).collect();
+        all.sort_by_key(|transfer| core::cmp::Reverse(transfer.created_at));
+        Ok(all)
+    }
+    fn transfer(&self, direction: Direction, id: TransferId) -> Result<Option<Transfer>, StoreError> {
+        Ok(self.find(direction, id).map(|(transfer, ..)| transfer.clone()))
+    }
+    fn add_transfer(&mut self, transfer: &Transfer, offer: &[u8]) -> Result<(), StoreError> {
+        if self.find(transfer.direction, transfer.id).is_some() {
+            return Err(StoreError::Changed);
+        }
+        self.4.push((transfer.clone(), Some(offer.into()), None));
+        Ok(())
+    }
+    fn offer(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.find(direction, id).and_then(|(_, offer, _)| offer.clone()))
+    }
+    fn receipt(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.find(direction, id).and_then(|(.., receipt)| receipt.clone()))
+    }
+    fn move_transfer(
+        &mut self,
+        direction: Direction,
+        id: TransferId,
+        from: TransferState,
+        to: TransferState,
+        receipt: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        let found = self.4.iter_mut().find(|(transfer, ..)| (transfer.direction, transfer.id, transfer.state) == (direction, id, from));
+        let (transfer, offer, kept) = found.filter(|_| from.can_become(to)).ok_or(StoreError::Changed)?;
+        transfer.state = to;
+        *offer = offer.take().filter(|_| keeps_offer(to));
+        *kept = receipt.map(Vec::from).or(kept.take());
+        Ok(())
+    }
+    fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
+        self.4.retain(|(transfer, ..)| (transfer.direction, transfer.id) != (direction, id) || !transfer.state.is_over());
+        Ok(())
+    }
+}
+
+/// Runs every check on transfers, on an empty store.
+pub fn check_transfers(store: &mut impl TransferStore) {
+    use Direction::{Receiving, Sending};
+    use TransferState::{Accepted, Cancelled, Declined, Delivered, Expired, Failed, Waiting};
+    let make = |n: u8, direction, created_at| Transfer {
+        id: TransferId([n; 16]),
+        direction,
+        other: DeviceId([2; 32]),
+        name: "Ünï.HEIC".into(),
+        media_type: "image/heic".into(),
+        size: u64::from(n) << 40,
+        created_at,
+        expires_at: 900,
+        state: Waiting,
+    };
+    let (one, two, three) = (make(1, Sending, 100), make(1, Receiving, 300), make(3, Sending, 200));
+    assert_eq!(store.transfers(), Ok(vec![]));
+    for transfer in [&one, &two, &three] {
+        store.add_transfer(transfer, &[7, 8]).unwrap();
+        assert_eq!(store.add_transfer(transfer, &[9]), Err(StoreError::Changed));
+    }
+    assert_eq!(store.transfers(), Ok(vec![two.clone(), three.clone(), one.clone()]), "newest first");
+    assert_eq!(store.transfer(Receiving, two.id), Ok(Some(two.clone())));
+    assert_eq!((store.transfer(Receiving, three.id), store.offer(Receiving, three.id)), (Ok(None), Ok(None)));
+
+    // Only from the state it's in, and only where the rules allow.
+    assert_eq!(store.move_transfer(Receiving, two.id, Accepted, Delivered, None), Err(StoreError::Changed));
+    for state in [Accepted, Failed(Problem::NoSpace), Accepted, Failed(Problem::Damaged), Waiting, Failed(Problem::CannotOpen), Accepted] {
+        let before = store.transfer(Receiving, two.id).unwrap().unwrap().state;
+        store.move_transfer(Receiving, two.id, before, state, None).unwrap();
+        assert_eq!(store.transfer(Receiving, two.id).unwrap().unwrap().state, state);
+        assert_eq!(store.offer(Receiving, two.id), Ok(Some(vec![7, 8])));
+    }
+    store.move_transfer(Receiving, two.id, Accepted, Delivered, Some(&[5])).unwrap();
+    assert_eq!((store.offer(Receiving, two.id), store.receipt(Receiving, two.id)), (Ok(None), Ok(Some(vec![5]))));
+    assert_eq!(store.move_transfer(Receiving, two.id, Delivered, Declined, None), Err(StoreError::Changed));
+    assert_eq!(store.transfer(Sending, one.id).unwrap().unwrap().state, Waiting, "the other direction is another transfer");
+
+    // A receipt can come after the end.
+    store.move_transfer(Sending, one.id, Waiting, Expired, None).unwrap();
+    assert_eq!((store.offer(Sending, one.id), store.receipt(Sending, one.id)), (Ok(Some(vec![7, 8])), Ok(None)));
+    store.move_transfer(Sending, one.id, Expired, Delivered, Some(&[6])).unwrap();
+
+    store.forget_transfer(Sending, one.id).unwrap();
+    store.forget_transfer(Sending, three.id).unwrap();
+    assert_eq!(store.transfer(Sending, one.id), Ok(None));
+    assert_eq!(store.transfer(Sending, three.id), Ok(Some(three.clone())), "it isn't over");
+    store.move_transfer(Sending, three.id, Waiting, Cancelled, None).unwrap();
+    assert_eq!(store.offer(Sending, three.id), Ok(None));
 }
 
 /// Runs every check on conflicts, on an empty store.

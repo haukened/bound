@@ -9,6 +9,7 @@ mod entry;
 mod keys;
 mod log;
 mod pairing;
+mod receipt;
 mod transfer;
 
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
@@ -18,6 +19,7 @@ pub use log::{DeviceRecord, IdentityLog, MergeOutcome, RejectedEntry, RejectedLo
 pub use pairing::{
     Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses, TypedCode,
 };
+pub use receipt::{Outcome, Problem, Receipt, TransferState};
 pub use transfer::{
     CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
 };

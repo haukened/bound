@@ -13,6 +13,7 @@ mod frame;
 mod log;
 mod pairing;
 mod prekeys;
+mod receipt;
 mod sync;
 mod transfer;
 
@@ -24,6 +25,10 @@ pub use pairing::{MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_pe
 pub use prekeys::{
     MAX_PREKEYS, PrekeysLeft, UnsignedPrekeys, decode_prekeys, decode_prekeys_left, decode_signed_prekeys, encode_prekeys, encode_prekeys_left,
     encode_signed_prekeys,
+};
+pub use receipt::{
+    Offer, decode_accept, decode_cancel, decode_offer, decode_receipt, decode_signed_receipt, encode_accept, encode_cancel, encode_offer,
+    encode_receipt, encode_signed_receipt,
 };
 pub use sync::{LogEntries, LogHead, decode_log_entries, decode_log_head, encode_log_entries, encode_log_head};
 pub use transfer::{

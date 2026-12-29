@@ -259,6 +259,7 @@ dependencies = [
  "getrandom 0.4.4",
  "rand_core",
  "rusqlite",
+ "sha2",
 ]
 
 [[package]]

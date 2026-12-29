@@ -11,6 +11,7 @@ publish.workspace = true
 bound-client = { path = "../bound-client" }
 bound-domain = { path = "../bound-domain" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 bound-client = { path = "../bound-client", features = ["store-tests"] }
