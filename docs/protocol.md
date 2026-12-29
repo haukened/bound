@@ -72,9 +72,30 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 1. Compare log heads and send missing entries. A removed device is rejected here.
 2. Sender offers the preamble, wrapped keys and manifest.
-3. Receiver replies accept (with the byte offset it already has), decline, or already received.
-4. Sender streams the payload from that offset.
+3. Receiver replies accept (with the number of the first chunk it needs), decline, or already received.
+4. Sender streams the payload chunks from that number.
 5. Receiver verifies, saves and returns a receipt.
+
+**Resuming.** The receiver keeps a SHA-256 of every chunk it has verified and saved. Before replying, it checks its partial file against them and asks for the first missing or damaged chunk. It doesn't trust the partial file's length.
+
+**Messages.** After TLS, each message is a 1-byte type, a 4-byte big-endian length and a body.
+
+| Type | Message | Body |
+|---|---|---|
+| 1 | `log_head` | Sequence number and hash |
+| 2 | `log_entries` | Log entries |
+| 3 | `offer` | Preamble, wrapped keys and manifest |
+| 4 | `accept` | Transfer ID, first chunk needed |
+| 5 | `decline` | Transfer ID, reason |
+| 6 | `already_received` | The earlier receipt |
+| 7 | `chunk` | 8-byte chunk number, then the encrypted chunk |
+| 8 | `receipt` | Receipt |
+| 9 | `cancel` | Transfer ID |
+
+- Bodies are CBOR, except `chunk`, which is raw so file data isn't encoded twice.
+- A `chunk` body is at most 1 MiB plus 24 bytes (number and authentication tag). Every other body is at most 1 MiB. The receiver checks the length before allocating memory.
+- One transfer runs at a time on a connection, and chunks arrive in order. An unknown type, wrong order or oversized body closes the connection.
+- Either side closes the connection after 30 seconds without a message, except while the receiver waits for the user to accept.
 
 ## Relay API
 

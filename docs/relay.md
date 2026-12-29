@@ -6,7 +6,7 @@ Status: draft
 
 ## Deployment
 
-One container, one data volume, SQLite for records and plain files for transfers. The volume is the only state.
+One container, one data volume, SQLite for records and plain files for transfers. The volume is the only state. Both sit behind ports and [can be replaced](architecture.md#the-relay).
 
 | Setting | Default |
 |---|---|

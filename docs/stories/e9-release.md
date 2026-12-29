@@ -51,3 +51,13 @@ M4 · Size L · Depends on: E1-06, E3-05, E4-06, E8-03, E9-05 · Spec: [before a
 - Given the review, then every critical and high finding is fixed and checked again before public release.
 - Given an accepted lower finding, then it's listed in the known limits.
 - Given no reviewer outside the project has looked at it, then the release is labelled experimental.
+
+## E9-07 Keep the core free of I/O and storage replaceable
+**As a** developer **I want** the build to enforce the architecture **so that** rules stay testable and storage can be replaced.
+
+M1 · Size M · Depends on: none · Spec: [allowed dependencies](../architecture.md#allowed-dependencies), [storage](../architecture.md#storage)
+
+- Given a change that breaks the dependency table, then CI fails and names the crate.
+- Given file, socket or clock access added to the domain, wire or application crates, then CI fails.
+- Given the in-memory and SQLite versions of a port, then both pass its contract tests.
+- Given a deliberately faulty adapter that saves state without its effects, then the contract tests fail.
