@@ -117,6 +117,9 @@ final class PairingTests: AppTestCase {
         capture("36-conflict-key")
         app.buttons["Continue"].tap()
 
+        // Home lists only devices that are nearby.
+        XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
+        app.tabBars.buttons["You"].tap()
         let isBack = row("Tablet").waitForExistence(timeout: 30)
         capture("37-settled")
         XCTAssertTrue(isBack)
@@ -175,37 +178,5 @@ final class PairingTests: AppTestCase {
 
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
-    }
-
-    /// A device that can be opened, and says how its keys are kept.
-    private func row(_ name: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name), Software keys")).firstMatch
-    }
-
-    private func openScanner() {
-        app.buttons["Add a device"].tap()
-        allowCamera()
-    }
-
-    private func allowCamera() {
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
-        XCTAssertTrue(allow.waitForExistence(timeout: 30))
-        allow.tap()
-        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
-    }
-
-    private func type(_ digits: some StringProtocol) {
-        app.buttons["Enter code"].tap()
-        let field = app.textFields["Code, 8 digits"]
-        XCTAssertTrue(field.waitForExistence(timeout: 30))
-        field.typeText(String(digits.prefix(5)))
-        capture("21-type")
-        field.typeText(String(digits.dropFirst(5)))
-    }
-
-    private func wait(for what: String, _ isDone: @escaping () -> Bool) {
-        let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
-        done.expectationDescription = what
-        wait(for: [done], timeout: 30)
     }
 }

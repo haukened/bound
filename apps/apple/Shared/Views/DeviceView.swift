@@ -26,6 +26,9 @@ struct DeviceView: View {
                 if !device.inHardware { Row(title: "Software keys") {} }
             }
         } buttons: {
+            #if os(iOS)
+            if case .ready(let identity) = model.stage { SendButton(identity: identity, device: device) }
+            #endif
             Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy)
         }
         .alert("Remove \(device.shownName)?", isPresented: $asking) {
@@ -50,6 +53,11 @@ struct DeviceNavigation<Content: View>: View {
             content
                 .navigationDestination(for: DeviceInfo.self) { DeviceView(device: $0) }
                 .navigationDestination(for: ConflictStep.self) { $0.screen }
+                #if os(iOS)
+                .navigationDestination(for: FileLink.self) { link in
+                    if case .ready(let identity) = model.stage { FileView(id: link.id, identity: identity) }
+                }
+                #endif
         }
         .onChange(of: model.isInConflict) { if !model.isInConflict { path = NavigationPath() } }
     }

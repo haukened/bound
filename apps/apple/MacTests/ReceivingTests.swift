@@ -1,0 +1,144 @@
+import LocalAuthentication
+import SwiftUI
+import XCTest
+@testable import Bound
+
+/// Receives files from `OtherDevice` with everything the app has, except its network.
+@MainActor
+final class ReceivingTests: XCTestCase {
+    private let network = MemoryNetwork()
+    private var phone: OtherDevice!
+    private var model: AppModel!
+    private var folder: URL!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        try await clear()
+        folder = .temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        phone = try OtherDevice(setUpAs: "My iPhone")
+        let vault = Vault(inbox: deviceInbox)
+        try await phone.add(
+            vault.prepareToJoin(), named: "My Mac",
+            // Under a test profile, the key doesn't ask for anyone.
+            sign: { try await vault.signChange($0, confirmed: LAContext()) }, save: { try await vault.finish($0, saving: $1) }
+        )
+        model = AppModel(makeLink: network.makeLink)
+        await model.load()
+        try phone.meetOthers(makeLink: network.makeLink)
+        await wait(for: "keys to encrypt files with") { self.phone.hasPrekeys }
+    }
+
+    override func tearDown() async throws {
+        model.nearby.stop()
+        phone.stop()
+        try FileManager.default.removeItem(at: folder)
+        try await clear()
+    }
+
+    func testSaveDeclineAndSaveAutomatically() async throws {
+        let photo = try write(3_000_000, as: "Photo.heic")
+        _ = try phone.send(photo, mediaType: "image/heic")
+        await wait(for: "the question") { self.model.files.waiting.count == 1 }
+        XCTAssertFalse(exists("Photo.heic"), "Saved without asking")
+        try await capture("50-waiting")
+        await model.files.accept(model.files.waiting[0])
+        await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        XCTAssertEqual(try Data(contentsOf: saved("Photo.heic")), try Data(contentsOf: photo))
+        let mark = try saved("Photo.heic").resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
+        XCTAssertNotNil(mark, "Not marked as coming from elsewhere")
+        await wait(for: "the list") { self.model.files.all[0].status == .delivered }
+        XCTAssertEqual(FolderInbox.place(of: model.files.all[0])?.lastPathComponent, "Photo.heic")
+
+        _ = try phone.send(photo, mediaType: "image/heic")
+        await wait(for: "the second question") { self.model.files.waiting.count == 1 }
+        await model.files.decline(model.files.waiting[0])
+        await wait(for: "the answer") { self.phone.files.contains { $0.status == .declined } }
+        XCTAssertFalse(exists("Photo (2).heic"))
+
+        FolderInbox.settings.set(true, forKey: FolderInbox.Setting.savesAutomatically)
+        _ = try phone.send(photo, mediaType: "image/heic")
+        await wait(for: "delivery without a question") { self.phone.files.count { $0.status == .delivered } == 2 }
+        XCTAssertTrue(exists("Photo (2).heic"))
+        await wait(for: "the list") { self.model.files.all.allSatisfy(\.status.isOver) }
+        try await capture("51-files")
+    }
+
+    func testAMissingFolderKeepsTheFileUntilThereIsOne() async throws {
+        FolderInbox.settings.set(true, forKey: FolderInbox.Setting.savesAutomatically)
+        FolderInbox.settings.set(Data("gone".utf8), forKey: FolderInbox.Setting.folder)
+        _ = try phone.send(write(2_000_000, as: "Lease.pdf"), mediaType: "application/pdf")
+        await wait(for: "the file") { self.model.files.all.first.flatMap { self.model.files.moved[$0.id] } == 2_000_000 }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(phone.files[0].status, .waiting, "Told the sender that it's there")
+        try await capture("52-missing")
+
+        FolderInbox.settings.removeObject(forKey: FolderInbox.Setting.folder)
+        model.nearby.updateTransfers()
+        await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        XCTAssertTrue(exists("Lease.pdf"))
+    }
+
+    func testHearsThatItWasRemoved() async throws {
+        await wait(for: "the other device") { !self.model.nearby.devices.isEmpty }
+        try phone.removeOther()
+        await wait(for: "the news") { if case .removed = self.model.stage { true } else { false } }
+    }
+
+    private func write(_ size: Int, as name: String) throws -> URL {
+        let file = folder.appending(path: name)
+        try Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) }).write(to: file)
+        return file
+    }
+
+    private func saved(_ name: String) -> URL { FolderInbox.usual.appending(path: name) }
+    private func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: saved(name).path) }
+
+    private func clear() async throws {
+        try await Vault(inbox: deviceInbox).leave()
+        FolderInbox.settings.removePersistentDomain(forName: "us.hauken.bound.\(profile!)")
+        try? FileManager.default.removeItem(at: FolderInbox.usual)
+        let folders = try FileManager.default.contentsOfDirectory(at: .applicationSupportDirectory, includingPropertiesForKeys: nil)
+        for folder in folders where folder.lastPathComponent.hasPrefix("Bound-\(profile!)") { try FileManager.default.removeItem(at: folder) }
+    }
+
+    private func wait(for what: String, line: UInt = #line, _ isDone: () -> Bool) async {
+        for _ in 0..<600 {
+            if isDone() { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Waited too long for \(what)", line: line)
+    }
+
+    /// Saves pictures of every screen in both appearances, if asked to.
+    private func capture(_ name: String) async throws {
+        guard ProcessInfo.processInfo.environment["SCREENSHOTS"] != nil, case .ready(let identity) = model.stage else { return }
+        let screens: [(String, AnyView, CGSize)] = [
+            ("files", AnyView(NavigationStack { FilesView(identity: identity) }), CGSize(width: 640, height: 560)),
+            ("inbox", AnyView(InboxSetupView()), CGSize(width: 640, height: 560)),
+            ("settings", AnyView(NavigationStack { SettingsView() }), CGSize(width: 640, height: 560)),
+            ("menu", AnyView(MenuView(model: model)), CGSize(width: 360, height: 300)),
+        ]
+        let out = URL.temporaryDirectory.appending(path: "Screenshots")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        for (screen, view, size) in screens {
+            for dark in [false, true] {
+                let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.titlebarAppearsTransparent = true
+                window.titleVisibility = .hidden
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                window.contentView = NSHostingView(rootView: view.environment(model).tint(.boundLink).background(Color.boundBackground))
+                window.orderFront(nil)
+                try await Task.sleep(for: .milliseconds(700))
+                let frame = window.contentView!.superview!
+                let picture = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
+                frame.cacheDisplay(in: frame.bounds, to: picture)
+                try picture.representation(using: .png, properties: [:])!.write(to: out.appending(path: "\(name)-\(screen)-\(dark ? "dark" : "light").png"))
+                window.close()
+            }
+        }
+        print("Screenshots in \(out.path)")
+    }
+}

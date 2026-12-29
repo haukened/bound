@@ -14,6 +14,43 @@ protocol NearbyStorage: Sendable {
     /// Saves the secrets, then sends the public keys.
     func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) async throws -> [NearbyStep]
     func keepPrekeys(from connection: NearbyConnection) async throws
+    func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) async throws -> [NearbyStep]
+    /// Moves a file that arrived to where the owner keeps them.
+    func place(_ file: ArrivedFile, on connection: NearbyConnection) async throws -> [NearbyStep]
+}
+
+/// A file that's here and genuine.
+struct ArrivedFile: Sendable {
+    let transfer: Data
+    let path: String
+    let name: String
+}
+
+/// How far a file is.
+struct FileProgress: Sendable {
+    let transfer: Data
+    let isSending: Bool
+    let bytes: UInt64
+}
+
+/// Does one connection's work in order and off the main thread, since files keep it busy.
+private struct Worker {
+    typealias Work = @Sendable () async -> [NearbyStep]
+    private let queue: AsyncStream<Work>.Continuation
+
+    init(_ carryOut: @escaping @MainActor ([NearbyStep]) -> Void) {
+        let (stream, queue) = AsyncStream.makeStream(of: Work.self)
+        self.queue = queue
+        Task.detached {
+            for await work in stream {
+                let steps = await work()
+                await carryOut(steps)
+            }
+        }
+    }
+
+    func add(_ work: @escaping Work) { queue.yield(work) }
+    func stop() { queue.finish() }
 }
 
 /// Finds the owner's other devices on the network, and keeps them all knowing the same.
@@ -26,19 +63,32 @@ final class Nearby {
 
     private struct Session {
         let connection: NearbyConnection
+        let worker: Worker
         /// The advertised name it was made to, or `nil` if the other device connected.
         let name: String?
         var device: Data?
         /// The logs were compared, and there's nothing to do until one changes.
         var isSettled = false
+        /// How many bytes arrived that the worker hasn't seen yet.
+        var unread = 0
+        /// Some of a file went over it.
+        var hasMoved = false
     }
 
+    typealias MakeLink = @MainActor (@escaping (NearbyLink.Event) -> Void) -> any Link
+
+    @ObservationIgnored private let makeLink: MakeLink
     @ObservationIgnored private let storage: any NearbyStorage
     /// Something was saved, so load it again.
     @ObservationIgnored private let changed: () async -> Void
+    /// The list of transfers changed, or a file moved.
+    @ObservationIgnored private let moved: (FileProgress?) -> Void
+    /// Whether a device has something to send to this one, or this one to it.
+    @ObservationIgnored private let hasWork: (Data) -> Bool
     @ObservationIgnored private var identity: Identity?
     @ObservationIgnored private var signer: (any DeviceSigner)?
-    @ObservationIgnored private var link: NearbyLink?
+    @ObservationIgnored private var transfers: Transfers?
+    @ObservationIgnored private var link: (any Link)?
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var sessions: [UInt64: Session] = [:]
     @ObservationIgnored private var names: Set<String> = []
@@ -49,20 +99,35 @@ final class Nearby {
     /// The connection that brought the change that is being loaded.
     @ObservationIgnored private var source: UInt64?
 
-    init(storage: any NearbyStorage, changed: @escaping () async -> Void) {
-        self.storage = storage
-        self.changed = changed
+    init(
+        storage: any NearbyStorage, changed: @escaping () async -> Void,
+        moved: @escaping (FileProgress?) -> Void = { _ in }, hasWork: @escaping (Data) -> Bool = { _ in false },
+        makeLink: @escaping MakeLink = { NearbyLink(handle: $0) }
+    ) {
+        (self.storage, self.changed, self.moved, self.hasWork, self.makeLink) = (storage, changed, moved, hasWork, makeLink)
+    }
+
+    /// The owner sent, accepted or stopped something. Tells the devices that are connected, and
+    /// connects to the others that it concerns.
+    func updateTransfers() {
+        for (number, session) in sessions { add(on: number) { try session.connection.updateTransfers() } }
+        for (name, device) in tried {
+            guard let device, hasWork(device), !sessions.values.contains(where: { $0.device == device }) else { continue }
+            tried[name] = nil
+        }
+        connect()
     }
 
     /// Starts, or goes on with a newer identity.
-    func use(_ identity: Identity, signer: any DeviceSigner) {
+    func use(_ identity: Identity, signer: any DeviceSigner, transfers: Transfers) {
         let isSame = self.identity?.version() == identity.version()
-        (self.identity, self.signer) = (identity, signer)
+        (self.identity, self.signer, self.transfers) = (identity, signer, transfers)
         guard link != nil else { return start() }
         guard !isSame else { return }
         // Tells everyone what changed, except the device that it came from.
         let kept = sessions.filter { $0.key == source }
         link?.closeAll(except: source)
+        for (number, session) in sessions where number != source { session.worker.stop() }
         sessions = kept
         tried = tried.filter { name, _ in kept.values.contains { $0.name == name } }
         advertise()
@@ -72,13 +137,14 @@ final class Nearby {
     func stop() {
         clock?.cancel()
         link?.stop()
+        for session in sessions.values { session.worker.stop() }
         (link, clock, identity, source) = (nil, nil, nil, nil)
         (sessions, names, tried, ownNames, devices) = ([:], [], [:], [], [])
     }
 
     private func start() {
         isAllowed = true
-        let link = NearbyLink { [weak self] in self?.handle($0) }
+        let link = makeLink { [weak self] in self?.handle($0) }
         do {
             guard let name = try newName() else { return }
             try link.start(as: name)
@@ -107,7 +173,7 @@ final class Nearby {
 
     private func tick() {
         if now / 900 != period { advertise() }
-        for (number, session) in sessions { run(session.connection.tick(), on: number) }
+        for (number, session) in sessions { add(on: number) { session.connection.tick() } }
     }
 
     private func handle(_ event: NearbyLink.Event) {
@@ -119,14 +185,25 @@ final class Nearby {
             update()
         case .connection(.opened(let number)):
             if sessions[number] == nil, let identity, let signer {
-                guard let connection = try? NearbyConnection.accepting(identity: identity, signer: signer) else { return }
-                sessions[number] = Session(connection: connection, name: nil)
+                guard let transfers, let connection = try? NearbyConnection.accepting(identity: identity, signer: signer, transfers: transfers) else { return }
+                sessions[number] = Session(connection: connection, worker: worker(for: number), name: nil)
             }
-            if let session = sessions[number] { run(session.connection.opened(), on: number) }
+            if let session = sessions[number] { add(on: number) { session.connection.opened() } }
         case .connection(.received(let number, let bytes)):
-            if let session = sessions[number] { run(session.connection.received(bytes: bytes), on: number) }
+            guard let session = sessions[number] else { return }
+            sessions[number]?.unread += bytes.count
+            if session.unread > Self.mostUnread { link?.hold(number, true) }
+            add(on: number) { [weak self] in
+                let steps = session.connection.received(bytes: bytes)
+                await self?.read(bytes.count, on: number)
+                return steps
+            }
         case .connection(.closed(let number)):
-            ended(number)
+            // What arrived before still counts, and may be the reason for closing.
+            sessions[number]?.worker.add { [weak self] in
+                await self?.ended(number)
+                return []
+            }
         case .connection(.notAllowed):
             isAllowed = false
         }
@@ -135,26 +212,60 @@ final class Nearby {
     /// Connects to every device of the owner that hasn't been tried. Both sides do, because only
     /// the one that connects learns which name belongs to which device.
     private func connect() {
-        guard let identity, let signer, let link else { return }
+        guard let identity, let signer, let transfers, let link else { return }
         for name in names where tried[name] == nil && !ownNames.contains(name) {
             guard let secret = identity.recognize(name: name, now: now),
-                  let connection = try? NearbyConnection.connecting(identity: identity, signer: signer, secret: secret),
+                  let connection = try? NearbyConnection.connecting(identity: identity, signer: signer, secret: secret, transfers: transfers),
                   let number = link.connect(to: name)
             else { continue }
             tried[name] = .some(nil)
-            sessions[number] = Session(connection: connection, name: name)
+            sessions[number] = Session(connection: connection, worker: worker(for: number), name: name)
         }
     }
 
     private func ended(_ number: UInt64) {
         guard let session = sessions.removeValue(forKey: number) else { return }
+        session.worker.stop()
         update()
+        if let device = session.device, session.hasMoved {
+            // It broke off in the middle of a file.
+            return after(.seconds(5)) { if $0.hasWork(device) { $0.updateTransfers() } }
+        }
         guard let name = session.name, session.device == nil, !session.isSettled else { return }
+        after(.seconds(5)) { nearby in
+            guard nearby.tried[name] == .some(nil), !nearby.sessions.values.contains(where: { $0.name == name }) else { return }
+            nearby.tried[name] = nil
+            nearby.connect()
+        }
+    }
+
+    private func after(_ time: Duration, _ act: @escaping @MainActor (Nearby) -> Void) {
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            guard let self, self.tried[name] == .some(nil), !self.sessions.values.contains(where: { $0.name == name }) else { return }
-            self.tried[name] = nil
-            self.connect()
+            try? await Task.sleep(for: time)
+            if let self, self.link != nil { act(self) }
+        }
+    }
+
+    private static let mostUnread = 4 << 20
+
+    private func read(_ bytes: Int, on number: UInt64) {
+        guard var session = sessions[number] else { return }
+        session.unread -= bytes
+        sessions[number] = session
+        if session.unread <= Self.mostUnread { link?.hold(number, false) }
+    }
+
+    private func worker(for number: UInt64) -> Worker {
+        Worker { [weak self] in self?.run($0, on: number) }
+    }
+
+    /// Has the connection's worker do this next. If it fails, a later connection may do better.
+    private func add(on number: UInt64, _ work: @escaping @Sendable () async throws -> [NearbyStep]) {
+        sessions[number]?.worker.add {
+            do { return try await work() } catch {
+                log.error("Not done: \(error, privacy: .public)")
+                return []
+            }
         }
     }
 
@@ -177,19 +288,31 @@ final class Nearby {
                 if let name = session.name { tried[name] = device }
                 update()
                 note(session.connection)
-                exchangePrekeys(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
+                add(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
+                add(on: number) { try session.connection.updateTransfers() }
             case .otherIsCurrent: note(session.connection)
             case .conflict:
                 sessions[number]?.isSettled = true
                 note(session.connection, isConflict: true)
             case .otherRemoved, .thisRemoved: sessions[number]?.isSettled = true
             case .savePrekeys(let secrets):
-                exchangePrekeys(on: number) { [storage] in try await storage.sendPrekeys(secrets, on: session.connection) }
+                add(on: number) { [storage] in try await storage.sendPrekeys(secrets, on: session.connection) }
             case .keepPrekeys:
-                exchangePrekeys(on: number) { [storage] in
+                add(on: number) { [storage] in
                     try await storage.keepPrekeys(from: session.connection)
                     return []
                 }
+            case .transfersChanged: moved(nil)
+            case .openFileKey(let key):
+                add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }
+            case .sendMore:
+                link?.whenSent(on: number) { [weak self] in self?.add(on: number) { session.connection.sendMore() } }
+            case .progress(let transfer, let isSending, let bytes):
+                sessions[number]?.hasMoved = true
+                moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
+            case .placeFile(let transfer, let path, let name):
+                let file = ArrivedFile(transfer: transfer, path: path, name: name)
+                add(on: number) { [storage] in try await storage.place(file, on: session.connection) }
             }
         }
     }
@@ -206,15 +329,6 @@ final class Nearby {
                 // Usually another connection saved the same change first.
                 log.notice("Not saved: \(error, privacy: .public)")
                 run(connection.close(), on: number)
-            }
-        }
-    }
-
-    /// If it fails, the next connection makes up for it.
-    private func exchangePrekeys(on number: UInt64, _ work: @escaping @Sendable () async throws -> [NearbyStep]) {
-        Task {
-            do { run(try await work(), on: number) } catch {
-                log.error("No prekeys exchanged: \(error, privacy: .public)")
             }
         }
     }

@@ -2,13 +2,12 @@ import SwiftUI
 
 /// Chooses what to show, and is the same on iPhone and Mac.
 struct RootView<Main: View>: View {
+    let model: AppModel
     @ViewBuilder let main: (Identity) -> Main
 
-    @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        @Bindable var model = model
         Group {
             if let pairing = model.pairing { PairingView(pairing: pairing) } else { screen }
         }
@@ -16,7 +15,7 @@ struct RootView<Main: View>: View {
         .background(Color.boundBackground)
         .tint(.boundLink)
         .environment(model)
-        .task { await model.load() }
+        .task { await model.loadOnce() }
         #if os(iOS)
         .onChange(of: scenePhase) {
             if scenePhase != .inactive { Task { await model.moved(toBackground: scenePhase == .background) } }

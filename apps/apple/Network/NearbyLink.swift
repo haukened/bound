@@ -1,9 +1,27 @@
 import Foundation
 import Network
 
+/// How `Nearby` reaches other devices. Tests have one without a network.
+@MainActor
+protocol Link: AnyObject {
+    func start(as name: String) throws
+    /// Advertises another name from now on.
+    func rename(to name: String)
+    /// Connects to the device that advertises this name, if it still does.
+    func connect(to name: String) -> UInt64?
+    func send(_ bytes: Data, on number: UInt64)
+    /// Acts once everything given to `send` is on its way.
+    func whenSent(on number: UInt64, _ act: @escaping () -> Void)
+    /// Stops reading from a connection for a while.
+    func hold(_ number: UInt64, _ isHeld: Bool)
+    func close(_ number: UInt64)
+    func closeAll(except kept: UInt64?)
+    func stop()
+}
+
 /// Advertises this device to its owner's others, and lists the names that others advertise.
 @MainActor
-final class NearbyLink {
+final class NearbyLink: Link {
     enum Event {
         /// Every name on the network now, Bound's or not.
         case names(Set<String>)
@@ -62,17 +80,17 @@ final class NearbyLink {
         browser.start(queue: .main)
     }
 
-    /// Advertises another name from now on.
     func rename(to name: String) {
         listener?.service = NWListener.Service(name: name, type: Self.service)
     }
 
-    /// Connects to the device that advertises this name, if it still does.
     func connect(to name: String) -> UInt64? {
         endpoints[name].map(connections.connect)
     }
 
     func send(_ bytes: Data, on number: UInt64) { connections.send(bytes, on: number) }
+    func whenSent(on number: UInt64, _ act: @escaping () -> Void) { connections.whenSent(on: number, act) }
+    func hold(_ number: UInt64, _ isHeld: Bool) { connections.hold(number, isHeld) }
     func close(_ number: UInt64) { connections.close(number) }
     func closeAll(except kept: UInt64?) { connections.closeAll(except: kept) }
 

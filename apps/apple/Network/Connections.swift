@@ -16,6 +16,10 @@ final class Connections {
     private let handle: (Event) -> Void
     private var open: [UInt64: NWConnection] = [:]
     private var lastNumber: UInt64 = 0
+    /// How many sends the network hasn't taken yet, and what to do once it has.
+    private var unsent: [UInt64: (count: Int, then: (() -> Void)?)] = [:]
+    /// Connections that aren't read from now, and whether they were about to be.
+    private var held: [UInt64: Bool] = [:]
 
     init(handle: @escaping (Event) -> Void) {
         self.handle = handle
@@ -63,12 +67,38 @@ final class Connections {
     }
 
     func send(_ bytes: Data, on number: UInt64) {
-        open[number]?.send(content: bytes, completion: .idempotent)
+        guard let connection = open[number] else { return }
+        unsent[number, default: (0, nil)].count += 1
+        connection.send(content: bytes, completion: .contentProcessed { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, var state = self.unsent[number] else { return }
+                state.count -= 1
+                let then = state.count == 0 ? state.then : nil
+                if state.count == 0 { state.then = nil }
+                self.unsent[number] = state
+                then?()
+            }
+        })
+    }
+
+    /// Calls this once the network has taken everything so far, so that a slow one isn't flooded.
+    func whenSent(on number: UInt64, _ act: @escaping () -> Void) {
+        guard open[number] != nil else { return }
+        if unsent[number]?.count ?? 0 == 0 { act() } else { unsent[number]?.then = act }
+    }
+
+    /// Stops reading from a connection, which slows the other side down, or goes on.
+    func hold(_ number: UInt64, _ isHeld: Bool) {
+        if isHeld {
+            if held[number] == nil { held[number] = false }
+        } else if held.removeValue(forKey: number) == true, let connection = open[number] {
+            receive(from: connection, number)
+        }
     }
 
     /// Closes a connection once everything is sent.
     func close(_ number: UInt64) {
-        guard let connection = open.removeValue(forKey: number) else { return }
+        guard let connection = forget(number) else { return }
         connection.stateUpdateHandler = nil
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
             // Gives the last bytes time to leave before the connection is torn down.
@@ -82,10 +112,15 @@ final class Connections {
 
     /// Gives up on a connection, as if the other side had closed it.
     func lost(_ number: UInt64) {
-        guard let connection = open.removeValue(forKey: number) else { return }
+        guard let connection = forget(number) else { return }
         connection.stateUpdateHandler = nil
         connection.cancel()
         handle(.closed(number))
+    }
+
+    private func forget(_ number: UInt64) -> NWConnection? {
+        (unsent[number], held[number]) = (nil, nil)
+        return open.removeValue(forKey: number)
     }
 
     /// Finds out whether an error means that Local Network is off.
@@ -94,12 +129,14 @@ final class Connections {
     }
 
     private func receive(from connection: NWConnection, _ number: UInt64) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] data, _, isComplete, error in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 18) { [weak self] data, _, isComplete, error in
             MainActor.assumeIsolated {
                 guard let self, self.open[number] != nil else { return }
                 if let data, !data.isEmpty { self.handle(.received(number, data)) }
                 if isComplete || error != nil {
                     self.lost(number)
+                } else if self.held[number] != nil {
+                    self.held[number] = true
                 } else {
                     self.receive(from: connection, number)
                 }

@@ -21,18 +21,24 @@ struct OwnKeys: Codable, Sendable {
             )
         }
         let background = try access(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage)
-        #if targetEnvironment(simulator)
-        // The simulator can't use a key that checks presence. The app still asks for it.
-        let present = background
-        #else
-        let present = try access(kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence])
-        #endif
+        let present = try canCheckPresence
+            ? access(kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence]) : background
         return try OwnKeys(
             inHardware: true,
             signing: SecureEnclave.P256.Signing.PrivateKey(accessControl: background).dataRepresentation,
             agreement: SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: background).dataRepresentation,
             admin: SecureEnclave.P256.Signing.PrivateKey(accessControl: present).dataRepresentation
         )
+    }
+
+    /// Whether the key itself can check that the owner is there. The app asks in any case.
+    private static var canCheckPresence: Bool {
+        #if targetEnvironment(simulator)
+        false
+        #else
+        // Nobody is there while tests run. Release builds have no profiles.
+        profile == nil
+        #endif
     }
 
     func publicKeys() throws -> DeviceKeys {
@@ -72,19 +78,29 @@ struct OwnKeys: Codable, Sendable {
 
     /// Opens an owner secret that another device sealed for this one.
     func open(_ secret: SealedOwnerSecret) throws -> NewSecret {
-        let suite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256, info = Data("bound/v1/owner-secrets".utf8)
+        let info = Data("bound/v1/owner-secrets".utf8)
+        return NewSecret(number: secret.number, bytes: try open(secret.ciphertext, share: secret.encapsulatedKey, info: info))
+    }
+
+    /// Opens the outer seal of a file key.
+    func open(_ key: SealedFileKey) throws -> Data {
+        try open(key.ciphertext, share: key.encapsulatedKey, info: Data("bound/v1/transfer/device".utf8), context: key.context)
+    }
+
+    private func open(_ sealed: Data, share: Data, info: Data, context: Data = Data()) throws -> Data {
+        let suite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
         var recipient = if inHardware {
             try HPKE.Recipient(
                 privateKey: SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: agreement),
-                ciphersuite: suite, info: info, encapsulatedKey: secret.encapsulatedKey
+                ciphersuite: suite, info: info, encapsulatedKey: share
             )
         } else {
             try HPKE.Recipient(
                 privateKey: P256.KeyAgreement.PrivateKey(rawRepresentation: agreement),
-                ciphersuite: suite, info: info, encapsulatedKey: secret.encapsulatedKey
+                ciphersuite: suite, info: info, encapsulatedKey: share
             )
         }
-        return NewSecret(number: secret.number, bytes: try recipient.open(secret.ciphertext))
+        return try recipient.open(sealed, authenticating: context)
     }
 
     private static func access(_ when: CFString, _ flags: SecAccessControlCreateFlags) throws -> SecAccessControl {

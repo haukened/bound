@@ -8,6 +8,7 @@ folder=$([ "$profile" = dev ] && echo debug || echo "$profile")
 out=apps/apple/Generated
 export IPHONEOS_DEPLOYMENT_TARGET=26.0 MACOSX_DEPLOYMENT_TARGET=26.0
 
+command -v rustup cargo >/dev/null || { echo "Install Rust first: https://rustup.rs" >&2; exit 1; }
 targets=(aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin)
 rustup target add "${targets[@]}" 2>/dev/null
 for target in "${targets[@]}"; do

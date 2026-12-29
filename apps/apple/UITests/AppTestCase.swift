@@ -56,4 +56,53 @@ class AppTestCase: XCTestCase {
         guard let folder = ProcessInfo.processInfo.environment["SCREENSHOTS"] else { return }
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: folder).appending(path: "\(name).png"))
     }
+
+    /// A device that can be opened, and says how its keys are kept.
+    func row(_ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name), Software keys")).firstMatch
+    }
+
+    func openScanner() {
+        app.buttons["Add a device"].tap()
+        allowCamera()
+    }
+
+    func allowCamera() {
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 30))
+        allow.tap()
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+    }
+
+    func type(_ digits: some StringProtocol) {
+        app.buttons["Enter code"].tap()
+        let field = app.textFields["Code, 8 digits"]
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.typeText(String(digits.prefix(5)))
+        capture("21-type")
+        field.typeText(String(digits.dropFirst(5)))
+    }
+
+    func wait(for what: String, _ isDone: @escaping () -> Bool) {
+        let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
+        done.expectationDescription = what
+        wait(for: [done], timeout: 30)
+    }
+
+    /// Sets the app up, adds a Mac, and has both find each other.
+    func pairWithMac() throws -> OtherDevice {
+        createIdentity()
+        app.buttons["Later"].tap()
+        let mac = try OtherDevice()
+        openScanner()
+        try type(mac.showDigits())
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        wait(for: "the other device to finish") { mac.finished }
+        try mac.meetOthers()
+        wait(for: "keys to encrypt files with") { mac.hasPrekeys && mac.isNearAnother }
+        XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
+        return mac
+    }
 }
