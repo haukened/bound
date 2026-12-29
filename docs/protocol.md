@@ -184,7 +184,7 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 
 | Part | Readable by the relay | Contents |
 |---|---|---|
-| Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size and count |
+| Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size |
 | Wrapped keys | Yes (cannot open) | For each device: recipient type, device ID, prekey ID, wrapped file key |
 | Upload authorization | Yes | Sender signature over the hash of the parts above |
 | Payload | No | File in 1 MiB chunks |
@@ -192,9 +192,23 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 
 - The transfer ID is a random 128-bit value created once per send. Retries reuse it.
 - `file_key` is 32 random bytes. Payload and manifest keys are derived from it with HKDF-SHA256 and different labels.
-- Payload chunks use AES-256-GCM. The nonce contains the chunk number and a final-chunk flag, so truncation and reordering are detected.
+- Payload chunks use AES-256-GCM. The nonce is 3 zero bytes, the chunk number (8 bytes, big-endian, from 0) and a byte that is 1 for the last chunk, so truncation and reordering are detected. An empty file is one empty chunk.
 - The manifest signature also covers the transfer ID, recipient identity and a hash of the preamble and wrapped keys. A recipient therefore cannot pass the transfer on as if it were addressed to someone else.
 - Section lengths are computable before encryption, so everything can be written in one pass.
+
+```text
+preamble     = [1, suite, transfer ID, sender device ID, recipient identity ID, expires_at,
+                payload length, manifest length, part size]
+wrapped_keys = [[0, device ID, prekey ID, sealed key], ...]
+manifest     = [name, media type, size, SHA-256, thumbnail or null]
+```
+
+- These use the same strict encoding as the [identity log](#identity-log). Suite 1 is the one described here. Lengths are of the encrypted sections. The number of parts follows from them.
+- Transfer and prekey IDs are 16 bytes. Wrapped keys are in order of their device IDs, 1 to 256 of them, with no device twice.
+- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The upload authorization signs `bound/v1/transfer/upload` and that hash. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
+- The manifest is encrypted as one AES-256-GCM message with an all-zero nonce, since its key is used once. Inside are its encoded length (4 bytes, big-endian), the signature, the encoded manifest, and zeros up to a multiple of 1,024 bytes, so its length doesn't give away the name's.
+- The HKDF labels are `bound/v1/transfer/payload` and `bound/v1/transfer/manifest`, with an empty salt.
+- A name is at most 1,024 bytes, a media type 255 and a thumbnail 64 KiB.
 
 ### Wrapping the file key
 

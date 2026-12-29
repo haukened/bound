@@ -19,6 +19,7 @@ mod store;
 mod sync;
 #[cfg(feature = "store-tests")]
 pub mod store_tests;
+mod transfer;
 mod typed_code;
 
 pub use bound_wire::{UnreadableCode, read_device_code};
@@ -36,4 +37,7 @@ pub use store::{
     save_conflicting, save_identity,
 };
 pub use sync::{LogSync, Synced, SyncStep};
+pub use transfer::{
+    FileKey, Payload, manifest_to_sign, open_manifest, seal_manifest, sealed_manifest_bytes, upload_to_sign,
+};
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};

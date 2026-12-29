@@ -13,6 +13,7 @@ mod frame;
 mod log;
 mod pairing;
 mod sync;
+mod transfer;
 
 pub use cbor::Malformed;
 pub use enrollment::{EnrollmentMessage, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment};
@@ -20,3 +21,7 @@ pub use frame::{Frame, FrameReader, TooLong, write_frame};
 pub use log::{MAX_ENTRY_BYTES, MAX_LOG_ENTRIES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
 pub use pairing::{MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, write_device_code, write_person_code};
 pub use sync::{LogEntries, LogHead, decode_log_entries, decode_log_head, encode_log_entries, encode_log_head};
+pub use transfer::{
+    MAX_FILE_NAME_BYTES, MAX_THUMBNAIL_BYTES, MAX_WRAPPED_KEYS, decode_manifest, decode_preamble, decode_wrapped_keys, encode_manifest, encode_preamble,
+    encode_wrapped_keys, read_signed_manifest, signed_manifest_bytes, write_signed_manifest,
+};

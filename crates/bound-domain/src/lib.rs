@@ -9,6 +9,7 @@ mod entry;
 mod keys;
 mod log;
 mod pairing;
+mod transfer;
 
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
 pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signed, Signer};
@@ -16,4 +17,7 @@ pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MergeOutcome, RejectedEntry, RejectedLog};
 pub use pairing::{
     Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses, TypedCode,
+};
+pub use transfer::{
+    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
 };
