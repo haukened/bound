@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use bound_domain::{
-    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, Policy, Signature, Signed, Signer,
+    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signature, Signed, Signer,
 };
 use minicbor::{Decoder, data::Type};
 
@@ -97,37 +97,53 @@ fn write_entry(e: &mut Writer, entry: &Entry) -> Written {
     e.array(entry.signatures().len() as u64)?;
     for signed in entry.signatures() {
         e.array(2)?;
-        match signed.by {
-            Signer::Device(id) => e.bytes(&id.0)?,
-            Signer::Recovery => e.null()?,
-        };
+        write_signer(e, signed.by)?;
         e.bytes(&signed.signature.0)?;
     }
+    Ok(())
+}
+
+fn write_signer(e: &mut Writer, signer: Signer) -> Written {
+    match signer {
+        Signer::Device(id) => e.bytes(&id.0)?,
+        Signer::Recovery => e.null()?,
+    };
+    Ok(())
+}
+
+fn write_recovery(e: &mut Writer, recovery: &RecoveryKeys, sealed_secrets: &[u8]) -> Written {
+    e.bytes(recovery.signing_key.as_bytes())?.bytes(recovery.agreement_key.as_bytes())?.bytes(sealed_secrets)?;
     Ok(())
 }
 
 fn write_content(e: &mut Writer, content: &EntryContent) -> Written {
     e.array(6)?.u8(VERSION)?.u64(content.sequence)?.bytes(&content.previous.0)?.u64(content.claimed_time)?;
     match &content.change {
-        Change::Create { device, recovery_key } => {
-            e.u8(0)?.array(2)?;
+        Change::Create { device, recovery, sealed_secrets } => {
+            e.u8(0)?.array(4)?;
             write_device(e, device)?;
-            e.bytes(recovery_key.as_bytes())?;
+            write_recovery(e, recovery, sealed_secrets)?;
         }
         Change::Enroll { device, policy } => {
             e.u8(1)?.array(2)?;
             write_device(e, device)?;
             write_policy(e, policy)?;
         }
-        Change::Revoke { device, sealed_discovery_key } => {
-            e.u8(2)?.array(2)?.bytes(&device.0)?.bytes(sealed_discovery_key)?;
+        Change::Revoke { device, sealed_secrets } => {
+            e.u8(2)?.array(2)?.bytes(&device.0)?.array(sealed_secrets.len() as u64)?;
+            for secret in sealed_secrets {
+                e.array(2)?;
+                write_signer(e, secret.to)?;
+                e.bytes(&secret.sealed)?;
+            }
         }
         Change::SetPolicy { device, policy } => {
             e.u8(3)?.array(2)?.bytes(&device.0)?;
             write_policy(e, policy)?;
         }
-        Change::ReplaceRecoveryKey { recovery_key } => {
-            e.u8(4)?.array(1)?.bytes(recovery_key.as_bytes())?;
+        Change::ReplaceRecoveryKey { recovery, sealed_secrets } => {
+            e.u8(4)?.array(3)?;
+            write_recovery(e, recovery, sealed_secrets)?;
         }
         Change::SetRelay { sealed_relay } => {
             e.u8(5)?.array(1)?;
@@ -169,11 +185,7 @@ fn read_entry(d: &mut Decoder) -> Result<Entry, Malformed> {
     let mut signatures = Vec::new();
     for _ in 0..count {
         expect_array(d, 2)?;
-        let by = match read_optional(d)? {
-            Some(id) => Signer::Device(DeviceId(exact(id)?)),
-            None => Signer::Recovery,
-        };
-        signatures.push(Signed { by, signature: Signature(exact(d.bytes()?)?) });
+        signatures.push(Signed { by: read_signer(d)?, signature: Signature(exact(d.bytes()?)?) });
     }
     let signed_bytes = signed_bytes(&content);
     Ok(Entry::from_encoded(content, signed_bytes, signatures))
@@ -194,16 +206,44 @@ fn read_content(d: &mut Decoder) -> Result<EntryContent, Malformed> {
 
 fn read_change(d: &mut Decoder) -> Result<Change, Malformed> {
     let kind = d.u8()?;
-    expect_array(d, if kind < 4 { 2 } else { 1 })?;
+    let fields = match kind {
+        0 => 4,
+        4 => 3,
+        5 => 1,
+        _ => 2,
+    };
+    expect_array(d, fields)?;
     Ok(match kind {
-        0 => Change::Create { device: read_device(d)?, recovery_key: read_key(d)? },
+        0 => Change::Create { device: read_device(d)?, recovery: read_recovery(d)?, sealed_secrets: d.bytes()?.to_vec() },
         1 => Change::Enroll { device: read_device(d)?, policy: read_policy(d)? },
-        2 => Change::Revoke { device: DeviceId(exact(d.bytes()?)?), sealed_discovery_key: d.bytes()?.to_vec() },
+        2 => Change::Revoke { device: DeviceId(exact(d.bytes()?)?), sealed_secrets: read_sealed_secrets(d)? },
         3 => Change::SetPolicy { device: DeviceId(exact(d.bytes()?)?), policy: read_policy(d)? },
-        4 => Change::ReplaceRecoveryKey { recovery_key: read_key(d)? },
+        4 => Change::ReplaceRecoveryKey { recovery: read_recovery(d)?, sealed_secrets: d.bytes()?.to_vec() },
         5 => Change::SetRelay { sealed_relay: read_optional(d)?.map(<[u8]>::to_vec) },
         _ => return Err(Malformed::Invalid),
     })
+}
+
+fn read_signer(d: &mut Decoder) -> Result<Signer, Malformed> {
+    Ok(match read_optional(d)? {
+        Some(id) => Signer::Device(DeviceId(exact(id)?)),
+        None => Signer::Recovery,
+    })
+}
+
+fn read_recovery(d: &mut Decoder) -> Result<RecoveryKeys, Malformed> {
+    Ok(RecoveryKeys { signing_key: read_key(d)?, agreement_key: read_key(d)? })
+}
+
+fn read_sealed_secrets(d: &mut Decoder) -> Result<Vec<SealedSecret>, Malformed> {
+    let count = d.array()?.ok_or(Malformed::NotCanonical)?;
+    let mut secrets = Vec::new();
+    // The entry's size limits how many there can be.
+    for _ in 0..count {
+        expect_array(d, 2)?;
+        secrets.push(SealedSecret { to: read_signer(d)?, sealed: d.bytes()?.to_vec() });
+    }
+    Ok(secrets)
 }
 
 fn read_device(d: &mut Decoder) -> Result<Device, Malformed> {

@@ -28,13 +28,13 @@ A device with any restriction can't sign changes to devices or policy. Otherwise
 
 Changes signed by a device use its admin key, which requires user presence (biometric or passcode) every time.
 
-Device names are stored in the log encrypted for the owner's own devices, and for a recovery encryption key so they can be shown during recovery.
+Device names and relay details are stored in the log encrypted with a secret that only the owner's devices share. The recovery key can open that secret too, so names can be shown during recovery ([protocol.md](protocol.md#identity-log)).
 
 ## Keeping devices in sync
 
 Devices exchange missing log entries whenever they connect, over LAN or through the relay. No relay is needed: a LAN-only installation syncs the next time both devices are on the same network. Until then, a device may act on an older log, as described under revocation limits.
 
-Removing a device also replaces the discovery key and stops the relay from accepting that device's requests.
+Removing a device also replaces the shared secret, and with it the discovery key, and stops the relay from accepting that device's requests.
 
 ## Conflicts and stolen devices
 

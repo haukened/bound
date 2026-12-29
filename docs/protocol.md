@@ -36,14 +36,23 @@ policy     = [may_send, may_receive, may_use_relay]
 
 | Type | Body |
 |---|---|
-| 0 Create | `[device, recovery_key]` |
+| 0 Create | `[device, signing_key, agreement_key, sealed_secrets]` |
 | 1 Enroll | `[device, policy]` |
-| 2 Revoke | `[device ID, sealed_discovery_key]` |
+| 2 Revoke | `[device ID, [[reader, sealed_secret], ...]]` |
 | 3 Set policy | `[device ID, policy]` |
-| 4 Replace recovery key | `[recovery_key]` |
+| 4 Replace recovery key | `[signing_key, agreement_key, sealed_secrets]` |
 | 5 Set relay | `[sealed_relay or null]` |
 
-Public keys are 33-byte compressed points starting with 2 or 3, signatures are 64 bytes (`r` then `s`), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software.
+Public keys are 33-byte compressed points starting with 2 or 3, signatures are 64 bytes (`r` then `s`), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software. In types 0 and 4, the two keys are the recovery key's.
+
+**Owner secrets** are 32 random bytes shared by all the owner's devices. The first is made with the identity, and a new one whenever a device is removed.
+
+- **Who gets them:** a revoke entry holds the new secret for every device that remains, in order of their IDs, and then for the recovery key (reader null). Any other list is rejected, so no device is left out by mistake. Create holds the first secret for the recovery key, and a replacement holds all of them for the new one. A new device gets them while [enrolling](#enrollment).
+- **How they're sealed:** HPKE as for [file keys](#wrapping-the-file-key), in base mode to the reader's agreement key, with `info` `bound/v1/owner-secrets`. The result is the 65-byte key share, then the ciphertext of one or more secrets, oldest first.
+- **What comes from them:** HKDF-SHA256 with an empty salt gives the discovery key (`bound/v1/discovery`) and the log key (`bound/v1/log`), 32 bytes each.
+- **Names and relay details** are sealed with AES-256-GCM under the log key: a random 12-byte nonce, then the ciphertext. The associated data is `name` and the device ID, or `relay`. The secret to use is the newest one before that entry, so its number is the count of revoke entries before it.
+
+**Recovery key.** 32 random bytes, shown as 24 BIP-39 words. HKDF-SHA256 with an empty salt gives two 32-byte seeds, labelled `bound/v1/recovery/signing` and `bound/v1/recovery/agreement`. Each becomes a P-256 key pair with the `DeriveKeyPair` function of HPKE.
 
 Two devices that change the log while apart create a conflict. To make this rare, a device fetches the latest log from the relay, if one is reachable, before signing a change. A conflict is resolved with the recovery key.
 
@@ -127,7 +136,7 @@ Either side can decline until it has signed for good: N when it sends its signat
 
 These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 1 MiB. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
 
-**Owner secrets** are 32 random bytes shared by all the owner's devices. The [discovery key](#lan) and the key for names and relay details in the log come from them. A new one is made whenever a device is removed. A new device gets all of them, oldest first, so it can read the whole log.
+A new device gets all the [owner secrets](#identity-log), oldest first, so it can read the whole log.
 
 **Messages.** Each side's hello is its first message inside the channel, except that a scanning device's hello is already in the message that opened it. Each direction has its own AES-256-GCM key and base nonce, derived with these labels, using the HPKE exporter after a QR code: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
 
@@ -184,7 +193,7 @@ Each device publishes signed batches of 100 one-time prekeys and one fallback pr
 
 ## LAN
 
-**Discovery.** Devices advertise `_bound._tcp` with a random instance name and a tag: HMAC of the current 15-minute period under the identity's discovery key. Only the owner's devices recognize it. The discovery key is replaced whenever a device is removed. The removal entry contains the new key, wrapped for each remaining device. Devices keep recognizing the previous tag until every remaining device has synced, so one that missed the removal can still be found and told.
+**Discovery.** Devices advertise `_bound._tcp` with a random instance name and a tag: HMAC of the current 15-minute period under the identity's discovery key. Only the owner's devices recognize it. The discovery key is replaced whenever a device is removed. It comes from the new owner secret in the removal entry. Devices keep recognizing the previous tag until every remaining device has synced, so one that missed the removal can still be found and told.
 
 **Before TLS.** A TLS server reveals its certificate, and so its permanent key, to anyone who connects. Therefore both sides first prove they know the discovery key (a MAC over fresh nonces from both), or, while adding a device, use the [enrollment](#enrollment) channel instead of TLS. Without that proof, the connection closes with nothing revealed.
 

@@ -8,47 +8,19 @@ use bound_domain::*;
 use bound_wire::{
     EnrollmentMessage as Message, MAX_ENROLLMENT_BYTES, Malformed, UnsignedEntry, decode_enrollment, encode_enrollment, read_device_code,
 };
-use common::{at, check_vectors, hex, rng};
-use p256::ecdsa::{SigningKey, signature::Signer as _};
+use common::{Counting, at, check_vectors, device, hex, name, public, rng, sign};
 
-fn key(n: u8) -> SigningKey {
-    SigningKey::from_slice(&[n; 32]).unwrap()
-}
-fn public(n: u8) -> PublicKey {
-    PublicKey::from_compressed(key(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
-}
-fn sign(n: u8, bytes: &[u8]) -> Signature {
-    let signature: p256::ecdsa::Signature = key(n).sign(bytes);
-    Signature(signature.to_bytes().into())
-}
-fn name(text: &str) -> DeviceName {
-    DeviceName::new(text).unwrap()
-}
-
-/// The phone has keys 1 to 3, the Mac 4 to 6, and the recovery key is 200.
+/// The phone has keys 1 to 3, and the Mac 4 to 6.
 const PHONE_ADMIN: u8 = 3;
 const MAC_ADMIN: u8 = 6;
-const RECOVERY: u8 = 200;
 
-fn device(first: u8) -> NewDevice {
-    NewDevice {
-        signing_key: public(first),
-        agreement_key: public(first + 1),
-        admin_key: public(first + 2),
-        protection: KeyProtection::Hardware,
-    }
-}
 fn phone_id() -> DeviceId {
     DeviceId::of(&public(1))
 }
 fn phones_log() -> IdentityLog {
-    let change = Change::Create { device: device(1).with_sealed_name(vec![1; 30]), recovery_key: public(RECOVERY) };
-    let entry = UnsignedEntry::new(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time: 100, change });
-    let signatures = vec![
-        Signed { by: Signer::Device(phone_id()), signature: sign(PHONE_ADMIN, entry.signed_bytes()) },
-        Signed { by: Signer::Recovery, signature: sign(RECOVERY, entry.signed_bytes()) },
-    ];
-    IdentityLog::start(entry.with_signatures(signatures)).unwrap()
+    let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut Counting(0)).unwrap();
+    let signature = sign(PHONE_ADMIN, new.pending.to_sign());
+    new.pending.finish(signature).unwrap()
 }
 fn secrets() -> Vec<OwnerSecret> {
     vec![OwnerSecret([7; 32]), OwnerSecret([8; 32])]
@@ -71,7 +43,7 @@ impl Pair {
     }
     /// The phone's user approves.
     fn offer(&mut self) -> Vec<u8> {
-        let to_sign = self.phone.approve(&self.log, Policy::UNRESTRICTED, vec![2; 30], 200).unwrap();
+        let to_sign = self.phone.approve(&self.log, Policy::UNRESTRICTED, &secrets()[1], 200, &mut Counting(0)).unwrap();
         self.phone.signed(&self.log, sign(PHONE_ADMIN, &to_sign)).unwrap()
     }
     /// The Mac signs the offer.
@@ -93,6 +65,8 @@ fn both_devices_end_with_the_same_log() {
 
     let mac = log.active(&DeviceId::of(&public(4))).unwrap();
     assert_eq!((mac.policy, log.devices().count()), (Policy::UNRESTRICTED, 2));
+    let id = mac.device.id();
+    assert_eq!(open_name(&secrets()[1], &id, &mac.device.sealed_name), Ok(name("My Mac")));
 }
 
 #[test]
@@ -124,7 +98,7 @@ fn nothing_is_added_without_approval() {
     // The new device can't push ahead.
     let accepted = encode_enrollment(&Message::Accepted(sign(MAC_ADMIN, b"")));
     assert_eq!(pair.phone.receive(&accepted, &pair.log), Err(Failed));
-    assert!(pair.phone.approve(&pair.log, Policy::UNRESTRICTED, vec![], 0).is_err(), "over after that");
+    assert!(pair.phone.approve(&pair.log, Policy::UNRESTRICTED, &secrets()[1], 0, &mut rng()).is_err(), "over after that");
 }
 
 #[test]
@@ -132,7 +106,7 @@ fn either_side_can_say_no() {
     let mut pair = Pair::new(false);
     let no = pair.phone.decline().unwrap();
     assert_eq!(pair.mac.receive(&no), Ok(JoiningStep::Declined));
-    assert!(pair.phone.approve(&pair.log, Policy::UNRESTRICTED, vec![], 0).is_err());
+    assert!(pair.phone.approve(&pair.log, Policy::UNRESTRICTED, &secrets()[1], 0, &mut rng()).is_err());
 
     let mut pair = Pair::new(true);
     pair.offer();
@@ -172,7 +146,7 @@ fn the_new_device_checks_what_it_signs() {
         Message::Offer { log: log.clone(), entry: log[0].clone() },
         Message::Offer { log: log.clone(), entry: resigned(enroll(device(7).with_sealed_name(vec![])), PHONE_ADMIN) },
         Message::Offer { log: log.clone(), entry: resigned(enroll(other_admin), PHONE_ADMIN) },
-        Message::Offer { log: log.clone(), entry: resigned(Change::Revoke { device: phone_id(), sealed_discovery_key: vec![] }, PHONE_ADMIN) },
+        Message::Offer { log: log.clone(), entry: resigned(Change::Revoke { device: phone_id(), sealed_secrets: vec![] }, PHONE_ADMIN) },
         Message::Welcome(secrets()),
         Message::ExistingHello(name("Again")),
     ];
@@ -201,7 +175,7 @@ fn the_existing_device_checks_the_answer() {
     let mut phone = Approval::new(phone_id());
     let copy = Joining::new(device(1), false);
     phone.receive(&copy.hello(name("Copy")), &pair.log).unwrap();
-    let to_sign = phone.approve(&pair.log, Policy::UNRESTRICTED, vec![], 0).unwrap();
+    let to_sign = phone.approve(&pair.log, Policy::UNRESTRICTED, &secrets()[1], 0, &mut rng()).unwrap();
     phone.signed(&pair.log, sign(PHONE_ADMIN, &to_sign)).unwrap();
     let accepted = encode_enrollment(&Message::Accepted(sign(PHONE_ADMIN, &to_sign)));
     assert_eq!(phone.receive(&accepted, &pair.log), Err(Failed));
@@ -281,7 +255,7 @@ fn a_scan_ends_with_both_devices_in_the_log() {
     phone.receive(&macs_hello, &log).unwrap();
     mac.confirm().unwrap();
 
-    let to_sign = phone.approve(&log, Policy::UNRESTRICTED, vec![2; 30], 200).unwrap();
+    let to_sign = phone.approve(&log, Policy::UNRESTRICTED, &secrets()[1], 200, &mut Counting(0)).unwrap();
     let offer = phone.signed(&log, sign(PHONE_ADMIN, &to_sign)).unwrap();
     let Ok(JoiningStep::Sign(to_sign)) = mac.receive(&send(&mut phones_end, &mut macs_end, &offer)) else { panic!() };
     let accepted = send(&mut macs_end, &mut phones_end, &mac.signed(sign(MAC_ADMIN, &to_sign)).unwrap());

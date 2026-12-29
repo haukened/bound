@@ -14,6 +14,7 @@ pub const MAX_ENROLLMENT_BYTES: usize = 1024 * 1024;
 /// What two devices say while one joins the other's identity. The channel is already private and
 /// delivers each message once and in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::large_enum_variant, reason = "only one exists at a time")]
 pub enum EnrollmentMessage {
     /// The existing device introduces itself.
     ExistingHello(DeviceName),
