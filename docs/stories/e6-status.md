@@ -1,11 +1,11 @@
 # E6: Status and notifications
 
 ## E6-01 Understand transfer states
-**As a** sender **I want** plain status messages **so that** I always know whether I can put my phone away.
+**As a** sender **I want** exact statuses **so that** I always know whether I can put my phone away.
 
 M2 · Size M · Depends on: E2-01 · Spec: [states](../delivery.md#sender-visible-states), [messages](../ux.md#sending-share-sheet)
 
-- Given any state, then its message says whether the phone must stay on.
+- Given any state, then its text matches the [table](../ux.md#sending-share-sheet), and "Sent" never appears before the relay has the whole file.
 - Given the app restarts, then every transfer shows its correct state.
 - Given an unknown error, then it's shown as failed, never as sent.
 
@@ -14,9 +14,9 @@ M2 · Size M · Depends on: E2-01 · Spec: [states](../delivery.md#sender-visibl
 
 M2 · Size M · Depends on: E3-02, E5-04 · Spec: [receipts](../protocol.md#receipts)
 
-- Given the receiver saved and verified the file, then I see "Saved on My Mac" once my app has the receipt.
+- Given the receiver saved and verified the file, then I see "Delivered" once my app has the receipt.
 - Given a receipt with an invalid signature or from an inactive device, then it's ignored and recorded as an error.
-- Given the receiver can't open a file, then I see "Failed" with the reason and can send it again.
+- Given the receiver can't open a file, then I see "Not delivered" with the reason and can send it again.
 - Given the relay claims delivery without a valid receipt, then "Delivered" isn't shown.
 
 ## E6-03 Be notified
@@ -24,7 +24,7 @@ M2 · Size M · Depends on: E3-02, E5-04 · Spec: [receipts](../protocol.md#rece
 
 M3 · Size S · Depends on: E4-02, E5-02, E6-01 · Spec: [sending](../ux.md#sending-share-sheet)
 
-- Given an upload finishes in the background, then I get a "Stored" notification.
+- Given an upload finishes in the background, then I get a "Sent" notification.
 - Given default settings, then lock-screen notifications don't show filenames.
 - Given notifications are denied, then the same information is in the app.
 

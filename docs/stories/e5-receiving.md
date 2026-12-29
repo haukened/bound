@@ -14,7 +14,7 @@ M2 · Size S · Depends on: E1-01 · Spec: [receiving](../ux.md#receiving-mac)
 M2 · Size M · Depends on: E3-02, E5-01 · Spec: [accepting](../delivery.md#accepting)
 
 - Given automatic saving is off, then I see sender, name, type and size before anything is saved.
-- Given I decline, then the sender sees "Declined" and any relay copy is deleted.
+- Given I decline, then the sender sees "Not delivered, declined" and any relay copy is deleted.
 - Given I ignore it, then it stays available until expiry.
 - Given an unknown device, then I never see a prompt.
 

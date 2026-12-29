@@ -57,6 +57,8 @@ Automatic saving is available only for files from the owner's own devices. It is
 
 ## Sender-visible states
 
+These are internal names. [ux.md](ux.md#sending-share-sheet) has the words people see. For example, Stored is shown as "Sent".
+
 | State | Meaning | Can the sender go offline? |
 |---|---|---|
 | Queued | In the outbox | No |
@@ -81,7 +83,7 @@ Every limit is configurable. These are the defaults:
 | Expiry | 7 days | Sender: a default in app settings, changeable per transfer |
 
 - **Full inbox:** the relay refuses the upload. The transfer returns to **Queued** with the reason, and the app retries when it next runs.
-- **Over the cellular limit:** the app waits for Wi-Fi and offers "Send now anyway".
+- **Over the cellular limit:** the app waits for Wi-Fi and offers **Send now**.
 
 ## Cancelling
 

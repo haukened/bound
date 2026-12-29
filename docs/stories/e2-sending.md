@@ -67,6 +67,6 @@ M3 · Size M · Depends on: E2-05, E4-02 · Spec: [cancelling](../delivery.md#ca
 M3 · Size S · Depends on: E4-01 · Spec: [limits](../delivery.md#limits)
 
 - Given a file up to 200 MB, then it uploads on cellular without asking.
-- Given a larger file, then it waits for Wi-Fi and offers "Send now anyway".
+- Given a larger file, then it waits for Wi-Fi and offers **Send now**.
 - Given I change the 200 MB threshold in settings, then the new value applies to later transfers.
 - Given I turn cellular uploads off, then nothing uploads on cellular.

@@ -24,7 +24,8 @@ Take a photo on a walk, share it to your Mac, and put your phone away. The Mac i
 | [decisions/](decisions/0001-effects-for-slow-work.md) | Reasons behind larger design choices |
 | [transports.md](transports.md) | Route selection, future offline paths |
 | [relay.md](relay.md) | Running a relay |
-| [ux.md](ux.md) | Flows and wording |
+| [ux.md](ux.md) | Screens and wording. Follows the Bound design system |
+| [help.md](help.md) | Explanations for users, kept out of the app |
 | [threat-model.md](threat-model.md) | Adversaries, controls, limits |
 | [licensing-and-release.md](licensing-and-release.md) | License exception, contributions, distribution |
 | [stories/](stories/README.md) | User stories |
@@ -99,6 +100,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-28 | v0.1 adds devices on one local network. QR with Bluetooth is planned next |
 | 2026-12-28 | CLA version 1.0 is in effect. Every contributor accepts it before their first merge |
 | 2026-12-28 | Prototypes use throwaway bundle IDs under `us.hauken` |
+| 2026-12-29 | The Bound design system decides how the apps look and sound, over any other document |
 | 2026-12-29 | P1 to P3 wait for the first TestFlight build of the real app |
 
 ## Risks
@@ -107,7 +109,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 |---|---|
 | iOS limits background uploads more than documented | P1 to P3 in the first TestFlight build, before relay sending is built |
 | A design mistake in the custom parts of the protocol | Reviewed building blocks, test vectors, outside review (E9-06) |
-| Users swipe the app away before "Stored" | Clear wording; detect and resume |
+| Users swipe the app away before "Sent" | Help explains it; detect and resume |
 | Home users can't make a relay reachable | Say so early; provide a hosted-server guide |
 | App Store rejects the license or design | Early TestFlight submission; legal review if one becomes available |
 | Name conflict | Check before public TestFlight |
