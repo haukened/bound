@@ -1,3 +1,4 @@
+#if os(iOS)
 import AVFoundation
 import SwiftUI
 
@@ -87,3 +88,4 @@ private struct Camera: UIViewRepresentable {
         }
     }
 }
+#endif

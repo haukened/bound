@@ -1,25 +1,25 @@
 import SwiftUI
 
-/// "Send to": the file, the owner's other devices, and how long it may take. Then how it goes.
+/// "Send to": the files, the owner's other devices, and how long it may take. Then how it goes.
 struct SendView: View {
-    let file: PickedFile
+    let files: [PickedFile]
     let identity: Identity
+    let close: () -> Void
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State private var chosen: DeviceInfo?
     @State private var lifetime = Lifetime.week
-    @State private var sent: TransferInfo?
+    @State private var sent: [Data] = []
     @State private var isUsed = false
 
-    init(file: PickedFile, identity: Identity, first: DeviceInfo?) {
-        (self.file, self.identity) = (file, identity)
+    init(files: [PickedFile], identity: Identity, first: DeviceInfo? = nil, close: @escaping () -> Void) {
+        (self.files, self.identity, self.close) = (files, identity, close)
         let others = identity.devices().filter { !$0.isThisDevice }
         _chosen = State(initialValue: first ?? (others.count == 1 ? others.first : nil))
     }
 
     var body: some View {
         Group {
-            if let sent { FileView(id: sent.key, identity: identity, isSheet: true) } else { choice }
+            if sent.isEmpty { choice } else if sent.count == 1 { FileView(id: sent[0], identity: identity, close: close) } else { results }
         }
         .presentationBackground(Color.boundBackground)
         .interactiveDismissDisabled(model.files.isPreparing)
@@ -29,10 +29,11 @@ struct SendView: View {
     private var choice: some View {
         Screen("Send to") {
             HStack(spacing: Space.medium) {
-                FileThumbnail(file: file)
+                FileThumbnail(file: files[0])
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(file.name).font(.body.weight(.semibold))
-                    Text(Int64(clamping: file.size), format: .byteCount(style: .file)).font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+                    Text(files.count == 1 ? files[0].name : "\(files.count) files").font(.body.weight(.semibold))
+                    Text(Int64(clamping: files.map(\.size).reduce(0, +)), format: .byteCount(style: .file))
+                        .font(.subheadline).foregroundStyle(Color.boundTextSecondary)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -60,7 +61,17 @@ struct SendView: View {
             }
         } buttons: {
             Button("Send") { send() }.buttonStyle(.boundMain).disabled(chosen == nil || isUsed)
-            Button("Cancel") { dismiss() }.buttonStyle(.boundSoft).disabled(isUsed)
+            Button("Cancel", action: close).buttonStyle(.boundSoft).disabled(isUsed)
+        }
+    }
+
+    /// Several files at once, each with a status of its own.
+    private var results: some View {
+        let shown = model.files.all.filter { sent.contains($0.key) }
+        return Screen(shown.allSatisfy { $0.status == .delivered } ? "Delivered" : "Sending") {
+            Card { ForEach(shown, id: \.key) { FileRow(file: $0, deviceName: identity.name(of: $0.device)) {} } }
+        } buttons: {
+            Button("Done", action: close).buttonStyle(.boundMain)
         }
     }
 
@@ -68,9 +79,13 @@ struct SendView: View {
         guard let chosen, !isUsed else { return }
         isUsed = true
         Task {
-            sent = await model.files.send(file, to: chosen, for: lifetime.rawValue)
-            // The reason shows first. The file is gone, so it has to be picked again.
-            if sent == nil, model.files.problem == nil { dismiss() }
+            var done: [Data] = []
+            for file in files {
+                guard let transfer = await model.files.send(file, to: chosen, for: lifetime.rawValue) else { break }
+                done.append(transfer.key)
+            }
+            // If none could go, the reason shows. The files are gone, so they have to be picked again.
+            sent = done
         }
     }
 }
@@ -108,9 +123,9 @@ private enum Lifetime: TimeInterval, CaseIterable {
 struct FileView: View {
     let id: Data
     let identity: Identity
-    var isSheet = false
+    /// Set if it's shown by itself, and not in a list's navigation.
+    var close: (() -> Void)?
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let file = model.files.all.first(where: { $0.key == id }) { screen(of: file) }
@@ -137,12 +152,12 @@ struct FileView: View {
                 Text("Open Bound on \(device) near this \(deviceKind). It will be sent then.")
             }
         } buttons: {
-            if isSheet, file.status.isOver || !isNearby { Button("Done") { dismiss() }.buttonStyle(.boundMain) }
+            if let close, file.status.isOver || !isNearby { Button("Done", action: close).buttonStyle(.boundMain) }
             if file.isSending, file.status == .waiting {
                 Button("Cancel") { Task { await model.files.cancel(file) } }.buttonStyle(.boundSoft)
             }
             if file.isSending, file.canRetry {
-                Button("Retry") { Task { await model.files.retry(file) } }.buttonStyle(isSheet ? .boundSoft : .boundMain)
+                Button("Retry") { Task { await model.files.retry(file) } }.buttonStyle(close == nil ? .boundMain : .boundSoft)
             }
         }
         .filesProblem(model.files)

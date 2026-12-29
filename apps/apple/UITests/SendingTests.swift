@@ -45,6 +45,39 @@ final class SendingTests: AppTestCase {
         capture("45-history")
     }
 
+    /// Shares two photos from Photos.
+    func testSendFromTheShareSheet() throws {
+        let mac = try pairWithMac()
+        defer { mac.stop() }
+        mac.savesAutomatically = true
+
+        let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
+        photos.launch()
+        if photos.buttons["Continue"].waitForExistence(timeout: 5) { photos.buttons["Continue"].tap() }
+        XCTAssertTrue(photos.buttons["Select"].waitForExistence(timeout: 30))
+        photos.buttons["Select"].tap()
+        let pictures = photos.images.matching(identifier: "PXGGridLayout-Info")
+        pictures.element(boundBy: 0).tap()
+        pictures.element(boundBy: 1).tap()
+        photos.buttons["Share"].firstMatch.tap()
+        let bound = photos.cells["Bound"].firstMatch
+        XCTAssertTrue(bound.waitForExistence(timeout: 30))
+        capture("46-share")
+        bound.tap()
+        XCTAssertTrue(photos.staticTexts["2 files"].waitForExistence(timeout: 30))
+        capture("47-share-send-to")
+        photos.buttons["Send"].tap()
+        wait(for: "both files") { mac.files.count { $0.status == .delivered } == 2 }
+        XCTAssertTrue(photos.staticTexts["Delivered"].firstMatch.waitForExistence(timeout: 30))
+        capture("48-share-sent")
+        photos.buttons["Done"].tap()
+
+        // The app knows about them too.
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 30))
+        photos.terminate()
+    }
+
     /// Home, below the sheet, has a button with the same name.
     private func send() {
         app.buttons.matching(identifier: "Send").allElementsBoundByIndex.last { $0.isHittable }!.tap()
