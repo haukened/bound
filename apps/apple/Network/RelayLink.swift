@@ -370,9 +370,8 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
         // The time counts from the last byte that went. The relay then puts everything on its disk.
         var web = try Self.request("PUT", upload.url, timeout: 60)
         web.setValue(upload.proof, forHTTPHeaderField: "Bound-Part")
-        let (body, response) = try await session.upload(for: web, fromFile: URL(filePath: upload.path), delegate: UploadWatcher(progress: progress))
-        guard let http = response as? HTTPURLResponse, let status = UInt16(exactly: http.statusCode) else { throw Failure.notHTTP }
-        return Answer(status: status, body: body)
+        let watcher = Watcher(progress: progress)
+        return try await carry(session.uploadTask(with: web, fromFile: URL(filePath: upload.path)), watcher) { _, _ in false }
     }
 
     /// Gets a file from byte `start` on. `take` gets it in pieces, one after the other. The answer's
@@ -383,27 +382,38 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
         // Otherwise it could come compressed, and byte numbers would mean something else.
         web.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if start > 0 { web.setValue("bytes=\(start)-", forHTTPHeaderField: "Range") }
-        let task = session.dataTask(with: web)
-        let watcher = DownloadWatcher()
+        return try await carry(session.dataTask(with: web), Watcher()) { status, bytes in
+            switch status {
+            case 200 where start == 0, 206 where start > 0: await take(bytes)
+            case 200, 206: throw Failure.wrongPart
+            default: return false
+            }
+            return true
+        }
+    }
+
+    /// Does a task to its end. `take` gets what arrives, and says whether that was a file. The rest is
+    /// the answer, which can't be long.
+    private func carry(
+        _ task: URLSessionTask, _ watcher: Watcher, take: @Sendable (UInt16, Data) async throws -> Bool
+    ) async throws -> Answer {
         task.delegate = watcher
         return try await withTaskCancellationHandler {
             task.resume()
-            // Whatever ends this early ends the download too.
+            // Whatever ends this early ends the task too.
             defer { task.cancel() }
-            var refusal = Data()
+            var body = Data()
             for try await bytes in watcher.pieces {
-                switch watcher.status {
-                case 200 where start == 0, 206 where start > 0: await take(bytes)
-                case 200, 206: throw Failure.wrongPart
-                default:
-                    refusal.append(bytes)
-                    guard refusal.count < Self.largestAnswer else { throw Failure.tooLarge }
+                guard let status = watcher.status else { throw Failure.notHTTP }
+                if try await !take(status, bytes) {
+                    body.append(bytes)
+                    guard body.count < Self.largestAnswer else { throw Failure.tooLarge }
                 }
                 watcher.took(bytes.count, of: task)
             }
             try Task.checkCancellation()
             guard let status = watcher.status else { throw Failure.notHTTP }
-            return Answer(status: status, body: refusal)
+            return Answer(status: status, body: body)
         } onCancel: {
             task.cancel()
         }
@@ -433,25 +443,9 @@ final class RelayWeb: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-/// Hears how much of an upload has gone, and follows no redirects either.
-private final class UploadWatcher: NSObject, URLSessionTaskDelegate, Sendable {
-    private let progress: @Sendable (UInt64) -> Void
-
-    init(progress: @escaping @Sendable (UInt64) -> Void) { self.progress = progress }
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64
-    ) {
-        progress(UInt64(clamping: totalBytesSent))
-    }
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
-    ) async -> URLRequest? { nil }
-}
-
-/// Passes on a download, and has the relay wait while more arrives than can be written.
-private final class DownloadWatcher: NSObject, URLSessionDataDelegate, Sendable {
+/// Hears how much of an upload has gone. Passes on what arrives, and has the relay wait while that's
+/// more than can be written. Follows no redirects.
+private final class Watcher: NSObject, URLSessionDataDelegate, Sendable {
     let pieces: AsyncThrowingStream<Data, any Error>
     var status: UInt16? { state.withLock { $0.status } }
 
@@ -465,7 +459,18 @@ private final class DownloadWatcher: NSObject, URLSessionDataDelegate, Sendable 
     private let state = Mutex(State())
     private let arriving: AsyncThrowingStream<Data, any Error>.Continuation
 
-    override init() { (pieces, arriving) = AsyncThrowingStream.makeStream() }
+    private let progress: @Sendable (UInt64) -> Void
+
+    init(progress: @escaping @Sendable (UInt64) -> Void = { _ in }) {
+        self.progress = progress
+        (pieces, arriving) = AsyncThrowingStream.makeStream()
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+    ) {
+        progress(UInt64(clamping: totalBytesSent))
+    }
 
     func took(_ count: Int, of task: URLSessionTask) {
         state.withLock { state in

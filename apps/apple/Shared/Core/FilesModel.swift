@@ -44,7 +44,7 @@ final class FilesModel {
     var problem: AppModel.Problem?
 
     /// What needs an answer from the owner.
-    var waiting: [TransferInfo] { all.filter { !$0.isSending && $0.status == .waiting } }
+    var waiting: [TransferInfo] { all.filter(\.asksOwner) }
     var isMoving: Bool { isPreparing || all.contains { !$0.status.isOver && moved[$0.id] != nil } }
 
     @ObservationIgnored private let vault: Vault
@@ -193,12 +193,15 @@ extension TransferInfo {
 
     /// The relay has all of it, so this device can go offline.
     var isSent: Bool { isSending && status == .waiting && relayCopy == .everything }
+    /// It waits for the owner's answer, and can still be had.
+    var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over }
     /// The relay hasn't heard yet that it was cancelled.
     var isCancelling: Bool { isSending && status == .cancelled && (relayCopy == .something || relayCopy == .everything) }
 
     /// A few words about where it is.
     func shownStatus(deviceName: String, reach: Reach) -> String {
-        switch status {
+        let isNearby = reach == .nearby
+        return switch status {
         case .waiting where isSent: "Sent"
         case .waiting where isSending: switch reach {
             case .nearby, .relay: "Sending"
@@ -208,7 +211,9 @@ extension TransferInfo {
             case .tooLarge(nil): "Not sent, too large"
             case .away: "Not sent, \(deviceName) not nearby"
             }
+        case .waiting where relayCopy == .over && !isNearby: "No longer available"
         case .waiting: "\(kind), \(shownSize)"
+        case .accepted where relayCopy == .over && !isNearby: "Not received, no longer available"
         case .accepted: switch reach {
             case .nearby, .relay: "Receiving"
             case .relayOffline: "Not received, relay offline"

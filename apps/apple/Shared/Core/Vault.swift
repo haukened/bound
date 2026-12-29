@@ -156,13 +156,14 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     func publishPrekeys(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) throws -> [RelayStep] {
-        try save(secrets) ? connection.publishPrekeys() : []
+        // The relay says how many are left, and it could lie. There's always room for devices nearby.
+        try save(secrets, most: Self.mostBatches - 20) ? connection.publishPrekeys() : []
     }
 
-    private func save(_ secrets: [NewPrekeySecrets]) throws -> Bool {
+    private func save(_ secrets: [NewPrekeySecrets], most: Int = mostBatches) throws -> Bool {
         for batch in secrets {
             // Far more than any device needs. One that keeps asking gets no more.
-            guard try keychain.names().filter({ $0.hasPrefix(Item.prekeys(from: batch.sender)) }).count < Self.mostBatches else { return false }
+            guard try keychain.names().filter({ $0.hasPrefix(Item.prekeys(from: batch.sender)) }).count < most else { return false }
             try keychain.save(batch.keys, as: Item.prekeys(batch))
         }
         return true

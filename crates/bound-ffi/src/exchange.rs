@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use bound_client::{Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore};
+use bound_client::{AtRelay, Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore};
 use bound_domain::{CHUNK_BYTES, DeviceId, Outcome, Problem, TransferId, TransferState, chunks};
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};
@@ -251,6 +251,15 @@ impl Exchange {
         {
             return Ok(Vec::new());
         }
+        let mut steps = Vec::new();
+        if let Some(known) = &known
+            && known.at_relay == AtRelay::Over
+            && !known.state.is_over()
+        {
+            // It's no longer at the relay, but it can still come this way.
+            self.transfers.store.lock().note_at_relay(Direction::Receiving, id, AtRelay::Nothing)?;
+            steps.push(NearbyStep::TransfersChanged);
+        }
         let answer = bound_client::on_offer(session.log(), self.me, other, &offer, known.as_ref().map(|known| known.state), now);
         match (answer, known) {
             (OnOffer::Ignore, _) => Ok(Vec::new()),
@@ -261,11 +270,12 @@ impl Exchange {
             (OnOffer::Repeat, Some(known)) => self.repeat_receipt(session, &known, false),
             (OnOffer::Open | OnOffer::Accept, _) => {
                 self.offers.insert(id, offer);
-                Ok(self.open(id).into_iter().collect())
+                steps.extend(self.open(id));
+                Ok(steps)
             }
             _ => {
                 self.offers.insert(id, offer);
-                Ok(Vec::new())
+                Ok(steps)
             }
         }
     }

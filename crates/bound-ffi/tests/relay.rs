@@ -129,7 +129,7 @@ impl TestRelay {
                     told.push(RelayStep::Save { secrets });
                 }
                 RelayStep::SavePrekeys { secrets } => {
-                    assert_eq!(secrets.iter().map(|s| (s.is_fallback, s.keys.len())).collect::<Vec<_>>(), [(false, 3200), (true, 32)]);
+                    assert!(secrets.iter().all(|s| s.keys.len() == if s.is_fallback { 32 } else { 3200 }));
                     steps.extend(connection.publish_prekeys());
                 }
                 RelayStep::Conflict => {
@@ -423,9 +423,9 @@ impl<'a> Mac<'a> {
     fn status(&self) -> Vec<TransferStatus> {
         self.inbox.transfers.list(http::now()).unwrap().into_iter().map(|file| file.status).collect()
     }
-    /// Visits the relay, and goes offline after this many bytes of files. Returns what arrived, and
-    /// where each download began.
-    fn visit(&mut self, mut bytes: usize, damage: bool) -> (Vec<Vec<u8>>, Vec<u64>) {
+    /// Visits the relay, and goes offline after this many bytes of files. The last chunk of the first
+    /// few downloads arrives damaged. Returns what arrived, and where each download began.
+    fn visit(&mut self, mut bytes: usize, mut damaged: usize) -> (Vec<Vec<u8>>, Vec<u64>) {
         let connection = RelayConnection::open(&self.app.identity(), Arc::new(TestSigner(self.app.first_key)), self.inbox.transfers.clone()).unwrap();
         let (mut steps, mut placed, mut begun) = (connection.start(), vec![], vec![]);
         while !steps.is_empty() {
@@ -448,8 +448,9 @@ impl<'a> Mac<'a> {
                     begun.push(from);
                     let (status, mut body) = self.relay.download(&request, from);
                     assert_eq!(status, if from > 0 { 206 } else { 200 });
-                    if damage {
-                        body[5] ^= 1;
+                    if damaged > 0 {
+                        damaged -= 1;
+                        *body.last_mut().unwrap() ^= 1;
                     }
                     // Networks don't respect chunks.
                     for some in body.chunks(700_001) {
@@ -487,7 +488,7 @@ fn ready<'a>(relay: &'a TestRelay, test: &str) -> (App, Outbox, Mac<'a>) {
     rusqlite::Connection::open(path).unwrap().execute("DELETE FROM prekey", []).unwrap();
     let inbox = Outbox::new(&app, &format!("{test}-mac"));
     let mut mac = Mac { app, relay, inbox, prekeys: vec![], saves_automatically: true, place: PlaceResult::Done };
-    mac.visit(0, false);
+    mac.visit(0, 0);
     relay.visit(&phone);
     let outbox = Outbox::new(&phone, test);
     (phone, outbox, mac)
@@ -502,13 +503,13 @@ fn a_file_arrives_through_the_relay() {
     visit();
 
     // It goes on where it stopped, across the relay's parts.
-    assert_eq!(mac.visit(3 * MIB, false), (vec![], vec![0]));
+    assert_eq!(mac.visit(3 * MIB, 0), (vec![], vec![0]));
     assert_eq!(mac.status(), [TransferStatus::Accepted]);
-    let (placed, begun) = mac.visit(usize::MAX, false);
+    let (placed, begun) = mac.visit(usize::MAX, 0);
     assert!(placed == [vec![7; 65 * MIB + 3]]);
     assert_eq!(begun, [2 * (MIB as u64 + 16)]);
     assert_eq!((mac.status(), parts_at(&relay)), (vec![TransferStatus::Delivered], 0));
-    assert_eq!(mac.visit(usize::MAX, false), (vec![], vec![]), "only once");
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]), "only once");
 
     visit();
     let sent = outbox.transfers.list(http::now()).unwrap().remove(0);
@@ -526,35 +527,37 @@ fn the_owner_decides_about_a_file_from_the_relay() {
     let first = outbox.send(&phone, &mac.app, 5).unwrap().id;
     visit();
     for _ in 0..2 {
-        assert_eq!(mac.visit(usize::MAX, false), (vec![], vec![]));
+        assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]));
         assert_eq!(mac.status(), [TransferStatus::Waiting]);
     }
     mac.inbox.transfers.accept(first.clone()).unwrap();
     // The folder can't be used the first time.
     mac.place = PlaceResult::Unavailable;
-    mac.visit(usize::MAX, false);
+    mac.visit(usize::MAX, 0);
     assert_eq!(mac.status(), [TransferStatus::Accepted]);
     mac.place = PlaceResult::Done;
-    assert_eq!(mac.visit(usize::MAX, false), (vec![vec![7; 5]], vec![]), "it was here already");
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![vec![7; 5]], vec![]), "it was here already");
     visit();
     assert_eq!(status(&first), TransferStatus::Delivered);
 
     let second = outbox.send(&phone, &mac.app, 5).unwrap().id;
     visit();
-    mac.visit(usize::MAX, false);
+    mac.visit(usize::MAX, 0);
     mac.inbox.transfers.decline(&mac.app.identity(), Arc::new(TestSigner(4)), second.clone(), http::now()).unwrap();
-    assert_eq!(mac.visit(usize::MAX, false), (vec![], vec![]));
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]));
     visit();
     assert_eq!((status(&second), parts_at(&relay)), (TransferStatus::Declined, 0));
 
     // One that's cancelled no longer waits for an answer.
     let third = outbox.send(&phone, &mac.app, 5).unwrap().id;
     visit();
-    mac.visit(usize::MAX, false);
+    mac.visit(usize::MAX, 0);
     outbox.transfers.cancel(third).unwrap();
     visit();
-    mac.visit(usize::MAX, false);
-    assert!(mac.status().contains(&TransferStatus::Cancelled) && !mac.status().contains(&TransferStatus::Waiting));
+    mac.visit(usize::MAX, 0);
+    // Only the relay said so, so the sender could still offer it directly.
+    let latest = mac.inbox.transfers.list(http::now()).unwrap().remove(0);
+    assert_eq!((latest.status, latest.relay_copy), (TransferStatus::Waiting, RelayCopy::Over));
 }
 
 #[test]
@@ -566,30 +569,84 @@ fn a_file_can_arrive_damaged_or_be_lost() {
 
     // The disk is full, and then it isn't.
     mac.place = PlaceResult::DiskFull;
-    mac.visit(usize::MAX, false);
+    mac.visit(usize::MAX, 0);
     assert_eq!(mac.status(), [TransferStatus::Failed { problem: TransferProblem::NoSpace }]);
     mac.place = PlaceResult::Done;
-    assert_eq!(mac.visit(usize::MAX, false), (vec![vec![7; 5]], vec![0]));
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![vec![7; 5]], vec![0]));
 
     // One that waits for an answer stays when the relay loses it, and is sent again.
     mac.saves_automatically = false;
     let lost = outbox.send(&phone, &mac.app, 5).unwrap().id;
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
-    mac.visit(usize::MAX, false);
+    mac.visit(usize::MAX, 0);
     assert!(mac.status().contains(&TransferStatus::Waiting));
     rusqlite::Connection::open(relay.folder.join("relay.sqlite")).unwrap().execute("DELETE FROM transfer", []).unwrap();
-    mac.visit(usize::MAX, false);
+    mac.visit(usize::MAX, 0);
     assert!(mac.status().contains(&TransferStatus::Waiting));
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
     mac.inbox.transfers.accept(lost).unwrap();
-    assert_eq!(mac.visit(usize::MAX, false), (vec![vec![7; 5]], vec![0]));
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![vec![7; 5]], vec![0]));
 
-    // It's asked for once more, then the sender hears.
+    // It's asked for once more, from the start.
     mac.saves_automatically = true;
+    outbox.send(&phone, &mac.app, 3 * MIB).unwrap();
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    assert!(mac.visit(usize::MAX, 1) == (vec![vec![7; 3 * MIB]], vec![0, 0]));
+    // Then the sender hears.
     let bad = outbox.send(&phone, &mac.app, 5).unwrap().id;
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
-    assert_eq!(mac.visit(usize::MAX, true), (vec![], vec![0, 0]));
+    assert_eq!(mac.visit(usize::MAX, 9), (vec![], vec![0, 0]));
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
     let sent = outbox.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == bad).unwrap();
     assert_eq!(sent.status, TransferStatus::Failed { problem: TransferProblem::Damaged });
+}
+
+#[test]
+fn a_cancelled_upload_leaves_the_relay() {
+    let relay = TestRelay::new("stopped");
+    let (phone, outbox, mut mac) = ready(&relay, "stopped");
+    let file = outbox.send(&phone, &mac.app, 5).unwrap();
+    let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1)), outbox.transfers.clone()).unwrap();
+    let (mut steps, mut sent) = (connection.start(), 0);
+    while !steps.is_empty() {
+        match steps.remove(0) {
+            RelayStep::Ask { request } if request.waits > 0 => {}
+            RelayStep::Ask { request } => {
+                let (status, body) = relay.ask(&request);
+                steps.extend(connection.answered(request.number, status, &body));
+            }
+            RelayStep::Connected => steps.extend(connection.update_transfers(vec![])),
+            RelayStep::Upload { upload } => {
+                let (status, body) = relay.upload(&upload);
+                sent += 1;
+                if sent == 2 {
+                    // The relay has everything, but the owner cancels before the phone hears that.
+                    assert_eq!(status, 201);
+                    outbox.transfers.cancel(file.id.clone()).unwrap();
+                    steps.extend(connection.update_transfers(vec![]));
+                    assert!(steps.contains(&RelayStep::Stop { number: upload.number }));
+                }
+                steps.extend(connection.answered(upload.number, status, &body));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]));
+}
+
+#[test]
+fn nothing_is_received_until_a_conflict_is_settled() {
+    let relay = TestRelay::new("unsettled");
+    let (phone, outbox, mut mac) = ready(&relay, "unsettled");
+    outbox.send(&phone, &mac.app, 5).unwrap();
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    // The relay hears of the Mac's change. Then the two meet directly.
+    let code = relay.invite(2);
+    change(&mac.app, code.use_relay(&mac.app.identity(), 301).unwrap());
+    change(&phone, code.use_relay(&phone.identity(), 300).unwrap());
+    relay.visit(&mac.app);
+    meet((&phone.identity(), 1, &phone.store), (&mac.app.identity(), 4, &mac.app.store));
+    assert!(mac.app.identity().conflict().is_some());
+    assert_eq!((mac.visit(usize::MAX, 0), mac.status(), parts_at(&relay)), ((vec![], vec![]), vec![], 2));
 }

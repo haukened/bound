@@ -86,7 +86,7 @@ Three tabs: Home, History and You. People joins them in the next release.
 
 | Screen | Contents |
 |---|---|
-| Files | Waiting files first, with **Decline** and **Save**. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
+| Files | Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
 | Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", then recovery key, relay, help and "Debug logging" with **Share log** |
 

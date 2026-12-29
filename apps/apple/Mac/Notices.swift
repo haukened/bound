@@ -9,7 +9,11 @@ final class Notices: NSObject {
     private let files: FilesModel
     private let open: () -> Void
     /// What each file's status was, or `nil` before the first list. What's old by then isn't news.
-    private var known: [Data: TransferStatus]?
+    private struct State: Equatable {
+        let status: TransferStatus
+        let asksOwner: Bool
+    }
+    private var known: [Data: State]?
 
     private enum Kind: String { case waiting, saved }
     private enum Choice: String { case save, decline, show }
@@ -40,17 +44,18 @@ final class Notices: NSObject {
     /// The list of files changed. `name` says what a device is called.
     func update(name: (Data) -> String) {
         let received = files.all.filter { !$0.isSending }
-        defer { known = Dictionary(received.map { ($0.id, $0.status) }) { first, _ in first } }
+        let now = Dictionary(received.map { ($0.id, State(status: $0.status, asksOwner: $0.asksOwner)) }) { first, _ in first }
+        defer { known = now }
         guard let known else { return }
-        for file in received where known[file.id] != file.status {
+        for file in received where known[file.id] != now[file.id] {
             let id = file.id.base64EncodedString()
-            if file.status == .waiting {
+            if file.asksOwner {
                 show(.waiting, id, title: "From \(name(file.device))", body: "\(file.name), \(file.kind.lowercasedUnlessShort), \(file.shownSize)")
             } else {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
             }
             // If the owner chose Save, they know.
-            if file.status == .delivered, deviceInbox.savesAutomatically { show(.saved, id, title: "Received from \(name(file.device))", body: file.name) }
+            if file.status == .delivered, known[file.id]?.status != .delivered, deviceInbox.savesAutomatically { show(.saved, id, title: "Received from \(name(file.device))", body: file.name) }
         }
     }
 
@@ -65,8 +70,8 @@ final class Notices: NSObject {
     func choose(_ choice: String, for id: String) async {
         guard let file = files.all.first(where: { !$0.isSending && $0.id.base64EncodedString() == id }) else { return open() }
         switch Choice(rawValue: choice) {
-        case .save where file.status == .waiting: await files.accept(file)
-        case .decline where file.status == .waiting: await files.decline(file)
+        case .save where file.asksOwner: await files.accept(file)
+        case .decline where file.asksOwner: await files.decline(file)
         case .show: FolderInbox.showInFinder(file)
         default: open()
         }

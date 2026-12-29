@@ -12,7 +12,7 @@ use crate::{
     PlaceResult, RelayProblem, RelayStep, Transfers,
     nearby::unix_now,
     relay::{Purpose, Running, problem},
-    relay_files::stored,
+    relay_files::{is_soon_after, stored},
     transfers::{Claim, TakenIn, sealed_key, write_receipt},
 };
 
@@ -22,6 +22,10 @@ const MAX_OFFERS: usize = 1000;
 const RENEW_SECONDS: u64 = 4 * 60;
 /// The relay is asked again for a file that arrived damaged, but not forever.
 const MAX_DAMAGED: u32 = 2;
+/// When a file is asked for again after the disk was full.
+const FULL_SECONDS: u64 = 60 * 60;
+/// When a file is asked for again after the relay refused it, or another device was getting it.
+const REFUSED_SECONDS: u64 = 10 * 60;
 
 pub(crate) enum InboxPurpose {
     Offer(TransferId),
@@ -49,6 +53,8 @@ pub(crate) struct Incoming {
     /// A file that's here, until the app has put it where it belongs, and its receipt.
     placing: Option<(Claim, Vec<u8>)>,
     damaged: BTreeMap<TransferId, u32>,
+    /// What's tried again on this connection: since when it waits, and for how many seconds.
+    later: BTreeMap<TransferId, (u64, u64)>,
 }
 
 struct Arriving {
@@ -82,6 +88,7 @@ impl Incoming {
             arriving: None,
             placing: None,
             damaged: BTreeMap::new(),
+            later: BTreeMap::new(),
         }
     }
 
@@ -106,7 +113,12 @@ type Steps = Result<Vec<RelayStep>, RelayProblem>;
 impl Running {
     /// The relay said which files wait for this device.
     pub fn look_at_waiting(&mut self, inbox: &Inbox) -> Steps {
-        let mut steps = Vec::new();
+        let (mut steps, now) = (Vec::new(), unix_now());
+        // Long connections must not fill up, nor give up on anything for good.
+        let due = |(since, seconds): &(u64, u64)| !is_soon_after(*since, now, *seconds);
+        let Incoming { asked, later, .. } = &mut self.incoming;
+        asked.retain(|id| inbox.waiting.contains(id) && !later.get(id).is_some_and(due));
+        later.retain(|_, wait| !due(wait));
         let all = self.incoming.transfers.store.lock().transfers().map_err(stored)?;
         let known = |id| all.iter().find(|transfer: &&Transfer| transfer.id == id && transfer.direction == Direction::Receiving);
         for id in &inbox.waiting {
@@ -182,6 +194,7 @@ impl Running {
             // Another device is getting it, or this one may no longer.
             (InboxPurpose::Offer(id) | InboxPurpose::Claim(id) | InboxPurpose::Download(id), 403 | 409) => {
                 self.incoming.arriving.take_if(|arriving| arriving.claim.id() == id);
+                self.incoming.later.insert(id, (unix_now(), REFUSED_SECONDS));
                 self.incoming.offers.remove(&id);
                 self.start_next()
             }
@@ -198,6 +211,9 @@ impl Running {
         let known = self.incoming.find(id)?;
         if offer.preamble.transfer != id {
             return Err(RelayProblem::Damaged);
+        }
+        if self.is_in_conflict()? {
+            return Ok(Vec::new());
         }
         if let Some(known) = &known
             && !self.incoming.transfers.is_same(known, &offer).map_err(stored)?
@@ -227,7 +243,7 @@ impl Running {
 
     /// The app opened an offer, or found that its prekey is gone.
     pub fn opened(&mut self, id: TransferId, found: Option<(&[u8], PrekeySecret)>, wanted: TransferState) -> Steps {
-        if !self.incoming.opening.remove(&id) {
+        if !self.incoming.opening.remove(&id) || self.is_in_conflict()? {
             return Ok(Vec::new());
         }
         let Some(offer) = self.incoming.offers.get(&id) else { return Ok(Vec::new()) };
@@ -254,7 +270,7 @@ impl Running {
 
     /// Asks for the next file, if none is arriving.
     fn start_next(&mut self) -> Steps {
-        if self.incoming.arriving.is_some() || self.incoming.placing.is_some() {
+        if self.incoming.arriving.is_some() || self.incoming.placing.is_some() || self.is_in_conflict()? {
             return Ok(Vec::new());
         }
         while let Some((id, opened)) = self.incoming.queue.pop_front() {
@@ -371,6 +387,10 @@ impl Running {
 
     /// What arrived can't be used, or couldn't be written.
     fn spoiled(&mut self, id: TransferId, error: FileError) -> Steps {
+        // Otherwise the next try would go on in the file that's deleted here.
+        if let Some(arriving) = &mut self.incoming.arriving {
+            arriving.claim.take();
+        }
         let mut steps = self.stop_download();
         PartialFile::delete(&self.incoming.transfers.file(Direction::Receiving, id));
         if error == FileError::NoSpace {
@@ -385,9 +405,10 @@ impl Running {
         Ok(steps)
     }
 
-    /// The disk is full. The relay keeps the file, and it's tried again on a later connection.
+    /// The disk is full. The relay keeps the file, and it's tried again later.
     fn is_full(&mut self, id: TransferId) -> Steps {
         self.incoming.offers.remove(&id);
+        self.incoming.later.insert(id, (unix_now(), FULL_SECONDS));
         let failed = TransferState::Failed(Problem::NoSpace);
         if let Some(known) = self.incoming.find(id)?.filter(|known| known.state.can_become(failed)) {
             self.incoming.transfers.end(&known, failed, None).map_err(stored)?;
@@ -417,17 +438,14 @@ impl Running {
         self.incoming.offers.remove(&id);
         self.incoming.queue.retain(|(queued, _)| *queued != id);
         let Some(known) = self.incoming.find(id)? else { return Ok(steps) };
+        // Only the relay says so, and it can be wrong. The sender can still offer it directly, so this
+        // doesn't end the transfer. Its time does.
+        let at_relay = if has_ended { AtRelay::Over } else { AtRelay::Nothing };
         if !has_ended {
             self.incoming.asked.remove(&id);
-            self.incoming.note(id, AtRelay::Nothing)?;
-            return Ok(steps);
         }
-        self.incoming.note(id, AtRelay::Over)?;
-        // Unless it's arriving another way.
-        if !known.state.is_over() && !self.incoming.transfers.is_claimed(id) {
-            let is_late = bound_client::has_expired(known.expires_at, unix_now());
-            let state = if is_late { TransferState::Expired } else { TransferState::Cancelled };
-            self.incoming.transfers.end(&known, state, None).map_err(stored)?;
+        if known.at_relay != at_relay {
+            self.incoming.note(id, at_relay)?;
             steps.push(RelayStep::TransfersChanged);
         }
         Ok(steps)

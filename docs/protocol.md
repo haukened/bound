@@ -329,7 +329,7 @@ There are two exceptions:
 
 **Receiving.** A device reads the offer of each waiting transfer once per connection and treats it like one from the local network. When its owner has accepted, it claims the transfer, continues after its last verified chunk, renews the lease every 4 minutes, and sends the receipt after saving the file. If the disk is full or the folder is missing, it releases the lease and tries again later. A damaged file is fetched once more before a `failed` receipt ends the transfer.
 
-If a transfer that waited is no longer in the inbox, the device asks for its offer. `410` means that it ended. `404` means that the relay lost it, so the device keeps it, as the sender may upload it again.
+If a transfer that waited is no longer in the inbox, the device asks for its offer. `410` means that it ended there, and `404` that the relay lost it. Neither ends the transfer on the device, because only the relay says so, and it can be wrong. The sender can still offer it directly, or upload it again after a `404`.
 
 **Lease.** The answer to a claim is the number of seconds it lasts, as clocks can differ. A lease can't be renewed once the transfer has expired.
 

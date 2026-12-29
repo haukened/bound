@@ -133,6 +133,9 @@ pub struct Transfers {
     /// Arriving files that a connection has claimed, and those that one left halfway. Checking what's
     /// there of a large file takes long, so that's only done once.
     claims: Mutex<BTreeMap<TransferId, Option<PartialFile>>>,
+    /// When prekeys were last made for a device because the relay asked. Not kept by a connection,
+    /// or a relay could have more made by ending it.
+    pub(crate) topped_up: Mutex<BTreeMap<DeviceId, u64>>,
 }
 
 #[uniffi::export]
@@ -147,6 +150,7 @@ impl Transfers {
             arriving: folder.join("Arriving"),
             thumbnails: folder.join("Thumbnails"),
             claims: Mutex::default(),
+            topped_up: Mutex::default(),
         };
         for folder in [&new.outbox, &new.arriving, &new.thumbnails] {
             fs::create_dir_all(folder).map_err(FileError::from)?;

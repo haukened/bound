@@ -355,6 +355,12 @@ fn a_file_waits_for_the_owner_and_arrives_whole() {
         assert_eq!(std::fs::read(offered.thumbnail.unwrap()).unwrap(), b"small");
         assert_eq!((offered.status, offered.name.as_str(), offered.size), (TransferStatus::Waiting, "_Photo.heic", file.len() as u64));
     }
+    // A relay had it too, and says that it's gone. It can still come directly.
+    let records = std::env::temp_dir().join(format!("bound-ffi-arrives-mac-{}.sqlite", std::process::id()));
+    rusqlite::Connection::open(records).unwrap().execute("UPDATE transfer SET at_relay = 3", []).unwrap();
+    assert_eq!(mac.transfers.list(now()).unwrap()[0].relay_copy, RelayCopy::Over);
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!(mac.transfers.list(now()).unwrap()[0].relay_copy, RelayCopy::Nothing);
     mac.transfers.accept(sent.id.clone()).unwrap();
     let [told, _] = exchange(&mut mac, &mut phone, nobody);
     assert!(told.contains(&NearbyStep::Progress { transfer: sent.id.clone(), is_sending: false, bytes: file.len() as u64 }));
