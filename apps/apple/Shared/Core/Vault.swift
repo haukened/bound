@@ -31,7 +31,7 @@ actor Vault {
         let names = try keychain.names()
         let secrets = try names.filter { $0.hasPrefix(Item.secret) }.sorted().compactMap { try keychain.read($0) }
         guard let identity = try openStore().identity(keys: keys.publicKeys(), secrets: secrets) else { return nil }
-        return Opened(identity: identity, recoveryKeySaved: !names.contains(Item.words))
+        return Opened(identity: identity, recoveryKeySaved: !names.contains(Item.words(identity.recoveryKeyId())))
     }
 
     /// Creates an identity with this device as its first, and returns its recovery words.
@@ -44,18 +44,28 @@ actor Vault {
         // The log comes last. If anything before it fails, this device isn't set up.
         try keychain.save(PropertyListEncoder().encode(keys), as: Item.keys)
         try new.change.newSecret().map(save)
-        try keychain.save(Data(new.recoveryWords.joined(separator: " ").utf8), as: Item.words, presence: true)
+        try keep(new)
         let identity = try new.change.finish(store: openStore(), signature: signature)
-        return (Opened(identity: identity, recoveryKeySaved: false), new.recoveryWords)
+        return (Opened(identity: identity, recoveryKeySaved: false), new.words)
+    }
+
+    /// Replaces the recovery key, given its current words, and returns the new ones.
+    func replaceRecoveryKey(_ words: String, confirmed context: LAContext) throws -> (Opened, words: [String]) {
+        let (keys, identity) = try current()
+        let new = try identity.replaceRecoveryKey(words: words, now: UInt64(Date.now.timeIntervalSince1970))
+        let signature = try keys.signChange(new.change.toSign(), confirmed: context)
+        try keep(new)
+        let replaced = try new.change.finish(store: openStore(), signature: signature)
+        return (Opened(identity: replaced, recoveryKeySaved: false), new.words)
     }
 
     /// The recovery words, if the owner hasn't saved them yet.
     func recoveryWords(confirmed context: LAContext) throws -> [String]? {
-        try keychain.read(Item.words, context: context).map { String(decoding: $0, as: UTF8.self).components(separatedBy: " ") }
+        try keychain.read(Item.words(current().identity.recoveryKeyId()), context: context).map { String(decoding: $0, as: UTF8.self).components(separatedBy: " ") }
     }
 
     func forgetRecoveryWords() throws {
-        try keychain.delete(Item.words)
+        for name in try keychain.names() where name.hasPrefix(Item.words) { try keychain.delete(name) }
     }
 
     /// Makes keys for a device that's about to join an identity.
@@ -71,6 +81,16 @@ actor Vault {
         return try keys.signChange(bytes, confirmed: context)
     }
 
+    /// Removes one of the owner's other devices, and replaces the secret it knew.
+    func remove(_ device: DeviceInfo, confirmed context: LAContext) throws -> Opened {
+        let (keys, identity) = try current()
+        let change = try identity.removeDevice(device: device.id, now: UInt64(Date.now.timeIntervalSince1970))
+        let signature = try keys.signChange(change.toSign(), confirmed: context)
+        try change.newSecret().map(save)
+        let removed = try change.finish(store: openStore(), signature: signature)
+        return try Opened(identity: removed, recoveryKeySaved: !keychain.names().contains(Item.words(removed.recoveryKeyId())))
+    }
+
     /// Saves what both devices agreed on, and returns what to do next.
     func finish(_ pairing: Pairing, saving secrets: [NewSecret]) throws -> [PairingStep] {
         // As in setup, the log comes last.
@@ -79,6 +99,16 @@ actor Vault {
         let steps = try pairing.save(store: openStore())
         joiningKeys = nil
         return steps
+    }
+
+    private func current() throws -> (keys: OwnKeys, identity: Identity) {
+        guard let keys = try savedKeys(), let identity = try open()?.identity else { throw BoundError.Unavailable }
+        return (keys, identity)
+    }
+
+    /// Keeps the words until the owner has saved them.
+    private func keep(_ new: NewRecoveryKey) throws {
+        try keychain.save(Data(new.words.joined(separator: " ").utf8), as: Item.words(new.keyId), presence: true)
     }
 
     private func save(_ secret: NewSecret) throws {
@@ -120,7 +150,9 @@ actor Vault {
 
     private enum Item {
         static let keys = "device-keys"
-        static let words = "recovery-words"
+        static let words = "recovery-words-"
+        /// Words from a change that never finished have another ID, so they're never shown.
+        static func words(_ keyID: String) -> String { words + keyID }
         static let secret = "owner-secret-"
     }
 }

@@ -26,7 +26,7 @@ enum Space {
 /// A fully round button. Use one `main` button per screen.
 struct BoundButtonStyle: ButtonStyle {
     /// `onWarning` is only for the full-screen warning.
-    enum Kind { case main, soft, onWarning }
+    enum Kind { case main, soft, remove, onWarning }
 
     let kind: Kind
     @Environment(\.isEnabled) private var isEnabled
@@ -51,6 +51,7 @@ struct BoundButtonStyle: ButtonStyle {
         switch kind {
         case .main: (.white, .boundCobalt)
         case .soft: (.boundLink, .boundSoft)
+        case .remove: (.boundRed, .boundSoft)
         case .onWarning: (.boundWarning, .white)
         }
     }
@@ -59,6 +60,7 @@ struct BoundButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == BoundButtonStyle {
     static var boundMain: BoundButtonStyle { BoundButtonStyle(kind: .main) }
     static var boundSoft: BoundButtonStyle { BoundButtonStyle(kind: .soft) }
+    static var boundRemove: BoundButtonStyle { BoundButtonStyle(kind: .remove) }
     static var boundOnWarning: BoundButtonStyle { BoundButtonStyle(kind: .onWarning) }
 }
 
@@ -157,9 +159,12 @@ struct Card<Content: View>: View {
 struct Row<Trailing: View>: View {
     let title: String
     var detail: String?
+    /// Goes at the end of the line, or below the title if the text is very large.
+    var value: String?
     var symbol: String?
     @ViewBuilder var trailing: Trailing
     @ScaledMetric private var symbolWidth: CGFloat = 24
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         HStack(spacing: Space.medium) {
@@ -168,15 +173,21 @@ struct Row<Trailing: View>: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.semibold))
-                if let detail { Text(detail).font(.subheadline).foregroundStyle(Color.boundTextSecondary) }
+                if let detail { secondary(detail) }
+                if let value, textSize.isAccessibilitySize { secondary(value) }
             }
             Spacer(minLength: 0)
+            if let value, !textSize.isAccessibilitySize { secondary(value) }
             trailing
         }
         .padding(.horizontal, Space.medium)
         .padding(.vertical, Space.small)
         .frame(minHeight: Space.row)
         .contentShape(.rect)
+    }
+
+    private func secondary(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(Color.boundTextSecondary)
     }
 }
 
@@ -195,18 +206,22 @@ struct Field: View {
     let label: String
     @Binding var text: String
     var problem: String?
+    /// More than one makes room for that many lines.
+    var lines = 1
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.small) {
             Text(label).font(.subheadline).foregroundStyle(Color.boundTextSecondary).accessibilityHidden(true)
-            TextField(label, text: $text, prompt: Text(verbatim: ""))
+            TextField(label, text: $text, prompt: Text(verbatim: ""), axis: lines > 1 ? .vertical : .horizontal)
+                .lineLimit(lines, reservesSpace: lines > 1)
                 // An empty prompt also empties the spoken label, so it's set again.
                 .accessibilityLabel(problem.map { "\(label), \($0)" } ?? label)
                 .textFieldStyle(.plain)
                 .font(.body)
                 .focused($focused)
                 .padding(.horizontal, Space.medium)
+                .padding(.vertical, lines > 1 ? Space.small : 0)
                 .frame(minHeight: Space.field)
                 .contentShape(.rect)
                 .onTapGesture { focused = true }

@@ -57,22 +57,27 @@ struct DeviceCards: View {
     }
 }
 
-/// One card with a row for each device.
+/// One card with a row for each device. Needs `DeviceNavigation` around it.
 struct DeviceList: View {
     let devices: [DeviceInfo]
 
     var body: some View {
         Card {
             ForEach(devices, id: \.id) { device in
-                Row(
-                    title: device.isThisDevice ? "This \(deviceKind)" : device.name ?? "Unknown device",
-                    detail: device.inHardware ? nil : "Software keys",
-                    symbol: symbol(for: device)
-                ) {}
-                .accessibilityElement(children: .combine)
+                if device.isThisDevice {
+                    Row(title: "This \(deviceKind)", detail: detail(of: device), symbol: symbol(for: device)) {}
+                        .accessibilityElement(children: .combine)
+                } else {
+                    NavigationLink(value: device) {
+                        Row(title: device.shownName, detail: detail(of: device), symbol: symbol(for: device)) { Chevron() }
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
+
+    private func detail(of device: DeviceInfo) -> String? { device.inHardware ? nil : "Software keys" }
 
     private func symbol(for device: DeviceInfo) -> String {
         #if os(iOS)
@@ -95,18 +100,16 @@ struct AddDeviceButton: View {
 /// Whether the recovery key is saved. If it isn't, it opens the words.
 struct RecoveryKeyCard: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Card {
             if model.recoveryKeySaved {
-                // Side by side, unless the text is so large that they need a line each.
-                Row(title: "Recovery key", detail: textSize.isAccessibilitySize ? "Saved" : nil) {
-                    if !textSize.isAccessibilitySize {
-                        Text("Saved").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
-                    }
+                NavigationLink {
+                    ReplaceKeyView()
+                } label: {
+                    Row(title: "Recovery key", value: "Saved") { Chevron() }
                 }
-                .accessibilityElement(children: .combine)
+                .buttonStyle(.plain)
             } else {
                 Button {
                     Task { await model.showWords() }

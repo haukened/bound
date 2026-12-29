@@ -93,10 +93,10 @@ Each device's own screen has its last contact and the date it was added, with **
 
 | Task | Text | Button |
 |---|---|---|
-| Remove | "Remove My Mac?" | **Remove**, in red |
+| Remove | "Remove My Mac?", then "Files it already saved stay on it." | **Remove**, in red |
 | Removed, but another device doesn't know yet | "Not updated" on that device's row | |
 | Changed in two places | "Sending paused, devices changed twice", then each change with the device and time | **Keep this one**, then "Enter your 24 words" |
-| Replace the recovery key | "Your old recovery key will stop working." | **Replace** |
+| Replace the recovery key, from its row in You | "Your old recovery key will stop working.", a field for the current 24 words, and "Without these words it can't be replaced. You'd have to set up Bound again." | **Replace**, then the new words as in setup |
 | Recover | "Enter your 24 words", then the relay address | **Continue** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 

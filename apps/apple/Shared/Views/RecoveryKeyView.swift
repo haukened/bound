@@ -6,7 +6,6 @@ struct RecoveryKeyView: View {
     let identityID: Data
 
     @Environment(AppModel.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
     @State private var checking = false
 
     var body: some View {
@@ -29,15 +28,55 @@ struct RecoveryKeyView: View {
             }
             .navigationDestination(isPresented: $checking) { CheckView(words: words) }
         }
-        #if os(iOS)
-        // Keeps the words out of the app switcher.
-        .overlay { if scenePhase != .active { Color.boundBackground.ignoresSafeArea() } }
-        #endif
+        .modifier(HiddenInAppSwitcher())
     }
 
     @ViewBuilder private var otherButtons: some View {
         Button("Print") { printRecoverySheet(words: words, identityID: identityID) }.buttonStyle(.boundSoft)
         Button("Later") { model.saveWordsLater() }.buttonStyle(.boundSoft)
+    }
+}
+
+/// Asks for the current words, then swaps them for new ones.
+struct ReplaceKeyView: View {
+    @Environment(AppModel.self) private var model
+    @State private var words = ""
+    @State private var wrong = false
+
+    var body: some View {
+        Screen("Replace recovery key") {
+            Text("Your old recovery key will stop working.")
+            Field(label: "Current 24 words", text: $words, problem: wrong ? "Wrong words" : nil, lines: 5)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.asciiCapable)
+                #endif
+                .onChange(of: words) { wrong = false }
+            Text("Without these words it can't be replaced. You'd have to set up Bound again.")
+                .font(.subheadline)
+                .foregroundStyle(Color.boundTextSecondary)
+        } buttons: {
+            Button("Replace") {
+                Task { wrong = !(await model.replaceRecoveryKey(words)) }
+            }
+            .buttonStyle(.boundMain)
+            .disabled(words.split(whereSeparator: \.isWhitespace).count < 24 || model.busy)
+        }
+        .modifier(HiddenInAppSwitcher())
+    }
+}
+
+/// Keeps recovery words out of the app switcher's pictures.
+private struct HiddenInAppSwitcher: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.overlay { if scenePhase != .active { Color.boundBackground.ignoresSafeArea() } }
+        #else
+        content
+        #endif
     }
 }
 

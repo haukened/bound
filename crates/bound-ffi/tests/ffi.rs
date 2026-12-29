@@ -35,7 +35,7 @@ fn setting_up_is_remembered() {
     assert!(store.identity(keys(1), vec![]).unwrap().is_none());
 
     let new = new_identity(keys(1), " My iPhone\n".into(), 100).unwrap();
-    assert_eq!(new.recovery_words.len(), 24);
+    assert_eq!(new.words.len(), 24);
     let secret = new.change.new_secret().unwrap();
     let identity = new.change.finish(&store, sign(1, &new.change)).unwrap();
     assert_eq!(new.change.finish(&store, sign(1, &new.change)).unwrap_err(), BoundError::Finished);
@@ -154,4 +154,27 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     phone.secrets.push(change.new_secret().unwrap().bytes);
     change.finish(&phone.store, sign(1, &change)).unwrap();
     assert_eq!(names(&phone), ["My iPhone"]);
+}
+
+#[test]
+fn the_recovery_key_can_be_replaced_with_its_words() {
+    let (store, _) = store("replace");
+    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let secret = new.change.new_secret().unwrap().bytes;
+    let identity = new.change.finish(&store, sign(1, &new.change)).unwrap();
+    assert_eq!(identity.recovery_key_id(), new.key_id);
+    let other = new_identity(keys(2), "Other".into(), 100).unwrap();
+    for wrong in [other.words.join(" "), "not my words".into(), String::new()] {
+        assert_eq!(identity.replace_recovery_key(&wrong, 200).err(), Some(BoundError::WrongWords));
+    }
+
+    let replacement = identity.replace_recovery_key(&new.words.join(" "), 200).unwrap();
+    assert_ne!(replacement.key_id, new.key_id);
+    // Until it's finished, the old key is the one in use.
+    let load = || store.identity(keys(1), vec![secret.clone()]).unwrap().unwrap();
+    assert_eq!(load().recovery_key_id(), new.key_id);
+    replacement.change.finish(&store, sign(1, &replacement.change)).unwrap();
+    assert_eq!(load().recovery_key_id(), replacement.key_id);
+    assert_eq!(load().replace_recovery_key(&new.words.join(" "), 300).err(), Some(BoundError::WrongWords));
+    assert!(load().replace_recovery_key(&replacement.words.join(" "), 300).is_ok());
 }
