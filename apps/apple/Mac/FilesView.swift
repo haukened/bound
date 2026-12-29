@@ -64,7 +64,7 @@ struct ArrivingRow: View {
     }
 }
 
-private extension String {
+extension String {
     /// "photo", but still "PDF"
     var lowercasedUnlessShort: String { self == uppercased() ? self : lowercased() }
 }
