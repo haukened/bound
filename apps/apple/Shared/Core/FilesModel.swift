@@ -58,8 +58,8 @@ final class FilesModel {
 
     func refresh() async {
         do {
-            let transfers = try await vault.transfers()
-            all = try await Task.detached { try transfers.list(now: now()) }.value
+            let (transfers, identity) = try await (vault.transfers(), vault.identity())
+            all = try await Task.detached { try transfers.list(identity: identity, now: now()) }.value
             for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
             try await vault.destroySpentPrekeys(alsoFallbacks: relay?.hasCheckedInbox ?? true)

@@ -71,7 +71,16 @@ struct RelayView: View {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { Task { await model.removeRelay() } }
         } message: {
-            Text("Your devices can then send only when they're near each other.")
+            Text([waiting, "Your devices can then send only when they're near each other."].compactMap(\.self).joined(separator: " "))
+        }
+    }
+
+    /// What this device knows to be still at the relay. Those files stay here, and go directly later.
+    private var waiting: String? {
+        switch model.files.all.count(where: \.isSent) {
+        case 0: nil
+        case 1: "A file you sent hasn't arrived yet."
+        case let count: "\(count) files you sent haven't arrived yet."
         }
     }
 

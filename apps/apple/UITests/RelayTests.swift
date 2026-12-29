@@ -77,17 +77,29 @@ final class RelayTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 30))
         app.buttons["Done"].tap()
 
+        // Another one stays there.
+        pickPhoto()
+        app.buttons["My Mac"].firstMatch.tap()
+        send()
+        XCTAssertTrue(app.staticTexts["Sent"].waitForExistence(timeout: 60))
+        app.buttons["Done"].tap()
+
         app.terminate()
         app.launch()
         app.tabBars.buttons["You"].tap()
         app.buttons["Relay, Online"].tap()
         app.buttons["Remove"].tap()
         XCTAssertTrue(app.alerts["Remove relay.example?"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "A file you sent hasn't arrived yet.")).firstMatch.exists)
         capture("67-remove")
         app.alerts.buttons["Remove"].tap()
         confirmIfAsked()
         XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["Add a relay"].waitForExistence(timeout: 30))
+        app.tabBars.buttons["Home"].tap()
+        let waiting = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Not sent, My Mac not nearby'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 30))
+        capture("69-no-relay")
     }
 }

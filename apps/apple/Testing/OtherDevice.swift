@@ -140,7 +140,9 @@ final class OtherDevice {
     /// Whether the app has sent keys to encrypt files with.
     var hasPrekeys: Bool { storage.batches >= 2 }
     /// Files that arrived, or that wait for an answer.
-    var files: [TransferInfo] { (try? storage.kept.list(now: UInt64(Date.now.timeIntervalSince1970))) ?? [] }
+    var files: [TransferInfo] {
+        identity.flatMap { try? storage.kept.list(identity: $0, now: UInt64(Date.now.timeIntervalSince1970)) } ?? []
+    }
     var savesAutomatically: Bool {
         get { storage.savesAutomatically }
         set { storage.savesAutomatically = newValue }

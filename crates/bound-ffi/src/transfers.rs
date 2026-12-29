@@ -161,8 +161,16 @@ impl Transfers {
 
     /// Every transfer, newest first. Those whose time has run out are ended first, except for one
     /// that's arriving now.
-    pub fn list(&self, now: u64) -> Result<Vec<TransferInfo>, BoundError> {
+    ///
+    /// Without a relay, this also forgets what one had.
+    pub fn list(&self, identity: &Identity, now: u64) -> Result<Vec<TransferInfo>, BoundError> {
         let all = self.store.lock().transfers()?;
+        // Nobody can get anything from a relay that the owner has removed, or tell it anything.
+        if identity.relay().is_none() {
+            for transfer in all.iter().filter(|transfer| transfer.at_relay != AtRelay::Nothing) {
+                self.store.lock().note_at_relay(transfer.direction, transfer.id, AtRelay::Nothing)?;
+            }
+        }
         for transfer in &all {
             let is_arriving = transfer.direction == Direction::Receiving && self.is_claimed(transfer.id);
             if transfer.state.needs_file() && !is_arriving && bound_client::has_expired(transfer.expires_at, now) {
@@ -263,6 +271,20 @@ impl Transfers {
             let _ = fs::remove_file(self.thumbnail(direction, transfer.id));
         }
         Ok(self.store.lock().forget_transfer(direction, transfer.id)?)
+    }
+
+    /// Forgets every transfer, finished or not, when this device leaves its identity.
+    pub fn forget_all(&self) -> Result<(), BoundError> {
+        let all = self.store.lock().transfers()?;
+        for transfer in all {
+            if !transfer.state.is_over() {
+                self.end(&transfer, TransferState::Cancelled, None)?;
+            }
+            self.delete_file(transfer.direction, transfer.id);
+            let _ = fs::remove_file(self.thumbnail(transfer.direction, transfer.id));
+            self.store.lock().forget_transfer(transfer.direction, transfer.id)?;
+        }
+        Ok(())
     }
 
     /// Prekeys that nothing needs any more. Call after anything changed.

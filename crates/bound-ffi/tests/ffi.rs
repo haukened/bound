@@ -216,7 +216,7 @@ impl Peer {
         Arc::new(TestSigner(self.app.first_key))
     }
     fn statuses(&self) -> Vec<TransferStatus> {
-        self.transfers.list(now()).unwrap().into_iter().map(|transfer| transfer.status).collect()
+        self.transfers.list(&self.app.identity(), now()).unwrap().into_iter().map(|transfer| transfer.status).collect()
     }
     fn inbox(&self) -> Vec<(String, Vec<u8>)> {
         let files = std::fs::read_dir(self.folder.join("Inbox")).unwrap().map(|file| file.unwrap());
@@ -346,21 +346,21 @@ fn a_file_waits_for_the_owner_and_arrives_whole() {
     let file = content(2 * MIB + 7);
     let sent = phone.send(&mac, "../Photo.heic", &file).unwrap();
     assert_eq!((phone.statuses(), phone.waiting_files()), (vec![TransferStatus::Waiting], 1));
-    assert_eq!(std::fs::read(phone.transfers.list(now()).unwrap()[0].thumbnail.as_ref().unwrap()).unwrap(), b"small");
+    assert_eq!(std::fs::read(phone.transfers.list(&phone.app.identity(), now()).unwrap()[0].thumbnail.as_ref().unwrap()).unwrap(), b"small");
 
     // The owner isn't there. Being asked again changes nothing.
     for _ in 0..2 {
         exchange(&mut phone, &mut mac, nobody);
-        let [offered] = mac.transfers.list(now()).unwrap().try_into().unwrap();
+        let [offered] = mac.transfers.list(&mac.app.identity(), now()).unwrap().try_into().unwrap();
         assert_eq!(std::fs::read(offered.thumbnail.unwrap()).unwrap(), b"small");
         assert_eq!((offered.status, offered.name.as_str(), offered.size), (TransferStatus::Waiting, "_Photo.heic", file.len() as u64));
     }
     // A relay had it too, and says that it's gone. It can still come directly.
     let records = std::env::temp_dir().join(format!("bound-ffi-arrives-mac-{}.sqlite", std::process::id()));
-    rusqlite::Connection::open(records).unwrap().execute("UPDATE transfer SET at_relay = 3", []).unwrap();
-    assert_eq!(mac.transfers.list(now()).unwrap()[0].relay_copy, RelayCopy::Over);
+    let records = rusqlite::Connection::open(records).unwrap();
+    records.execute("UPDATE transfer SET at_relay = 3", []).unwrap();
     exchange(&mut phone, &mut mac, nobody);
-    assert_eq!(mac.transfers.list(now()).unwrap()[0].relay_copy, RelayCopy::Nothing);
+    assert_eq!(records.query_row("SELECT at_relay FROM transfer", [], |row| row.get(0)), Ok(0));
     mac.transfers.accept(sent.id.clone()).unwrap();
     let [told, _] = exchange(&mut mac, &mut phone, nobody);
     assert!(told.contains(&NearbyStep::Progress { transfer: sent.id.clone(), is_sending: false, bytes: file.len() as u64 }));
@@ -445,7 +445,7 @@ fn both_sides_can_say_no() {
     });
     // Newest first.
     let expected = [TransferStatus::Waiting, TransferStatus::Cancelled, TransferStatus::Declined];
-    let by_id = |peer: &Peer| ids.iter().rev().map(|id| peer.transfers.list(now()).unwrap().into_iter().find(|t| t.id == *id).unwrap().status).collect::<Vec<_>>();
+    let by_id = |peer: &Peer| ids.iter().rev().map(|id| peer.transfers.list(&peer.app.identity(), now()).unwrap().into_iter().find(|t| t.id == *id).unwrap().status).collect::<Vec<_>>();
     assert_eq!((by_id(&phone), by_id(&mac)), (expected.to_vec(), expected.to_vec()));
     assert_eq!((phone.waiting_files(), mac.waiting_files(), mac.inbox().len()), (1, 0, 0));
 
@@ -493,11 +493,11 @@ fn time_runs_out_on_both_sides() {
     phone.send(&mac, "a", b"1").unwrap();
     exchange(&mut phone, &mut mac, nobody);
     for peer in [&phone, &mac] {
-        assert_eq!(peer.transfers.list(now() + 1200).unwrap()[0].status, TransferStatus::Waiting, "clocks differ");
-        assert_eq!(peer.transfers.list(now() + 1400).unwrap()[0].status, TransferStatus::Expired);
+        assert_eq!(peer.transfers.list(&peer.app.identity(), now() + 1200).unwrap()[0].status, TransferStatus::Waiting, "clocks differ");
+        assert_eq!(peer.transfers.list(&peer.app.identity(), now() + 1400).unwrap()[0].status, TransferStatus::Expired);
         assert_eq!(peer.waiting_files(), 0);
     }
-    assert_eq!(mac.transfers.accept(mac.transfers.list(now()).unwrap().remove(0).id), Err(BoundError::Changed));
+    assert_eq!(mac.transfers.accept(mac.transfers.list(&mac.app.identity(), now()).unwrap().remove(0).id), Err(BoundError::Changed));
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn nothing_is_received_during_a_conflict() {
 fn files_without_a_record_are_deleted_after_a_while() {
     let (phone, mut mac) = peers("leftovers");
     phone.send(&mac, "a", b"1").unwrap();
-    let sent = phone.transfers.list(now()).unwrap().remove(0);
+    let sent = phone.transfers.list(&phone.app.identity(), now()).unwrap().remove(0);
     let known: String = sent.id.iter().map(|b| format!("{b:02x}")).collect();
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
     let make = |peer: &Peer, name: &str, is_old: bool| {
