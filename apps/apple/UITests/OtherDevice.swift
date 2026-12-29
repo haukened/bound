@@ -15,6 +15,7 @@ final class OtherDevice {
     private var identity: Identity?
     private var secrets: [NewSecret] = []
     private var nearby: Nearby?
+    private lazy var storage = Storage(store: store)
     private var pairing: Pairing?
     private var link: PairingLink?
     private var clock: Task<Void, Never>?
@@ -51,7 +52,6 @@ final class OtherDevice {
     /// Goes on the network as one of the owner's devices, once paired.
     func meetOthers() throws {
         let keys = keys[0]
-        let storage = Storage(store: store)
         let nearby = Nearby(storage: storage) { [weak self] in try? self?.load() }
         self.nearby = nearby
         try load()
@@ -61,6 +61,8 @@ final class OtherDevice {
     var deviceCount: Int { identity?.devices().count ?? 0 }
     var isInConflict: Bool { identity?.conflict() != nil }
     var isRemoved: Bool { identity?.isRemoved() ?? false }
+    /// Whether the app has sent keys to encrypt files with.
+    var hasPrekeys: Bool { storage.batches >= 2 }
     var isNearAnother: Bool { nearby?.devices.isEmpty == false }
 
     /// Removes the app's device.
@@ -131,8 +133,19 @@ private final class Signer: DeviceSigner {
     func sign(message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
 }
 
-private struct Storage: NearbyStorage {
+@MainActor
+private final class Storage: NearbyStorage {
     let store: BoundStore
+    /// How many batches of prekeys came.
+    private(set) var batches = 0
+    init(store: BoundStore) { self.store = store }
+
+    func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] { try connection.sayPrekeysLeft(store: store) }
+    func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) -> [NearbyStep] { connection.sendPrekeys() }
+    func keepPrekeys(from connection: NearbyConnection) throws {
+        try connection.keepPrekeys(store: store)
+        batches += 1
+    }
     /// With only two devices, one is always removed by the other, so no new secret ever arrives.
     func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) throws -> [NearbyStep] {
         precondition(secrets.isEmpty)

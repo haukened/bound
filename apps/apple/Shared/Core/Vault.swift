@@ -110,6 +110,20 @@ actor Vault: NearbyStorage {
         try connection.noteConflict(store: openStore())
     }
 
+    func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] {
+        try connection.sayPrekeysLeft(store: openStore())
+    }
+
+    /// Saves the private halves first, so that nothing arrives that can't be opened.
+    func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) throws -> [NearbyStep] {
+        for batch in secrets { try keychain.save(batch.keys, as: Item.prekeys(batch)) }
+        return connection.sendPrekeys()
+    }
+
+    func keepPrekeys(from connection: NearbyConnection) throws {
+        try connection.keepPrekeys(store: openStore())
+    }
+
     /// Chooses which version of the device list to keep, given the recovery words.
     func settle(keepingThis: Bool, words: String) throws -> Opened {
         let (keys, identity) = try current()
@@ -189,5 +203,11 @@ actor Vault: NearbyStorage {
         /// Words from a change that never finished have another ID, so they're never shown.
         static func words(_ keyID: String) -> String { words + keyID }
         static let secret = "owner-secret-"
+        /// Who may send with them, when they were made, and which kind they are. Two batches can be
+        /// made in the same second, so each name ends differently.
+        static func prekeys(_ batch: NewPrekeySecrets) -> String {
+            let sender = batch.sender.map { String(format: "%02x", $0) }.joined()
+            return "prekeys-\(sender)-\(batch.time)-\(batch.isFallback ? "fallback" : "once")-\(UUID().uuidString)"
+        }
     }
 }

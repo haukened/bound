@@ -220,6 +220,8 @@ The HPKE `info` is `bound/v1/transfer/prekey` for the inner seal and `bound/v1/t
 
 Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. A batch is `[1, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v1/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key.
 
+Devices that are connected directly top each other up. Once both have the same log, each sends `prekeys_left`, which says how many of the other's prekeys it has. If fewer than 50 one-time prekeys are left, or the fallback is a week old or missing, the other saves the private halves of new ones and sends each batch in a `prekeys` message. Each side does this once for each connection.
+
 If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
 ## LAN
@@ -276,6 +278,8 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 | 7 | `chunk` | 8-byte chunk number, then the encrypted chunk |
 | 8 | `receipt` | Receipt |
 | 9 | `cancel` | Transfer ID |
+| 10 | `prekeys_left` | `[one-time prekeys left, time of the fallback or null]` |
+| 11 | `prekeys` | `[batch, signature]` |
 
 - Bodies are CBOR, except `chunk`, which is raw so file data isn't encoded twice.
 - A `chunk` body is at most 1 MiB plus 24 bytes (number and authentication tag). Every other body is at most 1 MiB. The receiver checks the length before allocating memory.

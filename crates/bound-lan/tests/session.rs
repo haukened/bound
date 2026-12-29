@@ -57,6 +57,21 @@ fn me(first: u8, log: &IdentityLog, secrets: &[OwnerSecret]) -> Me {
     Me { id: id(first), log: log.clone(), secrets: secrets.to_vec(), key: Arc::new(key(first)) }
 }
 
+/// Passes messages on until both sides have nothing to say. Returns the other steps.
+fn talk(sides: &mut [Session; 2], mut waiting: [Vec<Step>; 2]) -> [Vec<Step>; 2] {
+    let mut done = [vec![], vec![]];
+    while let Some(from) = waiting.iter().position(|steps| !steps.is_empty()) {
+        match waiting[from].remove(0) {
+            Step::Send(bytes) => {
+                let more = sides[1 - from].received(&bytes, START);
+                waiting[1 - from].extend(more);
+            }
+            other => done[from].push(other),
+        }
+    }
+    done
+}
+
 /// Runs a connection from the phone to the Mac until both have nothing to say. Returns what each did.
 fn run(phone: Me, mac: Me) -> ([Session; 2], [Vec<Step>; 2]) {
     let (phone, hello) = Session::new(Role::Connecting(0), phone, &mut rng(), START);
@@ -141,4 +156,38 @@ fn an_unknown_message_ends_it() {
     }
     let bytes = phone.send(99, b"?").unwrap();
     assert_eq!(mac.received(&bytes, START).last(), Some(&Step::Close));
+}
+
+#[test]
+fn a_device_that_runs_out_of_prekeys_gets_more_once_per_connection() {
+    let (log, secrets) = start();
+    let (mut sides, _) = run(me(PHONE, &log, &secrets), me(MAC, &log, &secrets));
+    let none = PrekeysLeft { one_time: 0, fallback: None };
+    let asked = sides[0].say_prekeys_left(none);
+    assert_eq!(talk(&mut sides, [asked, vec![]]), [vec![], vec![Step::TopUp]]);
+    let made: Vec<_> = sides[1].make_prekeys(1_000_000, &mut rng()).iter().flat_map(|new| new.secrets.clone()).collect();
+    assert_eq!(made.len(), BATCH_PREKEYS + 1);
+    let sent = sides[1].send_prekeys();
+    let [phone, mac] = talk(&mut sides, [vec![], sent]);
+    let kept = phone.iter().flat_map(|step| if let Step::KeepPrekeys(batch) = step { batch.prekeys.clone() } else { panic!() });
+    assert_eq!(kept.collect::<Vec<_>>(), made.iter().map(|secret| secret.public().unwrap()).collect::<Vec<_>>());
+    assert!(mac.is_empty() && sides[1].send_prekeys().is_empty());
+
+    // Asking again on the same connection would make keys without end.
+    let again = sides[0].say_prekeys_left(none);
+    assert_eq!(talk(&mut sides, [again, vec![]])[1], [Step::Close]);
+}
+
+#[test]
+fn enough_prekeys_are_left_alone() {
+    let (log, secrets) = start();
+    let made = |left| {
+        let (mut sides, _) = run(me(PHONE, &log, &secrets), me(MAC, &log, &secrets));
+        let asked = sides[0].say_prekeys_left(left);
+        talk(&mut sides, [asked, vec![]]);
+        sides[1].make_prekeys(1_000_000, &mut rng()).iter().map(|new| new.is_fallback()).collect::<Vec<_>>()
+    };
+    assert_eq!(made(PrekeysLeft { one_time: 50, fallback: Some(1_000_000) }), []);
+    assert_eq!(made(PrekeysLeft { one_time: 49, fallback: Some(1_000_000) }), [false]);
+    assert_eq!(made(PrekeysLeft { one_time: 50, fallback: Some(1_000_000 - 7 * 86_400) }), [true]);
 }

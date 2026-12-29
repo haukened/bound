@@ -10,6 +10,10 @@ protocol NearbyStorage: Sendable {
     func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) async throws -> [NearbyStep]
     func noteContact(on connection: NearbyConnection) async throws
     func noteConflict(on connection: NearbyConnection) async throws
+    func sayPrekeysLeft(on connection: NearbyConnection) async throws -> [NearbyStep]
+    /// Saves the secrets, then sends the public keys.
+    func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) async throws -> [NearbyStep]
+    func keepPrekeys(from connection: NearbyConnection) async throws
 }
 
 /// Finds the owner's other devices on the network, and keeps them all knowing the same.
@@ -173,11 +177,19 @@ final class Nearby {
                 if let name = session.name { tried[name] = device }
                 update()
                 note(session.connection)
+                exchangePrekeys(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
             case .otherIsCurrent: note(session.connection)
             case .conflict:
                 sessions[number]?.isSettled = true
                 note(session.connection, isConflict: true)
             case .otherRemoved, .thisRemoved: sessions[number]?.isSettled = true
+            case .savePrekeys(let secrets):
+                exchangePrekeys(on: number) { [storage] in try await storage.sendPrekeys(secrets, on: session.connection) }
+            case .keepPrekeys:
+                exchangePrekeys(on: number) { [storage] in
+                    try await storage.keepPrekeys(from: session.connection)
+                    return []
+                }
             }
         }
     }
@@ -194,6 +206,15 @@ final class Nearby {
                 // Usually another connection saved the same change first.
                 log.notice("Not saved: \(error, privacy: .public)")
                 run(connection.close(), on: number)
+            }
+        }
+    }
+
+    /// If it fails, the next connection makes up for it.
+    private func exchangePrekeys(on number: UInt64, _ work: @escaping @Sendable () async throws -> [NearbyStep]) {
+        Task {
+            do { run(try await work(), on: number) } catch {
+                log.error("No prekeys exchanged: \(error, privacy: .public)")
             }
         }
     }

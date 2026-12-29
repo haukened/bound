@@ -8,8 +8,8 @@ use std::{
     thread,
 };
 
-use bound_client::{IdentityStore, SavedLog, StoreError, store_tests};
-use bound_domain::EntryHash;
+use bound_client::{IdentityStore, NewPrekeys, SavedLog, StoreError, store_tests};
+use bound_domain::{DeviceId, EntryHash};
 use bound_store::SqliteStore;
 
 /// A folder that's deleted when the test ends.
@@ -43,6 +43,9 @@ fn it_keeps_the_rules_for_stores() {
     store_tests::check(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     store_tests::check_contacts(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     store_tests::check_conflicts(&mut SqliteStore::open(&Folder::new().file()).unwrap());
+    let secrets = NewPrekeys::one_time(DeviceId([1; 32]), DeviceId([2; 32]), 1, &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap().secrets;
+    let prekeys: Vec<_> = secrets.iter().take(5).map(|secret| secret.public().unwrap()).collect();
+    store_tests::check_prekeys(&mut SqliteStore::open(&Folder::new().file()).unwrap(), prekeys.as_slice().try_into().unwrap());
 }
 
 #[test]

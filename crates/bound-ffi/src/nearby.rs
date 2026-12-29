@@ -1,10 +1,10 @@
 //! Direct connections to the owner's other devices on the same network.
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use bound_client::{Advertisement, Contact, ContactStore, Synced};
+use bound_client::{Advertisement, Contact, ContactStore, PrekeyBatch, PrekeyStore, Synced};
 use bound_domain::{IdentityLog, PublicKey, Signature};
 use bound_lan::{Me, Role, Session, Step};
 
@@ -27,6 +27,19 @@ pub struct SealedOwnerSecret {
     pub encapsulated_key: Vec<u8>,
     /// The HPKE ciphertext. Its `info` is `bound/v1/owner-secrets`.
     pub ciphertext: Vec<u8>,
+}
+
+/// The private halves of new prekeys.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct NewPrekeySecrets {
+    /// The device that may send with them.
+    pub sender: Vec<u8>,
+    /// When they were made, in seconds since 1970.
+    pub time: u64,
+    /// Whether it's one fallback, not a batch of one-time prekeys.
+    pub is_fallback: bool,
+    /// The keys, 32 bytes each, one after the other.
+    pub keys: Vec<u8>,
 }
 
 /// What the app should do next, in order.
@@ -57,6 +70,13 @@ pub enum NearbyStep {
     Conflict,
     /// The other device has saved what this one knows.
     OtherIsCurrent,
+    /// Save these in the keychain, then call `send_prekeys`.
+    SavePrekeys {
+        /// The keys.
+        secrets: Vec<NewPrekeySecrets>,
+    },
+    /// Call `keep_prekeys`.
+    KeepPrekeys,
 }
 
 /// How this device appears to its owner's others, and how it knows them.
@@ -85,6 +105,8 @@ struct Running {
     /// The log this device had saved.
     before: IdentityLog,
     first: Vec<Step>,
+    /// Prekeys that arrived and aren't saved yet.
+    arrived: Vec<PrekeyBatch>,
 }
 
 #[uniffi::export]
@@ -124,6 +146,32 @@ impl NearbyConnection {
         running.before = log;
         let steps = running.session.saved();
         Ok(running.translate(steps))
+    }
+
+    /// Tells the other device how many of its prekeys are left. Call on `Ready`.
+    pub fn say_prekeys_left(&self, store: &BoundStore) -> Result<Vec<NearbyStep>, BoundError> {
+        let mut running = self.lock();
+        let Some(other) = running.session.other() else { return Ok(Vec::new()) };
+        let left = store.lock().prekeys_left(other)?;
+        let steps = running.session.say_prekeys_left(left);
+        Ok(running.translate(steps))
+    }
+
+    /// The keychain has everything from `SavePrekeys`.
+    pub fn send_prekeys(&self) -> Vec<NearbyStep> {
+        let mut running = self.lock();
+        let steps = running.session.send_prekeys();
+        running.translate(steps)
+    }
+
+    /// Saves the prekeys that arrived.
+    pub fn keep_prekeys(&self, store: &BoundStore) -> Result<(), BoundError> {
+        let mut running = self.lock();
+        let Some(other) = running.session.other() else { return Ok(()) };
+        for batch in core::mem::take(&mut running.arrived) {
+            store.lock().keep_prekeys(other, &batch)?;
+        }
+        Ok(())
     }
 
     /// Keeps the other device's version of the log for the owner to look at. Call on `Conflict`.
@@ -167,7 +215,7 @@ impl NearbyConnection {
         };
         let started = Instant::now();
         let (session, first) = Session::new(role, me, &mut rng(), started.elapsed());
-        Ok(Arc::new(Self(Mutex::new(Running { session, started, before: identity.log.clone(), first }))))
+        Ok(Arc::new(Self(Mutex::new(Running { session, started, before: identity.log.clone(), first, arrived: Vec::new() }))))
     }
 
     fn lock(&self) -> MutexGuard<'_, Running> {
@@ -176,8 +224,8 @@ impl NearbyConnection {
 }
 
 impl Running {
-    fn translate(&self, steps: Vec<Step>) -> Vec<NearbyStep> {
-        let translate = |step| {
+    fn translate(&mut self, steps: Vec<Step>) -> Vec<NearbyStep> {
+        let mut translate = |step| {
             Some(match step {
                 Step::Send(bytes) => NearbyStep::Send { bytes },
                 Step::Close => NearbyStep::Close,
@@ -187,9 +235,32 @@ impl Running {
                 Step::Synced(Synced::ThisRemoved) => NearbyStep::ThisRemoved,
                 Step::Synced(Synced::Conflict) => NearbyStep::Conflict,
                 Step::OtherIsCurrent => NearbyStep::OtherIsCurrent,
+                Step::TopUp => {
+                    let secrets = self.new_prekeys();
+                    if secrets.is_empty() {
+                        return None;
+                    }
+                    NearbyStep::SavePrekeys { secrets }
+                }
+                Step::KeepPrekeys(batch) => {
+                    self.arrived.push(batch);
+                    NearbyStep::KeepPrekeys
+                }
             })
         };
-        steps.into_iter().filter_map(translate).collect()
+        steps.into_iter().filter_map(&mut translate).collect()
+    }
+
+    fn new_prekeys(&mut self) -> Vec<NewPrekeySecrets> {
+        let Some(other) = self.session.other() else { return Vec::new() };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+        let new = self.session.make_prekeys(now, &mut rng()).iter().map(|new| NewPrekeySecrets {
+            sender: other.0.to_vec(),
+            time: new.time(),
+            is_fallback: new.is_fallback(),
+            keys: new.secrets.iter().flat_map(|secret| secret.0).collect(),
+        });
+        new.collect()
     }
 }
 

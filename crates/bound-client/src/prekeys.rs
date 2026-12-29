@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use bound_domain::{DeviceId, Preamble, PrekeyId, PublicKey, Signature, WrappedKey, is_signed_by};
-use bound_wire::{UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys};
+use bound_wire::{PrekeysLeft, UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys};
 use hpke::{Deserializable, Kem as _, Serializable, kem::DhP256HkdfSha256};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,11 @@ use crate::{
     secrets::{open_with, seal_to},
     transfer::FileKey,
 };
+
+/// A device with fewer of another's one-time prekeys than this gets more.
+const FEW: u64 = 50;
+/// How long a fallback is given out before a new one replaces it.
+const FALLBACK_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// How many one-time prekeys a batch has.
 pub const BATCH_PREKEYS: usize = 100;
@@ -63,6 +68,18 @@ impl core::fmt::Debug for PrekeySecret {
     }
 }
 
+/// Makes whatever another device needs more of, given what it has left.
+pub fn top_up(me: DeviceId, sender: DeviceId, left: PrekeysLeft, now: u64, rng: &mut impl CryptoRng) -> Result<Vec<NewPrekeys>, Refused> {
+    let mut new = Vec::new();
+    if left.one_time < FEW {
+        new.push(NewPrekeys::one_time(me, sender, now, rng)?);
+    }
+    if left.fallback.is_none_or(|made| now.saturating_sub(made) >= FALLBACK_SECONDS) {
+        new.push(NewPrekeys::fallback(me, sender, now, rng)?);
+    }
+    Ok(new)
+}
+
 /// New prekeys, before their batch is signed.
 pub struct NewPrekeys {
     batch: UnsignedPrekeys,
@@ -88,6 +105,16 @@ impl NewPrekeys {
             .collect();
         let keys = secrets.iter().map(|secret| Ok(secret.public()?.0)).collect::<Result<_, Refused>>()?;
         Ok(Self { batch: UnsignedPrekeys { device, sender, time, is_fallback, keys }, secrets })
+    }
+
+    /// When they were made.
+    pub fn time(&self) -> u64 {
+        self.batch.time
+    }
+
+    /// Whether it's a fallback.
+    pub fn is_fallback(&self) -> bool {
+        self.batch.is_fallback
     }
 
     /// What to sign with the device's signing key.

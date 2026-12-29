@@ -223,6 +223,16 @@ fn meet(one: (&Identity, u8, &BoundStore), two: (&Identity, u8, &BoundStore)) ->
                 assert_eq!(secrets, []);
                 waiting[from].extend(sides[from].save(stores[from]).unwrap());
             }
+            NearbyStep::Ready { device } => {
+                sides[from].note_contact(stores[from], 500).unwrap();
+                waiting[from].extend(sides[from].say_prekeys_left(stores[from]).unwrap());
+                told[from].push(NearbyStep::Ready { device });
+            }
+            NearbyStep::SavePrekeys { secrets } => {
+                assert_eq!(secrets.iter().map(|s| (s.is_fallback, s.keys.len())).collect::<Vec<_>>(), [(false, 3200), (true, 32)]);
+                waiting[from].extend(sides[from].send_prekeys());
+            }
+            NearbyStep::KeepPrekeys => sides[from].keep_prekeys(stores[from]).unwrap(),
             NearbyStep::Conflict => {
                 sides[from].note_conflict(stores[from]).unwrap();
                 told[from].push(NearbyStep::Conflict);

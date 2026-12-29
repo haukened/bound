@@ -5,11 +5,14 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash};
 
-use crate::{ConflictStore, Contact, ContactStore, IdentityStore, SavedLog, StoreError};
+use crate::{ConflictStore, Contact, ContactStore, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError};
 
 /// Keeps data only as long as the program runs.
 #[derive(Default)]
-pub struct MemoryStore(Option<SavedLog>, BTreeMap<DeviceId, Contact>, Option<Vec<u8>>);
+pub struct MemoryStore(Option<SavedLog>, BTreeMap<DeviceId, Contact>, Option<Vec<u8>>, BTreeMap<DeviceId, KeptPrekeys>);
+
+/// One-time prekeys, then the fallback and when it was made.
+type KeptPrekeys = (Vec<Prekey>, Option<(u64, Prekey)>);
 
 impl IdentityStore for MemoryStore {
     fn load(&self) -> Result<Option<SavedLog>, StoreError> {
@@ -48,9 +51,52 @@ impl ConflictStore for MemoryStore {
     }
 }
 
+impl PrekeyStore for MemoryStore {
+    fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError> {
+        let kept = self.3.get(&device);
+        Ok(PrekeysLeft { one_time: kept.map_or(0, |kept| kept.0.len() as u64), fallback: kept.and_then(|kept| kept.1).map(|(time, _)| time) })
+    }
+
+    fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
+        let kept = self.3.entry(device).or_default();
+        if batch.is_fallback {
+            kept.1 = batch.prekeys.first().map(|prekey| (batch.time, *prekey));
+        } else {
+            kept.0.extend(&batch.prekeys);
+        }
+        Ok(())
+    }
+
+    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError> {
+        let Some((one_time, fallback)) = self.3.get_mut(&device) else { return Ok(None) };
+        Ok(if one_time.is_empty() { fallback.map(|(_, prekey)| prekey) } else { Some(one_time.remove(0)) })
+    }
+}
+
 /// A log for tests. Stores don't look inside, so it needn't be real.
 pub fn sample(n: u8) -> SavedLog {
     SavedLog { head: EntryHash([n; 32]), bytes: vec![n; 1000] }
+}
+
+/// Runs every check on prekeys, on an empty store. Needs five different prekeys.
+pub fn check_prekeys(store: &mut impl PrekeyStore, prekeys: &[Prekey; 5]) {
+    let (device, other) = (DeviceId([1; 32]), DeviceId([2; 32]));
+    let [one, two, three, old, new] = *prekeys;
+    let batch = |time, is_fallback, prekeys| PrekeyBatch { time, is_fallback, prekeys };
+    assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: None }));
+    assert_eq!(store.take_prekey(device), Ok(None));
+    store.keep_prekeys(device, &batch(10, false, vec![one, two])).unwrap();
+    store.keep_prekeys(device, &batch(10, true, vec![old])).unwrap();
+    store.keep_prekeys(other, &batch(10, false, vec![three])).unwrap();
+    assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 2, fallback: Some(10) }));
+    let mut taken = [store.take_prekey(device).unwrap().unwrap(), store.take_prekey(device).unwrap().unwrap()];
+    taken.sort_by_key(|prekey| *prekey != one);
+    assert_eq!(taken, [one, two], "each once");
+    assert_eq!((store.take_prekey(device), store.take_prekey(device)), (Ok(Some(old)), Ok(Some(old))));
+    store.keep_prekeys(device, &batch(20, true, vec![new])).unwrap();
+    assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
+    assert_eq!(store.take_prekey(device), Ok(Some(new)));
+    assert_eq!((store.take_prekey(other), store.take_prekey(other)), (Ok(Some(three)), Ok(None)));
 }
 
 /// Runs every check on conflicts, on an empty store.

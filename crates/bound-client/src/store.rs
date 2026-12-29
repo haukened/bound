@@ -1,7 +1,9 @@
 use alloc::vec::Vec;
 
 use bound_domain::{Change, DeviceId, EntryHash, IdentityLog, MergeOutcome};
-use bound_wire::{decode_log, encode_log};
+use bound_wire::{PrekeysLeft, decode_log, encode_log};
+
+use crate::prekeys::{Prekey, PrekeyBatch};
 
 /// Why a store couldn't do its work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,19 @@ pub trait ContactStore {
 
     /// Notes a contact. Without a head, what was known about it stays.
     fn note_contact(&mut self, device: DeviceId, contact: Contact) -> Result<(), StoreError>;
+}
+
+/// Keeps the prekeys that other devices made for this one.
+pub trait PrekeyStore {
+    /// What's left of this device's prekeys.
+    fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError>;
+
+    /// Keeps a batch. A new fallback replaces the one before.
+    fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError>;
+
+    /// Takes one to use. A one-time prekey is never returned again, not even to another process.
+    /// The fallback is, but only when nothing else is left.
+    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError>;
 }
 
 /// Remembers another version of the log, until the owner settles which is right.

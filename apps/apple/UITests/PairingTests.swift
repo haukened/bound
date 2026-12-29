@@ -25,6 +25,7 @@ final class PairingTests: AppTestCase {
         try mac.meetOthers()
         XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
         wait(for: "the other device to find this one") { mac.isNearAnother }
+        wait(for: "keys to encrypt files with") { mac.hasPrekeys }
         capture("29-nearby")
 
         // It's still there after a restart.

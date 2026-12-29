@@ -2,8 +2,8 @@
 
 use std::{path::Path, time::Duration};
 
-use bound_client::{ConflictStore, Contact, ContactStore, IdentityStore, SavedLog, StoreError};
-use bound_domain::{DeviceId, EntryHash};
+use bound_client::{ConflictStore, Contact, ContactStore, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError};
+use bound_domain::{DeviceId, EntryHash, PublicKey};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 /// Tells Bound's files from other SQLite files: "Bnd1".
@@ -24,6 +24,13 @@ const UPGRADES: &[&str] = &[
     "CREATE TABLE conflict (
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
         log BLOB NOT NULL
+    ) STRICT;",
+    "CREATE TABLE prekey (
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        key BLOB NOT NULL CHECK (length(key) = 33),
+        time INTEGER NOT NULL,
+        is_fallback INTEGER NOT NULL,
+        UNIQUE (device, key)
     ) STRICT;",
 ];
 
@@ -113,6 +120,42 @@ impl ConflictStore for SqliteStore {
         let sql = "INSERT INTO conflict (only_row, log) VALUES (1, ?1) ON CONFLICT DO UPDATE SET log = excluded.log";
         self.0.execute(sql, params![log]).map_err(failed)?;
         Ok(())
+    }
+}
+
+impl PrekeyStore for SqliteStore {
+    fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError> {
+        let sql = "SELECT count(*) FILTER (WHERE NOT is_fallback), max(time) FILTER (WHERE is_fallback) FROM prekey WHERE device = ?1";
+        let read = |row: &rusqlite::Row| {
+            let (one_time, fallback): (i64, Option<i64>) = (row.get(0)?, row.get(1)?);
+            Ok(PrekeysLeft { one_time: one_time.unsigned_abs(), fallback: fallback.map(i64::unsigned_abs) })
+        };
+        self.0.query_row(sql, params![device.0], read).map_err(failed)
+    }
+
+    fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
+        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        if batch.is_fallback {
+            change.execute("DELETE FROM prekey WHERE device = ?1 AND is_fallback", params![device.0]).map_err(failed)?;
+        }
+        let time = i64::try_from(batch.time).unwrap_or(i64::MAX);
+        for prekey in &batch.prekeys {
+            let sql = "INSERT INTO prekey (device, key, time, is_fallback) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING";
+            change.execute(sql, params![device.0, prekey.0.as_bytes(), time, batch.is_fallback]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
+    }
+
+    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError> {
+        let read = |row: &rusqlite::Row| row.get::<_, [u8; 33]>(0);
+        // One statement, so that two processes can't take the same one.
+        let one_time = "DELETE FROM prekey WHERE rowid = (SELECT min(rowid) FROM prekey WHERE device = ?1 AND NOT is_fallback) RETURNING key";
+        let mut key = self.0.query_row(one_time, params![device.0], read).optional().map_err(failed)?;
+        if key.is_none() {
+            let fallback = "SELECT key FROM prekey WHERE device = ?1 AND is_fallback";
+            key = self.0.query_row(fallback, params![device.0], read).optional().map_err(failed)?;
+        }
+        key.map(|key| PublicKey::from_compressed(key).map(Prekey).map_err(|_| StoreError::Damaged)).transpose()
     }
 }
 

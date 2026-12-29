@@ -1,10 +1,10 @@
 //! Batches of prekeys that devices publish.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, PublicKey};
+use bound_domain::{DeviceId, PublicKey, Signature};
 use minicbor::Decoder;
 
-use crate::cbor::{Malformed, encode, exact, read_key};
+use crate::cbor::{Malformed, encode, exact, expect_array, read_key};
 
 const VERSION: u8 = 1;
 /// The most keys in a batch.
@@ -54,4 +54,52 @@ pub fn decode_prekeys(bytes: &[u8]) -> Result<UnsignedPrekeys, Malformed> {
     let keys = (0..count).map(|_| read_key(d)).collect::<Result<_, _>>()?;
     let batch = UnsignedPrekeys { device, sender, time, is_fallback, keys };
     if encode_prekeys(&batch) == bytes { Ok(batch) } else { Err(Malformed::NotCanonical) }
+}
+
+/// How many of another device's prekeys are left here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrekeysLeft {
+    /// Unused one-time prekeys.
+    pub one_time: u64,
+    /// When the fallback was made, if there is one.
+    pub fallback: Option<u64>,
+}
+
+/// Encodes what's left.
+pub fn encode_prekeys_left(left: &PrekeysLeft) -> Vec<u8> {
+    encode(|e| {
+        e.array(2)?.u64(left.one_time)?;
+        match left.fallback {
+            Some(time) => e.u64(time)?.ok(),
+            None => e.null()?.ok(),
+        }
+    })
+}
+
+/// Decodes what's left.
+pub fn decode_prekeys_left(bytes: &[u8]) -> Result<PrekeysLeft, Malformed> {
+    let d = &mut Decoder::new(bytes);
+    expect_array(d, 2)?;
+    let one_time = d.u64()?;
+    let fallback = if d.datatype()? == minicbor::data::Type::Null {
+        d.null()?;
+        None
+    } else {
+        Some(d.u64()?)
+    };
+    let left = PrekeysLeft { one_time, fallback };
+    if encode_prekeys_left(&left) == bytes { Ok(left) } else { Err(Malformed::NotCanonical) }
+}
+
+/// Joins an encoded batch with its signature.
+pub fn encode_signed_prekeys(batch: &[u8], signature: &Signature) -> Vec<u8> {
+    encode(|e| e.array(2)?.bytes(batch)?.bytes(&signature.0)?.ok())
+}
+
+/// Splits a batch from its signature. Neither is checked yet.
+pub fn decode_signed_prekeys(bytes: &[u8]) -> Result<(&[u8], Signature), Malformed> {
+    let d = &mut Decoder::new(bytes);
+    expect_array(d, 2)?;
+    let (batch, signature) = (d.bytes()?, Signature(exact(d.bytes()?)?));
+    if encode_signed_prekeys(batch, &signature) == bytes { Ok((batch, signature)) } else { Err(Malformed::NotCanonical) }
 }

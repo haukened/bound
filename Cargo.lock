@@ -256,6 +256,8 @@ version = "0.1.0"
 dependencies = [
  "bound-client",
  "bound-domain",
+ "getrandom 0.4.4",
+ "rand_core",
  "rusqlite",
 ]
 
