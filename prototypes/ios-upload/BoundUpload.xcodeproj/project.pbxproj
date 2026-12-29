@@ -1,0 +1,108 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		B10000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+		B10000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BoundUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B10000000000000000000004 = {isa = PBXContainerItemProxy; containerPortal = B0000000000000000000000E; proxyType = 1; remoteGlobalIDString = B00000000000000000000011; remoteInfo = BoundUpload; };
+		B10000000000000000000005 = {isa = PBXTargetDependency; target = B00000000000000000000011; targetProxy = B10000000000000000000004; };
+		B10000000000000000000006 = {isa = PBXNativeTarget; buildConfigurationList = B10000000000000000000009; buildPhases = (B10000000000000000000003, ); buildRules = (); dependencies = (B10000000000000000000005, ); fileSystemSynchronizedGroups = (B10000000000000000000001, ); name = BoundUITests; productName = BoundUITests; productReference = B10000000000000000000002; productType = "com.apple.product-type.bundle.ui-testing"; };
+		B10000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = us.hauken.boundproto.uitests; PRODUCT_NAME = BoundUITests; TEST_TARGET_NAME = BoundUpload; }; name = Debug; };
+		B10000000000000000000008 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = us.hauken.boundproto.uitests; PRODUCT_NAME = BoundUITests; TEST_TARGET_NAME = BoundUpload; }; name = Release; };
+		B10000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (B10000000000000000000007, B10000000000000000000008, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+		B00000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+		B00000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = ShareExtension; sourceTree = "<group>"; };
+		B00000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder; path = Config; sourceTree = "<group>"; };
+		B00000000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Bound Upload Test.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000000000000000000006 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BoundShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000000000000000000007 = {isa = PBXGroup; children = (B10000000000000000000002, B00000000000000000000005, B00000000000000000000006, ); name = Products; sourceTree = "<group>"; };
+		B00000000000000000000008 = {isa = PBXGroup; children = (B10000000000000000000001, B00000000000000000000001, B00000000000000000000002, B00000000000000000000003, B00000000000000000000004, B00000000000000000000007, ); sourceTree = "<group>"; };
+		B00000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000000A = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000000B = {isa = PBXBuildFile; fileRef = B00000000000000000000006; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B0000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (B0000000000000000000000B, ); name = "Embed Foundation Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000000D = {isa = PBXContainerItemProxy; containerPortal = B0000000000000000000000E; proxyType = 1; remoteGlobalIDString = B0000000000000000000000F; remoteInfo = BoundShare; };
+		B00000000000000000000010 = {isa = PBXTargetDependency; target = B0000000000000000000000F; targetProxy = B0000000000000000000000D; };
+		B00000000000000000000011 = {isa = PBXNativeTarget; buildConfigurationList = B00000000000000000000012; buildPhases = (B00000000000000000000009, B0000000000000000000000C, ); buildRules = (); dependencies = (B00000000000000000000010, ); fileSystemSynchronizedGroups = (B00000000000000000000001, B00000000000000000000002, ); name = BoundUpload; productName = BoundUpload; productReference = B00000000000000000000005; productType = "com.apple.product-type.application"; };
+		B0000000000000000000000F = {isa = PBXNativeTarget; buildConfigurationList = B00000000000000000000013; buildPhases = (B0000000000000000000000A, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (B00000000000000000000003, B00000000000000000000002, ); name = BoundShare; productName = BoundShare; productReference = B00000000000000000000006; productType = "com.apple.product-type.app-extension"; };
+		B00000000000000000000014 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_STYLE = Automatic;
+				MARKETING_VERSION = 0.1;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ONLY_ACTIVE_ARCH = YES;
+				ENABLE_TESTABILITY = YES;
+			}; name = Debug; };
+		B00000000000000000000015 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_STYLE = Automatic;
+				MARKETING_VERSION = 0.1;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			}; name = Release; };
+		B00000000000000000000016 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000014, B00000000000000000000015, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B00000000000000000000017 = {isa = XCBuildConfiguration; buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.boundproto;
+				PRODUCT_NAME = "Bound Upload Test";
+				INFOPLIST_FILE = Config/App.plist;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+			}; name = Debug; };
+		B00000000000000000000018 = {isa = XCBuildConfiguration; buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.boundproto;
+				PRODUCT_NAME = "Bound Upload Test";
+				INFOPLIST_FILE = Config/App.plist;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+			}; name = Release; };
+		B00000000000000000000012 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000017, B00000000000000000000018, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B00000000000000000000019 = {isa = XCBuildConfiguration; buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.boundproto.share;
+				PRODUCT_NAME = BoundShare;
+				INFOPLIST_FILE = Config/Share.plist;
+				CODE_SIGN_ENTITLEMENTS = Config/Share.entitlements;
+				INFOPLIST_KEY_CFBundleDisplayName = "Bound Test";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
+			}; name = Debug; };
+		B0000000000000000000001A = {isa = XCBuildConfiguration; buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.boundproto.share;
+				PRODUCT_NAME = BoundShare;
+				INFOPLIST_FILE = Config/Share.plist;
+				CODE_SIGN_ENTITLEMENTS = Config/Share.entitlements;
+				INFOPLIST_KEY_CFBundleDisplayName = "Bound Test";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
+			}; name = Release; };
+		B00000000000000000000013 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000019, B0000000000000000000001A, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B0000000000000000000000E = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = B00000000000000000000016; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = B00000000000000000000008; productRefGroup = B00000000000000000000007; projectDirPath = ""; projectRoot = ""; targets = (B00000000000000000000011, B0000000000000000000000F, B10000000000000000000006, ); };
+	};
+	rootObject = B0000000000000000000000E;
+}
