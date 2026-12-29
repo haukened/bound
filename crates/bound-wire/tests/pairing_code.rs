@@ -80,7 +80,19 @@ fn a_code_for_one_purpose_never_serves_the_other() {
 #[test]
 fn other_codes_are_not_bound_codes() {
     let lowercase = write_device_code(&device(Role::New, BOTH)).to_lowercase();
-    for text in ["", "BOUND", "BOUND1D", "BOUND1X:00", "BOUND0D:00", "BOUND01D:00", "BOUND+2D:00", "BOUNDD:00", " BOUND1D:00", "https://example.com/BOUND1D:00", &lowercase] {
+    for text in [
+        "",
+        "BOUND",
+        "BOUND1D",
+        "BOUND1X:00",
+        "BOUND0D:00",
+        "BOUND01D:00",
+        "BOUND+2D:00",
+        "BOUNDD:00",
+        " BOUND1D:00",
+        "https://example.com/BOUND1D:00",
+        &lowercase,
+    ] {
         assert_eq!(read_device_code(text), Err(UnreadableCode::NotBound), "{text}");
         assert_eq!(read_person_code(text), Err(UnreadableCode::NotBound), "{text}");
     }
@@ -156,7 +168,10 @@ fn shared_vectors_match() {
         let addresses: Vec<_> = i.addresses().iter().map(|a| format!("\"{}\"", std::net::SocketAddr::new(a.ip(), a.port()))).collect();
         format!(
             "\"valid\": true, {role}\"key\": \"{}\", \"secret\": \"{}\", \"session\": \"{}\", \"addresses\": [{}]",
-            hex(i.key.as_bytes()), hex(&i.secret.0), hex(&i.session.0), addresses.join(", ")
+            hex(i.key.as_bytes()),
+            hex(&i.secret.0),
+            hex(&i.session.0),
+            addresses.join(", ")
         )
     };
     let lines: Vec<_> = cases

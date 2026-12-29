@@ -35,8 +35,7 @@ const STATES: [&str; 5] = ["starting", "ready", "degraded", "draining", "failed"
 
 impl App {
     fn health(&self) -> Health {
-        let (totals, identities, free) =
-            self.relay(|relay| (relay.totals(now()), relay.store().count_identities(), relay.parts().free_bytes()));
+        let (totals, identities, free) = self.relay(|relay| (relay.totals(now()), relay.store().count_identities(), relay.parts().free_bytes()));
         let limits = &self.config.limits;
         let has_database = totals.is_ok() && identities.is_ok();
         let has_disk = free.as_ref().is_ok_and(|free| *free > limits.free_bytes);
@@ -67,7 +66,11 @@ impl App {
         let mut last = self.last_state.lock().unwrap_or_else(PoisonError::into_inner);
         if *last != state {
             let about = json!({"from": *last, "to": state, "reason": reason});
-            if state == "failed" { log::error("state_changed", about) } else { log::info("state_changed", about) }
+            if state == "failed" {
+                log::error("state_changed", about)
+            } else {
+                log::info("state_changed", about)
+            }
             *last = state;
         }
         Health { state, reason, checks, now }

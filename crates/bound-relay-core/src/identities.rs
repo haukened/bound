@@ -8,7 +8,10 @@ use bound_wire::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError, access::{CLOCK_SECONDS, signed_by_active}};
+use crate::{
+    PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError,
+    access::{CLOCK_SECONDS, signed_by_active},
+};
 
 /// The most entry bytes in one answer.
 const RUN_BYTES: usize = 256 * 1024;

@@ -24,9 +24,7 @@ pub struct Offer {
 
 /// Encodes an offer.
 pub fn encode_offer(offer: &Offer) -> Vec<u8> {
-    encode(|e| {
-        e.array(3)?.bytes(&encode_preamble(&offer.preamble))?.bytes(&encode_wrapped_keys(&offer.keys))?.bytes(&offer.manifest)?.ok()
-    })
+    encode(|e| e.array(3)?.bytes(&encode_preamble(&offer.preamble))?.bytes(&encode_wrapped_keys(&offer.keys))?.bytes(&offer.manifest)?.ok())
 }
 
 /// Decodes an offer.

@@ -35,9 +35,17 @@ pub struct ShownDigits {
 enum State {
     Waiting,
     /// Someone made the one guess, and hasn't shown yet that it's right.
-    Guessed { share: Share, answer: Vec<u8>, agreed: Agreed },
+    Guessed {
+        share: Share,
+        answer: Vec<u8>,
+        agreed: Agreed,
+    },
     /// The guess was right. Kept so the same device can reconnect.
-    Taken { share: Share, answer: Vec<u8>, proof: [u8; 32] },
+    Taken {
+        share: Share,
+        answer: Vec<u8>,
+        proof: [u8; 32],
+    },
     Over,
 }
 

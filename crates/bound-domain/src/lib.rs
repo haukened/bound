@@ -17,9 +17,10 @@ pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, Reco
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MAX_DEVICES, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};
 pub use pairing::{
-    Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses, TypedCode,
+    Address, DeviceCode, Invitation, Network, NotANetwork, NotAnAddress, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses,
+    TypedCode,
 };
 pub use receipt::{Outcome, Problem, Receipt, TransferState};
 pub use transfer::{
-    PART_BYTES, CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
+    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, PART_BYTES, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
 };

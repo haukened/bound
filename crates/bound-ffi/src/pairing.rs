@@ -228,8 +228,7 @@ impl Pairing {
     /// The text for the QR code now, or `None` if there's nothing to show. It changes every five
     /// seconds. `addresses` are where this device listens, best first. Unusable ones are left out.
     pub fn code_text(&self, addresses: Vec<PairingAddress>) -> Option<String> {
-        let addresses: Vec<_> =
-            addresses.iter().filter_map(|a| Address::new(a.ip.parse::<IpAddr>().ok()?, a.port).ok()).collect();
+        let addresses: Vec<_> = addresses.iter().filter_map(|a| Address::new(a.ip.parse::<IpAddr>().ok()?, a.port).ok()).collect();
         let mut running = self.lock();
         let now = running.now();
         running.session.code_text(&addresses, &mut rng(), now)

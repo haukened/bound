@@ -113,13 +113,7 @@ impl IdentityLog {
         if content.previous != EntryHash::NONE {
             return Err(RejectedEntry::WrongPrevious);
         }
-        let mut log = Self {
-            devices: BTreeMap::new(),
-            recovery: *recovery,
-            used_keys: BTreeSet::new(),
-            sealed_relay: None,
-            entries: Vec::new(),
-        };
+        let mut log = Self { devices: BTreeMap::new(), recovery: *recovery, used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
         log.claim_keys(&recovery.keys())?;
         log.claim_keys(&device.keys())?;
         check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key), (Signer::Recovery, recovery.signing_key)])?;
@@ -328,12 +322,7 @@ impl IdentityLog {
 
     /// The one signer besides `expected`, which must be there if given. Checks that it may sign
     /// this kind of change, but not its signature.
-    fn sole_signer(
-        &self,
-        entry: &Entry,
-        expected: Option<Signer>,
-        changes_devices: bool,
-    ) -> Result<(Signer, PublicKey), RejectedEntry> {
+    fn sole_signer(&self, entry: &Entry, expected: Option<Signer>, changes_devices: bool) -> Result<(Signer, PublicKey), RejectedEntry> {
         let mut others = entry.signatures().iter().map(|s| s.by).filter(|by| Some(*by) != expected);
         let (Some(signer), None) = (others.next(), others.next()) else {
             return Err(RejectedEntry::WrongSigners);

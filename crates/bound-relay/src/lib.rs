@@ -24,6 +24,7 @@ pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
         b'a'..=b'f' => Some(c - b'a' + 10),
         _ => None,
     };
-    let bytes: Option<Vec<u8>> = text.as_bytes().chunks(2).map(|pair| <[u8; 2]>::try_from(pair).ok().and_then(|[a, b]| Some(digit(a)? * 16 + digit(b)?))).collect();
+    let bytes: Option<Vec<u8>> =
+        text.as_bytes().chunks(2).map(|pair| <[u8; 2]>::try_from(pair).ok().and_then(|[a, b]| Some(digit(a)? * 16 + digit(b)?))).collect();
     bytes?.try_into().ok()
 }

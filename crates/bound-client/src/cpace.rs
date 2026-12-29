@@ -142,13 +142,25 @@ mod tests {
         let context = b"\x0bA_initiator\x0bB_responder";
         assert_eq!(
             generator_string(b"Password", context, &session),
-            hex("1e4350616365503235365f584d443a5348412d3235365f535357555f4e555f0850617373776f7264170000000000000000000000000000000000000000000000180b415f696e69746961746f720b425f726573706f6e6465721034b36454cab2e7842c389f7d88ecb7df")
+            hex(
+                "1e4350616365503235365f584d443a5348412d3235365f535357555f4e555f0850617373776f7264170000000000000000000000000000000000000000000000180b415f696e69746961746f720b425f726573706f6e6465721034b36454cab2e7842c389f7d88ecb7df"
+            )
         );
         let run = |s| Run::with_scalar(b"Password", context, &session, scalar(fixed(s)).unwrap()).unwrap();
         let a = run("37574cfbf1b95ff6a8e2d7be462d4d01e6dde2618f34f4de9df869b24f532c5d");
         let b = run("e5672fc9eb4e721f41d80181ec4c9fd9886668acc48024d33c82bb102aecba52");
-        assert_eq!(a.share, fixed("04cf55f0a53a1b4c43002e1be8171f42737cf20b7cd6177b901ef962c2e2d486b2f738263c6da5aa902fe185ae2cda587df8d27a16fc19c32a7b31aab097919736"));
-        assert_eq!(b.share, fixed("046f538f9b8eb4e628bcace0fbba7d36fea44e98334d233c22101a2f28eb3afc1a61b2bd14c0f11b222b5ea34df7756d104e2b5da09c9e8ffa330c150f47e84cef"));
+        assert_eq!(
+            a.share,
+            fixed(
+                "04cf55f0a53a1b4c43002e1be8171f42737cf20b7cd6177b901ef962c2e2d486b2f738263c6da5aa902fe185ae2cda587df8d27a16fc19c32a7b31aab097919736"
+            )
+        );
+        assert_eq!(
+            b.share,
+            fixed(
+                "046f538f9b8eb4e628bcace0fbba7d36fea44e98334d233c22101a2f28eb3afc1a61b2bd14c0f11b222b5ea34df7756d104e2b5da09c9e8ffa330c150f47e84cef"
+            )
+        );
 
         // The draft's shared secret and final key, with its associated data put in by hand.
         let theirs = AffinePoint::from_sec1_point(&Sec1Point::from_bytes(b.share).unwrap()).unwrap();

@@ -221,7 +221,9 @@ fn shared_vectors_match() {
             let public = key.public().unwrap();
             format!(
                 "    {{\"name\": \"recovery key\", \"words\": \"{}\",\n     \"signing_key\": \"{}\", \"agreement_key\": \"{}\"}}",
-                key.words().join(" "), hex(public.signing_key.as_bytes()), hex(public.agreement_key.as_bytes())
+                key.words().join(" "),
+                hex(public.signing_key.as_bytes()),
+                hex(public.agreement_key.as_bytes())
             )
         })
         .collect();
@@ -245,7 +247,9 @@ fn shared_vectors_match() {
     assert_eq!(open_as(PHONE, &sealed).unwrap(), secret.0);
     cases.push(format!(
         "    {{\"name\": \"secret sealed for a device\", \"agreement_private_key\": \"{}\", \"secret\": \"{}\",\n     \"sealed\": \"{}\"}}",
-        hex(&[PHONE + 1; 32]), hex(&secret.0), hex(&sealed)
+        hex(&[PHONE + 1; 32]),
+        hex(&secret.0),
+        hex(&sealed)
     ));
     check_vectors("identity-secrets", &cases);
 }

@@ -6,8 +6,8 @@ mod files;
 use std::{path::Path, time::Duration};
 
 use bound_client::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
-    TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError,
+    Transfer, TransferStore,
 };
 use bound_domain::{DeviceId, EntryHash, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
@@ -108,13 +108,10 @@ impl IdentityStore for SqliteStore {
     fn save(&mut self, expected: Option<EntryHash>, log: SavedLog) -> Result<(), StoreError> {
         // One statement each, so checking and saving can't be separated.
         let saved = match expected {
-            None => self.0.execute(
-                "INSERT INTO identity (only_row, head, log) VALUES (1, ?1, ?2) ON CONFLICT DO NOTHING",
-                params![log.head.0, log.bytes],
-            ),
-            Some(before) => {
-                self.0.execute("UPDATE identity SET head = ?1, log = ?2 WHERE head = ?3", params![log.head.0, log.bytes, before.0])
+            None => {
+                self.0.execute("INSERT INTO identity (only_row, head, log) VALUES (1, ?1, ?2) ON CONFLICT DO NOTHING", params![log.head.0, log.bytes])
             }
+            Some(before) => self.0.execute("UPDATE identity SET head = ?1, log = ?2 WHERE head = ?3", params![log.head.0, log.bytes, before.0]),
         };
         if saved.map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
     }

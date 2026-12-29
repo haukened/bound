@@ -1,7 +1,10 @@
 //! Encrypting a file once, and checking everything about it before it's saved.
 use alloc::{boxed::Box, vec::Vec};
 
-use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit}};
+use aes_gcm::{
+    Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
+};
 use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PublicKey, Signature, WrappedKey, chunks, encrypted_bytes, is_signed_by};
 use bound_wire::{
     decode_manifest, encode_manifest, encode_preamble, encode_wrapped_keys, read_signed_manifest, signed_manifest_bytes, write_signed_manifest,
@@ -109,13 +112,7 @@ pub fn seal_manifest(key: &FileKey, manifest: &Manifest, signature: &Signature) 
 }
 
 /// Decrypts the manifest, and checks that this sender made it for this transfer.
-pub fn open_manifest(
-    key: &FileKey,
-    preamble: &Preamble,
-    keys: &[WrappedKey],
-    sender: &PublicKey,
-    sealed: &[u8],
-) -> Result<Manifest, Refused> {
+pub fn open_manifest(key: &FileKey, preamble: &Preamble, keys: &[WrappedKey], sender: &PublicKey, sealed: &[u8]) -> Result<Manifest, Refused> {
     if sealed.len() as u64 != u64::from(preamble.manifest_bytes) || bound_domain::DeviceId::of(sender) != preamble.sender {
         return Err(Refused);
     }

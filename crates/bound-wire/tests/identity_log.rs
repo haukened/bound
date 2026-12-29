@@ -230,10 +230,7 @@ fn entries_must_continue_the_log() {
     let second_create = Change::Create { device: device(5), recovery: recovery(NEW_REC), sealed_secrets: vec![] };
     rejects(&log, second_create, &[Dev(5), Rec(NEW_REC)], RejectedEntry::MisplacedCreate);
     assert_eq!(IdentityLog::from_entries([]), Err(RejectedLog::Empty));
-    assert_eq!(
-        IdentityLog::from_entries(log.entries()[1..].iter().cloned()),
-        Err(RejectedLog::Entry(0, RejectedEntry::MisplacedCreate))
-    );
+    assert_eq!(IdentityLog::from_entries(log.entries()[1..].iter().cloned()), Err(RejectedLog::Entry(0, RejectedEntry::MisplacedCreate)));
 }
 
 /// Merges both ways round and returns what happened to each side.

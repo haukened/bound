@@ -7,7 +7,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use bound_client::{AtRelay, CannotSend, Direction, FileInfo, Offer, Opened, PrekeySecret, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
+use bound_client::{
+    AtRelay, CannotSend, Direction, FileInfo, Offer, Opened, PrekeySecret, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer,
+};
 use bound_domain::{DeviceId, IdentityLog, Outcome, Problem, Signature, TransferId, TransferState};
 use bound_store::{FileError, PartialFile, part_of};
 
@@ -371,7 +373,14 @@ impl Transfers {
     }
 
     /// Keeps an offer that the app has opened, or found that it can't.
-    pub(crate) fn take_in(&self, log: &IdentityLog, offer: &Offer, found: Option<(&[u8], PrekeySecret)>, wanted: TransferState, now: u64) -> Result<TakenIn, BoundError> {
+    pub(crate) fn take_in(
+        &self,
+        log: &IdentityLog,
+        offer: &Offer,
+        found: Option<(&[u8], PrekeySecret)>,
+        wanted: TransferState,
+        now: u64,
+    ) -> Result<TakenIn, BoundError> {
         let id = offer.preamble.transfer;
         // Opening it took a while, and the same file can have come another way.
         let known = self.store.lock().transfer(Direction::Receiving, id)?;
@@ -486,7 +495,11 @@ impl Transfers {
 /// What came of an offer that the app has opened.
 pub(crate) enum TakenIn {
     /// It's in the list of transfers.
-    Kept { state: TransferState, is_new: bool, opened: Opened },
+    Kept {
+        state: TransferState,
+        is_new: bool,
+        opened: Opened,
+    },
     /// It ended before. The transfer is there if its receipt should be repeated.
     Over(Option<Transfer>),
     CannotOpen(Option<Transfer>),

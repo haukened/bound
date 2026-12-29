@@ -5,8 +5,8 @@ use std::{
 };
 
 use bound_client::{
-    AtRelay, Direction, FEW_PREKEYS, Inbox, NewPrekeys, Offer, PartToUpload, PrekeyBatch, PrekeyStore, RelayStatus, Transfer, TransferStore, decode_batches,
-    decode_relay_status, decode_signed_prekeys, encode_signed_prekeys, may_use_relay, prekeys_path, transfer_path,
+    AtRelay, Direction, FEW_PREKEYS, Inbox, NewPrekeys, Offer, PartToUpload, PrekeyBatch, PrekeyStore, RelayStatus, Transfer, TransferStore,
+    decode_batches, decode_relay_status, decode_signed_prekeys, encode_signed_prekeys, may_use_relay, prekeys_path, transfer_path,
 };
 use bound_domain::{DeviceId, IdentityLog, PART_BYTES, Problem, TransferId, TransferState};
 use bound_store::{measure_part, part_of};
@@ -173,7 +173,9 @@ impl Running {
                     steps.push(self.ask(Purpose::File(FilePurpose::Cancel(id)), ("DELETE", transfer_path(id), Vec::new()), 0));
                 }
                 // A receipt still counts after the end.
-                TransferState::Waiting | TransferState::Expired if !self.files.missing.contains_key(&id) && self.files.asked_about.insert(id) => steps.push(self.ask_status(id)),
+                TransferState::Waiting | TransferState::Expired if !self.files.missing.contains_key(&id) && self.files.asked_about.insert(id) => {
+                    steps.push(self.ask_status(id))
+                }
                 _ => {}
             }
         }
@@ -201,7 +203,8 @@ impl Running {
         for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
             let id = transfer.id;
             let is_theirs = self.files.by_system.as_ref().is_some_and(|by_system| by_system.contains(&id));
-            let Some(from) = self.files.wants_relay(transfer, &self.log, self.me, now).filter(|_| !is_theirs && !self.files.given_up.contains(&id)) else {
+            let Some(from) = self.files.wants_relay(transfer, &self.log, self.me, now).filter(|_| !is_theirs && !self.files.given_up.contains(&id))
+            else {
                 continue;
             };
             let mut uploads = Vec::new();
@@ -239,8 +242,17 @@ impl Running {
 
     /// The system is done with a part. `left` is how many it still has of the same file. No status
     /// means that it gave up, for example because the owner closed the app by force.
-    pub fn system_finished(&mut self, id: TransferId, part: u64, status: Option<u16>, body: &[u8], left: u32) -> Result<Vec<RelayStep>, RelayProblem> {
-        if left == 0 && let Some(by_system) = &mut self.files.by_system {
+    pub fn system_finished(
+        &mut self,
+        id: TransferId,
+        part: u64,
+        status: Option<u16>,
+        body: &[u8],
+        left: u32,
+    ) -> Result<Vec<RelayStep>, RelayProblem> {
+        if left == 0
+            && let Some(by_system) = &mut self.files.by_system
+        {
             by_system.remove(&id);
         }
         let mut steps = match status {
@@ -380,7 +392,13 @@ impl Running {
         let at_relay = match status {
             // It was never there, or the relay lost it.
             // With the system it can still be on its way.
-            404 if is_waiting => if self.files.by_system.as_ref().is_some_and(|ids| ids.contains(&id)) { transfer.at_relay } else { AtRelay::Nothing },
+            404 if is_waiting => {
+                if self.files.by_system.as_ref().is_some_and(|ids| ids.contains(&id)) {
+                    transfer.at_relay
+                } else {
+                    AtRelay::Nothing
+                }
+            }
             404 => AtRelay::Over,
             200 => match decode_relay_status(body).map_err(|_| RelayProblem::Damaged)? {
                 RelayStatus::Uploading(missing) => {

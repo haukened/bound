@@ -65,10 +65,5 @@ pub fn name(text: &str) -> DeviceName {
 
 /// A device whose keys are made from this number and the next two. The last is its admin key.
 pub fn device(first: u8) -> NewDevice {
-    NewDevice {
-        signing_key: public(first),
-        agreement_key: public(first + 1),
-        admin_key: public(first + 2),
-        protection: KeyProtection::Hardware,
-    }
+    NewDevice { signing_key: public(first), agreement_key: public(first + 1), admin_key: public(first + 2), protection: KeyProtection::Hardware }
 }

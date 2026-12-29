@@ -8,7 +8,8 @@ use bound_client::{Invite, LogAtRelay, LogFromRelay, PrekeySecret, UnreadableCod
 use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
 use crate::{
-    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PlaceResult, Rest, SealedFileKey, SealedOwnerSecret, Transfers,
+    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PlaceResult, Rest, SealedFileKey,
+    SealedOwnerSecret, Transfers,
     nearby::{split, unix_now},
     relay_files::{FilePurpose, Files},
     relay_inbox::{InboxPurpose, Incoming},
@@ -429,7 +430,12 @@ impl RelayConnection {
 }
 
 impl RelayConnection {
-    fn to_relay_of(before: &Identity, identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
+    fn to_relay_of(
+        before: &Identity,
+        identity: &Identity,
+        signer: Arc<dyn DeviceSigner>,
+        transfers: Arc<Transfers>,
+    ) -> Result<Arc<Self>, BoundError> {
         let relay = bound_client::relay_address(&before.log, &before.secrets).ok_or(BoundError::NotAllowed)?;
         if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
             return Err(BoundError::NotAllowed);

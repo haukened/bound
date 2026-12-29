@@ -117,10 +117,7 @@ fn contents(text: &str, wanted: &str, others: &[&str], longest: usize) -> Result
 
 /// Whether the prefix is `BOUND`, a version above 1, then `D`, `P` or `R`.
 fn is_newer(text: &str) -> bool {
-    let version = text
-        .strip_prefix("BOUND")
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(start, _)| start.strip_suffix(['D', 'P', 'R']));
+    let version = text.strip_prefix("BOUND").and_then(|rest| rest.split_once(':')).and_then(|(start, _)| start.strip_suffix(['D', 'P', 'R']));
     version.is_some_and(|v| !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()) && v.parse::<u16>().is_ok_and(|v| v > 1))
 }
 

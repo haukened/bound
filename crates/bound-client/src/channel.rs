@@ -1,6 +1,9 @@
 use alloc::{boxed::Box, vec::Vec};
 
-use aes_gcm::{Aes256Gcm, Nonce, aead::{Aead, KeyInit}};
+use aes_gcm::{
+    Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
+};
 
 /// The bytes from the other side don't belong here. Close the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

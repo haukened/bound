@@ -2,8 +2,7 @@
 use alloc::{vec, vec::Vec};
 
 use bound_domain::{
-    Change, DeviceId, DeviceName, EntryContent, EntryHash, IdentityLog, NewDevice, OwnerSecret, Policy, SealedSecret, Signature, Signed,
-    Signer,
+    Change, DeviceId, DeviceName, EntryContent, EntryHash, IdentityLog, NewDevice, OwnerSecret, Policy, SealedSecret, Signature, Signed, Signer,
 };
 use bound_wire::UnsignedEntry;
 use rand_core::CryptoRng;

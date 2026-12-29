@@ -200,8 +200,9 @@ impl Running {
             }
             // It's there after all, and the next look at the inbox says so.
             (InboxPurpose::Missing(_), 200 | 403) => Ok(Vec::new()),
-            (InboxPurpose::Renew | InboxPurpose::Release | InboxPurpose::Receipt, 200..300 | 403..=410)
-            | (InboxPurpose::Download(_), 200 | 206) => Ok(Vec::new()),
+            (InboxPurpose::Renew | InboxPurpose::Release | InboxPurpose::Receipt, 200..300 | 403..=410) | (InboxPurpose::Download(_), 200 | 206) => {
+                Ok(Vec::new())
+            }
             _ => Err(problem(status, body)),
         }
     }

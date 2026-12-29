@@ -3,8 +3,8 @@ use alloc::{vec, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
 use bound_wire::{
-    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_offer, decode_receipt, decode_signed_receipt, decode_upload_part, part_to_sign,
-    receipt_to_sign,
+    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_offer, decode_receipt, decode_signed_receipt, decode_upload_part,
+    part_to_sign, receipt_to_sign,
 };
 
 use crate::{

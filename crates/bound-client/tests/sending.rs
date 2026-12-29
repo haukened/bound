@@ -124,9 +124,8 @@ fn offers_are_answered_by_what_is_known() {
 fn both_sides_follow_the_policy_and_removals() {
     let log = start();
     let secret = prekey();
-    let try_sending = |log: &IdentityLog| {
-        Sealing::new(log, id(PHONE), id(MAC), &secret.public().unwrap(), info(1), NOW, &mut rng()).map(|_| ()).err()
-    };
+    let try_sending =
+        |log: &IdentityLog| Sealing::new(log, id(PHONE), id(MAC), &secret.public().unwrap(), info(1), NOW, &mut rng()).map(|_| ()).err();
     assert_eq!(try_sending(&log), None);
     let offer = send(&log, &secret, &[1]).0;
     let no_receiving = Policy { may_receive: false, ..Policy::UNRESTRICTED };

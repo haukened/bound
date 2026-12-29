@@ -32,7 +32,9 @@ use std::{
 };
 
 use bound_client::{Contact, ContactStore, LoadError, RecoveryKey, StoreError};
-use bound_domain::{Change, DeviceId, DeviceName, IdentityLog, KeyProtection, MAX_DEVICES, NewDevice, OwnerSecret, Policy, PublicKey, RecoveryKeys, Signature};
+use bound_domain::{
+    Change, DeviceId, DeviceName, IdentityLog, KeyProtection, MAX_DEVICES, NewDevice, OwnerSecret, Policy, PublicKey, RecoveryKeys, Signature,
+};
 use bound_store::SqliteStore;
 use getrandom::SysRng;
 use rand_core::UnwrapErr;
@@ -300,11 +302,7 @@ impl Identity {
             is_this_device: id == self.me,
             last_contact: contact.map(|contact| contact.time),
             may_miss_a_removal: id != self.me && bound_client::may_miss_a_removal(&self.log, contact.and_then(|contact| contact.head)),
-            rules: DeviceRules {
-                sends: record.policy.may_send,
-                receives: record.policy.may_receive,
-                uses_relay: record.policy.may_use_relay,
-            },
+            rules: DeviceRules { sends: record.policy.may_send, receives: record.policy.may_receive, uses_relay: record.policy.may_use_relay },
         })
     }
 }
@@ -383,12 +381,7 @@ pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewRecov
     let change = PendingChange {
         to_sign: new.pending.to_sign().to_vec(),
         new_secret: Some(NewSecret { number: 0, bytes: new.secret.0.to_vec() }),
-        rest: Mutex::new(Some(Rest {
-            change: new.pending,
-            before: None,
-            me: DeviceId::of(&device.signing_key),
-            secrets: vec![new.secret],
-        })),
+        rest: Mutex::new(Some(Rest { change: new.pending, before: None, me: DeviceId::of(&device.signing_key), secrets: vec![new.secret] })),
     };
     NewRecoveryKey::new(Arc::new(change), &new.recovery)
 }

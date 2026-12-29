@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use bound_client::{AtRelay, Direction, OnOffer, Offer, Opened, PrekeySecret, Transfer, TransferStore};
+use bound_client::{AtRelay, Direction, Offer, OnOffer, Opened, PrekeySecret, Transfer, TransferStore};
 use bound_domain::{CHUNK_BYTES, DeviceId, Outcome, Problem, TransferId, TransferState, chunks};
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};

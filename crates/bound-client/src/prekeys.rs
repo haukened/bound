@@ -100,9 +100,7 @@ impl NewPrekeys {
     }
 
     fn new(device: DeviceId, sender: DeviceId, time: u64, is_fallback: bool, count: usize, rng: &mut impl CryptoRng) -> Result<Self, Refused> {
-        let secrets: Vec<_> = (0..count)
-            .map(|_| PrekeySecret(DhP256HkdfSha256::derive_keypair(&random::<32>(rng)).0.to_bytes().into()))
-            .collect();
+        let secrets: Vec<_> = (0..count).map(|_| PrekeySecret(DhP256HkdfSha256::derive_keypair(&random::<32>(rng)).0.to_bytes().into())).collect();
         let keys = secrets.iter().map(|secret| Ok(secret.public()?.0)).collect::<Result<_, Refused>>()?;
         Ok(Self { batch: UnsignedPrekeys { device, sender, time, is_fallback, keys }, secrets })
     }

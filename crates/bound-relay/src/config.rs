@@ -144,7 +144,16 @@ mod tests {
         for bad in ["", " , ", "caddy", "0.0.0.0/0", "::/0", "0.0.0.0/1,128.0.0.0/1", "*"] {
             assert!(load(&[URL, ("BOUND_TRUSTED_PROXIES", bad)]).is_err(), "{bad}");
         }
-        for bad in ["", "relay.example", "http://relay.example", "https://", "https://Relay.example", "https://a.example/path", "https://a@b", "https://a.example:443"] {
+        for bad in [
+            "",
+            "relay.example",
+            "http://relay.example",
+            "https://",
+            "https://Relay.example",
+            "https://a.example/path",
+            "https://a@b",
+            "https://a.example:443",
+        ] {
             assert!(load(&[PROXY, ("BOUND_PUBLIC_URL", bad)]).is_err(), "{bad}");
         }
         for bad in ["0", "-1", "5 GiB", "GB", "99999999999TB"] {

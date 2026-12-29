@@ -9,7 +9,6 @@ use bound_wire::{read_device_code, read_person_code};
 use common::{Counting, at, check_vectors, hex, rng};
 use hpke::{Kem as _, Serializable, kem::DhP256HkdfSha256};
 
-
 const DEVICE: Purpose = Purpose::AddDevice(Role::Existing);
 
 fn shown() -> ShownCode {
