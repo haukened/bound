@@ -72,24 +72,35 @@ pub fn sealed_secrets(log: &IdentityLog, device: DeviceId, known: usize) -> Resu
 }
 
 pub(crate) fn seal_secrets(secrets: &[OwnerSecret], to: &PublicKey, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
-    let key = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.to_uncompressed()).map_err(|_| Refused)?;
-    let (encapped, mut context) =
-        setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(&OpModeS::Base, &key, SECRETS, rng).map_err(|_| Refused)?;
     let plain: Vec<u8> = secrets.iter().flat_map(|s| s.0).collect();
-    let sealed = context.seal(&plain, &[]).map_err(|_| Refused)?;
-    Ok([encapped.to_bytes().as_slice(), &sealed].concat())
+    seal_to(to, SECRETS, &[], &plain, rng)
 }
 
 pub(crate) fn open_secrets(key: &<Kem as hpke::Kem>::PrivateKey, sealed: &[u8]) -> Result<Vec<OwnerSecret>, Refused> {
-    let (encapped, sealed) = sealed.split_at_checked(65).ok_or(Refused)?;
-    let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).map_err(|_| Refused)?;
-    let mut context = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, key, &encapped, SECRETS).map_err(|_| Refused)?;
-    let plain = context.open(sealed, &[]).map_err(|_| Refused)?;
+    let plain = open_with(key, SECRETS, &[], sealed)?;
     let (secrets, rest) = plain.as_chunks();
     if secrets.is_empty() || !rest.is_empty() {
         return Err(Refused);
     }
     Ok(secrets.iter().map(|s| OwnerSecret(*s)).collect())
+}
+
+/// Encrypts one message to a public key with HPKE. Returns the 65-byte key share, then the
+/// ciphertext.
+pub(crate) fn seal_to(to: &PublicKey, info: &[u8], context: &[u8], plain: &[u8], rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
+    let key = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.to_uncompressed()).map_err(|_| Refused)?;
+    let (encapped, mut sender) =
+        setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(&OpModeS::Base, &key, info, rng).map_err(|_| Refused)?;
+    let sealed = sender.seal(plain, context).map_err(|_| Refused)?;
+    Ok([encapped.to_bytes().as_slice(), &sealed].concat())
+}
+
+/// Decrypts what [`seal_to`] made.
+pub(crate) fn open_with(key: &<Kem as hpke::Kem>::PrivateKey, info: &[u8], context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
+    let (encapped, sealed) = sealed.split_at_checked(65).ok_or(Refused)?;
+    let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).map_err(|_| Refused)?;
+    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, key, &encapped, info).map_err(|_| Refused)?;
+    receiver.open(sealed, context).map_err(|_| Refused)
 }
 
 fn name_context(device: &DeviceId) -> Vec<u8> {

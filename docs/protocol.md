@@ -214,11 +214,13 @@ manifest     = [name, media type, size, SHA-256, thumbnail or null]
 
 The file key is sealed with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180), DHKEM P-256, HKDF-SHA256, AES-256-GCM) to the device's **prekey**, and the result is sealed again to its hardware **agreement key**. Opening it needs both. The preamble is bound in as associated data.
 
-Each wrapped key is about 200 bytes. A post-quantum hybrid suite is reserved but not in v0.1.
+The HPKE `info` is `bound/v1/transfer/prekey` for the inner seal and `bound/v1/transfer/device` for the outer. Each result is the 65-byte key share, then the ciphertext, so a wrapped key is 194 bytes. A post-quantum hybrid suite is reserved but not in v0.1.
 
 ### Prekeys
 
-Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
+Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. A batch is `[1, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v1/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key.
+
+If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
 ## LAN
 
