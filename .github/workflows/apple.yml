@@ -26,6 +26,12 @@ jobs:
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
           git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      # Its first start takes minutes, so that goes on during the builds.
+      - name: Start the simulator
+        run: |
+          id=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"][] | select(.name == "iPhone 17") | .udid' | head -1)
+          xcrun simctl boot "$id"
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
       - name: Build the core
         run: ./apps/apple/build-core.sh
       - name: Test the Mac app
@@ -34,9 +40,12 @@ jobs:
           xcodebuild -project apps/apple/Bound.xcodeproj -scheme BoundMac \
             -destination 'platform=macOS,arch=arm64' CODE_SIGN_IDENTITY=- test \
             | grep --line-buffered -E 'error:|^Stack dump|^[0-9]+\.\s|Test Case .* (passed|failed)|\*\* TEST'
+      - name: Wait for the simulator
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$SIMULATOR"
       - name: Test the iPhone app
         run: |
           set -o pipefail
           xcodebuild -project apps/apple/Bound.xcodeproj -scheme Bound \
-            -destination 'platform=iOS Simulator,name=iPhone 17' test \
+            -destination "id=$SIMULATOR" test \
             | grep --line-buffered -E 'error:|^Stack dump|^[0-9]+\.\s|Test Case .* (passed|failed)|\*\* TEST'
