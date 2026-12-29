@@ -12,6 +12,15 @@ class AppTestCase: XCTestCase {
         app.resetAuthorizationStatus(for: .camera)
     }
 
+    /// Says what was on screen, since a build server keeps no pictures.
+    override func record(_ issue: XCTIssue) {
+        var issue = issue
+        let texts = app.state == .runningForeground ? app.staticTexts.allElementsBoundByIndex.prefix(12).map { $0.label } : ["(not in front)"]
+        let alerts = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.allElementsBoundByIndex.map { $0.label }
+        issue.compactDescription += " | On screen: \(texts.joined(separator: " / ")) | Alerts: \(alerts.joined(separator: " / "))"
+        super.record(issue)
+    }
+
     func createIdentity() {
         app.launch()
         XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 30))
