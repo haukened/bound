@@ -151,6 +151,7 @@ struct FileView: View {
                 }
             }
             if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, device) { Text(advice) }
+            if receiver(of: file) != nil { Text("Choose the file again. Bound didn't keep a copy.") }
         } buttons: {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
             if file.isSending, file.status == .waiting {
@@ -159,8 +160,15 @@ struct FileView: View {
             if file.isSending, file.canRetry {
                 Button("Retry") { Task { await model.files.retry(file) } }.buttonStyle(close == nil ? .boundMain : .boundSoft)
             }
+            if let receiver = receiver(of: file) { SendButton(identity: identity, device: receiver, title: "Send again") }
         }
         .filesProblem(model.files)
+    }
+
+    /// Whom it can be sent to again, if this one is of no use any more.
+    private func receiver(of file: TransferInfo) -> DeviceInfo? {
+        guard close == nil, file.isSending, file.needsAnother else { return nil }
+        return identity.devices().first { $0.id == file.device }
     }
 
     /// Only where there's something to do.
@@ -175,7 +183,9 @@ struct FileView: View {
 }
 
 private extension TransferInfo {
-    var canRetry: Bool { status == .failed(problem: .noSpace) || status == .failed(problem: .damaged) }
+    var canRetry: Bool { status == .failed(problem: .noSpace) }
+    /// The encrypted file is gone, or no use to the other device.
+    var needsAnother: Bool { status == .expired || status == .failed(problem: .damaged) || status == .failed(problem: .cannotOpen) }
 }
 
 /// The files of one day, or the latest ones.
