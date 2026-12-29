@@ -106,6 +106,25 @@ actor Vault: NearbyStorage {
         try connection.noteContact(store: openStore(), now: UInt64(Date.now.timeIntervalSince1970))
     }
 
+    func noteConflict(on connection: NearbyConnection) throws {
+        try connection.noteConflict(store: openStore())
+    }
+
+    /// Chooses which version of the device list to keep, given the recovery words.
+    func settle(keepingThis: Bool, words: String) throws -> Opened {
+        let (keys, identity) = try current()
+        let settlement = try identity.settle(keepThis: keepingThis, words: words)
+        for secret in settlement.sealedSecrets() { try save(keys.open(secret)) }
+        try settlement.finish(store: openStore())
+        guard let opened = try open() else { throw BoundError.Damaged }
+        return opened
+    }
+
+    /// Forgets the identity this device is in, so that it can be set up again.
+    func leave() throws {
+        try startOver(leaving: true)
+    }
+
     /// Saves what both devices agreed on, and returns what to do next.
     func finish(_ pairing: Pairing, saving secrets: [NewSecret]) throws -> [PairingStep] {
         // As in setup, the log comes last.
@@ -136,9 +155,9 @@ actor Vault: NearbyStorage {
     }
 
     /// Clears what an unfinished setup or a deleted app left behind, or an identity this device was
-    /// removed from. Never touches a working one.
-    private func startOver() throws {
-        if let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
+    /// removed from. Touches a working one only when `leaving` it.
+    private func startOver(leaving: Bool = false) throws {
+        if !leaving, let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
         store = nil
         for name in try keychain.names() { try keychain.delete(name) }
         guard FileManager.default.fileExists(atPath: folder.path) else { return }

@@ -126,6 +126,13 @@ impl NearbyConnection {
         Ok(running.translate(steps))
     }
 
+    /// Keeps the other device's version of the log for the owner to look at. Call on `Conflict`.
+    pub fn note_conflict(&self, store: &BoundStore) -> Result<(), BoundError> {
+        let running = self.lock();
+        let Some(other) = running.session.conflicting() else { return Ok(()) };
+        Ok(bound_client::save_conflicting(&mut *store.lock(), other)?)
+    }
+
     /// Notes that the devices were in contact. Call on `Ready` and `OtherIsCurrent`.
     pub fn note_contact(&self, store: &BoundStore, now: u64) -> Result<(), BoundError> {
         let running = self.lock();
@@ -187,7 +194,7 @@ impl Running {
 }
 
 /// An HPKE message is the key share, then the ciphertext.
-fn split((place, sealed): (usize, Vec<u8>)) -> Option<SealedOwnerSecret> {
+pub(crate) fn split((place, sealed): (usize, Vec<u8>)) -> Option<SealedOwnerSecret> {
     let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
     Some(SealedOwnerSecret { number: number(place), encapsulated_key: encapsulated_key.into(), ciphertext: ciphertext.into() })
 }

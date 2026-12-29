@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use bound_domain::{Change, DeviceId, EntryHash, IdentityLog};
+use bound_domain::{Change, DeviceId, EntryHash, IdentityLog, MergeOutcome};
 use bound_wire::{decode_log, encode_log};
 
 /// Why a store couldn't do its work.
@@ -53,6 +53,28 @@ pub trait ContactStore {
 
     /// Notes a contact. Without a head, what was known about it stays.
     fn note_contact(&mut self, device: DeviceId, contact: Contact) -> Result<(), StoreError>;
+}
+
+/// Remembers another version of the log, until the owner settles which is right.
+pub trait ConflictStore {
+    /// The last one noted.
+    fn conflicting(&self) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Notes one, instead of any before.
+    fn note_conflicting(&mut self, log: Vec<u8>) -> Result<(), StoreError>;
+}
+
+/// Notes the other version of the log.
+pub fn save_conflicting(store: &mut impl ConflictStore, other: &IdentityLog) -> Result<(), StoreError> {
+    store.note_conflicting(encode_log(other.entries()))
+}
+
+/// The version of the log that still conflicts with this one. One that has been settled, here or
+/// on another device, no longer does.
+pub fn load_conflicting(store: &impl ConflictStore, log: &IdentityLog) -> Result<Option<IdentityLog>, StoreError> {
+    let Some(bytes) = store.conflicting()? else { return Ok(None) };
+    let other = decode_log(&bytes).ok().and_then(|entries| IdentityLog::from_entries(entries).ok());
+    Ok(other.filter(|other| log.clone().merge(other) == MergeOutcome::Conflict))
 }
 
 /// Whether a device whose newest known entry is `head` may not have heard of a removal yet.

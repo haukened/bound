@@ -126,7 +126,7 @@ fn devices_join_change_and_leave() {
 
 #[test]
 fn recovery_key_replaces_every_device() {
-    let log = log(&[(enroll(3), &[Rec(REC), Dev(3)]), (revoke(1), &[Rec(REC)])]);
+    let log = log(&[(enroll(3), &[Rec(REC), Dev(3)]), (revoke(1), &[Rec(REC)]), (restrict(3), &[Rec(REC)])]);
     assert!(log.active(&device(3).id()).is_some() && log.active(&device(1).id()).is_none());
 }
 
@@ -142,7 +142,7 @@ fn changes_need_the_right_signers() {
     rejects(&log, revoke(2), &[Dev(1), Dev(2)], WrongSigners); // one too many
     rejects(&log, revoke(2), &[Dev(1), Dev(1)], WrongSigners);
     rejects(&log, revoke(3), &[Dev(1)], NoSuchDevice);
-    rejects(&log, restrict(2), &[Rec(REC)], WrongSigners);
+    rejects(&log, restrict(2), &[Rec(NEW_REC)], BadSignature);
     rejects(&log, replace_recovery(), &[Dev(1)], WrongSigners);
     rejects(&log, replace_recovery(), &[Rec(REC)], WrongSigners);
     rejects(&log, replace_recovery(), &[Dev(1), Rec(NEW_REC)], BadSignature);

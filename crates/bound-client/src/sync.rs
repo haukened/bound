@@ -1,14 +1,15 @@
 //! Bringing two of an owner's devices to the same log.
 //!
 //! Both sides send their head. Each then answers the other's with the entries that may be missing
-//! there: what follows that head, or everything if it's unknown here. So both end up with
+//! there: what follows that head, or everything if it's unknown here. What the recovery key settled is
+//! always sent, as the head doesn't cover signatures. So both end up with
 //! everything either knew, and settle it by the log's own rules.
 use alloc::{vec, vec::Vec};
 
 use bound_domain::{Change, DeviceId, Entry, IdentityLog, MergeOutcome};
 use bound_wire::{LogEntries, LogHead, MAX_LOG_ENTRIES, decode_log_entries, decode_log_head, encode_entry, encode_log_entries, encode_log_head};
 
-use crate::{Failed, secrets::secret_for};
+use crate::{Failed, secrets::sealed_secrets};
 
 /// The most entry bytes in one message, which leaves plenty of room below the 1 MiB limit.
 const RUN_BYTES: usize = 512 * 1024;
@@ -115,7 +116,7 @@ impl LogSync {
             MergeOutcome::Unchanged | MergeOutcome::KeptOurs | MergeOutcome::Conflict => Ok(self.finish()),
             MergeOutcome::Extended | MergeOutcome::Replaced => {
                 // After a replacement, secrets from the entries that were overruled don't count.
-                Ok(vec![SyncStep::Save { sealed_secrets: self.sealed_after(self.log.secret_number(shared))? }])
+                Ok(vec![SyncStep::Save { sealed_secrets: sealed_secrets(&self.log, self.me, self.log.secret_number(shared)).map_err(|_| Failed)? }])
             }
         }
     }
@@ -158,7 +159,9 @@ impl LogSync {
         let entries = self.log.entries();
         let end = entries.iter().position(removal).map_or(entries.len(), |at| at + 1);
         let known = usize::try_from(head.sequence).ok().filter(|at| entries.get(*at).is_some_and(|e| e.hash() == head.hash));
-        let start = known.map_or(0, |at| (at + 1).min(end));
+        // A head doesn't tell whether the other device knows what the recovery key settled.
+        let settled = entries.iter().rposition(Entry::overrules).unwrap_or(end);
+        let start = known.map_or(0, |at| (at + 1).min(settled).min(end));
 
         let mut runs = vec![LogEntries { first: start as u64, is_last: false, entries: Vec::new() }];
         let mut size = 0;
@@ -177,15 +180,5 @@ impl LogSync {
             run.is_last = true;
         }
         runs
-    }
-
-    /// The secrets that came after number `known`, sealed for this device. A removed device gets none.
-    fn sealed_after(&self, known: usize) -> Result<Vec<(usize, Vec<u8>)>, Failed> {
-        if self.log.active(&self.me).is_none() {
-            return Ok(Vec::new());
-        }
-        let removals = self.log.entries().iter().filter(|e| matches!(e.content().change, Change::Revoke { .. }));
-        let sealed = removals.enumerate().map(|(at, entry)| (at + 1, secret_for(entry.content(), self.me)));
-        sealed.filter(|(number, _)| *number > known).map(|(number, sealed)| Ok((number, sealed.ok_or(Failed)?.to_vec()))).collect()
     }
 }

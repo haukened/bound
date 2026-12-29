@@ -34,6 +34,13 @@ class AppTestCase: XCTestCase {
         capture("3-words")
     }
 
+    func shownWords() -> [String] {
+        (1...24).map { number in
+            let word = app.descendants(matching: .any)["word-\(number)"].firstMatch
+            return word.label.components(separatedBy: CharacterSet.lowercaseLetters.inverted).joined()
+        }
+    }
+
     /// The simulator shows the system's passcode screen, and accepts any passcode.
     func confirmIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")

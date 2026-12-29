@@ -46,13 +46,7 @@ struct ReplaceKeyView: View {
     var body: some View {
         Screen("Replace recovery key") {
             Text("Your old recovery key will stop working.")
-            Field(label: "Current 24 words", text: $words, problem: wrong ? "Wrong words" : nil, lines: 5)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .keyboardType(.asciiCapable)
-                #endif
-                .onChange(of: words) { wrong = false }
+            RecoveryKeyField(label: "Current 24 words", words: $words, wrong: $wrong)
             Text("Without these words it can't be replaced. You'd have to set up Bound again.")
                 .font(.subheadline)
                 .foregroundStyle(Color.boundTextSecondary)
@@ -61,14 +55,33 @@ struct ReplaceKeyView: View {
                 Task { wrong = !(await model.replaceRecoveryKey(words)) }
             }
             .buttonStyle(.boundMain)
-            .disabled(words.split(whereSeparator: \.isWhitespace).count < 24 || model.busy)
+            .disabled(!RecoveryKeyField.isComplete(words) || model.busy)
         }
         .modifier(HiddenInAppSwitcher())
     }
 }
 
+/// Takes all 24 words at once.
+struct RecoveryKeyField: View {
+    let label: String
+    @Binding var words: String
+    @Binding var wrong: Bool
+
+    static func isComplete(_ words: String) -> Bool { words.split(whereSeparator: \.isWhitespace).count >= 24 }
+
+    var body: some View {
+        Field(label: label, text: $words, problem: wrong ? "Wrong words" : nil, lines: 5)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.asciiCapable)
+            #endif
+            .onChange(of: words) { wrong = false }
+    }
+}
+
 /// Keeps recovery words out of the app switcher's pictures.
-private struct HiddenInAppSwitcher: ViewModifier {
+struct HiddenInAppSwitcher: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {

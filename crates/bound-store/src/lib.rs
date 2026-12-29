@@ -2,7 +2,7 @@
 
 use std::{path::Path, time::Duration};
 
-use bound_client::{Contact, ContactStore, IdentityStore, SavedLog, StoreError};
+use bound_client::{ConflictStore, Contact, ContactStore, IdentityStore, SavedLog, StoreError};
 use bound_domain::{DeviceId, EntryHash};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
@@ -20,6 +20,10 @@ const UPGRADES: &[&str] = &[
         device BLOB PRIMARY KEY CHECK (length(device) = 32),
         time INTEGER NOT NULL,
         head BLOB CHECK (length(head) = 32)
+    ) STRICT;",
+    "CREATE TABLE conflict (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        log BLOB NOT NULL
     ) STRICT;",
 ];
 
@@ -96,6 +100,18 @@ impl ContactStore for SqliteStore {
             ON CONFLICT DO UPDATE SET time = excluded.time, head = coalesce(excluded.head, head)";
         let time = i64::try_from(contact.time).unwrap_or(i64::MAX);
         self.0.execute(sql, params![device.0, time, contact.head.map(|head| head.0)]).map_err(failed)?;
+        Ok(())
+    }
+}
+
+impl ConflictStore for SqliteStore {
+    fn conflicting(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.0.query_row("SELECT log FROM conflict", [], |row| row.get(0)).optional().map_err(failed)
+    }
+
+    fn note_conflicting(&mut self, log: Vec<u8>) -> Result<(), StoreError> {
+        let sql = "INSERT INTO conflict (only_row, log) VALUES (1, ?1) ON CONFLICT DO UPDATE SET log = excluded.log";
+        self.0.execute(sql, params![log]).map_err(failed)?;
         Ok(())
     }
 }

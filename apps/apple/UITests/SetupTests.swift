@@ -79,13 +79,6 @@ final class SetupTests: AppTestCase {
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
     }
 
-    private func shownWords() -> [String] {
-        (1...24).map { number in
-            let word = app.descendants(matching: .any)["word-\(number)"].firstMatch
-            return word.label.components(separatedBy: CharacterSet.lowercaseLetters.inverted).joined()
-        }
-    }
-
     private func fill(_ answers: [String]) {
         for (index, answer) in answers.enumerated() {
             let field = app.textFields.element(boundBy: index)

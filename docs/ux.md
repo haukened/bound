@@ -96,7 +96,8 @@ Each device's own screen has its last contact and the date it was added, with **
 | Remove | "Remove My Mac?", then "Files it already saved stay on it." | **Remove**, in red |
 | Removed, but another device doesn't know yet | "Not updated" on that device's row | |
 | This device was removed by another | "This iPhone was removed", then "Another of your devices removed it." | **Start again** |
-| Changed in two places | "Sending paused, devices changed twice", then each change with the device and time | **Keep this one**, then "Enter your 24 words" |
+| Changed in two places | "Sending paused" with "Devices changed twice" above the devices. It opens "Sending paused, devices changed twice", with one card for each version, listing its changes with the device and time | **Keep this one** after choosing a card, then "Enter your 24 words" and **Continue** |
+| Both versions already confirmed with the recovery key | The same screen, with "Both were confirmed with your recovery key. Set up one of these devices again." | **Set up again**, in red |
 | Replace the recovery key, from its row in You | "Your old recovery key will stop working.", a field for the current 24 words, and "Without these words it can't be replaced. You'd have to set up Bound again." | **Replace**, then the new words as in setup |
 | Recover | "Enter your 24 words", then the relay address | **Continue** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |

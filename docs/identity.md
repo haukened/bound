@@ -20,9 +20,9 @@ Each entry holds a sequence number and the hash of the previous entry.
 | Create identity (first device, recovery public key) | First device and recovery key |
 | Enroll device | An active device and the new device, or the recovery key and the new device |
 | Revoke device | An active device or the recovery key |
-| Set device policy (may send, may receive, may use relay) | An active device |
+| Set device policy (may send, may receive, may use relay) | An active device or the recovery key |
 | Replace recovery key | Current recovery key and an active device |
-| Change inbox relay | An active device |
+| Change inbox relay | An active device or the recovery key |
 
 A device with any restriction can't sign changes to devices or policy. Otherwise it could lift its own restriction.
 
@@ -44,6 +44,12 @@ An unlocked stolen device could enroll an attacker's device or revoke the owner'
 - If a contact sees two different entries with the same sequence number, sending to that person pauses until a recovery-signed entry resolves it.
 - Contacts are told when a person's devices change.
 - Conflicts can also happen innocently, when two devices make changes while apart. The owner resolves either kind with the recovery key.
+
+**Settling a conflict.** The device shows both versions from where they part, and the owner chooses one and enters the 24 words. The recovery key then signs the first entry of that version, in place of the device that did. Its hash stays the same, so the changes after it remain valid, and every other device adopts that version when it next connects.
+
+- A version in which the recovery key was replaced is the only one that can be kept, with the new key. Each device in conflict has to be told, because the new key can't sign for a time when the old one was in use.
+- If the owner settles the same conflict in different ways on two devices, the recovery key has signed both. Neither can win, so one of the devices must be set up again.
+- A device that was removed in this device's version can't cause a conflict here. Otherwise a stolen phone could stop its owner from sending.
 
 ## Revocation limits
 

@@ -9,6 +9,7 @@ protocol NearbyStorage: Sendable {
     /// Opens and saves the secrets, then saves the log.
     func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) async throws -> [NearbyStep]
     func noteContact(on connection: NearbyConnection) async throws
+    func noteConflict(on connection: NearbyConnection) async throws
 }
 
 /// Finds the owner's other devices on the network, and keeps them all knowing the same.
@@ -51,7 +52,7 @@ final class Nearby {
 
     /// Starts, or goes on with a newer identity.
     func use(_ identity: Identity, signer: any DeviceSigner) {
-        let isSame = self.identity?.head() == identity.head()
+        let isSame = self.identity?.version() == identity.version()
         (self.identity, self.signer) = (identity, signer)
         guard link != nil else { return start() }
         guard !isSame else { return }
@@ -175,7 +176,7 @@ final class Nearby {
             case .otherIsCurrent: note(session.connection)
             case .conflict:
                 sessions[number]?.isSettled = true
-                log.error("Two devices made changes while apart")
+                note(session.connection, isConflict: true)
             case .otherRemoved, .thisRemoved: sessions[number]?.isSettled = true
             }
         }
@@ -197,13 +198,13 @@ final class Nearby {
         }
     }
 
-    private func note(_ connection: NearbyConnection) {
+    private func note(_ connection: NearbyConnection, isConflict: Bool = false) {
         Task {
             do {
-                try await storage.noteContact(on: connection)
+                if isConflict { try await storage.noteConflict(on: connection) } else { try await storage.noteContact(on: connection) }
                 await changed()
             } catch {
-                log.error("Contact not noted: \(error, privacy: .public)")
+                log.error("Not noted: \(error, privacy: .public)")
             }
         }
     }

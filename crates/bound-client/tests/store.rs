@@ -16,6 +16,7 @@ fn identity() -> bound_domain::IdentityLog {
 fn the_memory_store_keeps_the_rules() {
     check(&mut MemoryStore::default());
     check_contacts(&mut MemoryStore::default());
+    check_conflicts(&mut MemoryStore::default());
 }
 
 #[test]

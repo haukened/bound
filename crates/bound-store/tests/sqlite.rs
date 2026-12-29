@@ -42,6 +42,7 @@ fn number(n: u32) -> SavedLog {
 fn it_keeps_the_rules_for_stores() {
     store_tests::check(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     store_tests::check_contacts(&mut SqliteStore::open(&Folder::new().file()).unwrap());
+    store_tests::check_conflicts(&mut SqliteStore::open(&Folder::new().file()).unwrap());
 }
 
 #[test]

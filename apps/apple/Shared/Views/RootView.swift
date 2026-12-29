@@ -64,6 +64,7 @@ struct DeviceCards: View {
     let identity: Identity
 
     var body: some View {
+        ConflictCard(identity: identity)
         DeviceList(devices: identity.devices())
         RecoveryKeyCard()
     }

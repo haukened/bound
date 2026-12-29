@@ -48,6 +48,10 @@ final class AppModel {
         model = self
     }
 
+    var isInConflict: Bool {
+        if case .ready(let identity) = stage { identity.conflict() != nil } else { false }
+    }
+
     func load() async {
         do {
             guard let opened = try await vault.open() else { return stage = .new }
@@ -101,6 +105,29 @@ final class AppModel {
             removed = true
         }
         return removed
+    }
+
+    /// Chooses which version of the device list to keep. Returns `false` if the words aren't right.
+    func settle(keepingThis: Bool, words: String) async -> Bool {
+        var correct = true
+        await run("Not settled") {
+            do {
+                await self.show(try await self.vault.settle(keepingThis: keepingThis, words: words))
+            } catch BoundError.WrongWords {
+                correct = false
+            }
+        }
+        return correct
+    }
+
+    /// Leaves the identity, to set this device up again.
+    func leave() async {
+        await run("Not changed") {
+            _ = try await confirmOwner("set up this \(deviceKind) again")
+            self.nearby.stop()
+            try await self.vault.leave()
+            self.stage = .new
+        }
     }
 
     func stopPairing() {
