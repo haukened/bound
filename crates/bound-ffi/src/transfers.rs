@@ -65,6 +65,8 @@ pub struct TransferInfo {
     pub expires_at: u64,
     /// Where it is.
     pub status: TransferStatus,
+    /// Where a small JPEG of it is, if there's one. The other device made it, so it may be anything.
+    pub thumbnail: Option<String>,
 }
 
 /// A file to send.
@@ -107,6 +109,7 @@ pub struct Transfers {
     pub(crate) store: Arc<BoundStore>,
     outbox: PathBuf,
     arriving: PathBuf,
+    thumbnails: PathBuf,
 }
 
 #[uniffi::export]
@@ -115,8 +118,8 @@ impl Transfers {
     #[uniffi::constructor]
     pub fn new(store: Arc<BoundStore>, folder: &str) -> Result<Arc<Self>, BoundError> {
         let folder = Path::new(folder);
-        let new = Self { store, outbox: folder.join("Outbox"), arriving: folder.join("Arriving") };
-        for folder in [&new.outbox, &new.arriving] {
+        let new = Self { store, outbox: folder.join("Outbox"), arriving: folder.join("Arriving"), thumbnails: folder.join("Thumbnails") };
+        for folder in [&new.outbox, &new.arriving, &new.thumbnails] {
             fs::create_dir_all(folder).map_err(FileError::from)?;
         }
         Ok(Arc::new(new))
@@ -130,7 +133,7 @@ impl Transfers {
                 self.end(transfer, TransferState::Expired, None)?;
             }
         }
-        Ok(self.store.lock().transfers()?.into_iter().map(Into::into).collect())
+        Ok(self.store.lock().transfers()?.into_iter().map(|transfer| self.describe(transfer)).collect())
     }
 
     /// Encrypts a file for one of the owner's other devices, and puts it in the outbox.
@@ -150,7 +153,7 @@ impl Transfers {
         let FileToSend { path, name, media_type, thumbnail, expires_at } = file;
         let size = fs::metadata(&path).map_err(FileError::from)?.len();
         let prekey = self.store.lock().take_prekey(other)?.ok_or(BoundError::NoPrekeys)?;
-        let info = FileInfo { name: name.clone(), media_type: media_type.clone(), size, thumbnail };
+        let info = FileInfo { name: name.clone(), media_type: media_type.clone(), size, thumbnail: thumbnail.clone() };
         let mut sealing = Sealing::new(&identity.log, identity.me, other, &prekey, info, expires_at, &mut rng()).map_err(|error| match error {
             CannotSend::NotAllowed => BoundError::NotAllowed,
             CannotSend::Unsuitable => BoundError::Invalid,
@@ -179,7 +182,8 @@ impl Transfers {
         };
         // Without its record, nobody would ever delete the file.
         finish().inspect_err(|_: &BoundError| PartialFile::delete(&sealed))?;
-        Ok(transfer.into())
+        self.keep_thumbnail(&transfer, thumbnail.as_deref());
+        Ok(self.describe(transfer))
     }
 
     /// Stops sending a file. Fails with `Changed` if it's too late.
@@ -213,6 +217,7 @@ impl Transfers {
         let transfer = self.find(direction, id)?;
         if transfer.state.is_over() {
             PartialFile::delete(&self.file(direction, transfer.id));
+            let _ = fs::remove_file(self.thumbnail(direction, transfer.id));
         }
         Ok(self.store.lock().forget_transfer(direction, transfer.id)?)
     }
@@ -254,10 +259,38 @@ impl Transfers {
 
     /// Where a transfer's file is: encrypted if it's sent, and as far as it's here if it's received.
     pub(crate) fn file(&self, direction: Direction, id: TransferId) -> PathBuf {
-        let name: String = id.0.iter().map(|byte| format!("{byte:02x}")).collect();
         match direction {
-            Direction::Sending => self.outbox.join(name),
-            Direction::Receiving => self.arriving.join(name),
+            Direction::Sending => self.outbox.join(hex(id)),
+            Direction::Receiving => self.arriving.join(hex(id)),
+        }
+    }
+
+    fn thumbnail(&self, direction: Direction, id: TransferId) -> PathBuf {
+        let kind = if direction == Direction::Sending { "sent" } else { "received" };
+        self.thumbnails.join(format!("{kind}-{}.jpg", hex(id)))
+    }
+
+    /// Keeps a small picture. It's no loss if that fails.
+    pub(crate) fn keep_thumbnail(&self, transfer: &Transfer, picture: Option<&[u8]>) {
+        if let Some(picture) = picture {
+            let _ = fs::write(self.thumbnail(transfer.direction, transfer.id), picture);
+        }
+    }
+
+    fn describe(&self, transfer: Transfer) -> TransferInfo {
+        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state } = transfer;
+        let is_sending = direction == Direction::Sending;
+        TransferInfo {
+            id: id.0.into(),
+            is_sending,
+            device: other.0.into(),
+            name: if is_sending { name } else { bound_client::safe_file_name(&name) },
+            media_type,
+            size,
+            created_at,
+            expires_at,
+            status: state.into(),
+            thumbnail: Some(self.thumbnail(direction, id)).filter(|path| path.exists()).map(|path| path.to_string_lossy().into_owned()),
         }
     }
 
@@ -299,6 +332,10 @@ pub(crate) fn write_receipt(offer: &Offer, me: DeviceId, outcome: Outcome, now: 
     Some(bound_client::encode_signed_receipt(&receipt, &sign(signer, to_sign)?))
 }
 
+fn hex(id: TransferId) -> String {
+    id.0.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn sign(signer: &dyn DeviceSigner, message: Vec<u8>) -> Option<Signature> {
     Some(Signature(signer.sign(message)?.try_into().ok()?))
 }
@@ -324,16 +361,6 @@ impl From<TransferState> for TransferStatus {
             TransferState::Cancelled => Self::Cancelled,
             TransferState::Failed(problem) => Self::Failed { problem: problem.into() },
         }
-    }
-}
-
-impl From<Transfer> for TransferInfo {
-    fn from(transfer: Transfer) -> Self {
-        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state } = transfer;
-        let is_sending = direction == Direction::Sending;
-        let name = if is_sending { name } else { bound_client::safe_file_name(&name) };
-        let (id, device) = (id.0.into(), other.0.into());
-        Self { id, is_sending, device, name, media_type, size, created_at, expires_at, status: state.into() }
     }
 }
 

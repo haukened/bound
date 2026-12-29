@@ -23,10 +23,10 @@ pub fn safe_file_name(name: &str) -> String {
     if stem.is_empty() { format!("File{extension}") } else { format!("{stem}{extension}") }
 }
 
-/// The name to use when `number - 1` files have this one already: "Photo 2.heic".
+/// The name to use when `number - 1` files have this one already: "Photo (2).heic".
 pub fn numbered_file_name(name: &str, number: u32) -> String {
     let (stem, extension) = split(name);
-    if number < 2 { name.into() } else { format!("{stem} {number}{extension}") }
+    if number < 2 { name.into() } else { format!("{stem} ({number}){extension}") }
 }
 
 /// The name, and its extension with the dot.

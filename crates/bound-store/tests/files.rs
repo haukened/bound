@@ -138,7 +138,7 @@ fn a_file_that_changes_or_is_stopped_leaves_nothing() {
 fn a_file_never_replaces_another() {
     let folder = Folder::new();
     fs::create_dir(folder.at("inbox")).unwrap();
-    for (n, expected) in ["Photo.heic", "Photo 2.heic", "Photo 3.heic"].into_iter().enumerate() {
+    for (n, expected) in ["Photo.heic", "Photo (2).heic", "Photo (3).heic"].into_iter().enumerate() {
         fs::write(folder.at("partial"), [n as u8]).unwrap();
         let place = place_file(&folder.at("partial"), &folder.at("inbox"), "Photo.heic").unwrap();
         assert_eq!(place, folder.at("inbox").join(expected));

@@ -191,6 +191,7 @@ impl Exchange {
                     state: wanted,
                 };
                 self.transfers.store.lock().add_transfer(&transfer, &encode_offer(offer))?;
+                self.transfers.keep_thumbnail(&transfer, opened.manifest.thumbnail.as_deref());
                 steps.push(NearbyStep::TransfersChanged);
                 wanted
             }

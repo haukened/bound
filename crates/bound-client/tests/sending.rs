@@ -168,6 +168,6 @@ fn names_are_made_safe() {
     assert!(long.len() <= 200 && long.ends_with("ü.heic"));
     assert!(safe_file_name(&"x".repeat(1024)).len() <= 200);
     assert_eq!(numbered_file_name("a.tar.gz", 1), "a.tar.gz");
-    assert_eq!(numbered_file_name("Photo.heic", 2), "Photo 2.heic");
-    assert_eq!(numbered_file_name("README", 3), "README 3");
+    assert_eq!(numbered_file_name("Photo.heic", 2), "Photo (2).heic");
+    assert_eq!(numbered_file_name("README", 3), "README (3)");
 }

@@ -344,7 +344,7 @@ impl Peer {
     fn send(&self, to: &Peer, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
         let path = self.folder.join("original");
         std::fs::write(&path, content).unwrap();
-        let file = FileToSend { path: path.to_str().unwrap().into(), name: name.into(), media_type: "image/heic".into(), thumbnail: None, expires_at: now() + 1000 };
+        let file = FileToSend { path: path.to_str().unwrap().into(), name: name.into(), media_type: "image/heic".into(), thumbnail: Some(b"small".to_vec()), expires_at: now() + 1000 };
         let to = to.app.identity().devices().remove(0).id;
         self.transfers.send(&self.app.identity(), to, file, now(), self.signer(), Arc::new(Patient))
     }
@@ -478,11 +478,13 @@ fn a_file_waits_for_the_owner_and_arrives_whole() {
     let file = content(2 * MIB + 7);
     let sent = phone.send(&mac, "../Photo.heic", &file).unwrap();
     assert_eq!((phone.statuses(), phone.waiting_files()), (vec![TransferStatus::Waiting], 1));
+    assert_eq!(std::fs::read(phone.transfers.list(now()).unwrap()[0].thumbnail.as_ref().unwrap()).unwrap(), b"small");
 
     // The owner isn't there. Being asked again changes nothing.
     for _ in 0..2 {
         exchange(&mut phone, &mut mac, nobody);
         let [offered] = mac.transfers.list(now()).unwrap().try_into().unwrap();
+        assert_eq!(std::fs::read(offered.thumbnail.unwrap()).unwrap(), b"small");
         assert_eq!((offered.status, offered.name.as_str(), offered.size), (TransferStatus::Waiting, "_Photo.heic", file.len() as u64));
     }
     mac.transfers.accept(sent.id.clone()).unwrap();
@@ -511,7 +513,7 @@ fn files_can_be_saved_without_asking_one_after_the_other() {
     mac.send(&phone, "back.txt", b"back").unwrap();
     exchange(&mut phone, &mut mac, nobody);
     let names: Vec<_> = mac.inbox().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["a 2.txt", "a 3.txt", "a.txt"]);
+    assert_eq!(names, ["a (2).txt", "a (3).txt", "a.txt"]);
     assert_eq!(mac.inbox().iter().map(|(_, content)| content.len()).sum::<usize>(), 8);
     assert_eq!(phone.statuses().iter().filter(|status| **status == TransferStatus::Delivered).count(), 3);
     assert_eq!(phone.statuses().iter().filter(|status| **status == TransferStatus::Waiting).count(), 1);
@@ -579,6 +581,7 @@ fn both_sides_can_say_no() {
     assert_eq!(by_id(&mac)[0], TransferStatus::Cancelled);
     phone.transfers.forget(ids[2].clone(), true).unwrap();
     assert_eq!((phone.statuses().len(), phone.waiting_files()), (2, 0));
+    assert_eq!(std::fs::read_dir(phone.folder.join("Thumbnails")).unwrap().count(), 2);
 }
 
 #[test]
