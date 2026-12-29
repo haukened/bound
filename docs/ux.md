@@ -9,8 +9,7 @@ The Bound design system, kept outside this repository, decides how Bound looks a
 - One column, one job per screen, one cobalt button.
 - The fewest words that are still clear. Failures say what didn't happen, then why.
 - **"Sent" is exact.** It appears only when the whole file is on the relay. From then on the phone can be off. Until then, it is "Sending".
-- The app doesn't explain or reassure. [Help](help.md) does. Full sentences appear only for the recovery key and for permanently deleting something.
-- Permission prompts are the exception, because Apple requires a reason in each one.
+- **Top-level statuses are short. Details can explain.** A list row, notification title or heading uses the fewest words. A file's own screen, a confirmation or an error screen can use full sentences where they help someone decide or act ([below](#details)). [Help](help.md) has the longer explanations.
 - Use the device's own name.
 
 ## First-time setup (iPhone first)
@@ -98,6 +97,24 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Inbox folder missing (Mac) | Not saved, folder missing | **Choose folder** |
 | Phone restarted and still locked | Nothing. Sending continues after the first unlock | |
 | File arrived damaged | Nothing. It's downloaded again. If that keeps failing: Not delivered, file damaged | **Send again** |
+
+## Details
+
+Shown under the short text, on the file's own screen, in a confirmation or on the error screen. Never in a list.
+
+| Short text | Detail |
+|---|---|
+| Sending, through the relay | "Keep your phone on, and don't swipe Bound away. You can lock it or use other apps." |
+| Sending, on the same network | "Keep Bound open." |
+| Sent | "On your relay. You can turn off your phone." |
+| Not delivered, expired | "My Mac didn't connect within 7 days, so the relay deleted the file." |
+| Not sent, relay offline | "Bound keeps trying until Friday 14:00." |
+| Not sent, Bound was closed | "Swiping Bound away stops the upload." |
+| Not sent, over 5 GB | "Your relay's limit is 5 GB. Send it when My Mac is nearby." |
+| Not added, different codes | "Someone may be interfering. Start again on a network you trust." |
+| Remove My Mac? | "It gets no new files. Files it already saved stay on it." |
+| Sending paused, devices changed twice | "Two devices changed the list while apart. If you didn't make both changes, someone else may have one of them." |
+| Recovered | "Files that were waiting can't be recovered. Send them again." |
 
 ## Accessibility
 
