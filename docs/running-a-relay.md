@@ -1,0 +1,75 @@
+# Running a relay
+
+> Bound isn't released yet. The relay works, but its data may not survive updates before the first release.
+
+A relay keeps encrypted files until your devices are awake to get them. It can't read them. You don't need one if your devices share a network when you send.
+
+## Before you start
+
+You need:
+
+- **A computer that's always on** and that your phone can reach from anywhere. A small rented server is the easiest. At home, your router must forward ports 80 and 443 to it, and your provider must give you a public address. Many don't.
+- **A domain name** that points to that computer, such as `relay.example.com`.
+- **Docker** with Compose.
+- **Disk space** for files that wait. The relay uses up to 20 GB for you, and always leaves 5 GB free.
+
+## Start it
+
+```sh
+git clone https://github.com/haukened/bound.git
+cd bound/deploy
+echo "BOUND_HOST=relay.example.com" > .env
+docker compose up -d --build
+```
+
+This starts two containers: the relay, and [Caddy](https://caddyserver.com), which gets a certificate and renews it. Check from your phone, with Wi-Fi off, that `https://relay.example.com/healthz` says `ok`.
+
+If the relay doesn't start, `docker compose logs relay` says why.
+
+## Connect your devices
+
+```sh
+docker compose exec relay /bound-relay invite
+```
+
+In Bound on your iPhone, open **You**, then **Add a relay**, and scan the code. Your other devices learn about the relay by themselves. A code works once, for 24 hours. Nobody can use your relay without one.
+
+Write down the relay's address and keep it with your recovery key. You need both if you lose all your devices.
+
+## Look after it
+
+Run these in `bound/deploy`.
+
+| To | Run |
+|---|---|
+| Update | `git pull && docker compose up -d --build` |
+| Back up | `docker compose exec -T relay /bound-relay backup > relay-backup.sqlite` |
+| Restore on a new server, before the first start | `docker compose run --rm -T relay restore < relay-backup.sqlite` |
+| See who may use it | `docker compose exec relay /bound-relay identities` |
+| Remove someone and their files | `docker compose exec relay /bound-relay remove <ID>` |
+| Delete everything | `docker compose down -v` |
+
+A backup has your devices and their keys' public halves, but no files. Keep `.env` with it. The new server must have the same domain name.
+
+## Use another proxy
+
+The relay speaks plain HTTP on port 8080 and needs a proxy in front of it for HTTPS. The proxy must:
+
+- **Set `X-Forwarded-For`** to the client's address, and discard what the client sent. List the proxy's own address in `BOUND_TRUSTED_PROXIES`.
+- **Allow** request bodies of 64 MiB, uploads that take minutes, and answers that take 60 seconds to begin.
+- **Limit** how long a client may take to send its headers, because the relay doesn't. Also limit connections, if it can.
+- **Not ask for a login.** Phones can't answer that in the background.
+- **Keep port 9090 private.** It has [status and metrics](relay.md#health-state-and-metrics) without a password.
+
+Proxies usually log addresses and paths. Bound puts no names or secrets in paths, but they contain device and transfer IDs, so turn that log off or keep it short. The example doesn't write one.
+
+All settings are in [relay.md](relay.md#deployment).
+
+## If something is wrong
+
+| You see | Try |
+|---|---|
+| "Not added, relay offline" | Open the `/healthz` address on the phone. If that fails too, check the domain, ports 80 and 443, and `docker compose logs caddy` |
+| "Not added, clock is wrong" | Set the date and time automatically on both the phone and the server |
+| "Not sent, relay full" | Free some disk space, or raise `BOUND_IDENTITY_QUOTA` in `.env` and run `docker compose up -d` |
+| The log says that a proxy isn't trusted | `BOUND_TRUSTED_PROXIES` doesn't have your proxy's address |

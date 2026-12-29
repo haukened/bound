@@ -23,7 +23,8 @@ Take a photo on a walk, share it to your Mac, and put your phone away. The Mac i
 | [architecture.md](architecture.md) | Components and platform constraints |
 | [decisions/](decisions/0001-effects-for-slow-work.md) | Reasons behind larger design choices |
 | [transports.md](transports.md) | Route selection, future offline paths |
-| [relay.md](relay.md) | Running a relay |
+| [relay.md](relay.md) | How the relay works, its settings, logs and metrics |
+| [running-a-relay.md](running-a-relay.md) | Setting up a relay, step by step |
 | [ux.md](ux.md) | Screens and wording. Follows the Bound design system |
 | [help.md](help.md) | Longer explanations for users |
 | [threat-model.md](threat-model.md) | Adversaries, controls, limits |

@@ -1,0 +1,45 @@
+# A Bound relay behind Caddy, which gets the certificate. See docs/running-a-relay.md.
+# Needs a file named .env next to this one, with a line such as BOUND_HOST=relay.example.com
+services:
+  relay:
+    image: bound-relay
+    build:
+      context: ..
+      dockerfile: crates/bound-relay/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BOUND_PUBLIC_URL: https://${BOUND_HOST:?Set BOUND_HOST in .env}
+      # Caddy's addresses below. The relay believes what it says about where requests come from.
+      BOUND_TRUSTED_PROXIES: 172.30.30.2,fd30:30::2
+      BOUND_IDENTITY_QUOTA: ${BOUND_IDENTITY_QUOTA:-20GB}
+      BOUND_MIN_FREE_DISK: ${BOUND_MIN_FREE_DISK:-5GB}
+    volumes: ["relay:/data"]
+    networks:
+      inside: { ipv4_address: 172.30.30.3, ipv6_address: "fd30:30::3" }
+    # No ports: only Caddy reaches it. Port 9090 has status and metrics, and must stay private.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      BOUND_HOST: ${BOUND_HOST:?Set BOUND_HOST in .env}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    networks:
+      inside: { ipv4_address: 172.30.30.2, ipv6_address: "fd30:30::2" }
+
+networks:
+  inside:
+    # Without IPv6 here, every IPv6 visitor would seem to come from one address, and one of them could
+    # get all the others held back.
+    enable_ipv6: true
+    ipam: { config: [{ subnet: 172.30.30.0/24 }, { subnet: "fd30:30::/64" }] }
+
+volumes:
+  relay:
+  certificates:

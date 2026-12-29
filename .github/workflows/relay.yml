@@ -11,6 +11,7 @@ on:
       - crates/bound-wire/**
       - crates/bound-relay-core/**
       - crates/bound-relay/**
+      - deploy/**
       - .github/workflows/relay.yml
 
 permissions:
@@ -41,3 +42,4 @@ jobs:
         run: |
           docker build -f crates/bound-relay/Dockerfile -t bound-relay .
           crates/bound-relay/container-check.sh bound-relay
+          deploy/check.sh
