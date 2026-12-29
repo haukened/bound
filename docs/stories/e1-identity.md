@@ -26,7 +26,7 @@ M1 · Size M · Depends on: E1-01 · Spec: [recovery](../identity.md#recovery)
 M1 · Size L · Depends on: E1-01 · Spec: [enrollment](../protocol.md#enrollment)
 
 - Given both devices are on the same network with internet off, when I scan, compare codes and confirm, then both list each other.
-- Given the codes differ and I reject, then nothing is added on either device, and I'm told someone may be interfering.
+- Given the codes differ and I reject, then the attempt ends, nothing is added on either device, and a [full-screen warning](../ux.md#different-codes) with no way to continue is shown.
 - Given a session is over 5 minutes old or already used, then scanning it fails with "Not added, code expired".
 - Given someone else scans a photo of the QR code, then the attempt can't finish without my confirmation on both devices.
 - Given I don't pass Face ID, Touch ID or passcode, then the device isn't added.

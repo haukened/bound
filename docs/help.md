@@ -2,9 +2,11 @@
 
 Status: draft for v0.1, which isn't released yet. The app explains briefly; there's more here.
 
-## When can I turn off my phone?
+## Sending, Sent, Delivered
 
-When the file says **Sent** or **Delivered**. While it says **Sending**, keep the phone on. You can lock it or use other apps, but don't swipe Bound away in the App Switcher, because iOS then stops the upload. If you do, open Bound and tap **Resume**.
+- **Sending:** on its way.
+- **Sent:** on your relay.
+- **Delivered:** saved on the other device.
 
 Without a relay, both devices must be on the same network at the same time.
 

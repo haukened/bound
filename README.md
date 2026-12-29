@@ -9,7 +9,7 @@ Bound is an open-source alternative to AirDrop and Send Anywhere that you can ho
 ## How it will work
 
 - **Your devices are the accounts.** Each one holds its own keys, in secure hardware where available. You approve a device before it can send or receive, and can remove it later.
-- **Send now, receive later.** With a relay, your Mac can be asleep when you send. Once it says Sent, you can turn off your phone.
+- **Send now, receive later.** With a relay, your Mac can be asleep when you send.
 - **Files expire.** The relay deletes a file once it's delivered, or after 7 days by default.
 - **No company in the middle.** You run the relay, and don't need one if your devices share a network.
 

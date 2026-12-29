@@ -9,7 +9,7 @@ The Bound design system, kept outside this repository, decides how Bound looks a
 - One column, one job per screen, one cobalt button.
 - The fewest words that are still clear. Failures say what didn't happen, then why.
 - **"Sent" is exact.** It appears only when the whole file is on the relay. From then on the phone can be off. Until then, it is "Sending".
-- **Top-level statuses are short. Details can explain.** A list row, notification title or heading uses the fewest words. A file's own screen, a confirmation or an error screen can use full sentences where they help someone decide or act ([below](#details)). [Help](help.md) has the longer explanations.
+- **Top-level statuses are short. Details can explain.** A list row, notification title or heading uses the fewest words. A file's own screen, a confirmation or an error screen can say more where someone has to decide or fix something ([below](#details)). [Help](help.md) has the longer explanations.
 - Use the device's own name.
 
 ## First-time setup (iPhone first)
@@ -79,7 +79,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 
 | Situation | Text | Action |
 |---|---|---|
-| Codes differ | Not added, different codes | **Start again** |
+| Codes differ | [Full-screen warning](#different-codes) | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
 | Not on the same network | Not added, different networks | **Retry** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
@@ -100,21 +100,24 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 
 ## Details
 
-Shown under the short text, on the file's own screen, in a confirmation or on the error screen. Never in a list.
+Only where someone has a decision to make or something to fix. Normal statuses, such as Sending, Sent and Delivered, never have one.
 
 | Short text | Detail |
 |---|---|
-| Sending, through the relay | "Keep your phone on, and don't swipe Bound away. You can lock it or use other apps." |
-| Sending, on the same network | "Keep Bound open." |
-| Sent | "On your relay. You can turn off your phone." |
-| Not delivered, expired | "My Mac didn't connect within 7 days, so the relay deleted the file." |
-| Not sent, relay offline | "Bound keeps trying until Friday 14:00." |
-| Not sent, Bound was closed | "Swiping Bound away stops the upload." |
-| Not sent, over 5 GB | "Your relay's limit is 5 GB. Send it when My Mac is nearby." |
-| Not added, different codes | "Someone may be interfering. Start again on a network you trust." |
-| Remove My Mac? | "It gets no new files. Files it already saved stay on it." |
-| Sending paused, devices changed twice | "Two devices changed the list while apart. If you didn't make both changes, someone else may have one of them." |
-| Recovered | "Files that were waiting can't be recovered. Send them again." |
+| Remove My Mac? | "Files it already saved stay on it." |
+| Not sent, over 5 GB | "Send it when My Mac is nearby." |
+| Sending paused, devices changed twice | "If you didn't make both changes, someone else may have one of your devices." |
+| Recovered | "Files that were waiting are gone. Send them again." |
+
+### Different codes
+
+This is the one loud warning in Bound. It fills the screen in `red` on both devices if they can still reach each other:
+
+> **Codes don't match**
+>
+> Someone may be interfering. This device was not added.
+
+The attempt ends at once and nothing is added. There's no way to continue anyway. The only button is **Start again**, which makes a new code.
 
 ## Accessibility
 
