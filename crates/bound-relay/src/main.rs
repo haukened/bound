@@ -4,7 +4,9 @@ use std::{
     path::Path, process::ExitCode, time::Duration};
 
 use bound_relay::{
+    care,
     config::{Config, data_dir, read_url},
+    hex,
     http::{App, internal, now, public},
     log,
     parts::DiskParts,
@@ -18,7 +20,16 @@ use tokio::{net::TcpListener, signal::unix};
 
 /// How long requests may take to finish once the relay has to stop.
 const DRAIN_LIMIT: Duration = Duration::from_secs(10);
-const USAGE: &str = "Usage: bound-relay [invite | healthcheck]\nWithout a command, it starts the relay.";
+const USAGE: &str = "\
+Usage: bound-relay [command]
+Without a command, it starts the relay.
+
+  invite          make a code that lets one person in
+  identities      list who may use the relay
+  remove <ID>     delete an identity, with its devices and files
+  backup          write a backup to standard output
+  restore         read a backup from standard input into an empty data folder
+  healthcheck     check whether the relay runs";
 
 fn setting(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -30,6 +41,10 @@ async fn main() -> ExitCode {
     let result = match command.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => serve().await.inspect_err(|reason| log::error("start_failed", json!({ "reason": reason }))),
         ["invite"] => invite().inspect_err(|reason| eprintln!("No invite was made: {reason}")),
+        ["identities"] => identities().inspect_err(|reason| eprintln!("They can't be listed: {reason}")),
+        ["remove", id] => remove(id).inspect_err(|reason| eprintln!("Not removed: {reason}.")),
+        ["backup"] => backup().inspect_err(|reason| eprintln!("No backup was made: {reason}.")),
+        ["restore"] => restore().inspect_err(|reason| eprintln!("Not restored: {reason}.")),
         ["healthcheck"] => healthcheck().await.inspect_err(|reason| eprintln!("{reason}")),
         _ => {
             eprintln!("{USAGE}");
@@ -41,7 +56,7 @@ async fn main() -> ExitCode {
 
 fn open_store(folder: &Path) -> Result<SqliteStore, String> {
     std::fs::create_dir_all(folder).map_err(|error| format!("the data folder can't be used: {}", error.kind()))?;
-    SqliteStore::open(&folder.join("relay.sqlite"))
+    SqliteStore::open(&folder.join(care::RECORDS))
 }
 
 async fn serve() -> Result<(), String> {
@@ -95,6 +110,43 @@ fn invite() -> Result<(), String> {
     let picture = picture.render::<unicode::Dense1x2>().dark_color(unicode::Dense1x2::Light).light_color(unicode::Dense1x2::Dark).build();
     println!("{picture}\n\nIn Bound, add a relay and scan this code, or paste this:\n\n{text}\n");
     println!("It works once, for 24 hours. Whoever has it can use this relay.");
+    Ok(())
+}
+
+fn identities() -> Result<(), String> {
+    let all = care::list(&data_dir(setting))?;
+    if all.is_empty() {
+        println!("Nobody uses this relay yet. Let someone in with: bound-relay invite");
+        return Ok(());
+    }
+    println!("{:<18}{:>8}{:>12}", "ID", "DEVICES", "STORED MB");
+    for one in all {
+        let id: String = hex(&one.id.0).chars().take(16).collect();
+        println!("{id:<18}{:>8}{:>12}", one.devices, one.bytes.div_ceil(1_000_000));
+    }
+    Ok(())
+}
+
+fn remove(id: &str) -> Result<(), String> {
+    let id = hex(&care::remove(&data_dir(setting), id)?.0);
+    println!("Removed {id}. Its files, devices and records are deleted here, but not from your backups.");
+    Ok(())
+}
+
+fn backup() -> Result<(), String> {
+    use std::io::IsTerminal as _;
+    let mut out = std::io::stdout();
+    if out.is_terminal() {
+        return Err("send it to a file, such as: bound-relay backup > relay-backup.sqlite".into());
+    }
+    care::back_up(&data_dir(setting), &mut out)?;
+    eprintln!("Backed up everyone who may use this relay. Files that wait for a device aren't included.");
+    Ok(())
+}
+
+fn restore() -> Result<(), String> {
+    let count = care::restore(&data_dir(setting), &mut std::io::stdin())?;
+    println!("Restored {count} identities. Start the relay at the same address as before.");
     Ok(())
 }
 

@@ -18,6 +18,7 @@ use std::{
 
 use bound_domain::*;
 use bound_relay::{
+    care,
     config::Config,
     hex,
     http::{App, internal, now, public},
@@ -439,4 +440,74 @@ async fn records_without_files_dont_count() {
     let server = start(&folder.0).await;
     server.signed(&log, 1, "GET", &format!("{}/status", file.path()), b"").await.is(404, "not_found");
     assert_eq!(server.put(&file, 1, file.body(1)).await.status, 202, "it can be sent again");
+}
+
+/// Every file in a data folder.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_works_at_another_place() {
+    let (folder, elsewhere) = (Folder::new("backup"), Folder::new("restored"));
+    assert!(care::back_up(&folder.0, &mut vec![]).is_err(), "nothing there");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 7, 1000);
+    for number in [0, 1] {
+        server.put(&file, number, file.body(number)).await;
+    }
+    invite(&folder.0, [2; 16]);
+    let before = names(&folder.0);
+    let mut backup = Vec::new();
+    care::back_up(&folder.0, &mut backup).unwrap();
+    assert_eq!(names(&folder.0), before, "nothing left behind");
+    assert_eq!(server.status(&log, &file).await, RelayStatus::Stored, "it goes on");
+
+    for bad in [&b"hello"[..], &backup[..backup.len() / 2], &[]] {
+        assert!(care::restore(&elsewhere.0, &mut &*bad).is_err());
+        assert_eq!(names(&elsewhere.0), [""; 0]);
+    }
+    assert_eq!(care::restore(&elsewhere.0, &mut &backup[..]), Ok(1));
+    assert_eq!(names(&elsewhere.0), ["relay.sqlite"]);
+    assert!(care::restore(&elsewhere.0, &mut &backup[..]).unwrap_err().contains("already"));
+
+    // Its devices need no setup. The file isn't there, and the sender learns that.
+    let server = start(&elsewhere.0).await;
+    assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting, []);
+    assert_eq!(server.signed(&log, 1, "GET", &format!("{}/status", file.path()), b"").await.status, 404);
+    // An invite from before can't be used again.
+    let other = common::started(9);
+    assert_eq!(server.signed(&other, 9, "POST", "/v1/identities", &encode_registration(&[2; 16], &encode_log(other.entries()))).await.status, 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_identity_is_gone_at_once() {
+    let folder = Folder::new("removed");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 7, 1000);
+    for number in [0, 1] {
+        server.put(&file, number, file.body(number)).await;
+    }
+    std::fs::write(folder.0.join("before-upgrade.sqlite"), b"old").unwrap();
+    let all = care::list(&folder.0).unwrap();
+    assert_eq!((all.len(), all[0].id, all[0].devices), (1, log.id(), 2));
+    assert_eq!(all[0].bytes, 1000 + file.body(0).len() as u64);
+
+    let id = hex(&log.id().0);
+    assert!(care::remove(&folder.0, &id[..7]).is_err(), "too short");
+    assert!(care::remove(&folder.0, "0123456789").is_err());
+    assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting.len(), 1);
+    assert_eq!(care::remove(&folder.0, &id[..8].to_uppercase()), Ok(log.id()));
+    // The relay still runs, and doesn't rely on what it remembers.
+    assert_eq!(server.signed(&log, 2, "GET", "/v1/inbox?after=0&wait=0", b"").await.status, 401);
+    assert_eq!((folder.files(), care::list(&folder.0).unwrap().len()), (0, 0));
+    assert!(!folder.0.join("before-upgrade.sqlite").exists());
+    let records = std::fs::read(folder.0.join("relay.sqlite")).unwrap();
+    assert!(!records.windows(32).any(|bytes| bytes == log.id().0));
+
+    // A new invite lets it in again.
+    invite(&folder.0, [3; 16]);
+    assert_eq!(server.register(&log, [3; 16]).await.status, 201);
 }

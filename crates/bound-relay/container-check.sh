@@ -20,6 +20,14 @@ ok "healthz" "$(status /healthz)" 200
 ok "strangers get nothing" "$(status /v1/inbox)" 401
 ok "metrics aren't on the public port" "$(status /metrics)" 404
 ok "makes an invite while running" "$(docker exec $name /bound-relay invite | grep -c '^BOUND1R:')" 1
+backup=$(mktemp)
+docker exec $name /bound-relay backup > "$backup" 2>/dev/null
+ok "backs up while running" "$? $(head -c 13 "$backup")" "0 SQLite format"
+docker run --rm -i --read-only --tmpfs /data:uid=10001 "$image" restore < "$backup" >/dev/null 2>&1
+ok "restores that elsewhere" $? 0
+docker run --rm -i --read-only -v $name:/data "$image" restore < "$backup" >/dev/null 2>&1
+ok "doesn't restore over a relay" $? 1
+rm -f "$backup"
 docker restart $name >/dev/null
 healthy
 ok "opens its data again" "$(status /healthz) $health" "200 healthy"

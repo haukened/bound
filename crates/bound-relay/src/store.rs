@@ -1,5 +1,12 @@
 //! The relay's records in one SQLite file. Nothing outside this file knows it's SQLite.
-use std::{cell::RefCell, collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, TransferId};
 use bound_relay_core::{Claim, End, How, Part, PrekeyKind, Prekeys, PrekeysOf, RelayStore, StoreError, Transfer};
@@ -71,13 +78,34 @@ const MAX_KNOWN_LOGS: usize = 100;
 /// The relay's records.
 pub struct SqliteStore {
     db: Connection,
-    /// Logs that were checked, as that takes long. Only this process ever changes one.
+    /// Logs that were checked, as that takes long.
     known: RefCell<BTreeMap<EntryHash, Arc<IdentityLog>>>,
+    /// Changes whenever another process changed the file, such as the `remove` command.
+    seen: Cell<i64>,
+}
+
+/// What the operator can know about an identity.
+pub struct Resident {
+    /// Its ID.
+    pub id: EntryHash,
+    /// How many active devices it has.
+    pub devices: u64,
+    /// The size of the files that wait for it.
+    pub bytes: u64,
+}
+
+/// Where a copy of the records is kept before an upgrade. Each upgrade replaces the one before.
+pub fn copy_before_upgrade(path: &Path) -> std::path::PathBuf {
+    path.with_file_name("before-upgrade.sqlite")
 }
 
 impl SqliteStore {
     /// Opens the file, or creates it. Says why in words that the operator can use.
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with(path, UPGRADES)
+    }
+
+    fn open_with(path: &Path, upgrades: &[&str]) -> Result<Self, String> {
         let mut db = Connection::open(path).map_err(reason)?;
         // The `invite` command and the server take turns.
         db.busy_timeout(Duration::from_secs(5)).map_err(reason)?;
@@ -86,8 +114,66 @@ impl SqliteStore {
         db.pragma_update(None, "synchronous", "full").map_err(reason)?;
         db.pragma_update(None, "fullfsync", true).map_err(reason)?;
         db.pragma_update(None, "foreign_keys", true).map_err(reason)?;
-        upgrade(&mut db)?;
-        Ok(Self { db, known: RefCell::default() })
+        copy_if_old(&db, path, upgrades)?;
+        upgrade(&mut db, upgrades)?;
+        Ok(Self { db, known: RefCell::default(), seen: Cell::default() })
+    }
+
+    /// Writes a copy to a new file, without anything that waits or that's of no use later: transfers,
+    /// prekeys and invites. The relay can go on meanwhile.
+    pub fn back_up(&self, to: &Path) -> Result<(), String> {
+        self.db.execute("VACUUM INTO ?1", [to.to_string_lossy()]).map_err(reason)?;
+        let copy = Connection::open(to).map_err(reason)?;
+        copy.pragma_update(None, "foreign_keys", true).map_err(reason)?;
+        copy.execute_batch("DELETE FROM transfer; DELETE FROM prekeys; DELETE FROM invite; VACUUM;").map_err(reason)?;
+        copy.close().map_err(|(_, error)| reason(error))
+    }
+
+    /// Checks everything in a file from elsewhere, and returns how many identities it has.
+    pub fn check(path: &Path) -> Result<usize, String> {
+        let db = Connection::open(path).map_err(reason)?;
+        let application: i32 = db.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(|_| "that isn't a backup")?;
+        if application != APPLICATION_ID {
+            return Err("that isn't a backup of a relay".into());
+        }
+        let result: String = db.pragma_query_value(None, "integrity_check", |row| row.get(0)).map_err(reason)?;
+        drop(db);
+        let store = Self::open(path)?;
+        let residents = store.residents().map_err(|_| "the backup is damaged")?;
+        let is_whole = |one: &Resident| store.log(one.id).is_ok_and(|log| log.is_some_and(|log| log.id() == one.id));
+        if result != "ok" || !residents.iter().all(is_whole) {
+            return Err("the backup is damaged".into());
+        }
+        Ok(residents.len())
+    }
+
+    /// Everyone who may use the relay.
+    pub fn residents(&self) -> Result<Vec<Resident>, StoreError> {
+        let mut query = self.db.prepare("SELECT id, devices FROM identity ORDER BY id").map_err(failed)?;
+        let read = |row: &Row| Ok(Resident { id: EntryHash(row.get(0)?), devices: unsigned(row, 1)?, bytes: 0 });
+        let mut residents: Vec<_> = query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)?;
+        for transfer in self.open_transfers()? {
+            if let Some(resident) = residents.iter_mut().find(|resident| resident.id == transfer.preamble.recipient) {
+                resident.bytes += transfer.parts.iter().map(|part| part.bytes).sum::<u64>();
+            }
+        }
+        Ok(residents)
+    }
+
+    /// Forgets an identity and everything about it. Returns the transfers whose files are now of no use.
+    pub fn remove(&mut self, identity: EntryHash) -> Result<Vec<TransferId>, StoreError> {
+        let theirs = self.read_transfers("true", [])?.into_iter().filter(|t| t.preamble.recipient == identity);
+        let theirs: Vec<_> = theirs.map(|transfer| transfer.preamble.transfer).collect();
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        for transfer in &theirs {
+            change.execute("DELETE FROM transfer WHERE id = ?1", [transfer.0]).map_err(failed)?;
+        }
+        change.execute("DELETE FROM identity WHERE id = ?1", [identity.0]).map_err(failed)?;
+        change.commit().map_err(failed)?;
+        self.known.borrow_mut().remove(&identity);
+        // Otherwise it would still be readable in the file.
+        self.db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(failed)?;
+        Ok(theirs)
     }
 
     /// How many identities there are, and how many active devices they have.
@@ -123,7 +209,28 @@ impl SqliteStore {
     }
 }
 
-fn upgrade(db: &mut Connection) -> Result<(), String> {
+/// Keeps a copy of a file that's about to be upgraded.
+fn copy_if_old(db: &Connection, path: &Path, upgrades: &[&str]) -> Result<(), String> {
+    let version = |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0)).map_err(reason);
+    let old = version(db)?;
+    if old == 0 || old as usize >= upgrades.len() {
+        return Ok(());
+    }
+    let new = path.with_file_name(format!("before-upgrade.{}.new", std::process::id()));
+    let broken = |error: std::io::Error| format!("no copy could be made before the upgrade: {}", error.kind());
+    let _ = fs::remove_file(&new);
+    db.execute("VACUUM INTO ?1", [new.to_string_lossy()]).map_err(reason)?;
+    // Another process can have upgraded it just now, and then has a copy.
+    if version(&Connection::open(&new).map_err(reason)?)? != old {
+        return fs::remove_file(&new).map_err(broken);
+    }
+    fs::File::open(&new).and_then(|file| file.sync_all()).map_err(broken)?;
+    fs::rename(&new, copy_before_upgrade(path)).map_err(broken)?;
+    log::info("upgrading", serde_json::json!({ "from": old, "to": upgrades.len(), "copy": "before-upgrade.sqlite" }));
+    Ok(())
+}
+
+fn upgrade(db: &mut Connection, upgrades: &[&str]) -> Result<(), String> {
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(reason)?;
     let version: u32 = change.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(reason)?;
     let application: i32 = change.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(reason)?;
@@ -131,19 +238,23 @@ fn upgrade(db: &mut Connection) -> Result<(), String> {
         return Err("the database belongs to another program".into());
     }
     let newer = "the database was made by a newer version of the relay";
-    let steps = usize::try_from(version).ok().and_then(|version| UPGRADES.get(version..)).ok_or(newer)?;
+    let steps = usize::try_from(version).ok().and_then(|version| upgrades.get(version..)).ok_or(newer)?;
     if !steps.is_empty() {
         for step in steps {
             change.execute_batch(step).map_err(reason)?;
         }
         change.pragma_update(None, "application_id", APPLICATION_ID).map_err(reason)?;
-        change.pragma_update(None, "user_version", UPGRADES.len() as u32).map_err(reason)?;
+        change.pragma_update(None, "user_version", upgrades.len() as u32).map_err(reason)?;
     }
     change.commit().map_err(reason)
 }
 
 impl RelayStore for SqliteStore {
     fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError> {
+        let version = self.db.pragma_query_value(None, "data_version", |row| row.get(0)).map_err(failed)?;
+        if self.seen.replace(version) != version {
+            self.known.borrow_mut().clear();
+        }
         if let Some(log) = self.known.borrow().get(&identity) {
             return Ok(Some(log.clone()));
         }
@@ -351,4 +462,35 @@ fn failed(error: rusqlite::Error) -> StoreError {
 fn damaged(what: &str) -> StoreError {
     log::error("storage_error", serde_json::json!({ "reason": format!("{what} is damaged") }));
     StoreError
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upgrade_keeps_a_copy_and_can_fail() {
+        let folder = std::env::temp_dir().join(format!("bound-relay-upgrade-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("relay.sqlite");
+        let mut store = SqliteStore::open(&path).unwrap();
+        store.add_invite([1; 32], 100).unwrap();
+        drop(store);
+        assert!(!copy_before_upgrade(&path).exists(), "nothing to upgrade");
+        let has_invite = |path: &Path| SqliteStore::open(path).unwrap().has_invite([1; 32], 50).unwrap();
+
+        let first = UPGRADES.first().copied().unwrap();
+        let bad = [first, "DELETE FROM invite; CREATE TABLE invite (x);"];
+        assert!(SqliteStore::open_with(&path, &bad).is_err());
+        assert!(has_invite(&path) && has_invite(&copy_before_upgrade(&path)), "both are as before");
+
+        let good = [first, "DELETE FROM invite;"];
+        drop(SqliteStore::open_with(&path, &good).unwrap());
+        assert!(has_invite(&copy_before_upgrade(&path)));
+        assert_eq!(SqliteStore::open(&path).err().unwrap(), "the database was made by a newer version of the relay");
+        assert_eq!(fs::read_dir(&folder).unwrap().filter(|file| file.as_ref().unwrap().path().extension().unwrap() == "new").count(), 0);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

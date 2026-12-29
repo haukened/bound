@@ -139,10 +139,10 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 
 ## Maintenance
 
-- **Backup:** `bound-relay backup` writes identity logs and settings. Waiting transfers are left out by default.
-- **Restore:** devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
-- **Upgrade:** replace the container. Database changes run at start, after an automatic copy. An unsupported downgrade stops with an explanation.
-- **Remove an identity:** `bound-relay remove <identity>` deletes its log, transfers and status records.
+- **Backup:** `bound-relay backup > relay-backup.sqlite` writes the identity logs, also while the relay runs. Waiting files, prekeys and unused invites are left out. Settings are in the container's environment, so keep those too.
+- **Restore:** `bound-relay restore < relay-backup.sqlite` checks a backup and puts it into an empty data folder. Start the relay afterwards, at the same address. Devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
+- **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation.
+- **Remove an identity:** `bound-relay identities` lists who may use the relay. `bound-relay remove <ID>` deletes an identity's log, transfers and status records, and the copy from before the last upgrade. It works at once, also while the relay runs. Your own backups still have the log.
 - **Moving relays:** an owner registers with the new relay and adds a "change inbox relay" entry. Waiting transfers aren't moved.
 
 ## Push gateway (not in v0.1)
