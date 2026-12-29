@@ -28,6 +28,7 @@ rand_core = { version = "0.10", default-features = false }
 uniffi = "0.33"
 
 [dev-dependencies]
+hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "nistp"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 
 # Not the workspace's lints: the generated code needs `unsafe`, which they forbid.

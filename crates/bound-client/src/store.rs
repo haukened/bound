@@ -115,7 +115,7 @@ pub trait TransferStore {
     /// [`StoreError::Changed`].
     fn add_transfer(&mut self, transfer: &Transfer, offer: &[u8]) -> Result<(), StoreError>;
 
-    /// Its encoded offer. `None` once it isn't needed, or if the transfer isn't known.
+    /// Its encoded offer. `None` once it was dropped, or if the transfer isn't known.
     fn offer(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError>;
 
     /// The signed receipt, if there is one.
@@ -123,8 +123,7 @@ pub trait TransferStore {
 
     /// Moves it from one state to another, with the receipt if there is one. If it isn't in the
     /// first state any more, or the rules don't allow it, changes nothing and returns
-    /// [`StoreError::Changed`]. Drops the offer once the file isn't needed, unless `Expired`, when
-    /// a receipt could still come.
+    /// [`StoreError::Changed`].
     fn move_transfer(
         &mut self,
         direction: Direction,
@@ -134,13 +133,11 @@ pub trait TransferStore {
         receipt: Option<&[u8]>,
     ) -> Result<(), StoreError>;
 
+    /// Drops the offer of one that's over, once nothing needs it.
+    fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;
+
     /// Forgets one that's over.
     fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;
-}
-
-/// Whether a store must keep the offer of a transfer in this state.
-pub fn keeps_offer(state: TransferState) -> bool {
-    state.needs_file() || state == TransferState::Expired
 }
 
 /// Remembers another version of the log, until the owner settles which is right.

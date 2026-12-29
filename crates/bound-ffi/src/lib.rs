@@ -7,12 +7,16 @@
 //! does no harm, but a log without its secret can't be read.
 
 mod conflict;
+mod exchange;
 mod nearby;
 mod pairing;
+mod transfers;
 
 pub use conflict::*;
+pub use exchange::SealedFileKey;
 pub use nearby::*;
 pub use pairing::*;
+pub use transfers::*;
 
 use std::{
     collections::BTreeMap,
@@ -46,6 +50,10 @@ pub enum BoundError {
     WrongWords,
     /// This object has already done its one job.
     Finished,
+    /// The devices may not send to each other, or one was removed.
+    NotAllowed,
+    /// There's no key to encrypt a file with for the other device. Connecting to it brings some.
+    NoPrekeys,
 }
 
 impl fmt::Display for BoundError {

@@ -232,6 +232,7 @@ dependencies = [
  "bound-lan",
  "bound-store",
  "getrandom 0.4.4",
+ "hpke",
  "p256",
  "rand_core",
  "uniffi",

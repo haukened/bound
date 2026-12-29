@@ -63,7 +63,7 @@ fn files_of_every_length_arrive_whole() {
         assert!(read_sealed_chunk(&folder.at("sealed"), partial.next_chunk()).is_err());
         partial.finish().unwrap();
         assert!(fs::read(folder.at("partial")).unwrap() == content);
-        fs::remove_file(folder.at("partial")).unwrap();
+        PartialFile::delete(&folder.at("partial"));
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2, "nothing else is left");
     }
 }
@@ -104,7 +104,7 @@ fn a_file_goes_on_where_it_stopped() {
     let partial = open();
     assert!(partial.is_complete());
     partial.finish().unwrap();
-    assert!(fs::read(folder.at("partial")).unwrap() == content && !hashes.exists());
+    assert!(fs::read(folder.at("partial")).unwrap() == content);
 }
 
 #[test]

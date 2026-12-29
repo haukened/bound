@@ -191,3 +191,106 @@ fn enough_prekeys_are_left_alone() {
     assert_eq!(made(PrekeysLeft { one_time: 49, fallback: Some(1_000_000) }), [false]);
     assert_eq!(made(PrekeysLeft { one_time: 50, fallback: Some(1_000_000 - 7 * 86_400) }), [true]);
 }
+
+fn connected() -> [Session; 2] {
+    let (log, secrets) = start();
+    run(me(PHONE, &log, &secrets), me(MAC, &log, &secrets)).0
+}
+fn offer(n: u8) -> Offer {
+    let preamble = Preamble {
+        transfer: TransferId([n; 16]),
+        sender: id(PHONE),
+        recipient: EntryHash([2; 32]),
+        expires_at: 1,
+        payload_bytes: 16,
+        manifest_bytes: 5,
+        part_bytes: 1024.try_into().unwrap(),
+    };
+    Offer { preamble, keys: vec![WrappedKey { device: id(MAC), prekey: PrekeyId([4; 16]), sealed: vec![9; 194] }], manifest: vec![0; 5] }
+}
+fn receipt(offer: &Offer) -> Vec<u8> {
+    let (receipt, to_sign) = write_receipt(offer, id(MAC), Outcome::Delivered, 1);
+    bound_wire::encode_signed_receipt(&receipt, &key(MAC).sign(&to_sign).unwrap())
+}
+
+#[test]
+fn a_file_goes_over_chunk_by_chunk() {
+    let (mut sides, offer) = (connected(), offer(1));
+    let transfer = offer.preamble.transfer;
+    let offered = sides[0].offer(&offer);
+    assert_eq!(talk(&mut sides, [offered, vec![]]), [vec![], vec![Step::Offered(Box::new(offer.clone()))]]);
+    let accepted = sides[1].accept(transfer, 3);
+    assert_eq!(talk(&mut sides, [vec![], accepted]), [vec![Step::Accepted { transfer, first: 3 }], vec![]]);
+    let largest = vec![7; (CHUNK_BYTES + CHUNK_OVERHEAD) as usize];
+    for number in 3..5 {
+        let sent = sides[0].chunk(number, &largest, START);
+        assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Chunk { transfer, sealed: largest.clone() }]);
+    }
+    let signed = receipt(&offer);
+    let sent = sides[1].receipt(transfer, &signed, false);
+    assert_eq!(talk(&mut sides, [vec![], sent]), [vec![Step::Receipt { transfer, signed }], vec![]]);
+    // Nothing more is expected.
+    let sent = sides[0].chunk(5, &largest, START);
+    assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Close]);
+}
+
+#[test]
+fn a_long_file_keeps_the_connection_open() {
+    let (mut sides, offer) = (connected(), offer(1));
+    let offered = sides[0].offer(&offer);
+    talk(&mut sides, [offered, vec![]]);
+    let accepted = sides[1].accept(offer.preamble.transfer, 0);
+    talk(&mut sides, [vec![], accepted]);
+    let later = |seconds| START + Duration::from_secs(seconds);
+    sides[0].chunk(0, &[1], later(25));
+    assert_eq!(sides[0].tick(later(50)), []);
+    assert_eq!(sides[0].tick(later(55)).last(), Some(&Step::Close));
+}
+
+#[test]
+fn answers_without_a_question_end_it() {
+    let transfer = TransferId([1; 16]);
+    let attempts: [fn(&mut Session) -> Vec<Step>; 3] = [
+        |mac| mac.accept(TransferId([1; 16]), 0),
+        |mac| mac.receipt(TransferId([1; 16]), &receipt(&offer(1)), false),
+        |mac| mac.chunk(0, &[1], START),
+    ];
+    for attempt in attempts {
+        let mut sides = connected();
+        let sent = attempt(&mut sides[1]);
+        assert_eq!(talk(&mut sides, [vec![], sent])[0], [Step::Close]);
+    }
+    // A wrong number is refused too.
+    let mut sides = connected();
+    let offered = sides[0].offer(&offer(1));
+    talk(&mut sides, [offered, vec![]]);
+    let accepted = sides[1].accept(transfer, 0);
+    talk(&mut sides, [vec![], accepted]);
+    let sent = sides[0].chunk(1, &[1], START);
+    assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Close]);
+}
+
+#[test]
+fn either_side_can_stop() {
+    let transfer = TransferId([1; 16]);
+    let begin = || {
+        let mut sides = connected();
+        let offered = sides[0].offer(&offer(1));
+        talk(&mut sides, [offered, vec![]]);
+        let accepted = sides[1].accept(transfer, 0);
+        talk(&mut sides, [vec![], accepted]);
+        sides
+    };
+    let mut sides = begin();
+    let cancelled = sides[0].cancel(transfer);
+    assert_eq!(talk(&mut sides, [cancelled, vec![]])[1], [Step::Cancelled(transfer)]);
+    assert_eq!(sides[1].receiving(), None);
+    // It may have been saved already. Then the sender hears that.
+    let sent = sides[1].receipt(transfer, &receipt(&offer(1)), false);
+    assert!(matches!(talk(&mut sides, [vec![], sent])[0][..], [Step::Receipt { .. }]));
+
+    let mut sides = begin();
+    let sent = sides[1].receipt(transfer, &receipt(&offer(1)), true);
+    let done = talk(&mut sides, [vec![], sent]);
+    assert!(matches!(done[0][..], [Step::Receipt { .. }]) && done[1] == [Step::Close], "{done:?}");
+}

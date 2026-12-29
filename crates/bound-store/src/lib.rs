@@ -7,7 +7,7 @@ use std::{path::Path, time::Duration};
 
 use bound_client::{
     ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
-    TransferStore, keeps_offer,
+    TransferStore,
 };
 use bound_domain::{DeviceId, EntryHash, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
@@ -223,10 +223,17 @@ impl TransferStore for SqliteStore {
         if !from.can_become(to) {
             return Err(StoreError::Changed);
         }
-        let sql = "UPDATE transfer SET state = ?1, receipt = coalesce(?2, receipt), offer = iif(?3, offer, NULL)
-            WHERE id = ?4 AND is_sending = ?5 AND state = ?6";
-        let values = params![number(to), receipt, keeps_offer(to), id.0, is_sending(direction), number(from)];
+        let sql = "UPDATE transfer SET state = ?1, receipt = coalesce(?2, receipt)
+            WHERE id = ?3 AND is_sending = ?4 AND state = ?5";
+        let values = params![number(to), receipt, id.0, is_sending(direction), number(from)];
         if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
+    }
+
+    fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
+        let Some(transfer) = self.transfer(direction, id)?.filter(|transfer| transfer.state.is_over()) else { return Ok(()) };
+        let sql = "UPDATE transfer SET offer = NULL WHERE id = ?1 AND is_sending = ?2 AND state = ?3";
+        self.0.execute(sql, params![id.0, is_sending(direction), number(transfer.state)]).map_err(failed)?;
+        Ok(())
     }
 
     fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {

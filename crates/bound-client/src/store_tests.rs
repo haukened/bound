@@ -7,7 +7,7 @@ use bound_domain::{DeviceId, EntryHash, Problem, TransferId, TransferState};
 
 use crate::{
     ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
-    TransferStore, keeps_offer,
+    TransferStore,
 };
 
 /// Keeps data only as long as the program runs.
@@ -147,10 +147,17 @@ impl TransferStore for MemoryStore {
         receipt: Option<&[u8]>,
     ) -> Result<(), StoreError> {
         let found = self.4.iter_mut().find(|(transfer, ..)| (transfer.direction, transfer.id, transfer.state) == (direction, id, from));
-        let (transfer, offer, kept) = found.filter(|_| from.can_become(to)).ok_or(StoreError::Changed)?;
+        let (transfer, _, kept) = found.filter(|_| from.can_become(to)).ok_or(StoreError::Changed)?;
         transfer.state = to;
-        *offer = offer.take().filter(|_| keeps_offer(to));
         *kept = receipt.map(Vec::from).or(kept.take());
+        Ok(())
+    }
+    fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
+        for (transfer, offer, _) in &mut self.4 {
+            if (transfer.direction, transfer.id) == (direction, id) && transfer.state.is_over() {
+                *offer = None;
+            }
+        }
         Ok(())
     }
     fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
@@ -162,7 +169,7 @@ impl TransferStore for MemoryStore {
 /// Runs every check on transfers, on an empty store.
 pub fn check_transfers(store: &mut impl TransferStore) {
     use Direction::{Receiving, Sending};
-    use TransferState::{Accepted, Cancelled, Declined, Delivered, Expired, Failed, Waiting};
+    use TransferState::{Accepted, Declined, Delivered, Expired, Failed, Waiting};
     let make = |n: u8, direction, created_at| Transfer {
         id: TransferId([n; 16]),
         direction,
@@ -193,7 +200,10 @@ pub fn check_transfers(store: &mut impl TransferStore) {
         assert_eq!(store.offer(Receiving, two.id), Ok(Some(vec![7, 8])));
     }
     store.move_transfer(Receiving, two.id, Accepted, Delivered, Some(&[5])).unwrap();
-    assert_eq!((store.offer(Receiving, two.id), store.receipt(Receiving, two.id)), (Ok(None), Ok(Some(vec![5]))));
+    assert_eq!((store.offer(Receiving, two.id), store.receipt(Receiving, two.id)), (Ok(Some(vec![7, 8])), Ok(Some(vec![5]))));
+    store.drop_offer(Receiving, two.id).unwrap();
+    store.drop_offer(Sending, three.id).unwrap();
+    assert_eq!((store.offer(Receiving, two.id), store.offer(Sending, three.id)), (Ok(None), Ok(Some(vec![7, 8]))), "one isn't over");
     assert_eq!(store.move_transfer(Receiving, two.id, Delivered, Declined, None), Err(StoreError::Changed));
     assert_eq!(store.transfer(Sending, one.id).unwrap().unwrap().state, Waiting, "the other direction is another transfer");
 
@@ -206,8 +216,7 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     store.forget_transfer(Sending, three.id).unwrap();
     assert_eq!(store.transfer(Sending, one.id), Ok(None));
     assert_eq!(store.transfer(Sending, three.id), Ok(Some(three.clone())), "it isn't over");
-    store.move_transfer(Sending, three.id, Waiting, Cancelled, None).unwrap();
-    assert_eq!(store.offer(Sending, three.id), Ok(None));
+    store.move_transfer(Sending, three.id, Waiting, Declined, None).unwrap();
 }
 
 /// Runs every check on conflicts, on an empty store.

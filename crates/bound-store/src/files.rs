@@ -121,10 +121,10 @@ impl PartialFile {
     }
 
     /// Checks the whole file and makes sure that it's on disk. If it's the wrong one, it's deleted.
+    /// Call [`PartialFile::delete`] once it's where it belongs.
     pub fn finish(self) -> Result<(), FileError> {
-        let _ = fs::remove_file(hashes_of(&self.path));
         if !self.unsealing.is_genuine() {
-            fs::remove_file(&self.path)?;
+            Self::delete(&self.path);
             return Err(FileError::Damaged);
         }
         Ok(self.file.sync_all()?)
@@ -142,7 +142,19 @@ fn hashes_of(path: &Path) -> PathBuf {
     path.with_added_extension("hashes")
 }
 
-/// Moves a finished file into a folder on the same volume, under this name, or a numbered one if
+/// Moves a file to where an empty one holds its place.
+fn move_over(file: &Path, place: &Path) -> io::Result<()> {
+    match fs::rename(file, place) {
+        Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+            fs::copy(file, place)?;
+            File::open(place)?.sync_all()?;
+            fs::remove_file(file)
+        }
+        result => result,
+    }
+}
+
+/// Moves a finished file into a folder, under this name, or a numbered one if
 /// it's taken. Never replaces a file. Returns where it is.
 pub fn place_file(file: &Path, folder: &Path, name: &str) -> Result<PathBuf, FileError> {
     for number in 1..10_000 {
@@ -150,7 +162,7 @@ pub fn place_file(file: &Path, folder: &Path, name: &str) -> Result<PathBuf, Fil
         // An empty file holds the name, since not every volume can move without replacing.
         match OpenOptions::new().write(true).create_new(true).open(&place) {
             Ok(_) => {
-                return match fs::rename(file, &place) {
+                return match move_over(file, &place) {
                     Ok(()) => Ok(place),
                     Err(error) => {
                         let _ = fs::remove_file(&place);

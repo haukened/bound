@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 
 use bound_domain::{DeviceId, IdentityLog, Manifest, Outcome, PrekeyId, Problem, Receipt, Signature, TransferState, is_signed_by};
-use bound_wire::{Offer, decode_receipt, decode_signed_receipt, encode_offer, encode_receipt};
+use bound_wire::{Offer, decode_receipt, decode_signed_receipt, encode_offer, encode_preamble, encode_receipt};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -62,6 +62,11 @@ pub fn on_offer(log: &IdentityLog, me: DeviceId, from: DeviceId, offer: &Offer, 
 /// What this device needs to open an offer: which prekey, and the part that its hardware key opens.
 pub fn wrapped_for(offer: &Offer, me: DeviceId) -> Option<(PrekeyId, &[u8])> {
     offer.keys.iter().find(|key| key.device == me).map(|key| (key.prekey, key.sealed.as_slice()))
+}
+
+/// The associated data of the outer seal.
+pub fn wrapping_context(offer: &Offer) -> Vec<u8> {
+    encode_preamble(&offer.preamble)
 }
 
 /// An offer that this device has opened.
