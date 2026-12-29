@@ -1,0 +1,457 @@
+//! What a connection to the relay does for files that this device receives.
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
+
+use bound_client::{AtRelay, Direction, Inbox, Offer, OnOffer, Opened, PrekeySecret, Transfer, TransferStore, decode_offer, transfer_path};
+use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Outcome, Problem, TransferId, TransferState};
+use bound_store::{FileError, PartialFile};
+
+use crate::{
+    PlaceResult, RelayProblem, RelayStep, Transfers,
+    nearby::unix_now,
+    relay::{Purpose, Running, problem},
+    relay_files::stored,
+    transfers::{Claim, TakenIn, sealed_key, write_receipt},
+};
+
+/// The most offers that one connection keeps.
+const MAX_OFFERS: usize = 1000;
+/// How long a download goes on before it asks to keep its turn. The relay gives it 10 minutes.
+const RENEW_SECONDS: u64 = 4 * 60;
+/// The relay is asked again for a file that arrived damaged, but not forever.
+const MAX_DAMAGED: u32 = 2;
+
+pub(crate) enum InboxPurpose {
+    Offer(TransferId),
+    /// It no longer waits at the relay. The answer tells whether it ended or was lost.
+    Missing(TransferId),
+    Claim(TransferId),
+    /// The download goes on, whatever the answer.
+    Renew,
+    Release,
+    Download(TransferId),
+    Receipt,
+}
+
+/// What a connection knows about files for this device.
+pub(crate) struct Incoming {
+    transfers: Arc<Transfers>,
+    /// What the relay was asked for, or told, on this connection.
+    asked: BTreeSet<TransferId>,
+    offers: BTreeMap<TransferId, Offer>,
+    /// Offers that the app is opening.
+    opening: BTreeSet<TransferId>,
+    /// Files that the owner wants, in the order they'll arrive.
+    queue: VecDeque<(TransferId, Opened)>,
+    arriving: Option<Arriving>,
+    /// A file that's here, until the app has put it where it belongs, and its receipt.
+    placing: Option<(Claim, Vec<u8>)>,
+    damaged: BTreeMap<TransferId, u32>,
+}
+
+struct Arriving {
+    claim: Claim,
+    name: String,
+    size: u64,
+    /// The length of the encrypted file.
+    sealed_bytes: u64,
+    /// What came of the next chunk.
+    buffer: Vec<u8>,
+    claimed_at: u64,
+}
+
+impl Arriving {
+    /// The length of the next encrypted chunk. `None` once everything is here.
+    fn next_length(&mut self) -> Option<usize> {
+        let length = CHUNK_BYTES + CHUNK_OVERHEAD;
+        let left = self.sealed_bytes.checked_sub(self.claim.file()?.next_chunk().checked_mul(length)?)?;
+        usize::try_from(left.min(length)).ok().filter(|length| *length > 0)
+    }
+}
+
+impl Incoming {
+    pub fn new(transfers: Arc<Transfers>) -> Self {
+        Self {
+            transfers,
+            asked: BTreeSet::new(),
+            offers: BTreeMap::new(),
+            opening: BTreeSet::new(),
+            queue: VecDeque::new(),
+            arriving: None,
+            placing: None,
+            damaged: BTreeMap::new(),
+        }
+    }
+
+    /// Lets another connection have what was arriving. A file that the app is putting in its place
+    /// stays claimed until that's done.
+    pub fn stop(&mut self) {
+        self.arriving = None;
+        self.queue.clear();
+    }
+
+    fn find(&self, id: TransferId) -> Result<Option<Transfer>, RelayProblem> {
+        self.transfers.store.lock().transfer(Direction::Receiving, id).map_err(stored)
+    }
+
+    fn note(&self, id: TransferId, at_relay: AtRelay) -> Result<(), RelayProblem> {
+        self.transfers.store.lock().note_at_relay(Direction::Receiving, id, at_relay).map_err(stored)
+    }
+}
+
+type Steps = Result<Vec<RelayStep>, RelayProblem>;
+
+impl Running {
+    /// The relay said which files wait for this device.
+    pub fn look_at_waiting(&mut self, inbox: &Inbox) -> Steps {
+        let mut steps = Vec::new();
+        let all = self.incoming.transfers.store.lock().transfers().map_err(stored)?;
+        let known = |id| all.iter().find(|transfer: &&Transfer| transfer.id == id && transfer.direction == Direction::Receiving);
+        for id in &inbox.waiting {
+            if self.incoming.asked.len() >= MAX_OFFERS || self.incoming.asked.contains(id) {
+                continue;
+            }
+            match known(*id).filter(|known| matches!(known.state, TransferState::Delivered | TransferState::Declined)) {
+                // It came another way, or the relay never got the receipt.
+                Some(known) => steps.extend(self.repeat(known)?),
+                None => {
+                    self.incoming.asked.insert(*id);
+                    let path = format!("{}/offer", transfer_path(*id));
+                    steps.push(self.ask(Purpose::Incoming(InboxPurpose::Offer(*id)), ("GET", path, Vec::new()), 0));
+                }
+            }
+        }
+        for gone in all.iter().filter(|transfer| transfer.direction == Direction::Receiving && transfer.at_relay == AtRelay::Something) {
+            let is_asked = |purpose: &Purpose| matches!(purpose, Purpose::Incoming(InboxPurpose::Missing(id)) if *id == gone.id);
+            if !inbox.waiting.contains(&gone.id) && !self.asked.values().any(is_asked) {
+                let path = format!("{}/offer", transfer_path(gone.id));
+                steps.push(self.ask(Purpose::Incoming(InboxPurpose::Missing(gone.id)), ("GET", path, Vec::new()), 0));
+            }
+        }
+        Ok(steps)
+    }
+
+    /// Does whatever the owner decided meanwhile.
+    pub fn work_on_incoming(&mut self) -> Steps {
+        let all = self.incoming.transfers.store.lock().transfers().map_err(stored)?;
+        let mut steps = Vec::new();
+        for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Receiving) {
+            if !self.incoming.offers.contains_key(&transfer.id) {
+                continue;
+            }
+            match transfer.state {
+                TransferState::Accepted if !bound_client::has_expired(transfer.expires_at, unix_now()) => steps.extend(self.open_offer(transfer.id)),
+                TransferState::Declined | TransferState::Delivered => {
+                    self.incoming.offers.remove(&transfer.id);
+                    self.incoming.queue.retain(|(queued, _)| *queued != transfer.id);
+                    if self.incoming.arriving.as_ref().is_some_and(|arriving| arriving.claim.id() == transfer.id) {
+                        steps.extend(self.stop_download());
+                    }
+                    steps.extend(self.repeat(transfer)?);
+                }
+                _ => {}
+            }
+        }
+        steps.extend(self.start_next()?);
+        Ok(steps)
+    }
+
+    pub fn inbox_answered(&mut self, purpose: InboxPurpose, status: u16, body: &[u8]) -> Steps {
+        match (purpose, status) {
+            (InboxPurpose::Offer(id), 200) => self.offered(id, decode_offer(body).map_err(|_| RelayProblem::Damaged)?),
+            (InboxPurpose::Claim(id), 200) => {
+                let Some(arriving) = self.incoming.arriving.as_mut().filter(|arriving| arriving.claim.id() == id) else { return Ok(Vec::new()) };
+                arriving.claimed_at = unix_now();
+                let first = arriving.claim.file().map_or(0, |file| file.next_chunk());
+                let from = first.saturating_mul(CHUNK_BYTES + CHUNK_OVERHEAD);
+                let path = format!("{}/payload", transfer_path(id));
+                let step = self.ask(Purpose::Incoming(InboxPurpose::Download(id)), ("GET", path, Vec::new()), 0);
+                Ok(match step {
+                    RelayStep::Ask { request } => vec![RelayStep::Download { request, from }],
+                    other => vec![other],
+                })
+            }
+            // The relay sent everything it wanted to, but not everything there is.
+            (InboxPurpose::Download(id), 200 | 206) if self.is_arriving(id) => Err(RelayProblem::Offline),
+            (InboxPurpose::Offer(id) | InboxPurpose::Missing(id) | InboxPurpose::Claim(id) | InboxPurpose::Download(id), 404 | 410) => {
+                let steps = self.is_gone(id, status == 410)?;
+                Ok([steps, self.start_next()?].concat())
+            }
+            // Another device is getting it, or this one may no longer.
+            (InboxPurpose::Offer(id) | InboxPurpose::Claim(id) | InboxPurpose::Download(id), 403 | 409) => {
+                self.incoming.arriving.take_if(|arriving| arriving.claim.id() == id);
+                self.incoming.offers.remove(&id);
+                self.start_next()
+            }
+            // It's there after all, and the next look at the inbox says so.
+            (InboxPurpose::Missing(_), 200 | 403) => Ok(Vec::new()),
+            (InboxPurpose::Renew | InboxPurpose::Release | InboxPurpose::Receipt, 200..300 | 403..=410)
+            | (InboxPurpose::Download(_), 200 | 206) => Ok(Vec::new()),
+            _ => Err(problem(status, body)),
+        }
+    }
+
+    /// Decides about an offer. It comes again on every connection until it's answered.
+    fn offered(&mut self, id: TransferId, offer: Offer) -> Steps {
+        let known = self.incoming.find(id)?;
+        if offer.preamble.transfer != id {
+            return Err(RelayProblem::Damaged);
+        }
+        if let Some(known) = &known
+            && !self.incoming.transfers.is_same(known, &offer).map_err(stored)?
+        {
+            return Ok(Vec::new());
+        }
+        let state = known.as_ref().map(|known| known.state);
+        match (bound_client::on_offer(&self.log, self.me, offer.preamble.sender, &offer, state, unix_now()), known) {
+            (OnOffer::Ignore, _) => Ok(Vec::new()),
+            (OnOffer::Repeat, Some(known)) => self.repeat(&known),
+            (answer, known) => {
+                if known.is_some() {
+                    self.incoming.note(id, AtRelay::Something)?;
+                }
+                self.incoming.offers.insert(id, offer);
+                Ok(if answer == OnOffer::KeepAsking { Vec::new() } else { self.open_offer(id).into_iter().collect() })
+            }
+        }
+    }
+
+    /// Asks the app to open an offer, unless that's done or going on.
+    fn open_offer(&mut self, id: TransferId) -> Option<RelayStep> {
+        let is_under_way = self.incoming.transfers.is_claimed(id) || self.incoming.queue.iter().any(|(queued, _)| *queued == id);
+        let key = sealed_key(self.incoming.offers.get(&id).filter(|_| !is_under_way)?, self.me)?;
+        self.incoming.opening.insert(id).then_some(RelayStep::OpenFileKey { key })
+    }
+
+    /// The app opened an offer, or found that its prekey is gone.
+    pub fn opened(&mut self, id: TransferId, found: Option<(&[u8], PrekeySecret)>, wanted: TransferState) -> Steps {
+        if !self.incoming.opening.remove(&id) {
+            return Ok(Vec::new());
+        }
+        let Some(offer) = self.incoming.offers.get(&id) else { return Ok(Vec::new()) };
+        let taken = self.incoming.transfers.take_in(&self.log, offer, found, wanted, unix_now()).map_err(stored)?;
+        let (state, is_new, opened) = match taken {
+            TakenIn::Kept { state, is_new, opened } => (state, is_new, opened),
+            TakenIn::CannotOpen(_) => return self.fail(id, Problem::CannotOpen),
+            TakenIn::Over(answered) => {
+                self.incoming.offers.remove(&id);
+                return answered.map_or(Ok(Vec::new()), |known| self.repeat(&known));
+            }
+        };
+        self.incoming.note(id, AtRelay::Something)?;
+        let mut steps = Vec::new();
+        if is_new {
+            steps.push(RelayStep::TransfersChanged);
+        }
+        if state == TransferState::Accepted {
+            self.incoming.queue.push_back((id, opened));
+            steps.extend(self.start_next()?);
+        }
+        Ok(steps)
+    }
+
+    /// Asks for the next file, if none is arriving.
+    fn start_next(&mut self) -> Steps {
+        if self.incoming.arriving.is_some() || self.incoming.placing.is_some() {
+            return Ok(Vec::new());
+        }
+        while let Some((id, opened)) = self.incoming.queue.pop_front() {
+            let (name, size) = (bound_client::safe_file_name(&opened.manifest.name), opened.manifest.size);
+            // It may be arriving directly, or may have arrived. Only look after claiming it.
+            let Some(mut claim) = self.incoming.transfers.claim(id) else { continue };
+            if !self.incoming.find(id)?.is_some_and(|known| known.state == TransferState::Accepted) {
+                continue;
+            }
+            let Some(sealed_bytes) = self.incoming.offers.get(&id).map(|offer| offer.preamble.payload_bytes) else { continue };
+            // If the folder can't be used, the file waits until the next connection.
+            let Ok(file) = claim.open(opened) else { continue };
+            let is_complete = file.is_complete();
+            self.incoming.arriving = Some(Arriving { claim, name, size, sealed_bytes, buffer: Vec::new(), claimed_at: 0 });
+            if is_complete {
+                // It was complete before, but couldn't be put where it belongs.
+                return self.complete();
+            }
+            return Ok(vec![self.ask_to_claim(id, InboxPurpose::Claim(id))]);
+        }
+        Ok(Vec::new())
+    }
+
+    fn ask_to_claim(&mut self, id: TransferId, purpose: InboxPurpose) -> RelayStep {
+        self.ask(Purpose::Incoming(purpose), ("POST", format!("{}/claim", transfer_path(id)), Vec::new()), 0)
+    }
+
+    fn is_arriving(&self, id: TransferId) -> bool {
+        self.incoming.arriving.as_ref().is_some_and(|arriving| arriving.claim.id() == id)
+    }
+
+    /// Some of a file arrived.
+    pub fn arrived(&mut self, number: u32, bytes: &[u8]) -> Steps {
+        let Some(Purpose::Incoming(InboxPurpose::Download(id))) = self.asked.get(&number) else { return Ok(Vec::new()) };
+        let id = *id;
+        let Some(arriving) = self.incoming.arriving.as_mut().filter(|arriving| arriving.claim.id() == id) else { return Ok(Vec::new()) };
+        arriving.buffer.extend_from_slice(bytes);
+        let mut has_moved = false;
+        while let Some(length) = arriving.next_length() {
+            if arriving.buffer.len() < length {
+                break;
+            }
+            let rest = arriving.buffer.split_off(length);
+            let sealed = core::mem::replace(&mut arriving.buffer, rest);
+            let Some(file) = arriving.claim.file() else { return Ok(Vec::new()) };
+            match file.append(&sealed) {
+                Ok(()) => has_moved = true,
+                Err(FileError::Unavailable) => {
+                    // Some of the chunk may be there, so the file is checked again before it goes on.
+                    arriving.claim.take();
+                    return Err(RelayProblem::Offline);
+                }
+                Err(error) => return self.spoiled(id, error),
+            }
+        }
+        if !has_moved {
+            return Ok(Vec::new());
+        }
+        let (next, is_complete) = arriving.claim.file().map_or((0, false), |file| (file.next_chunk(), file.is_complete()));
+        let mut steps = vec![RelayStep::Progress { transfer: id.0.into(), is_sending: false, bytes: (next * CHUNK_BYTES).min(arriving.size) }];
+        if is_complete {
+            self.asked.remove(&number);
+            steps.extend(self.complete()?);
+        } else if unix_now() >= arriving.claimed_at.saturating_add(RENEW_SECONDS) {
+            arriving.claimed_at = unix_now();
+            steps.push(self.ask_to_claim(id, InboxPurpose::Renew));
+        }
+        Ok(steps)
+    }
+
+    /// Every chunk is here.
+    fn complete(&mut self) -> Steps {
+        let Some(Arriving { mut claim, name, .. }) = self.incoming.arriving.take() else { return Ok(Vec::new()) };
+        let (id, Some(file)) = (claim.id(), claim.take()) else { return Ok(Vec::new()) };
+        match file.finish() {
+            Ok(()) => {}
+            Err(FileError::Unavailable) => return Err(RelayProblem::Offline),
+            Err(error) => {
+                drop(claim);
+                return self.spoiled(id, error);
+            }
+        }
+        let Some(offer) = self.incoming.offers.get(&id) else { return Ok(Vec::new()) };
+        // Signed first. If it can't be signed now, saving the file would only save it twice.
+        let receipt = write_receipt(offer, self.me, Outcome::Delivered, unix_now(), &*self.signer).ok_or(RelayProblem::Offline)?;
+        self.incoming.placing = Some((claim, receipt));
+        let path = self.incoming.transfers.file(Direction::Receiving, id).to_string_lossy().into_owned();
+        Ok(vec![RelayStep::PlaceFile { transfer: id.0.into(), path, name }])
+    }
+
+    /// The app put a file where it belongs, or couldn't. This counts even once the connection is over.
+    pub fn placed(&mut self, result: PlaceResult) -> Steps {
+        // Nobody else may have the file until this is written down.
+        let Some((claim, receipt)) = self.incoming.placing.take() else { return Ok(Vec::new()) };
+        let id = claim.id();
+        let transfer = self.incoming.find(id)?.ok_or(RelayProblem::Offline)?;
+        let mut steps = match result {
+            PlaceResult::Done => {
+                self.incoming.transfers.end(&transfer, TransferState::Delivered, Some(&receipt)).map_err(stored)?;
+                self.incoming.offers.remove(&id);
+                self.incoming.note(id, AtRelay::Over)?;
+                vec![RelayStep::TransfersChanged, self.answer(id, receipt)]
+            }
+            PlaceResult::Unavailable => vec![self.release(id)],
+            PlaceResult::DiskFull => {
+                PartialFile::delete(&self.incoming.transfers.file(Direction::Receiving, id));
+                self.is_full(id)?
+            }
+        };
+        drop(claim);
+        steps.extend(self.start_next()?);
+        Ok(steps)
+    }
+
+    /// What arrived can't be used, or couldn't be written.
+    fn spoiled(&mut self, id: TransferId, error: FileError) -> Steps {
+        let mut steps = self.stop_download();
+        PartialFile::delete(&self.incoming.transfers.file(Direction::Receiving, id));
+        if error == FileError::NoSpace {
+            steps.extend(self.is_full(id)?);
+        } else {
+            let times = self.incoming.damaged.entry(id).or_default();
+            *times += 1;
+            // Perhaps only on the way.
+            steps.extend(if *times < MAX_DAMAGED { self.open_offer(id).into_iter().collect() } else { self.fail(id, Problem::Damaged)? });
+        }
+        steps.extend(self.start_next()?);
+        Ok(steps)
+    }
+
+    /// The disk is full. The relay keeps the file, and it's tried again on a later connection.
+    fn is_full(&mut self, id: TransferId) -> Steps {
+        self.incoming.offers.remove(&id);
+        let failed = TransferState::Failed(Problem::NoSpace);
+        if let Some(known) = self.incoming.find(id)?.filter(|known| known.state.can_become(failed)) {
+            self.incoming.transfers.end(&known, failed, None).map_err(stored)?;
+        }
+        Ok(vec![RelayStep::TransfersChanged, self.release(id)])
+    }
+
+    /// Tells the sender that this device can't save a file. That ends it at the relay.
+    fn fail(&mut self, id: TransferId, problem: Problem) -> Steps {
+        let Some(offer) = self.incoming.offers.remove(&id) else { return Ok(Vec::new()) };
+        let receipt = write_receipt(&offer, self.me, Outcome::Failed(problem), unix_now(), &*self.signer).ok_or(RelayProblem::Offline)?;
+        let failed = TransferState::Failed(problem);
+        let mut steps = Vec::new();
+        if let Some(known) = self.incoming.find(id)?.filter(|known| known.state.can_become(failed)) {
+            self.incoming.transfers.end(&known, failed, None).map_err(stored)?;
+            self.incoming.note(id, AtRelay::Over)?;
+            steps.push(RelayStep::TransfersChanged);
+        }
+        steps.push(self.answer(id, receipt));
+        Ok(steps)
+    }
+
+    /// The relay no longer has a transfer, and this device never answered it. If the relay doesn't
+    /// know that it ended, it lost it, and the sender may bring it again.
+    fn is_gone(&mut self, id: TransferId, has_ended: bool) -> Steps {
+        let mut steps = if self.is_arriving(id) { self.stop_download() } else { Vec::new() };
+        self.incoming.offers.remove(&id);
+        self.incoming.queue.retain(|(queued, _)| *queued != id);
+        let Some(known) = self.incoming.find(id)? else { return Ok(steps) };
+        if !has_ended {
+            self.incoming.asked.remove(&id);
+            self.incoming.note(id, AtRelay::Nothing)?;
+            return Ok(steps);
+        }
+        self.incoming.note(id, AtRelay::Over)?;
+        // Unless it's arriving another way.
+        if !known.state.is_over() && !self.incoming.transfers.is_claimed(id) {
+            let is_late = bound_client::has_expired(known.expires_at, unix_now());
+            let state = if is_late { TransferState::Expired } else { TransferState::Cancelled };
+            self.incoming.transfers.end(&known, state, None).map_err(stored)?;
+            steps.push(RelayStep::TransfersChanged);
+        }
+        Ok(steps)
+    }
+
+    fn stop_download(&mut self) -> Vec<RelayStep> {
+        self.incoming.arriving = None;
+        let is_download = |purpose: &Purpose| matches!(purpose, Purpose::Incoming(InboxPurpose::Download(_)));
+        let number = self.asked.iter().find(|(_, purpose)| is_download(purpose)).map(|(number, _)| *number);
+        number.inspect(|number| drop(self.asked.remove(number))).map(|number| RelayStep::Stop { number }).into_iter().collect()
+    }
+
+    fn repeat(&mut self, known: &Transfer) -> Steps {
+        self.incoming.asked.insert(known.id);
+        self.incoming.note(known.id, AtRelay::Over)?;
+        let receipt = self.incoming.transfers.store.lock().receipt(Direction::Receiving, known.id).map_err(stored)?;
+        Ok(receipt.map(|receipt| self.answer(known.id, receipt)).into_iter().collect())
+    }
+
+    fn answer(&mut self, id: TransferId, receipt: Vec<u8>) -> RelayStep {
+        self.ask(Purpose::Incoming(InboxPurpose::Receipt), ("POST", format!("{}/receipt", transfer_path(id)), receipt), 0)
+    }
+
+    fn release(&mut self, id: TransferId) -> RelayStep {
+        self.ask(Purpose::Incoming(InboxPurpose::Release), ("DELETE", format!("{}/claim", transfer_path(id)), Vec::new()), 0)
+    }
+}

@@ -80,7 +80,8 @@ pub enum Direction {
     Receiving,
 }
 
-/// What the owner's relay has of a transfer that this device sends, as far as it knows.
+/// What the owner's relay has of a transfer, as far as this device knows. For one that this device
+/// receives, only whether it's there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AtRelay {
     /// Nothing.
@@ -150,8 +151,8 @@ pub trait TransferStore {
         receipt: Option<&[u8]>,
     ) -> Result<(), StoreError>;
 
-    /// Notes what the relay has of one that this device sends.
-    fn note_at_relay(&mut self, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError>;
+    /// Notes what the relay has of it.
+    fn note_at_relay(&mut self, direction: Direction, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError>;
 
     /// Drops the offer of one that's over, once nothing needs it.
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;

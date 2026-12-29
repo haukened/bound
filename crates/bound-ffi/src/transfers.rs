@@ -7,11 +7,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use bound_client::{AtRelay, CannotSend, Direction, FileInfo, Offer, Opened, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
-use bound_domain::{DeviceId, Outcome, Problem, Signature, TransferId, TransferState};
+use bound_client::{AtRelay, CannotSend, Direction, FileInfo, Offer, Opened, PrekeySecret, PrekeyStore, Sealing, Transfer, TransferStore, decode_offer, encode_offer};
+use bound_domain::{DeviceId, IdentityLog, Outcome, Problem, Signature, TransferId, TransferState};
 use bound_store::{FileError, PartialFile, part_of};
 
-use crate::{BoundError, BoundStore, DeviceSigner, Identity, rng};
+use crate::{BoundError, BoundStore, DeviceSigner, Identity, SealedFileKey, rng};
 
 /// Why a file wasn't saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -155,11 +155,13 @@ impl Transfers {
         Ok(Arc::new(new))
     }
 
-    /// Every transfer, newest first. Those whose time has run out are ended first.
+    /// Every transfer, newest first. Those whose time has run out are ended first, except for one
+    /// that's arriving now.
     pub fn list(&self, now: u64) -> Result<Vec<TransferInfo>, BoundError> {
         let all = self.store.lock().transfers()?;
         for transfer in &all {
-            if transfer.state.needs_file() && bound_client::has_expired(transfer.expires_at, now) {
+            let is_arriving = transfer.direction == Direction::Receiving && self.is_claimed(transfer.id);
+            if transfer.state.needs_file() && !is_arriving && bound_client::has_expired(transfer.expires_at, now) {
                 self.end(transfer, TransferState::Expired, None)?;
             }
         }
@@ -338,6 +340,46 @@ impl Transfers {
         bytes.map(|bytes| decode_offer(&bytes).map_err(|_| BoundError::Damaged)).transpose()
     }
 
+    /// Keeps an offer that the app has opened, or found that it can't.
+    pub(crate) fn take_in(&self, log: &IdentityLog, offer: &Offer, found: Option<(&[u8], PrekeySecret)>, wanted: TransferState, now: u64) -> Result<TakenIn, BoundError> {
+        let id = offer.preamble.transfer;
+        // Opening it took a while, and the same file can have come another way.
+        let known = self.store.lock().transfer(Direction::Receiving, id)?;
+        if let Some(known) = &known {
+            let is_same = self.is_same(known, offer)?;
+            if !is_same || known.state.is_over() && !matches!(known.state, TransferState::Failed(_)) {
+                let is_answered = is_same && matches!(known.state, TransferState::Delivered | TransferState::Declined);
+                return Ok(TakenIn::Over(is_answered.then(|| known.clone())));
+            }
+        }
+        let opened = found.and_then(|(inner, prekey)| Opened::new(log, offer, inner, &prekey).ok());
+        let Some(opened) = opened else { return Ok(TakenIn::CannotOpen(known)) };
+        match known {
+            None => {
+                let transfer = Transfer {
+                    id,
+                    direction: Direction::Receiving,
+                    other: offer.preamble.sender,
+                    name: opened.manifest.name.clone(),
+                    media_type: opened.manifest.media_type.clone(),
+                    size: opened.manifest.size,
+                    created_at: now,
+                    expires_at: offer.preamble.expires_at,
+                    state: wanted,
+                    at_relay: AtRelay::Nothing,
+                };
+                self.store.lock().add_transfer(&transfer, &encode_offer(offer))?;
+                self.keep_thumbnail(&transfer, opened.manifest.thumbnail.as_deref());
+                Ok(TakenIn::Kept { state: wanted, is_new: true, opened })
+            }
+            Some(known) if matches!(known.state, TransferState::Failed(_)) => {
+                self.store.lock().move_transfer(Direction::Receiving, id, known.state, wanted, None)?;
+                Ok(TakenIn::Kept { state: wanted, is_new: true, opened })
+            }
+            Some(known) => Ok(TakenIn::Kept { state: known.state, is_new: false, opened }),
+        }
+    }
+
     fn delete_file(&self, direction: Direction, id: TransferId) {
         let path = self.file(direction, id);
         match direction {
@@ -409,6 +451,29 @@ impl Transfers {
         }
         Ok(())
     }
+}
+
+/// What came of an offer that the app has opened.
+pub(crate) enum TakenIn {
+    /// It's in the list of transfers.
+    Kept { state: TransferState, is_new: bool, opened: Opened },
+    /// It ended before. The transfer is there if its receipt should be repeated.
+    Over(Option<Transfer>),
+    CannotOpen(Option<Transfer>),
+}
+
+/// What the app needs to open an offer.
+pub(crate) fn sealed_key(offer: &Offer, me: DeviceId) -> Option<SealedFileKey> {
+    let (prekey, sealed) = bound_client::wrapped_for(offer, me)?;
+    let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
+    Some(SealedFileKey {
+        transfer: offer.preamble.transfer.0.into(),
+        sender: offer.preamble.sender.0.into(),
+        prekey: prekey.0.into(),
+        encapsulated_key: encapsulated_key.into(),
+        ciphertext: ciphertext.into(),
+        context: bound_client::wrapping_context(offer),
+    })
 }
 
 /// One connection's right to receive a file. Ends when it's dropped.

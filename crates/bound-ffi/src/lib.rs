@@ -12,6 +12,7 @@ mod nearby;
 mod pairing;
 mod relay;
 mod relay_files;
+mod relay_inbox;
 mod transfers;
 
 pub use conflict::*;

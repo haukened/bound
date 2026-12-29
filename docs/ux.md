@@ -136,6 +136,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
+| Relay can't be reached while a file waits there | Not received, relay offline | |
 | Relay full | Not sent, relay full | **Retry** |
 | Receiving device full | Not delivered, storage full | **Retry** |
 | Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |

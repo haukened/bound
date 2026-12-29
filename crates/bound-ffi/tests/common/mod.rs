@@ -2,6 +2,7 @@
 use std::sync::Arc;
 
 use bound_ffi::*;
+use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 use p256::ecdsa::{SigningKey, signature::Signer};
 
 pub fn key(n: u8) -> SigningKey {
@@ -148,4 +149,15 @@ pub fn meet(one: (&Identity, u8, &Arc<BoundStore>), two: (&Identity, u8, &Arc<Bo
         }
     }
     told
+}
+
+/// Opens an offer with this device's agreement key, if it still has the prekey.
+pub fn open_file_key(first_key: u8, prekeys: &[NewPrekeySecrets], key: &SealedFileKey) -> Option<OpenedFileKey> {
+    type Kem = DhP256HkdfSha256;
+    let (batch, place) = prekeys.iter().find_map(|batch| Some((batch, find_prekey(&batch.keys, &key.prekey)? as usize)))?;
+    let own = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first_key + 1; 32]).unwrap();
+    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&key.encapsulated_key).unwrap();
+    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, b"bound/v1/transfer/device").unwrap();
+    let inner = receiver.open(&key.ciphertext, &key.context).unwrap();
+    Some(OpenedFileKey { inner, prekey: batch.keys[place * 32..][..32].to_vec() })
 }

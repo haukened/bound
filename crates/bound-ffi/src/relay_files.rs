@@ -80,7 +80,7 @@ impl Files {
     }
 
     fn note(&self, id: TransferId, at_relay: AtRelay) -> Result<(), RelayProblem> {
-        self.transfers.store.lock().note_at_relay(id, at_relay).map_err(stored)
+        self.transfers.store.lock().note_at_relay(Direction::Sending, id, at_relay).map_err(stored)
     }
 
     /// Whether the relay should have more of this file, as far as the owner's rules go.
@@ -95,7 +95,7 @@ impl Files {
 }
 
 /// If this device's own records can't be used now, a later connection may help.
-fn stored<E>(_: E) -> RelayProblem {
+pub(crate) fn stored<E>(_: E) -> RelayProblem {
     RelayProblem::Offline
 }
 
@@ -110,24 +110,25 @@ impl Running {
         }
         let mut steps = self.fetch_prekeys()?;
         steps.extend(self.make_prekeys(inbox)?);
+        steps.extend(self.look_at_waiting(inbox)?);
         steps.extend(self.work()?);
         Ok(steps)
     }
 
-    /// Does whatever is next for each file that this device sends.
+    /// Does whatever is next for each file.
     pub fn work(&mut self) -> Result<Vec<RelayStep>, RelayProblem> {
         let now = unix_now();
         if !self.is_connected || bound_client::load_conflicting(&*self.files.transfers.store.lock(), &self.log).map_err(stored)?.is_some() {
             return Ok(Vec::new());
         }
         let all = self.files.transfers.store.lock().transfers().map_err(stored)?;
-        let mut steps = Vec::new();
+        let mut steps = self.work_on_incoming()?;
         if let Some((number, id, _)) = self.files.uploading
             && !all.iter().any(|t| t.id == id && t.direction == Direction::Sending && t.state == TransferState::Waiting)
         {
             self.files.uploading = None;
             self.asked.remove(&number);
-            steps.push(RelayStep::StopUpload { number });
+            steps.push(RelayStep::Stop { number });
         }
         // Oldest first.
         for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
@@ -199,7 +200,7 @@ impl Running {
         let (_, id, part) = self.files.uploading.filter(|uploading| uploading.0 == number)?;
         let before = part.checked_sub(1)?.saturating_mul(PART_BYTES.get());
         let size = self.files.find(id).ok()??.size;
-        Some(RelayStep::Progress { transfer: id.0.into(), bytes: before.saturating_add(sent).min(size) })
+        Some(RelayStep::Progress { transfer: id.0.into(), is_sending: true, bytes: before.saturating_add(sent).min(size) })
     }
 
     pub fn file_answered(&mut self, purpose: FilePurpose, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {

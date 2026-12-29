@@ -175,31 +175,42 @@ actor Vault: NearbyStorage, RelayStorage {
     func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) throws -> [NearbyStep] {
         // Version 0.1 receives only where there's a place to save files.
         guard inbox.canReceive else { return [] }
-        let (keys, _) = try current()
-        let batches = try keychain.names().filter { $0.hasPrefix(Item.prekeys(from: key.sender)) }
-        for name in batches {
-            guard let batch = try keychain.read(name), let place = findPrekey(keys: batch, prekey: key.prekey) else { continue }
-            // If the hardware refuses, it may be locked, and the file must wait.
-            let opened = OpenedFileKey(inner: try keys.open(key), prekey: Self.key(place, of: batch))
-            return try connection.fileKeyOpened(transfer: key.transfer, opened: opened, saveAutomatically: inbox.savesAutomatically)
-        }
-        return try connection.fileKeyOpened(transfer: key.transfer, opened: nil, saveAutomatically: false)
+        return try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: inbox.savesAutomatically)
     }
 
-    func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) throws -> [RelayStep] {
+        guard inbox.canReceive else { return [] }
+        return try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: inbox.savesAutomatically)
+    }
+
+    /// Returns nothing if the prekey is gone. Throws if the hardware refuses, as it may be locked, and
+    /// the file must wait.
+    private func open(_ key: SealedFileKey) throws -> OpenedFileKey? {
+        let (keys, _) = try current()
+        for name in try keychain.names() where name.hasPrefix(Item.prekeys(from: key.sender)) {
+            guard let batch = try keychain.read(name), let place = findPrekey(keys: batch, prekey: key.prekey) else { continue }
+            return OpenedFileKey(inner: try keys.open(key), prekey: Self.key(place, of: batch))
+        }
+        return nil
+    }
+
+    func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] { try connection.placed(result: place(file)) }
+    func place(_ file: ArrivedFile, on connection: RelayConnection) -> [RelayStep] { connection.placed(result: place(file)) }
+
+    private func place(_ file: ArrivedFile) -> PlaceResult {
         do {
             try inbox.place(file)
+            return .done
         } catch {
             log.error("Not saved: \(error.kind, privacy: .public)")
             let isFull = error as? BoundError == .DiskFull || (error as? CocoaError)?.code == .fileWriteOutOfSpace
-            return try connection.placed(result: isFull ? .diskFull : .unavailable)
+            return isFull ? .diskFull : .unavailable
         }
-        return try connection.placed(result: .done)
     }
 
     /// Destroys the private halves of prekeys that have done their work, so that nobody who gets
     /// into this device later can open those files again.
-    func destroySpentPrekeys() throws {
+    func destroySpentPrekeys(alsoFallbacks: Bool) throws {
         let transfers = try transfers()
         for spent in try transfers.spentPrekeys(identity: current().identity) {
             for name in try keychain.names() where name.hasPrefix(Item.prekeys(from: spent.sender)) && !name.contains(Item.fallback) {
@@ -209,12 +220,13 @@ actor Vault: NearbyStorage, RelayStorage {
             }
             try transfers.prekeyDestroyed(transfer: spent.transfer)
         }
-        try destroyOldPrekeys()
+        try destroyOldPrekeys(alsoFallbacks: alsoFallbacks)
     }
 
     /// Destroys prekeys of devices that were removed, and fallbacks that were replaced so long ago
-    /// that nothing sent with them can still be on its way.
-    private func destroyOldPrekeys() throws {
+    /// that nothing sent with them can still be on its way. A device that was off for long must first
+    /// see what waits for it.
+    private func destroyOldPrekeys(alsoFallbacks: Bool) throws {
         let identity = try current().identity
         // Settling a conflict can bring a device back.
         guard identity.conflict() == nil else { return }
@@ -222,7 +234,7 @@ actor Vault: NearbyStorage, RelayStorage {
         let now = UInt64(Date.now.timeIntervalSince1970)
         let names = try keychain.names().filter { $0.hasPrefix(Item.prekeys) }
         for name in names where !devices.contains(where: name.hasPrefix) { try keychain.delete(name) }
-        for device in devices {
+        for device in devices where alsoFallbacks {
             let fallbacks = names.filter { $0.hasPrefix(device) && $0.contains(Item.fallback) }
                 .compactMap { name in Item.time(of: name, from: device).map { (name: name, time: $0) } }
                 .sorted { $0.time < $1.time }

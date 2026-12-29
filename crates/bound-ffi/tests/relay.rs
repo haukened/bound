@@ -63,6 +63,19 @@ impl TestRelay {
             (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
         })
     }
+    /// What the relay sends of a file, from this byte on.
+    fn download(&self, request: &RelayRequest, from: u64) -> (u16, Vec<u8>) {
+        let path = request.url.strip_prefix("https://relay.example").unwrap();
+        let mut sent = Request::builder().uri(path).header("bound-request", &request.proof);
+        if from > 0 {
+            sent = sent.header("range", format!("bytes={from}-"));
+        }
+        let sent = sent.body(Body::empty()).unwrap();
+        self.runtime.block_on(async {
+            let answer = self.router.clone().oneshot(sent).await.unwrap();
+            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
+        })
+    }
     fn upload(&self, upload: &RelayUpload) -> (u16, Vec<u8>) {
         let path = upload.url.strip_prefix("https://relay.example").unwrap();
         let part = std::fs::read(&upload.path).unwrap();
@@ -325,7 +338,7 @@ fn a_file_goes_to_the_relay_in_parts() {
 
     // The connection breaks after two parts. The next one only sends the third.
     let told = relay.visit_with(&phone, &outbox.transfers, vec![], 2);
-    let progress = |bytes| RelayStep::Progress { transfer: file.id.clone(), bytes };
+    let progress = |bytes| RelayStep::Progress { transfer: file.id.clone(), is_sending: true, bytes };
     assert!(told.contains(&progress(5)) && told.last() == Some(&RelayStep::Ended { problem: RelayProblem::Offline }));
     assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Something, 2));
     let told = relay.visit_with(&phone, &outbox.transfers, vec![], 1);
@@ -394,4 +407,189 @@ fn prekeys_come_through_the_relay() {
     // The relay still has the same ones, which must not be used twice.
     relay.visit(&phone);
     assert_eq!(left(), 0);
+}
+
+/// A Mac's inbox, and the keys that open what arrives.
+struct Mac<'a> {
+    app: App,
+    relay: &'a TestRelay,
+    inbox: Outbox,
+    prekeys: Vec<NewPrekeySecrets>,
+    saves_automatically: bool,
+    /// What the app says when it's asked to put a file in its place.
+    place: PlaceResult,
+}
+impl<'a> Mac<'a> {
+    fn status(&self) -> Vec<TransferStatus> {
+        self.inbox.transfers.list(http::now()).unwrap().into_iter().map(|file| file.status).collect()
+    }
+    /// Visits the relay, and goes offline after this many bytes of files. Returns what arrived, and
+    /// where each download began.
+    fn visit(&mut self, mut bytes: usize, damage: bool) -> (Vec<Vec<u8>>, Vec<u64>) {
+        let connection = RelayConnection::open(&self.app.identity(), Arc::new(TestSigner(self.app.first_key)), self.inbox.transfers.clone()).unwrap();
+        let (mut steps, mut placed, mut begun) = (connection.start(), vec![], vec![]);
+        while !steps.is_empty() {
+            match steps.remove(0) {
+                RelayStep::Ask { request } if request.waits > 0 => {}
+                RelayStep::Ask { request } => {
+                    let (status, body) = self.relay.ask(&request);
+                    steps.extend(connection.answered(request.number, status, &body));
+                }
+                RelayStep::Connected => steps.extend(connection.update_transfers(vec![])),
+                RelayStep::SavePrekeys { secrets } => {
+                    self.prekeys.extend(secrets);
+                    steps.extend(connection.publish_prekeys());
+                }
+                RelayStep::OpenFileKey { key } => {
+                    let opened = open_file_key(self.app.first_key, &self.prekeys, &key);
+                    steps.extend(connection.file_key_opened(key.transfer, opened, self.saves_automatically).unwrap());
+                }
+                RelayStep::Download { request, from } => {
+                    begun.push(from);
+                    let (status, mut body) = self.relay.download(&request, from);
+                    assert_eq!(status, if from > 0 { 206 } else { 200 });
+                    if damage {
+                        body[5] ^= 1;
+                    }
+                    // Networks don't respect chunks.
+                    for some in body.chunks(700_001) {
+                        if bytes < some.len() {
+                            connection.close();
+                            return (placed, begun);
+                        }
+                        bytes -= some.len();
+                        steps.extend(connection.arrived(request.number, some));
+                    }
+                    steps.extend(connection.answered(request.number, status, b""));
+                }
+                RelayStep::PlaceFile { path, name, .. } => {
+                    assert_eq!(name, "Holiday.mov");
+                    // Its time runs out just now, but it's here.
+                    self.inbox.transfers.list(http::now() + 7200).unwrap();
+                    if self.place == PlaceResult::Done {
+                        placed.push(std::fs::read(path).unwrap());
+                    }
+                    steps.extend(connection.placed(self.place));
+                }
+                RelayStep::Ended { problem } => panic!("{problem:?}"),
+                _ => {}
+            }
+        }
+        connection.close();
+        (placed, begun)
+    }
+}
+
+/// A phone with its outbox, and a Mac. The phone has the Mac's prekeys from the relay alone.
+fn ready<'a>(relay: &'a TestRelay, test: &str) -> (App, Outbox, Mac<'a>) {
+    let (phone, app, _) = using(relay, &format!("relay-{test}"));
+    let path = std::env::temp_dir().join(format!("bound-ffi-relay-{test}-phone-{}.sqlite", std::process::id()));
+    rusqlite::Connection::open(path).unwrap().execute("DELETE FROM prekey", []).unwrap();
+    let inbox = Outbox::new(&app, &format!("{test}-mac"));
+    let mut mac = Mac { app, relay, inbox, prekeys: vec![], saves_automatically: true, place: PlaceResult::Done };
+    mac.visit(0, false);
+    relay.visit(&phone);
+    let outbox = Outbox::new(&phone, test);
+    (phone, outbox, mac)
+}
+
+#[test]
+fn a_file_arrives_through_the_relay() {
+    let relay = TestRelay::new("arrives");
+    let (phone, outbox, mut mac) = ready(&relay, "arrives");
+    let file = outbox.send(&phone, &mac.app, 65 * MIB + 3).unwrap();
+    let visit = || drop(relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX));
+    visit();
+
+    // It goes on where it stopped, across the relay's parts.
+    assert_eq!(mac.visit(3 * MIB, false), (vec![], vec![0]));
+    assert_eq!(mac.status(), [TransferStatus::Accepted]);
+    let (placed, begun) = mac.visit(usize::MAX, false);
+    assert!(placed == [vec![7; 65 * MIB + 3]]);
+    assert_eq!(begun, [2 * (MIB as u64 + 16)]);
+    assert_eq!((mac.status(), parts_at(&relay)), (vec![TransferStatus::Delivered], 0));
+    assert_eq!(mac.visit(usize::MAX, false), (vec![], vec![]), "only once");
+
+    visit();
+    let sent = outbox.transfers.list(http::now()).unwrap().remove(0);
+    assert_eq!((sent.id, sent.status, sent.relay_copy), (file.id, TransferStatus::Delivered, RelayCopy::Over));
+}
+
+#[test]
+fn the_owner_decides_about_a_file_from_the_relay() {
+    let relay = TestRelay::new("decides");
+    let (phone, outbox, mut mac) = ready(&relay, "decides");
+    mac.saves_automatically = false;
+    let visit = || drop(relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX));
+    let status = |id: &[u8]| outbox.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == id).unwrap().status;
+
+    let first = outbox.send(&phone, &mac.app, 5).unwrap().id;
+    visit();
+    for _ in 0..2 {
+        assert_eq!(mac.visit(usize::MAX, false), (vec![], vec![]));
+        assert_eq!(mac.status(), [TransferStatus::Waiting]);
+    }
+    mac.inbox.transfers.accept(first.clone()).unwrap();
+    // The folder can't be used the first time.
+    mac.place = PlaceResult::Unavailable;
+    mac.visit(usize::MAX, false);
+    assert_eq!(mac.status(), [TransferStatus::Accepted]);
+    mac.place = PlaceResult::Done;
+    assert_eq!(mac.visit(usize::MAX, false), (vec![vec![7; 5]], vec![]), "it was here already");
+    visit();
+    assert_eq!(status(&first), TransferStatus::Delivered);
+
+    let second = outbox.send(&phone, &mac.app, 5).unwrap().id;
+    visit();
+    mac.visit(usize::MAX, false);
+    mac.inbox.transfers.decline(&mac.app.identity(), Arc::new(TestSigner(4)), second.clone(), http::now()).unwrap();
+    assert_eq!(mac.visit(usize::MAX, false), (vec![], vec![]));
+    visit();
+    assert_eq!((status(&second), parts_at(&relay)), (TransferStatus::Declined, 0));
+
+    // One that's cancelled no longer waits for an answer.
+    let third = outbox.send(&phone, &mac.app, 5).unwrap().id;
+    visit();
+    mac.visit(usize::MAX, false);
+    outbox.transfers.cancel(third).unwrap();
+    visit();
+    mac.visit(usize::MAX, false);
+    assert!(mac.status().contains(&TransferStatus::Cancelled) && !mac.status().contains(&TransferStatus::Waiting));
+}
+
+#[test]
+fn a_file_can_arrive_damaged_or_be_lost() {
+    let relay = TestRelay::new("damaged");
+    let (phone, outbox, mut mac) = ready(&relay, "damaged");
+    outbox.send(&phone, &mac.app, 5).unwrap();
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+
+    // The disk is full, and then it isn't.
+    mac.place = PlaceResult::DiskFull;
+    mac.visit(usize::MAX, false);
+    assert_eq!(mac.status(), [TransferStatus::Failed { problem: TransferProblem::NoSpace }]);
+    mac.place = PlaceResult::Done;
+    assert_eq!(mac.visit(usize::MAX, false), (vec![vec![7; 5]], vec![0]));
+
+    // One that waits for an answer stays when the relay loses it, and is sent again.
+    mac.saves_automatically = false;
+    let lost = outbox.send(&phone, &mac.app, 5).unwrap().id;
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    mac.visit(usize::MAX, false);
+    assert!(mac.status().contains(&TransferStatus::Waiting));
+    rusqlite::Connection::open(relay.folder.join("relay.sqlite")).unwrap().execute("DELETE FROM transfer", []).unwrap();
+    mac.visit(usize::MAX, false);
+    assert!(mac.status().contains(&TransferStatus::Waiting));
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    mac.inbox.transfers.accept(lost).unwrap();
+    assert_eq!(mac.visit(usize::MAX, false), (vec![vec![7; 5]], vec![0]));
+
+    // It's asked for once more, then the sender hears.
+    mac.saves_automatically = true;
+    let bad = outbox.send(&phone, &mac.app, 5).unwrap().id;
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    assert_eq!(mac.visit(usize::MAX, true), (vec![], vec![0, 0]));
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    let sent = outbox.transfers.list(http::now()).unwrap().into_iter().find(|file| file.id == bad).unwrap();
+    assert_eq!(sent.status, TransferStatus::Failed { problem: TransferProblem::Damaged });
 }

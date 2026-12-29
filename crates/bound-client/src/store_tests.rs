@@ -161,9 +161,9 @@ impl TransferStore for MemoryStore {
         *kept = receipt.map(Vec::from).or(kept.take());
         Ok(())
     }
-    fn note_at_relay(&mut self, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError> {
+    fn note_at_relay(&mut self, direction: Direction, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError> {
         for (transfer, ..) in &mut self.4 {
-            if (transfer.direction, transfer.id) == (Direction::Sending, id) {
+            if (transfer.direction, transfer.id) == (direction, id) {
                 transfer.at_relay = at_relay;
             }
         }
@@ -226,7 +226,7 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     assert_eq!(store.transfer(Sending, one.id).unwrap().unwrap().state, Waiting, "the other direction is another transfer");
 
     for at_relay in [AtRelay::Something, AtRelay::Everything, AtRelay::Over, AtRelay::Nothing, AtRelay::Everything] {
-        store.note_at_relay(one.id, at_relay).unwrap();
+        store.note_at_relay(Sending, one.id, at_relay).unwrap();
         assert_eq!(store.transfer(Sending, one.id).unwrap().unwrap().at_relay, at_relay);
     }
     assert_eq!(store.transfer(Receiving, two.id).unwrap().unwrap().at_relay, AtRelay::Nothing);

@@ -62,7 +62,7 @@ final class FilesModel {
             all = try await Task.detached { try transfers.list(now: now()) }.value
             for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
-            try await vault.destroySpentPrekeys()
+            try await vault.destroySpentPrekeys(alsoFallbacks: relay?.hasCheckedInbox ?? true)
         } catch {
             log.error("Files not listed: \(error.kind, privacy: .public)")
         }
@@ -198,8 +198,7 @@ extension TransferInfo {
 
     /// A few words about where it is.
     func shownStatus(deviceName: String, reach: Reach) -> String {
-        let isNearby = reach == .nearby
-        return switch status {
+        switch status {
         case .waiting where isSent: "Sent"
         case .waiting where isSending: switch reach {
             case .nearby, .relay: "Sending"
@@ -210,7 +209,11 @@ extension TransferInfo {
             case .away: "Not sent, \(deviceName) not nearby"
             }
         case .waiting: "\(kind), \(shownSize)"
-        case .accepted: isNearby ? "Receiving" : "Not received, \(deviceName) not nearby"
+        case .accepted: switch reach {
+            case .nearby, .relay: "Receiving"
+            case .relayOffline: "Not received, relay offline"
+            case .away, .relayFull, .tooLarge: "Not received, \(deviceName) not nearby"
+            }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"
         case .expired: isSending ? "Not delivered, expired" : "Not received, expired"

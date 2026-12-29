@@ -23,6 +23,9 @@ struct FolderInbox: Inbox {
     var folder: URL? { try? withFolder { $0 } }
 
     func place(_ file: ArrivedFile) throws {
+        // Bound may have stopped after saving it, but before the core knew.
+        let saved = Self.settings.dictionary(forKey: Setting.saved)?[file.transfer.base64EncodedString()] as? String
+        if let saved, FileManager.default.fileExists(atPath: saved) { return }
         // macOS then warns before it opens the file. It's marked first, so that it's never there without.
         try Self.quarantine(URL(filePath: file.path))
         let place = try withFolder { try placeFile(path: file.path, folder: $0.path, name: file.name) }

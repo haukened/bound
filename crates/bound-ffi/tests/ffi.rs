@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use bound_ffi::*;
 use common::*;
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 
 #[test]
 fn setting_up_is_remembered() {
@@ -228,16 +227,6 @@ impl Peer {
     fn waiting_files(&self) -> usize {
         ["Outbox", "Arriving"].iter().map(|name| std::fs::read_dir(self.folder.join(name)).unwrap().count()).sum()
     }
-    fn open(&self, key: &SealedFileKey) -> Option<OpenedFileKey> {
-        type Kem = DhP256HkdfSha256;
-        let batch = self.prekeys.iter().find_map(|batch| Some((batch, find_prekey(&batch.keys, &key.prekey)? as usize)));
-        let (batch, place) = batch?;
-        let own = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[self.app.first_key + 1; 32]).unwrap();
-        let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&key.encapsulated_key).unwrap();
-        let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, b"bound/v1/transfer/device").unwrap();
-        let inner = receiver.open(&key.ciphertext, &key.context).unwrap();
-        Some(OpenedFileKey { inner, prekey: batch.keys[place * 32..][..32].to_vec() })
-    }
     fn carry_out(&mut self, connection: &NearbyConnection, step: NearbyStep) -> Vec<NearbyStep> {
         match step {
             NearbyStep::Ready { .. } => {
@@ -255,7 +244,7 @@ impl Peer {
                 if let Some(meanwhile) = self.meanwhile.take() {
                     meanwhile(self, &key);
                 }
-                connection.file_key_opened(key.transfer.clone(), self.open(&key), self.saves_automatically).unwrap()
+                connection.file_key_opened(key.transfer.clone(), open_file_key(self.app.first_key, &self.prekeys, &key), self.saves_automatically).unwrap()
             }
             NearbyStep::SendMore => connection.send_more(),
             NearbyStep::PlaceFile { path, name, .. } => {
