@@ -62,10 +62,10 @@ Three tabs: Home, History and You. People joins them in the next release.
 | Stored on the relay | Sent | **Cancel** |
 | Delivered | Delivered | |
 | Declined | Not delivered, declined | |
-| Expired | Not delivered, expired | **Send again** |
+| Expired | Not delivered, expired. Its own screen adds "Choose the file again. Bound didn't keep a copy." | **Send again**, with the same device already chosen |
 | Cancelling | Cancelling | |
 | Cancelled | Cancelled | |
-| Failed | Not sent or Not delivered, then the reason | **Retry** |
+| Failed | Not sent or Not delivered, then the reason | **Retry**, or **Send again** if the file arrived damaged or couldn't be opened |
 
 - On the same network, "Sending" goes straight to "Delivered".
 - If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.

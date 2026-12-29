@@ -22,7 +22,7 @@ struct SendButton: View {
     let identity: Identity
     /// Already chosen in "Send to", if the owner started from it.
     var device: DeviceInfo?
-    var isMain = true
+    var title = "Send"
     @Environment(AppModel.self) private var model
     @State private var picksPhoto = false
     @State private var picksFile = false
@@ -37,7 +37,7 @@ struct SendButton: View {
             Button("Photo", systemImage: "photo") { picksPhoto = true }
             Button("File", systemImage: "doc") { picksFile = true }
         } label: {
-            Text("Send")
+            Text(title)
         }
         .menuStyle(.button)
         .buttonStyle(.boundMain)

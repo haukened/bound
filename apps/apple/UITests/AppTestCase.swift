@@ -159,8 +159,8 @@ extension AppTestCase {
     }
 
     /// Opens "Send to" with the newest photo.
-    func pickPhoto() {
-        app.buttons["Send"].tap()
+    func pickPhoto(with button: String = "Send") {
+        app.buttons[button].tap()
         XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
         app.buttons["Photo"].tap()
         let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch

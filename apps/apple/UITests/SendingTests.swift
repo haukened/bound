@@ -45,6 +45,30 @@ final class SendingTests: AppTestCase {
         capture("45-history")
     }
 
+    /// The time of a file runs out before the other device is near.
+    func testSendAgain() throws {
+        let mac = try pairWithMac()
+        mac.stop()
+        XCTAssertTrue(app.buttons["My Mac, Software keys"].waitForExistence(timeout: 30))
+        pickPhoto()
+        send()
+        XCTAssertTrue(app.staticTexts["Not sent, My Mac not nearby"].waitForExistence(timeout: 30))
+
+        app.terminate()
+        app.launchEnvironment["BOUND_TEST_LATER"] = "\(8 * 86400)"
+        app.launch()
+        let expired = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Not delivered, expired'")).firstMatch
+        XCTAssertTrue(expired.waitForExistence(timeout: 30))
+        expired.tap()
+        XCTAssertTrue(app.staticTexts["Choose the file again. Bound didn't keep a copy."].waitForExistence(timeout: 30))
+        capture("49-expired")
+        pickPhoto(with: "Send again")
+        // The same device is chosen already.
+        XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
+        send()
+        XCTAssertTrue(app.staticTexts["Not sent, My Mac not nearby"].waitForExistence(timeout: 30))
+    }
+
     /// Shares two photos from Photos.
     func testSendFromTheShareSheet() throws {
         let mac = try pairWithMac()

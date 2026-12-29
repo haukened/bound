@@ -161,7 +161,14 @@ final class FilesModel {
     }
 }
 
-private func now() -> UInt64 { UInt64(Date.now.timeIntervalSince1970) }
+private func now() -> UInt64 {
+    var now = UInt64(Date.now.timeIntervalSince1970)
+    #if DEBUG
+    // Lets a test see what happens days later.
+    if let later = ProcessInfo.processInfo.environment["BOUND_TEST_LATER"].flatMap(UInt64.init) { now += later }
+    #endif
+    return now
+}
 
 private final class Patient: SealingProgress {
     func sealed(bytes: UInt64) -> Bool { true }
@@ -223,7 +230,7 @@ extension TransferInfo {
         case .declined: isSending ? "Not delivered, declined" : "Declined"
         case .expired: isSending ? "Not delivered, expired" : "Not received, expired"
         case .cancelled: isCancelling ? "Cancelling" : "Cancelled"
-        case .failed(.cannotOpen): isSending ? "Not delivered, send it again" : "Not received, can't be opened"
+        case .failed(.cannotOpen): isSending ? "Not delivered, can't be opened" : "Not received, can't be opened"
         case .failed(.damaged): isSending ? "Not delivered, file damaged" : "Not received, file damaged"
         case .failed(.noSpace): isSending ? "Not delivered, storage full" : "Not saved, storage full"
         }
