@@ -36,8 +36,8 @@ pub use receipt::{
 };
 pub use relay::{
     Caller, Inbox, Invite, MAX_FIRST_PART_BYTES, MAX_RELAY_ADDRESS_BYTES, RelayStatus, RelayUse, Request, UploadPart, decode_caller, decode_inbox, decode_invite,
-    decode_batches, decode_registration, decode_relay_status, decode_relay_use, decode_upload_part, encode_batches, encode_caller, encode_inbox, encode_invite, encode_registration, encode_relay_status, encode_relay_use,
-    encode_upload_part, part_to_sign, request_to_sign,
+    decode_batches, decode_recovery, decode_registration, decode_relay_status, decode_relay_use, decode_upload_part, encode_batches, encode_caller, encode_inbox, encode_invite, encode_recovery, encode_registration, encode_relay_status, encode_relay_use,
+    encode_upload_part, part_to_sign, recovery_to_sign, request_to_sign,
 };
 pub use sync::{LogEntries, LogHead, decode_log_entries, decode_log_head, encode_log_entries, encode_log_head};
 pub use transfer::{

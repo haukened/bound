@@ -55,6 +55,8 @@ Status: draft, not independently reviewed
 - Removing a device isn't immediate for devices that are offline or served by a dishonest relay.
 - A removed device keeps files it already saved, and could open waiting files that were already wrapped for it if it obtained them.
 - Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.
+- A thief who has a device and knows its passcode can add and remove devices until the owner removes that device, or overrules it with the recovery key. This can also pause sending.
+- If the recovery key was replaced in one version of a conflict, a relay that has the other version can't be brought to the owner's choice. Its operator has to remove the identity, and the owner adds the relay again.
 - Expiry removes the relay's copy. It cannot erase a file already saved.
 - A compromised operating system on either end defeats the protections there.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
@@ -62,6 +64,14 @@ Status: draft, not independently reviewed
 
 ## Before a public release
 
-- Independent review of the protocol and its implementation.
+- Independent review of the protocol and its implementation. Until somebody outside the project has done one, releases are labelled **experimental**.
 - Tests that relay storage and logs contain no plaintext, filenames or keys.
 - Tests for forked logs, replayed transfers, removed devices and withheld updates.
+
+## Reviews
+
+| Date | Reviewer | Result |
+|---|---|---|
+| 2026-12-29 | An AI agent that hadn't written the code | Eight problems fixed, each with a test unless noted in the change. What was accepted is under [known limits](#known-limits) |
+
+This isn't a review by somebody outside the project. None has happened yet.

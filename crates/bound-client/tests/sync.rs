@@ -122,6 +122,16 @@ fn a_removed_device_is_told_that_and_nothing_later() {
 }
 
 #[test]
+fn a_stranger_gets_nothing() {
+    let (log, ..) = start();
+    let (removed, _) = remove(&log, PHONE, MAC);
+    // It may be the removed device under a new name.
+    let [(_, phone), (stranger, seen)] = sync((PHONE, &removed), (NEW_PHONE, &log));
+    assert_eq!(phone.results, vec![Synced::OtherRemoved]);
+    assert_eq!((stranger.log(), seen.secrets.len()), (&log, 0));
+}
+
+#[test]
 fn a_device_added_elsewhere_becomes_known() {
     let (old, secret, _) = start();
     let mut new = old.clone();

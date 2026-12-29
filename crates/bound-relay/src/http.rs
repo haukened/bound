@@ -419,9 +419,9 @@ async fn add_entries(State(app): Shared, Path(identity): Path<String>, request: 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn recover(State(app): Shared, Path(hash): Path<String>, Query(Start { from }): Query<Start>) -> Answer {
-    let hash = id(&hash)?;
-    Ok(app.relay(|relay| relay.recover(hash, from)).map_err(refuse)?.into_response())
+async fn recover(State(app): Shared, Path(hash): Path<String>, Query(Start { from }): Query<Start>, request: Request) -> Answer {
+    let (hash, proof) = (id(&hash)?, proof(request.headers(), REQUEST)?);
+    Ok(app.relay(|relay| relay.recover(hash, from, &proof, now())).map_err(refuse)?.into_response())
 }
 
 async fn publish_prekeys(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {

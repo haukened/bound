@@ -64,6 +64,8 @@ private struct FindView: View {
                 model.problem = .init(title: "No devices found", detail: "Check the address and your 24 words. If both are right, set up Bound again.")
             } catch RecoveryError.Offline {
                 model.problem = .init(title: "Relay offline", detail: "Check the address, or try again later.")
+            } catch RecoveryError.WrongTime {
+                model.problem = .init(title: "Clock is wrong", detail: "Check the date and time on this \(deviceKind).")
             } catch {
                 model.problem = .init(title: "Not a Bound relay", detail: "Check the address.")
             }

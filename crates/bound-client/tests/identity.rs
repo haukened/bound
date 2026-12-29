@@ -5,12 +5,14 @@ mod common;
 
 use bound_client::*;
 use bound_domain::*;
+use bound_wire::UnsignedEntry;
 use common::{Counting, check_vectors, device, hex, name, public, rng, sign};
 use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 
 /// The phone has keys 1 to 3, the Mac 4 to 6, and a new phone 7 to 9.
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
+const TABLET: u8 = 13;
 const NEW_PHONE: u8 = 7;
 
 fn id(first: u8) -> DeviceId {
@@ -120,6 +122,32 @@ fn recovery_restores_every_secret_and_name() {
     // Then the lost phone can go.
     let (pending, _) = remove_device(&log, id(NEW_PHONE), id(PHONE), 400, &mut rng()).unwrap();
     assert!(finish(pending, NEW_PHONE).unwrap().active(&id(PHONE)).is_none());
+}
+
+/// A thief who has the Mac removes the tablet, with rubbish in place of the new secret.
+#[test]
+fn rubbish_in_a_removal_doesnt_lock_the_owner_out() {
+    let mut owner = Owner::with_mac();
+    owner.log = owner.recovered(TABLET, "Tablet").0;
+    let sealed_secrets = owner.log.readers_without(&id(TABLET)).map(|to| SealedSecret { to, sealed: vec![0; 113] }).collect();
+    let change = Change::Revoke { device: id(TABLET), sealed_secrets };
+    let content = EntryContent { sequence: owner.log.entries().len() as u64, previous: owner.log.head(), claimed_time: 300, change };
+    let entry = UnsignedEntry::new(content);
+    let signature = sign(MAC + 2, entry.signed_bytes());
+    owner.log.append(entry.with_signatures(vec![Signed { by: Signer::Device(id(MAC)), signature }])).unwrap();
+
+    // The words still work, and removing the thief gives everyone a good secret again.
+    let (log, secrets) = owner.recovered(NEW_PHONE, "New iPhone");
+    assert_eq!((secrets.len(), &secrets[0]), (2, &owner.secrets[0]));
+    let (pending, secret) = remove_device(&log, id(NEW_PHONE), id(MAC), 400, &mut rng()).unwrap();
+    let log = finish(pending, NEW_PHONE).unwrap();
+    let sealed = sealed_secrets_of(&log, PHONE);
+    assert_eq!(open_as(PHONE, &sealed), Some(secret.0.to_vec()));
+}
+
+/// The newest secret, sealed for this device.
+fn sealed_secrets_of(log: &IdentityLog, first: u8) -> Vec<u8> {
+    sealed_secrets(log, id(first), log.secret_number(log.entries().len()) - 1).unwrap().remove(0).1
 }
 
 #[test]

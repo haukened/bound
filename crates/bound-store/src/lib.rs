@@ -180,7 +180,9 @@ impl PrekeyStore for SqliteStore {
         change.commit().map_err(failed)
     }
 
-    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError> {
+    fn take_prekey(&mut self, device: DeviceId, oldest: u64) -> Result<Option<Prekey>, StoreError> {
+        let oldest = i64::try_from(oldest).unwrap_or(i64::MAX);
+        self.0.execute("DELETE FROM prekey WHERE device = ?1 AND NOT is_fallback AND time < ?2", params![device.0, oldest]).map_err(failed)?;
         let read = |row: &rusqlite::Row| row.get::<_, [u8; 33]>(0);
         // One statement, so that two processes can't take the same one.
         let one_time = "DELETE FROM prekey WHERE rowid = (SELECT min(rowid) FROM prekey WHERE device = ?1 AND NOT is_fallback) RETURNING key";

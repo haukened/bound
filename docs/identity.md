@@ -49,7 +49,7 @@ An unlocked stolen device could enroll an attacker's device or revoke the owner'
 
 - A version in which the recovery key was replaced is the only one that can be kept, with the new key. Each device in conflict has to be told, because the new key can't sign for a time when the old one was in use.
 - If the owner settles the same conflict in different ways on two devices, the recovery key has signed both. Neither can win, so one of the devices must be set up again.
-- A device that was removed in this device's version can't cause a conflict here. Otherwise a stolen phone could stop its owner from sending.
+- A device that was removed in this device's version can't cause a conflict here when they meet. Otherwise a stolen phone could stop its owner from sending. Through a relay it can: the relay may have heard the thief first, and then only the recovery key can settle it.
 
 ## Revocation limits
 

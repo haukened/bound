@@ -144,7 +144,7 @@ pub fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> En
 }
 pub fn started(n: u8) -> IdentityLog {
     let recovery = RecoveryKeys { signing_key: public(RECOVERY), agreement_key: public(RECOVERY + 1) };
-    IdentityLog::start(entry(None, Change::Create { device: device(n), recovery, sealed_secrets: vec![8; 60] }, &[Some(n), None])).unwrap()
+    IdentityLog::start(entry(None, Change::Create { device: device(n), recovery, sealed_secrets: vec![8; 113] }, &[Some(n), None])).unwrap()
 }
 pub fn and(log: &IdentityLog, change: Change, by: &[Option<u8>]) -> IdentityLog {
     let mut longer = log.clone();
@@ -155,7 +155,7 @@ pub fn enroll(log: &IdentityLog, n: u8, policy: Policy) -> IdentityLog {
     and(log, Change::Enroll { device: device(n), policy }, &[Some(1), Some(n)])
 }
 pub fn revoke(log: &IdentityLog, n: u8, by: Option<u8>) -> IdentityLog {
-    let sealed_secrets = log.readers_without(&id(n)).map(|to| SealedSecret { to, sealed: vec![9; 60] }).collect();
+    let sealed_secrets = log.readers_without(&id(n)).map(|to| SealedSecret { to, sealed: vec![9; 113] }).collect();
     and(log, Change::Revoke { device: id(n), sealed_secrets }, &[by])
 }
 /// Device 1, and 2 which may do anything.

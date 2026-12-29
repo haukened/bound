@@ -144,7 +144,7 @@ pub fn recover(
     claimed_time: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<(PendingChange, Vec<OwnerSecret>), Refused> {
-    let secrets = recovered_secrets(log, recovery)?;
+    let secrets = recovered_secrets(log, recovery, rng)?;
     let id = DeviceId::of(&device.signing_key);
     let sealed_name = seal_name(secrets.last().ok_or(Refused)?, &id, name, rng)?;
     let change = Change::Enroll { device: device.with_sealed_name(sealed_name), policy: Policy::UNRESTRICTED };
@@ -153,7 +153,11 @@ pub fn recover(
 
 /// All the owner's secrets, oldest first. The current recovery key can open those in the entry that
 /// introduced it, and one more in each removal since.
-pub fn recovered_secrets(log: &IdentityLog, recovery: &RecoveryKey) -> Result<Vec<OwnerSecret>, Refused> {
+///
+/// A thief can remove a device with an entry that holds rubbish instead of a secret. A new one takes
+/// its place, which fits nothing made with the real one, but the words still work, and the next
+/// removal brings everyone a good one.
+pub fn recovered_secrets(log: &IdentityLog, recovery: &RecoveryKey, rng: &mut impl CryptoRng) -> Result<Vec<OwnerSecret>, Refused> {
     if recovery.public()? != *log.recovery() {
         return Err(Refused);
     }
@@ -166,7 +170,8 @@ pub fn recovered_secrets(log: &IdentityLog, recovery: &RecoveryKey) -> Result<Ve
             }
             Change::Revoke { sealed_secrets, .. } => {
                 let sealed = sealed_secrets.iter().find(|s| s.to == Signer::Recovery).ok_or(Refused)?;
-                secrets.extend(recovery.open(&sealed.sealed)?);
+                let opened = recovery.open(&sealed.sealed).ok().filter(|opened| opened.len() == 1);
+                secrets.extend(opened.unwrap_or_else(|| vec![new_secret(rng)]));
             }
             _ => {}
         }
