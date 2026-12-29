@@ -1,0 +1,84 @@
+# Checks the upload test server, and publishes its image when a tag such as
+# upload-test-v0.1.0 is pushed. Uses no third-party actions.
+name: Upload test server
+
+on:
+  pull_request:
+    paths: [prototypes/upload-server/**, .github/workflows/upload-test.yml]
+  push:
+    tags: ["upload-test-v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: /home/runner/work
+
+env:
+  # The merge result for a pull request, or the tag.
+  REF: ${{ github.ref }}
+  REPO: ${{ github.server_url }}/${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [code, container]
+    steps:
+      - name: Get the code
+        run: |
+          git init -q src && cd src
+          git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - name: Lint and test
+        if: matrix.part == 'code'
+        working-directory: /home/runner/work/src/prototypes/upload-server
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
+          ./smoke.sh target/release/bound-upload-test
+      - name: Build and test the image
+        if: matrix.part == 'container'
+        working-directory: /home/runner/work/src/prototypes/upload-server
+        run: |
+          docker build -t upload-test .
+          ./container-check.sh upload-test
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Get the code
+        run: |
+          git init -q src && cd src
+          git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - name: Build, test and publish
+        working-directory: /home/runner/work/src/prototypes/upload-server
+        env:
+          TAG: ${{ github.ref_name }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          version=${TAG#upload-test-v}
+          [ "$version" = "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" ] || { echo "The tag and Cargo.toml versions differ"; exit 1; }
+          image=ghcr.io/haukened/bound:upload-test-$version
+          docker build -t "$image" \
+            --label "org.opencontainers.image.source=$REPO" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-only" \
+            --label "org.opencontainers.image.description=Upload test server for Bound prototypes. Not the Bound relay." .
+          ./container-check.sh "$image"
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push "$image"
+          docker inspect --format '{{index .RepoDigests 0}}' "$image" | tee -a "$GITHUB_STEP_SUMMARY"
