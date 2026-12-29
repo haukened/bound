@@ -1,0 +1,29 @@
+# 0003: CPace for typed codes, on top of the P-256 library
+
+Date: 2026-12-29 · Status: proposed
+
+## Context
+
+A typed code has only six secret digits, so both devices need a password-authenticated key exchange. The choice was between SPAKE2 ([RFC 9382](https://www.rfc-editor.org/rfc/rfc9382)) and CPace. We planned to pick whichever has a reviewed Rust library. We found no review of any of them:
+
+| Library | Problem |
+|---|---|
+| `spake2` | Only supports another curve |
+| `pakery-cpace`, `pakery-spake2` | New, from a single author |
+
+## Decision
+
+Use CPace with P-256, in a small module of our own (`crates/bound-client/src/cpace.rs`). The `p256` crate does all curve work, including turning the code into a curve point. The module only puts the draft's steps in order, and a test checks the generator, shares, shared secret and key against the draft's official values.
+
+CPace won the IETF research group's PAKE selection, has a suite for the curve we already use, and needs no fixed constants that someone must have generated honestly.
+
+## Consequences
+
+- No new unreviewed dependency, but about 100 lines of our own protocol code. It must be part of the security review before public release (E9).
+- CPace is still a draft in the final stage before becoming an RFC. If the RFC differs, we change to match it before release.
+- If a reviewed library appears, it can replace the module without changing the protocol.
+
+## Alternatives
+
+- **SPAKE2:** already an RFC, but depends on fixed constants, and has no better library for P-256.
+- **A longer code with a simple key derivation:** someone recording the exchange could try every code offline, so it would need to be far too long to type.

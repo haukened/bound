@@ -199,3 +199,55 @@ impl ShownSecrets {
         &self.current.0
     }
 }
+
+/// Eight digits to type when nothing can scan. Never printed, because six of them are secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TypedCode([u8; 8]);
+
+impl TypedCode {
+    /// Turns any number below 100,000,000 into a code.
+    pub fn from_number(number: u32) -> Option<Self> {
+        if number >= 100_000_000 {
+            return None;
+        }
+        let mut left = number;
+        let mut digits = [b'0'; 8];
+        for digit in digits.iter_mut().rev() {
+            // A remainder below 10 always fits.
+            *digit += (left % 10) as u8;
+            left /= 10;
+        }
+        Some(Self(digits))
+    }
+
+    /// Reads what someone typed: eight digits, with spaces anywhere.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut digits = text.bytes().filter(|c| *c != b' ');
+        let mut code = [0; 8];
+        for digit in &mut code {
+            *digit = digits.next().filter(u8::is_ascii_digit)?;
+        }
+        digits.next().is_none().then_some(Self(code))
+    }
+
+    /// The first two digits, which find the other device. Anyone nearby can see them.
+    pub fn public(&self) -> &[u8] {
+        self.0.split_at(2).0
+    }
+
+    /// The other six.
+    pub fn secret(&self) -> &[u8] {
+        self.0.split_at(2).1
+    }
+
+    /// All eight, for the screen.
+    pub fn digits(&self) -> &[u8; 8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TypedCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TypedCode(hidden)")
+    }
+}

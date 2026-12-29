@@ -1,23 +1,17 @@
 //! Who can open a pairing channel, and what happens when something goes wrong.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use core::time::Duration;
+mod common;
 
 use bound_client::*;
 use bound_domain::{DeviceCode, Role};
 use bound_wire::{read_device_code, read_person_code};
+use common::{Counting, at, check_vectors, hex, rng};
 use hpke::{Kem as _, Serializable, kem::DhP256HkdfSha256};
-use rand_core::UnwrapErr;
 
 
 const DEVICE: Purpose = Purpose::AddDevice(Role::Existing);
 
-fn rng() -> UnwrapErr<getrandom::SysRng> {
-    UnwrapErr(getrandom::SysRng)
-}
-fn at(seconds: u64) -> Duration {
-    Duration::from_secs(seconds)
-}
 fn shown() -> ShownCode {
     ShownCode::new(DEVICE, &mut rng(), at(0)).unwrap()
 }
@@ -202,31 +196,10 @@ fn messages_cannot_be_skipped_or_sent_back() {
     assert_eq!(pair().0.open(&one), Err(Refused));
 }
 
-/// Counts up instead of being random, so the same test always produces the same bytes.
-struct Counting(u8);
-impl rand_core::TryRng for Counting {
-    type Error = core::convert::Infallible;
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        rand_core::utils::next_word_via_fill(self)
-    }
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        rand_core::utils::next_word_via_fill(self)
-    }
-    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Self::Error> {
-        for byte in bytes {
-            *byte = self.0;
-            self.0 = self.0.wrapping_add(1);
-        }
-        Ok(())
-    }
-}
-impl rand_core::TryCryptoRng for Counting {}
-
 /// The file other implementations test against. If the format changes on purpose, run the tests with
 /// BOUND_WRITE_VECTORS=1 to write it again.
 #[test]
 fn shared_vectors_match() {
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let purposes = [
         ("existing device shows", Purpose::AddDevice(Role::Existing)),
         ("new device shows", Purpose::AddDevice(Role::New)),
@@ -255,10 +228,5 @@ fn shared_vectors_match() {
             )
         })
         .collect();
-    let json = format!("{{\n  \"format\": \"pairing-channel\",\n  \"version\": 1,\n  \"cases\": [\n{}\n  ]\n}}\n", cases.join(",\n"));
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/pairing-channel.json");
-    if std::env::var_os("BOUND_WRITE_VECTORS").is_some() {
-        std::fs::write(path, &json).unwrap();
-    }
-    assert_eq!(std::fs::read_to_string(path).unwrap(), json);
+    check_vectors("pairing-channel", &cases);
 }

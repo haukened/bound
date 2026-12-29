@@ -13,5 +13,5 @@ pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, Sign
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MergeOutcome, RejectedEntry, RejectedLog};
 pub use pairing::{
-    Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses,
+    Address, DeviceCode, Invitation, Network, NotAnAddress, NotANetwork, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses, TypedCode,
 };
