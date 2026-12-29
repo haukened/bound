@@ -1,39 +1,106 @@
-# Checks the shared Rust core. Uses no third-party actions.
+# Checks the shared Rust core. Uses one action, GitHub's own actions/cache, pinned by commit.
+#
+# Only main saves the cache, so a pull request can't leave anything for others.
 name: Core
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REF: ${{ github.ref }}
+  REPO: ${{ github.server_url }}/${{ github.repository }}
+  CARGO_INCREMENTAL: 0
+  # Nobody debugs here, and it takes long to write.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  check:
+  # A change to nothing but documents has nothing to build.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - id: look
+        run: |
+          git init -q . && git fetch -q --depth 2 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+          # A pull request is checked as it would be merged, so the first parent is main.
+          files=$(git diff --name-only HEAD^1 HEAD)
+          if grep -qvE '\.md$' <<< "$files"; then code=true; else code=false; fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
+  core:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-        working-directory: /home/runner/work
     steps:
       - name: Get the code
-        env:
-          REF: ${{ github.ref }}
-          REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - name: Name the cache
+        id: key
+        run: echo "key=core-${{ matrix.part }}-$(rustc --version | cut -d' ' -f2)-${{ hashFiles('Cargo.lock') }}" >> "$GITHUB_OUTPUT"
+      - name: Get what was built before
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: core-${{ matrix.part }}-
+      - name: Lint
+        if: matrix.part == 'lint'
         run: |
-          git init -q src && cd src
-          git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
-      - name: Dependencies point to the domain
-        working-directory: /home/runner/work/src
-        run: python3 scripts/check-dependencies.py
-      - name: Lint and test
-        working-directory: /home/runner/work/src
-        run: |
+          python3 scripts/check-dependencies.py
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo test --locked --workspace
-      - name: The core builds without the standard library
-        working-directory: /home/runner/work/src
-        run: |
+          # The core builds without the standard library.
           rustup target add aarch64-unknown-none
           cargo build --locked -p bound-domain -p bound-wire -p bound-client -p bound-relay-core --target aarch64-unknown-none
+      - name: Test
+        if: matrix.part == 'test'
+        run: cargo test --locked --workspace
+      - name: Keep what was built
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ steps.key.outputs.key }}
+
+  # The one result to wait for.
+  check:
+    needs: [changes, core]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CHANGES: ${{ needs.changes.result }}
+      CODE: ${{ needs.changes.outputs.code }}
+      CORE: ${{ needs.core.result }}
+    steps:
+      - run: |
+          echo "changes=$CHANGES code=$CODE core=$CORE"
+          [ "$CHANGES" = success ]
+          [ "$CORE" = success ] || { [ "$CODE" = false ] && [ "$CORE" = skipped ]; }
