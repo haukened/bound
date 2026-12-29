@@ -1,5 +1,8 @@
 import Foundation
 import LocalAuthentication
+import OSLog
+
+private let log = Logger(subsystem: "us.hauken.bound", category: "storage")
 
 /// Everything Bound keeps on this device: keys and secrets in the keychain, the rest in SQLite.
 actor Vault: NearbyStorage {
@@ -11,15 +14,14 @@ actor Vault: NearbyStorage {
     private let folder: URL
     private let keychain: Keychain
     private var store: BoundStore?
+    private var openTransfers: Transfers?
+    private let inbox: any Inbox
     /// This device's keys while it joins an identity. They're saved once it has.
     private var joiningKeys: OwnKeys?
 
-    init() {
-        var name = "Bound"
-        #if DEBUG
-        // Keeps tests, and two copies on one computer, apart from each other.
-        if let profile = ProcessInfo.processInfo.environment["BOUND_PROFILE"] { name += "-\(profile)" }
-        #endif
+    init(inbox: any Inbox) {
+        self.inbox = inbox
+        let name = "Bound" + (profile.map { "-\($0)" } ?? "")
         folder = URL.applicationSupportDirectory.appending(path: name)
         keychain = Keychain(service: "us.hauken.\(name.lowercased())")
     }
@@ -91,6 +93,8 @@ actor Vault: NearbyStorage {
         return try Opened(identity: removed, recoveryKeySaved: !keychain.names().contains(Item.words(removed.recoveryKeyId())))
     }
 
+    func identity() throws -> Identity { try current().identity }
+
     func signer() throws -> OwnSigner {
         try OwnSigner(current().keys)
     }
@@ -109,6 +113,93 @@ actor Vault: NearbyStorage {
     func noteConflict(on connection: NearbyConnection) throws {
         try connection.noteConflict(store: openStore())
     }
+
+    func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] {
+        try connection.sayPrekeysLeft(store: openStore())
+    }
+
+    /// Saves the private halves first, so that nothing arrives that can't be opened.
+    func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) throws -> [NearbyStep] {
+        for batch in secrets {
+            // Far more than any device needs. One that keeps asking gets no more.
+            guard try keychain.names().filter({ $0.hasPrefix(Item.prekeys(from: batch.sender)) }).count < Self.mostBatches else { return [] }
+            try keychain.save(batch.keys, as: Item.prekeys(batch))
+        }
+        return connection.sendPrekeys()
+    }
+
+    func keepPrekeys(from connection: NearbyConnection) throws {
+        try connection.keepPrekeys(store: openStore())
+    }
+
+    func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) throws -> [NearbyStep] {
+        // Version 0.1 receives only where there's a place to save files.
+        guard inbox.canReceive else { return [] }
+        let (keys, _) = try current()
+        let batches = try keychain.names().filter { $0.hasPrefix(Item.prekeys(from: key.sender)) }
+        for name in batches {
+            guard let batch = try keychain.read(name), let place = findPrekey(keys: batch, prekey: key.prekey) else { continue }
+            // If the hardware refuses, it may be locked, and the file must wait.
+            let opened = OpenedFileKey(inner: try keys.open(key), prekey: Self.key(place, of: batch))
+            return try connection.fileKeyOpened(transfer: key.transfer, opened: opened, saveAutomatically: inbox.savesAutomatically)
+        }
+        return try connection.fileKeyOpened(transfer: key.transfer, opened: nil, saveAutomatically: false)
+    }
+
+    func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
+        do {
+            try inbox.place(file)
+        } catch {
+            log.error("Not saved: \(error.kind, privacy: .public)")
+            let isFull = error as? BoundError == .DiskFull || (error as? CocoaError)?.code == .fileWriteOutOfSpace
+            return try connection.placed(result: isFull ? .diskFull : .unavailable)
+        }
+        return try connection.placed(result: .done)
+    }
+
+    /// Destroys the private halves of prekeys that have done their work, so that nobody who gets
+    /// into this device later can open those files again.
+    func destroySpentPrekeys() throws {
+        let transfers = try transfers()
+        for spent in try transfers.spentPrekeys(identity: current().identity) {
+            for name in try keychain.names() where name.hasPrefix(Item.prekeys(from: spent.sender)) && !name.contains(Item.fallback) {
+                guard var batch = try keychain.read(name), let place = findPrekey(keys: batch, prekey: spent.prekey) else { continue }
+                batch.removeSubrange(Self.range(of: place, in: batch))
+                if batch.isEmpty { try keychain.delete(name) } else { try keychain.update(batch, as: name) }
+            }
+            try transfers.prekeyDestroyed(transfer: spent.transfer)
+        }
+        try destroyOldPrekeys()
+    }
+
+    /// Destroys prekeys of devices that were removed, and fallbacks that were replaced so long ago
+    /// that nothing sent with them can still be on its way.
+    private func destroyOldPrekeys() throws {
+        let identity = try current().identity
+        // Settling a conflict can bring a device back.
+        guard identity.conflict() == nil else { return }
+        let devices = identity.devices().map { Item.prekeys(from: $0.id) }
+        let now = UInt64(Date.now.timeIntervalSince1970)
+        let names = try keychain.names().filter { $0.hasPrefix(Item.prekeys) }
+        for name in names where !devices.contains(where: name.hasPrefix) { try keychain.delete(name) }
+        for device in devices {
+            let fallbacks = names.filter { $0.hasPrefix(device) && $0.contains(Item.fallback) }
+                .compactMap { name in Item.time(of: name, from: device).map { (name: name, time: $0) } }
+                .sorted { $0.time < $1.time }
+            for (old, new) in zip(fallbacks, fallbacks.dropFirst()) where new.time + Self.longestTransfer < now { try keychain.delete(old.name) }
+        }
+    }
+
+    private static let mostBatches = 50
+    /// 30 days, in seconds.
+    private static let longestTransfer: UInt64 = 30 * 24 * 60 * 60
+
+    private static func range(of place: UInt32, in batch: Data) -> Range<Data.Index> {
+        let start = batch.startIndex + Int(place) * 32
+        return start..<start + 32
+    }
+
+    private static func key(_ place: UInt32, of batch: Data) -> Data { Data(batch[range(of: place, in: batch)]) }
 
     /// Chooses which version of the device list to keep, given the recovery words.
     func settle(keepingThis: Bool, words: String) throws -> Opened {
@@ -158,13 +249,31 @@ actor Vault: NearbyStorage {
     /// removed from. Touches a working one only when `leaving` it.
     private func startOver(leaving: Bool = false) throws {
         if !leaving, let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
-        store = nil
+        try? forgetFiles()
+        (store, openTransfers) = (nil, nil)
         for name in try keychain.names() { try keychain.delete(name) }
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         // A log from another device could still help with recovery, so it's kept.
         let old = folder.deletingLastPathComponent().appending(path: "\(folder.lastPathComponent)-before-\(UUID().uuidString)")
         try FileManager.default.moveItem(at: folder, to: old)
         try excludeFromBackup(old)
+    }
+
+    /// Forgets every file, but leaves those that were saved.
+    private func forgetFiles() throws {
+        inbox.forgetPlaces()
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        for name in ["Outbox", "Arriving", "Thumbnails"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
+        let transfers = try transfers()
+        for file in try transfers.list(now: UInt64(Date.now.timeIntervalSince1970)) { try transfers.forget(id: file.id, isSending: file.isSending) }
+    }
+
+    /// Every file on its way to or from this device.
+    func transfers() throws -> Transfers {
+        if let openTransfers { return openTransfers }
+        let transfers = try Transfers(store: openStore(), folder: folder.path)
+        openTransfers = transfers
+        return transfers
     }
 
     private func openStore() throws -> BoundStore {
@@ -189,5 +298,18 @@ actor Vault: NearbyStorage {
         /// Words from a change that never finished have another ID, so they're never shown.
         static func words(_ keyID: String) -> String { words + keyID }
         static let secret = "owner-secret-"
+        /// Who may send with them, when they were made, and which kind they are. Two batches can be
+        /// made in the same second, so each name ends differently.
+        static func prekeys(_ batch: NewPrekeySecrets) -> String {
+            prekeys(from: batch.sender) + "\(batch.time)-\(batch.isFallback ? fallback : "once")-\(UUID().uuidString)"
+        }
+        static let prekeys = "prekeys-"
+        static let fallback = "fallback"
+        static func prekeys(from sender: Data) -> String {
+            prekeys + sender.map { String(format: "%02x", $0) }.joined() + "-"
+        }
+        static func time(of name: String, from device: String) -> UInt64? {
+            name.dropFirst(device.count).split(separator: "-").first.flatMap { UInt64($0) }
+        }
     }
 }

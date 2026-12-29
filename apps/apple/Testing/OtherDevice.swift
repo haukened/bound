@@ -1,0 +1,255 @@
+import CryptoKit
+import Foundation
+#if os(macOS)
+@testable import Bound
+#endif
+
+/// A second device for the app to pair with. It uses the app's own core and networking, but
+/// software keys, and says yes to everything.
+@MainActor
+final class OtherDevice {
+    private(set) var ending: PairingEnding?
+    private(set) var finished = false
+    private(set) var askedAbout: String?
+
+    private let keys: [P256.Signing.PrivateKey]
+    private let agreement = P256.KeyAgreement.PrivateKey()
+    private let store: BoundStore
+    private var identity: Identity?
+    private var secrets: [NewSecret] = []
+    private var nearby: Nearby?
+    private lazy var storage = Storage(store: store, folder: folder, agreement: agreement)
+    private let folder: URL
+    private var pairing: Pairing?
+    private var link: PairingLink?
+    private var clock: Task<Void, Never>?
+
+    /// Not set up yet, unless `named` says what it's called on an identity of its own.
+    init(setUpAs name: String? = nil) throws {
+        keys = [P256.Signing.PrivateKey(), P256.Signing.PrivateKey()]
+        folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        store = try BoundStore.open(path: folder.appending(path: "bound.sqlite").path)
+        if let name {
+            let change = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000).change
+            secrets = [change.newSecret()!]
+            identity = try change.finish(store: store, signature: sign(change.toSign()))
+        }
+    }
+
+    /// Starts showing a typed code, and returns it.
+    func showDigits(name: String = "My Mac") throws -> String {
+        let party = try identity.map { try PairingParty.existing(identity: $0) } ?? PairingParty.newDevice(keys: publicKeys, name: name)
+        let pairing = try Pairing.showDigits(party: party)
+        let link = PairingLink { [weak self] in self?.handle($0) }
+        (self.pairing, self.link) = (pairing, link)
+        try link.listen(as: pairing.serviceName()!)
+        clock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                self?.run(pairing.tick())
+            }
+        }
+        return pairing.digits()!
+    }
+
+    /// Adds a new device without a network in between. `sign` and `save` do that device's part.
+    func add(_ keys: DeviceKeys, named name: String, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
+        let mine = try Pairing.showDigits(party: PairingParty.existing(identity: identity!))
+        let theirs = try Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!)
+        pairing = mine
+        var forMe = mine.opened(connection: 1), forThem = theirs.opened(connection: 1)
+        while !forMe.isEmpty || !forThem.isEmpty {
+            if !forMe.isEmpty {
+                let step = forMe.removeFirst()
+                if case .send(_, let bytes) = step { forThem += theirs.received(connection: 1, bytes: bytes) } else { forMe += result(of: step) }
+                continue
+            }
+            switch forThem.removeFirst() {
+            case .send(_, let bytes): forMe += mine.received(connection: 1, bytes: bytes)
+            case .askToAdd, .askToJoin: forThem += theirs.accept(now: UInt64(Date.now.timeIntervalSince1970))
+            case .sign(let bytes): forThem += theirs.signed(signature: try await sign(bytes))
+            case .save(let secrets): forThem += try await save(theirs, secrets)
+            case .ended(let ending): self.ending = ending
+            case .close, .finished, .hideCode, .waitFor: break
+            }
+        }
+    }
+
+    /// Sends a file to the owner's other device.
+    func send(_ file: URL, mediaType: String) throws -> TransferInfo {
+        let other = identity!.devices().first { !$0.isThisDevice }!
+        let now = UInt64(Date.now.timeIntervalSince1970)
+        let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: nil, expiresAt: now + 3600)
+        let sent = try storage.transfers.send(
+            identity: identity!, device: other.id, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
+        )
+        nearby?.updateTransfers()
+        return sent
+    }
+
+    /// Goes on the network as one of the owner's devices, once paired.
+    func meetOthers(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) throws {
+        let keys = keys[0]
+        let transfers = storage.transfers
+        let nearby = Nearby(
+            storage: storage, changed: { [weak self] in try? self?.load() },
+            hasWork: { [weak self] device in
+                self?.files.contains { $0.device == device && $0.status == ($0.isSending ? .waiting : .accepted) } == true
+            },
+            makeLink: makeLink
+        )
+        self.nearby = nearby
+        try load()
+        nearby.use(identity!, signer: Signer(key: keys), transfers: transfers)
+    }
+
+    var deviceCount: Int { identity?.devices().count ?? 0 }
+    var isInConflict: Bool { identity?.conflict() != nil }
+    var isRemoved: Bool { identity?.isRemoved() ?? false }
+    /// Whether the app has sent keys to encrypt files with.
+    var hasPrekeys: Bool { storage.batches >= 2 }
+    /// Files that arrived, or that wait for an answer.
+    var files: [TransferInfo] { (try? storage.transfers.list(now: UInt64(Date.now.timeIntervalSince1970))) ?? [] }
+    var savesAutomatically: Bool {
+        get { storage.savesAutomatically }
+        set { storage.savesAutomatically = newValue }
+    }
+    func content(of name: String) -> Data? { try? Data(contentsOf: storage.inbox.appending(path: name)) }
+    func accept(_ file: TransferInfo) throws {
+        try storage.transfers.accept(id: file.id)
+        nearby?.updateTransfers()
+    }
+    func decline(_ file: TransferInfo) throws {
+        try storage.transfers.decline(identity: identity!, signer: Signer(key: keys[0]), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
+        nearby?.updateTransfers()
+    }
+    var isNearAnother: Bool { nearby?.devices.isEmpty == false }
+
+    /// Removes the app's device.
+    func removeOther() throws {
+        let other = identity!.devices().first { !$0.isThisDevice }!
+        let change = try identity!.removeDevice(device: other.id, now: UInt64(Date.now.timeIntervalSince1970))
+        secrets.append(change.newSecret()!)
+        _ = try change.finish(store: store, signature: sign(change.toSign()))
+        try load()
+        nearby?.use(identity!, signer: Signer(key: keys[0]), transfers: storage.transfers)
+    }
+
+    func load() throws {
+        identity = try store.identity(keys: publicKeys, secrets: secrets.map(\.bytes))
+    }
+
+    func stop() {
+        nearby?.stop()
+        clock?.cancel()
+        link?.stop()
+    }
+
+    private func handle(_ event: PairingLink.Event) {
+        guard let pairing else { return }
+        switch event {
+        case .listening, .connection(.notAllowed): break
+        case .connection(.opened(let connection)): run(pairing.opened(connection: connection))
+        case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes))
+        case .connection(.closed(let connection)): pairing.closed(connection: connection)
+        }
+    }
+
+    private func run(_ steps: [PairingStep]) {
+        for step in steps { run(result(of: step)) }
+    }
+
+    /// Does one step, and returns what's next.
+    private func result(of step: PairingStep) -> [PairingStep] {
+        guard let pairing else { return [] }
+        switch step {
+        case .send(let connection, let bytes): link?.send(bytes, on: connection)
+        case .close(let connection): link?.close(connection)
+        case .askToAdd(let name, _), .askToJoin(let name):
+            askedAbout = name
+            return pairing.accept(now: UInt64(Date.now.timeIntervalSince1970))
+        case .sign(let bytes): return pairing.signed(signature: try! sign(bytes))
+        case .save(let new):
+            secrets += new
+            return try! pairing.save(store: store)
+        case .finished: finished = true
+        case .ended(let ending): self.ending = ending
+        case .hideCode, .waitFor: break
+        }
+        return []
+    }
+
+    private var publicKeys: DeviceKeys {
+        DeviceKeys(
+            signing: keys[0].publicKey.x963Representation,
+            agreement: agreement.publicKey.x963Representation,
+            admin: keys[1].publicKey.x963Representation,
+            inHardware: false
+        )
+    }
+
+    private func sign(_ bytes: Data) throws -> Data { try keys[1].signature(for: bytes).rawRepresentation }
+}
+
+private final class Signer: DeviceSigner {
+    let key: P256.Signing.PrivateKey
+    init(key: P256.Signing.PrivateKey) { self.key = key }
+    func sign(message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
+}
+
+private final class Patient: SealingProgress {
+    func sealed(bytes: UInt64) -> Bool { true }
+}
+
+@MainActor
+private final class Storage: NearbyStorage {
+    let store: BoundStore
+    /// How many batches of prekeys came.
+    private(set) var batches = 0
+    let transfers: Transfers
+    let inbox: URL
+    var savesAutomatically = false
+    private let agreement: P256.KeyAgreement.PrivateKey
+    private var prekeys: [Data] = []
+
+    init(store: BoundStore, folder: URL, agreement: P256.KeyAgreement.PrivateKey) {
+        (self.store, self.agreement) = (store, agreement)
+        transfers = try! Transfers(store: store, folder: folder.path)
+        inbox = folder.appending(path: "Inbox")
+        try! FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    }
+
+    func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) throws -> [NearbyStep] {
+        let found = prekeys.lazy.compactMap { batch in findPrekey(keys: batch, prekey: key.prekey).map { (batch, Int($0) * 32) } }.first
+        let (batch, start) = found!
+        var recipient = try HPKE.Recipient(
+            privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/transfer/device".utf8), encapsulatedKey: key.encapsulatedKey
+        )
+        let opened = OpenedFileKey(inner: try recipient.open(key.ciphertext, authenticating: key.context), prekey: Data(batch[start..<start + 32]))
+        return try connection.fileKeyOpened(transfer: key.transfer, opened: opened, saveAutomatically: savesAutomatically)
+    }
+    func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
+        _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
+        return try connection.placed(result: .done)
+    }
+
+    func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] { try connection.sayPrekeysLeft(store: store) }
+    func sendPrekeys(_ secrets: [NewPrekeySecrets], on connection: NearbyConnection) -> [NearbyStep] {
+        prekeys += secrets.map(\.keys)
+        return connection.sendPrekeys()
+    }
+    func keepPrekeys(from connection: NearbyConnection) throws {
+        try connection.keepPrekeys(store: store)
+        batches += 1
+    }
+    /// With only two devices, one is always removed by the other, so no new secret ever arrives.
+    func save(_ connection: NearbyConnection, secrets: [SealedOwnerSecret]) throws -> [NearbyStep] {
+        precondition(secrets.isEmpty)
+        return try connection.save(store: store)
+    }
+    func noteConflict(on connection: NearbyConnection) throws { try connection.noteConflict(store: store) }
+    func noteContact(on connection: NearbyConnection) throws {
+        try connection.noteContact(store: store, now: UInt64(Date.now.timeIntervalSince1970))
+    }
+}

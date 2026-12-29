@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import OSLog
+#if os(iOS)
+import UIKit
+#endif
 
 /// For errors only. Never log names, words, keys or secrets.
 private let log = Logger(subsystem: "us.hauken.bound", category: "app")
@@ -36,15 +39,25 @@ final class AppModel {
 
     /// The owner's other devices on this network.
     let nearby: Nearby
+    /// Files on their way.
+    let files: FilesModel
 
     private let vault: Vault
     private var inBackground = false
+    private var hasLoaded = false
 
-    init() {
-        let vault = Vault()
+    init(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) {
+        let vault = Vault(inbox: deviceInbox)
         self.vault = vault
         weak var model: AppModel?
-        nearby = Nearby(storage: vault) { await model?.load() }
+        let files = FilesModel(vault: vault)
+        self.files = files
+        nearby = Nearby(
+            storage: vault, changed: { await model?.load() },
+            moved: { progress in if let progress { files.note(progress) } else { Task { await files.refresh() } } },
+            hasWork: { files.hasWork(with: $0) }, makeLink: makeLink
+        )
+        files.nearby = nearby
         model = self
     }
 
@@ -52,12 +65,19 @@ final class AppModel {
         if case .ready(let identity) = stage { identity.conflict() != nil } else { false }
     }
 
+    /// The first load. A view can appear more than once.
+    func loadOnce() async {
+        guard !hasLoaded else { return }
+        hasLoaded = true
+        await load()
+    }
+
     func load() async {
         do {
             guard let opened = try await vault.open() else { return stage = .new }
             await show(opened)
         } catch {
-            log.error("Opening failed: \(error, privacy: .public)")
+            log.error("Opening failed: \(error.kind, privacy: .public)")
             stage = .failed
         }
     }
@@ -66,8 +86,28 @@ final class AppModel {
     func moved(toBackground: Bool) async {
         guard toBackground != inBackground else { return }
         inBackground = toBackground
-        if toBackground { nearby.stop() } else if case .ready = stage { await load() }
+        if toBackground {
+            #if os(iOS)
+            await finishMoving()
+            guard inBackground else { return }
+            #endif
+            nearby.stop()
+        } else if case .ready = stage {
+            await load()
+        }
     }
+
+    #if os(iOS)
+    /// Lets a file that's on its way go on for as long as iOS allows, usually about 30 seconds.
+    private func finishMoving() async {
+        guard files.isMoving else { return }
+        var isOver = false
+        let task = UIApplication.shared.beginBackgroundTask { isOver = true }
+        while !isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }
+        if inBackground { nearby.stop() }
+        UIApplication.shared.endBackgroundTask(task)
+    }
+    #endif
 
     /// After being removed, goes back to the start. What's here is cleared once setup begins.
     func startOver() {
@@ -126,6 +166,7 @@ final class AppModel {
             _ = try await confirmOwner("set up this \(deviceKind) again")
             self.nearby.stop()
             try await self.vault.leave()
+            self.files.forgetAll()
             self.stage = .new
         }
     }
@@ -186,10 +227,13 @@ final class AppModel {
             return stage = .removed
         }
         stage = .ready(opened.identity)
+        await files.refresh()
         // With no other device ever, there's nobody to look for, and no reason to ask for Local
         // Network. A removed one still has to hear about it.
         guard opened.identity.hadOthers(), !inBackground else { return nearby.stop() }
-        if let signer = try? await vault.signer(), !inBackground { nearby.use(opened.identity, signer: signer) }
+        if let signer = try? await vault.signer(), let transfers = try? await vault.transfers(), !inBackground {
+            nearby.use(opened.identity, signer: signer, transfers: transfers)
+        }
     }
 
     private func run(_ failure: String, _ work: () async throws -> Void) async {
@@ -213,7 +257,7 @@ final class AppModel {
         case BoundError.DiskFull:
             return Problem(title: "\(failure), storage full", detail: nil)
         default:
-            log.error("\(failure, privacy: .public): \(error, privacy: .public)")
+            log.error("\(failure, privacy: .public): \(error.kind, privacy: .public)")
             return Problem(title: failure, detail: "Restart this \(deviceKind), then try again.")
         }
     }

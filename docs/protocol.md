@@ -184,7 +184,7 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 
 | Part | Readable by the relay | Contents |
 |---|---|---|
-| Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size and count |
+| Preamble | Yes | Version, algorithm suite, transfer ID, sender device ID, recipient identity ID, `expires_at`, section lengths, upload part size |
 | Wrapped keys | Yes (cannot open) | For each device: recipient type, device ID, prekey ID, wrapped file key |
 | Upload authorization | Yes | Sender signature over the hash of the parts above |
 | Payload | No | File in 1 MiB chunks |
@@ -192,19 +192,37 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 
 - The transfer ID is a random 128-bit value created once per send. Retries reuse it.
 - `file_key` is 32 random bytes. Payload and manifest keys are derived from it with HKDF-SHA256 and different labels.
-- Payload chunks use AES-256-GCM. The nonce contains the chunk number and a final-chunk flag, so truncation and reordering are detected.
+- Payload chunks use AES-256-GCM. The nonce is 3 zero bytes, the chunk number (8 bytes, big-endian, from 0) and a byte that is 1 for the last chunk, so truncation and reordering are detected. An empty file is one empty chunk.
 - The manifest signature also covers the transfer ID, recipient identity and a hash of the preamble and wrapped keys. A recipient therefore cannot pass the transfer on as if it were addressed to someone else.
 - Section lengths are computable before encryption, so everything can be written in one pass.
+
+```text
+preamble     = [1, suite, transfer ID, sender device ID, recipient identity ID, expires_at,
+                payload length, manifest length, part size]
+wrapped_keys = [[0, device ID, prekey ID, sealed key], ...]
+manifest     = [name, media type, size, SHA-256, thumbnail or null]
+```
+
+- These use the same strict encoding as the [identity log](#identity-log). Suite 1 is the one described here. Lengths are of the encrypted sections. The number of parts follows from them.
+- Transfer and prekey IDs are 16 bytes. Wrapped keys are in order of their device IDs, 1 to 256 of them, with no device twice.
+- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The upload authorization signs `bound/v1/transfer/upload` and that hash. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
+- The manifest is encrypted as one AES-256-GCM message with an all-zero nonce, since its key is used once. Inside are its encoded length (4 bytes, big-endian), the signature, the encoded manifest, and zeros up to a multiple of 1,024 bytes, so its length doesn't give away the name's.
+- The HKDF labels are `bound/v1/transfer/payload` and `bound/v1/transfer/manifest`, with an empty salt.
+- A name is at most 1,024 bytes, a media type 255 and a thumbnail 64 KiB.
 
 ### Wrapping the file key
 
 The file key is sealed with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180), DHKEM P-256, HKDF-SHA256, AES-256-GCM) to the device's **prekey**, and the result is sealed again to its hardware **agreement key**. Opening it needs both. The preamble is bound in as associated data.
 
-Each wrapped key is about 200 bytes. A post-quantum hybrid suite is reserved but not in v0.1.
+The HPKE `info` is `bound/v1/transfer/prekey` for the inner seal and `bound/v1/transfer/device` for the outer. Each result is the 65-byte key share, then the ciphertext, so a wrapped key is 194 bytes. A post-quantum hybrid suite is reserved but not in v0.1.
 
 ### Prekeys
 
-Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
+Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. All prekeys for a device are destroyed once it's removed. A device keeps at most 50 batches for each sender. A batch is `[1, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v1/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key.
+
+Devices that are connected directly top each other up. Once both have the same log, each sends `prekeys_left`, which says how many of the other's prekeys it has. If fewer than 50 one-time prekeys are left, or the fallback is a week old or missing, the other saves the private halves of new ones and sends each batch in a `prekeys` message. Each side does this once for each connection.
+
+If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
 ## LAN
 
@@ -241,9 +259,13 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 
 1. Compare logs, as above.
 2. Sender offers the preamble, wrapped keys and manifest.
-3. Receiver replies accept (with the number of the first chunk it needs), decline, or already received.
+3. Receiver replies `accept` with the number of the first chunk it needs, or a receipt if it declines or already has the file. While its owner decides, it says nothing, and the connection may close.
 4. Sender streams the payload chunks from that number.
 5. Receiver verifies, saves and returns a receipt.
+
+The sender offers every transfer that waits for a device each time they connect, and an offer can be repeated without harm. So if the owner accepts later, the receiver just connects again.
+
+Two devices often have two connections, because both sides connect. The receiver takes each transfer from only one of them. Before it saves anything, it checks that the offer is byte for byte the one its owner saw, whichever connection it came over. An offer that arrives while the receiver still saves the log waits until that's done. While a [conflict](#identity-log) isn't settled, nothing new is offered or accepted.
 
 **Resuming.** The receiver keeps a SHA-256 of every chunk it has verified and saved. Before replying, it checks its partial file against them and asks for the first missing or damaged chunk. It doesn't trust the partial file's length.
 
@@ -253,13 +275,13 @@ TLS only shows that the other side holds its key. Comparing logs shows whether t
 |---|---|---|
 | 1 | `log_head` | `[sequence number, hash]` of the newest entry |
 | 2 | `log_entries` | `[sequence number of the first, whether this is the last run, entries]` |
-| 3 | `offer` | Preamble, wrapped keys and manifest |
-| 4 | `accept` | Transfer ID, first chunk needed |
-| 5 | `decline` | Transfer ID, reason |
-| 6 | `already_received` | The earlier receipt |
+| 3 | `offer` | `[preamble, wrapped keys, encrypted manifest]`, each as encoded bytes |
+| 4 | `accept` | `[transfer ID, first chunk needed]` |
 | 7 | `chunk` | 8-byte chunk number, then the encrypted chunk |
-| 8 | `receipt` | Receipt |
+| 8 | `receipt` | `[receipt, signature]` |
 | 9 | `cancel` | Transfer ID |
+| 10 | `prekeys_left` | `[one-time prekeys left, time of the fallback or null]` |
+| 11 | `prekeys` | `[batch, signature]` |
 
 - Bodies are CBOR, except `chunk`, which is raw so file data isn't encoded twice.
 - A `chunk` body is at most 1 MiB plus 24 bytes (number and authentication tag). Every other body is at most 1 MiB. The receiver checks the length before allocating memory.
@@ -316,7 +338,7 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 
 ## Receipts
 
-A receipt contains the transfer ID, the manifest hash, the result (`delivered`, `declined` or `failed` with a reason), the time and the device ID, signed by the receiving device. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
+A receipt is `[1, transfer ID, offer hash, result, problem, time, device ID]`, signed by the receiving device over `bound/v1/transfer/receipt` and those bytes. The offer hash is the SHA-256 of the encoded `offer`, so a receipt covers everything the sender said. The result is 0 for `delivered`, 1 for `declined` or 2 for `failed`. Only `failed` has a problem, otherwise it's null: 1 means the device no longer has the key, 2 that the file was damaged, and 3 that the disk is full. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
 
 The receiver records completed transfer IDs before sending the receipt, and keeps them until 30 days after expiry. If it sees the ID again, it resends the receipt without saving another file.
 

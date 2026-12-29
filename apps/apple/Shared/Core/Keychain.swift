@@ -29,6 +29,11 @@ struct Keychain: Sendable {
         try check(SecItemAdd(item as CFDictionary, nil))
     }
 
+    /// Replaces the content of an item in one step, so that it's never missing.
+    func update(_ data: Data, as name: String) throws {
+        try check(SecItemUpdate(query(name) as CFDictionary, [kSecValueData: data] as CFDictionary))
+    }
+
     /// The item, or `nil` if there is none.
     func read(_ name: String, context: LAContext? = nil) throws -> Data? {
         var item = query(name)
@@ -82,12 +87,15 @@ struct Keychain: Sendable {
 /// the login keychain instead. Release builds never do: there, saving fails.
 private let usesDataProtection: Bool = {
     #if DEBUG && os(macOS)
+    // Only adding an item shows whether that's allowed. Looking for one just finds nothing.
     let probe: [CFString: Any] = [
         kSecClass: kSecClassGenericPassword,
         kSecAttrService: "us.hauken.bound.probe",
+        kSecAttrAccount: "probe",
+        kSecValueData: Data(),
         kSecUseDataProtectionKeychain: true,
     ]
-    return SecItemCopyMatching(probe as CFDictionary, nil) != errSecMissingEntitlement
+    return SecItemAdd(probe as CFDictionary, nil) != errSecMissingEntitlement
     #else
     return true
     #endif

@@ -39,13 +39,14 @@ final class SetupTests: AppTestCase {
         // Very large text pushes the field below the button.
         if current.frame.midY > app.buttons["Replace"].frame.minY { app.swipeUp() }
         current.tap()
-        current.typeText((["wrong"] + words.dropFirst()).joined(separator: " "))
+        enter(["wrong"] + words.dropFirst(), into: "Current 24 words")
         app.buttons["Replace"].tap()
         confirmIfAsked()
         XCTAssertTrue(app.staticTexts["Wrong words"].waitForExistence(timeout: 30))
         capture("9-replace")
         let wrong = app.descendants(matching: .any)["Current 24 words, Wrong words"].firstMatch
-        wrong.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 250) + words.joined(separator: " "))
+        XCTAssertTrue(wrong.exists)
+        enter(words, into: "Current 24 words")
         app.buttons["Replace"].tap()
         confirmIfAsked()
         XCTAssertTrue(app.staticTexts["Recovery key"].waitForExistence(timeout: 30))

@@ -4,6 +4,7 @@
 mod common;
 
 use bound_client::{store_tests::*, *};
+use bound_domain::DeviceId;
 use common::{device, name, rng, sign};
 
 fn identity() -> bound_domain::IdentityLog {
@@ -17,6 +18,10 @@ fn the_memory_store_keeps_the_rules() {
     check(&mut MemoryStore::default());
     check_contacts(&mut MemoryStore::default());
     check_conflicts(&mut MemoryStore::default());
+    check_transfers(&mut MemoryStore::default());
+    let secrets = NewPrekeys::one_time(DeviceId([1; 32]), DeviceId([2; 32]), 1, &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap().secrets;
+    let prekeys: Vec<_> = secrets.iter().take(5).map(|secret| secret.public().unwrap()).collect();
+    check_prekeys(&mut MemoryStore::default(), prekeys.as_slice().try_into().unwrap());
 }
 
 #[test]

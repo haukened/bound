@@ -1,7 +1,9 @@
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
-use bound_domain::{Change, DeviceId, EntryHash, IdentityLog, MergeOutcome};
-use bound_wire::{decode_log, encode_log};
+use bound_domain::{Change, DeviceId, EntryHash, IdentityLog, MergeOutcome, TransferId, TransferState};
+use bound_wire::{PrekeysLeft, decode_log, encode_log};
+
+use crate::prekeys::{Prekey, PrekeyBatch};
 
 /// Why a store couldn't do its work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,89 @@ pub trait ContactStore {
 
     /// Notes a contact. Without a head, what was known about it stays.
     fn note_contact(&mut self, device: DeviceId, contact: Contact) -> Result<(), StoreError>;
+}
+
+/// Keeps the prekeys that other devices made for this one.
+pub trait PrekeyStore {
+    /// What's left of this device's prekeys.
+    fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError>;
+
+    /// Keeps a batch. A new fallback replaces the one before.
+    fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError>;
+
+    /// Takes one to use. A one-time prekey is never returned again, not even to another process.
+    /// The fallback is, but only when nothing else is left.
+    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError>;
+}
+
+/// Whether this device sends or receives a transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Direction {
+    /// It sends it.
+    Sending,
+    /// It receives it.
+    Receiving,
+}
+
+/// A transfer as its owner sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    /// Names it. One device could give a transfer the name of another's, so the direction and the
+    /// other device count too.
+    pub id: TransferId,
+    /// Whether this device sends it.
+    pub direction: Direction,
+    /// The device on the other side.
+    pub other: DeviceId,
+    /// The file's name, as the sender had it.
+    pub name: String,
+    /// The file's media type.
+    pub media_type: String,
+    /// The file's length.
+    pub size: u64,
+    /// When it was sent or first offered, in seconds since 1970.
+    pub created_at: u64,
+    /// When it ends, in seconds since 1970.
+    pub expires_at: u64,
+    /// Where it is.
+    pub state: TransferState,
+}
+
+/// Remembers transfers. The files themselves are kept elsewhere.
+pub trait TransferStore {
+    /// Every transfer, newest first.
+    fn transfers(&self) -> Result<Vec<Transfer>, StoreError>;
+
+    /// One transfer, if it's known.
+    fn transfer(&self, direction: Direction, id: TransferId) -> Result<Option<Transfer>, StoreError>;
+
+    /// Adds one, with its encoded offer. If there's one like it, changes nothing and returns
+    /// [`StoreError::Changed`].
+    fn add_transfer(&mut self, transfer: &Transfer, offer: &[u8]) -> Result<(), StoreError>;
+
+    /// Its encoded offer. `None` once it was dropped, or if the transfer isn't known.
+    fn offer(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// The signed receipt, if there is one.
+    fn receipt(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Moves it from one state to another, with the receipt if there is one. If it isn't in the
+    /// first state any more, or the rules don't allow it, changes nothing and returns
+    /// [`StoreError::Changed`].
+    fn move_transfer(
+        &mut self,
+        direction: Direction,
+        id: TransferId,
+        from: TransferState,
+        to: TransferState,
+        receipt: Option<&[u8]>,
+    ) -> Result<(), StoreError>;
+
+    /// Drops the offer of one that's over, once nothing needs it.
+    fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;
+
+    /// Forgets one that's over.
+    fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;
 }
 
 /// Remembers another version of the log, until the owner settles which is right.

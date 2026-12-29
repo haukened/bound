@@ -40,10 +40,9 @@ The core follows ports and adapters, with one change: **slow or remote work isn'
 | `DeviceKeys` | Sign and perform key agreement with background-usable keys. Private keys never cross the boundary | Secure Enclave (Swift) |
 | `IdentityStore` | Load the log, and save a new one if nobody else saved first | SQLite (`bound-store`) |
 | `TransferStore` | Save transfer state and pending effects together | SQLite (`bound-store`) |
-| `FileSource`, `FileSink` | Read and write files in chunks | File handles |
 | `Clock`, `Random` | Time and secure randomness | System |
 
-Every port has an in-memory version for tests.
+Every port has an in-memory version for tests. Reading and writing the files themselves isn't a port, since every platform does it alike: `bound-store` does it with Rust's standard library.
 
 ### The wire boundary
 
@@ -133,7 +132,7 @@ crates/
   bound-wire/        encodings, transfer file layout, LAN messages
   bound-client/      use cases, transfer states, ports, effects
   bound-lan/         direct connections: greeting, TLS, comparing logs; no I/O
-  bound-store/       SQLite adapter for the client's storage ports
+  bound-store/       The client's data in SQLite, and its files on disk
   bound-ffi/         Swift and Kotlin bindings; chooses the client's adapters
   bound-relay-core/  relay rules and ports
   bound-relay/       HTTP, SQLite and disk adapters, start-up, container file
@@ -155,7 +154,7 @@ docs/
 | `bound-client` | `bound-domain`, `bound-wire` | No |
 | `bound-relay-core` | `bound-domain`, `bound-wire` | No |
 | `bound-lan` | `bound-client`, `bound-domain`, `bound-wire` | TLS only |
-| `bound-store` | `bound-client`, `bound-domain` | Database only |
+| `bound-store` | `bound-client`, `bound-domain` | Database and hashing only |
 | `bound-ffi` | `bound-client`, `bound-lan`, `bound-store`, `bound-domain` | As needed |
 | `bound-relay` | `bound-relay-core`, `bound-domain`, `bound-wire` | As needed |
 | `apps/*` | `bound-ffi` bindings only | As needed |

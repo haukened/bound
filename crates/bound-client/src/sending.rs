@@ -1,0 +1,142 @@
+//! From a file to something that can be offered on any route.
+use alloc::{string::String, vec, vec::Vec};
+use core::num::NonZeroU64;
+
+use bound_domain::{DeviceId, IdentityLog, Manifest, Preamble, Signature, TransferId, encrypted_bytes};
+use bound_wire::Offer;
+use rand_core::CryptoRng;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    channel::Refused,
+    pairing::random,
+    prekeys::{Prekey, wrap_key},
+    transfer::{FileKey, Payload, manifest_to_sign, seal_manifest, sealed_manifest_bytes},
+};
+
+/// How much of the payload each upload to a relay holds.
+const PART_BYTES: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).unwrap();
+
+/// A file that's about to be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Its name.
+    pub name: String,
+    /// Its media type, such as `image/heic`.
+    pub media_type: String,
+    /// Its length. It must not change while it's encrypted.
+    pub size: u64,
+    /// A small JPEG of it, up to 64 KiB.
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+/// Why a transfer can't start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CannotSend {
+    /// This device may not send, or that one may not receive or was removed.
+    NotAllowed,
+    /// The file's name is too long, or its thumbnail too large.
+    Unsuitable,
+}
+
+/// Encrypts one file for one device, chunk by chunk.
+pub struct Sealing {
+    key: FileKey,
+    offer: Offer,
+    manifest: Manifest,
+    payload: Payload,
+    hasher: Sha256,
+    next: u64,
+}
+
+impl Sealing {
+    /// Starts a transfer from this device to another of the owner's. `prekey` is one of the other's
+    /// that was never used, or its fallback.
+    pub fn new(
+        log: &IdentityLog,
+        me: DeviceId,
+        to: DeviceId,
+        prekey: &Prekey,
+        file: FileInfo,
+        expires_at: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Self, CannotSend> {
+        let other = may_transfer(log, me, to).ok_or(CannotSend::NotAllowed)?;
+        let FileInfo { name, media_type, size, thumbnail } = file;
+        let manifest = Manifest { name, media_type, size, hash: [0; 32], thumbnail };
+        let preamble = Preamble {
+            transfer: TransferId(random(rng)),
+            sender: me,
+            recipient: log.id(),
+            expires_at,
+            payload_bytes: encrypted_bytes(size).ok_or(CannotSend::Unsuitable)?,
+            manifest_bytes: sealed_manifest_bytes(&manifest).map_err(|_| CannotSend::Unsuitable)?,
+            part_bytes: PART_BYTES,
+        };
+        let key = FileKey::new(rng);
+        let wrapped = wrap_key(&key, &preamble, to, other, prekey, rng).map_err(|_| CannotSend::Unsuitable)?;
+        let payload = Payload::new(&key, size).map_err(|_| CannotSend::Unsuitable)?;
+        let offer = Offer { preamble, keys: vec![wrapped], manifest: Vec::new() };
+        Ok(Self { key, offer, manifest, payload, hasher: Sha256::new(), next: 0 })
+    }
+
+    /// One for tests of files, and what decrypts it.
+    #[cfg(feature = "store-tests")]
+    pub(crate) fn for_tests(size: u64, hash: [u8; 32]) -> Result<(Self, crate::receiving::Unsealing), Refused> {
+        let key = FileKey([1; 32]);
+        let manifest = Manifest { name: String::new(), media_type: String::new(), size, hash, thumbnail: None };
+        let preamble = Preamble {
+            transfer: TransferId([1; 16]),
+            sender: DeviceId([1; 32]),
+            recipient: bound_domain::EntryHash([1; 32]),
+            expires_at: 0,
+            payload_bytes: encrypted_bytes(size).ok_or(Refused)?,
+            manifest_bytes: sealed_manifest_bytes(&manifest)?,
+            part_bytes: PART_BYTES,
+        };
+        let other = crate::receiving::Opened::for_tests(manifest.clone(), Payload::new(&key, size)?).receive();
+        let payload = Payload::new(&key, size)?;
+        let offer = Offer { preamble, keys: Vec::new(), manifest: Vec::new() };
+        Ok((Self { key, offer, manifest, payload, hasher: Sha256::new(), next: 0 }, other))
+    }
+
+    /// The transfer.
+    pub fn transfer(&self) -> TransferId {
+        self.offer.preamble.transfer
+    }
+
+    /// How many chunks are left to encrypt.
+    pub fn chunks_left(&self) -> u64 {
+        self.payload.chunks() - self.next
+    }
+
+    /// Encrypts the next chunk: 1 MiB, or what's left. An empty file has one empty chunk.
+    pub fn seal(&mut self, plain: &[u8]) -> Result<Vec<u8>, Refused> {
+        let sealed = self.payload.seal(self.next, plain)?;
+        self.hasher.update(plain);
+        self.next += 1;
+        Ok(sealed)
+    }
+
+    /// What this device's signing key must sign once every chunk is encrypted.
+    pub fn to_sign(&mut self) -> Result<Vec<u8>, Refused> {
+        if self.chunks_left() > 0 {
+            return Err(Refused);
+        }
+        self.manifest.hash = self.hasher.clone().finalize().into();
+        manifest_to_sign(&self.offer.preamble, &self.offer.keys, &self.manifest)
+    }
+
+    /// The finished offer.
+    pub fn finish(mut self, signature: &Signature) -> Result<Offer, Refused> {
+        self.offer.manifest = seal_manifest(&self.key, &self.manifest, signature)?;
+        Ok(self.offer)
+    }
+}
+
+/// The receiver's agreement key, if both devices belong to the owner and the policy lets one send
+/// to the other. Both sides check this, each time.
+pub(crate) fn may_transfer(log: &IdentityLog, from: DeviceId, to: DeviceId) -> Option<&bound_domain::PublicKey> {
+    let (sender, receiver) = (log.active(&from)?, log.active(&to)?);
+    (from != to && sender.policy.may_send && receiver.policy.may_receive).then_some(&receiver.device.agreement_key)
+}

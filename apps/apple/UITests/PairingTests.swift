@@ -25,6 +25,7 @@ final class PairingTests: AppTestCase {
         try mac.meetOthers()
         XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
         wait(for: "the other device to find this one") { mac.isNearAnother }
+        wait(for: "keys to encrypt files with") { mac.hasPrekeys }
         capture("29-nearby")
 
         // It's still there after a restart.
@@ -108,14 +109,18 @@ final class PairingTests: AppTestCase {
         let field = app.descendants(matching: .any)["Recovery key"].firstMatch
         XCTAssertTrue(app.staticTexts["Enter your 24 words"].waitForExistence(timeout: 30))
         field.tap()
-        field.typeText((["wrong"] + words.dropFirst()).joined(separator: " "))
+        enter(["wrong"] + words.dropFirst(), into: "Recovery key")
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.staticTexts["Wrong words"].waitForExistence(timeout: 30))
         let wrong = app.descendants(matching: .any)["Recovery key, Wrong words"].firstMatch
-        wrong.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 250) + words.joined(separator: " "))
+        XCTAssertTrue(wrong.exists)
+        enter(words, into: "Recovery key")
         capture("36-conflict-key")
         app.buttons["Continue"].tap()
 
+        // Home lists only devices that are nearby.
+        XCTAssertTrue(app.buttons["My Mac, Software keys, Nearby"].waitForExistence(timeout: 30))
+        app.tabBars.buttons["You"].tap()
         let isBack = row("Tablet").waitForExistence(timeout: 30)
         capture("37-settled")
         XCTAssertTrue(isBack)
@@ -174,37 +179,5 @@ final class PairingTests: AppTestCase {
 
         app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
-    }
-
-    /// A device that can be opened, and says how its keys are kept.
-    private func row(_ name: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name), Software keys")).firstMatch
-    }
-
-    private func openScanner() {
-        app.buttons["Add a device"].tap()
-        allowCamera()
-    }
-
-    private func allowCamera() {
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
-        XCTAssertTrue(allow.waitForExistence(timeout: 30))
-        allow.tap()
-        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
-    }
-
-    private func type(_ digits: some StringProtocol) {
-        app.buttons["Enter code"].tap()
-        let field = app.textFields["Code, 8 digits"]
-        XCTAssertTrue(field.waitForExistence(timeout: 30))
-        field.typeText(String(digits.prefix(5)))
-        capture("21-type")
-        field.typeText(String(digits.dropFirst(5)))
-    }
-
-    private func wait(for what: String, _ isDone: @escaping () -> Bool) {
-        let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
-        done.expectationDescription = what
-        wait(for: [done], timeout: 30)
     }
 }

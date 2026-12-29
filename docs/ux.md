@@ -34,7 +34,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 - After adding a relay, Bound offers **Print** for a sheet with the relay address.
 - Setup can also start on the Mac. A phone scans and a computer shows. Between two computers, one shows an 8-digit code and you type it on the other. The Mac's QR screen has **Use a code instead**, which shows "Enter this code" and "On your other device.", with **Show a QR code** to go back and **Enter a code** for when the other computer is the one showing it.
 - Wi-Fi or Bluetooth is chosen automatically and never mentioned unless both are off.
-- The Mac also asks for the inbox folder (default `~/Downloads/Bound`) with **Change**, and has a switch, "Save automatically", which starts off.
+- The Mac also asks for the inbox folder (default `~/Downloads/Bound`) with **Change**, and has two switches, "Save automatically" and "Open at login", which start off. If the owner turned Bound off in System Settings, "Open at login" says "Turned off in System Settings".
 
 ## Main screens (iPhone)
 
@@ -76,6 +76,8 @@ Three tabs: Home, History and You. People joins them in the next release.
 - **Save automatically off:** a notification and a menu bar item with the sender, name, type and size, and **Save** and **Decline**.
 - **On:** the file is saved, then a notification offers **Show in Finder**.
 - **Name already taken:** save as `Photo (2).heic`. Never overwrite.
+
+**Files that were saved** open in Finder, never in an app.
 
 **Menu bar:** "Recent" with the latest files, then **Open Bound** and **Quit**. While a file waits for an answer, it shows "From My iPhone" with the file, **Decline** and **Save** instead.
 

@@ -1,10 +1,18 @@
-//! Keeps a client's data in one SQLite file. Nothing outside this crate knows it's SQLite.
+//! Keeps a client's data in one SQLite file, and the files it sends and receives next to it.
+//! Nothing outside this crate knows it's SQLite.
+
+mod files;
 
 use std::{path::Path, time::Duration};
 
-use bound_client::{ConflictStore, Contact, ContactStore, IdentityStore, SavedLog, StoreError};
-use bound_domain::{DeviceId, EntryHash};
+use bound_client::{
+    ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError, Transfer,
+    TransferStore,
+};
+use bound_domain::{DeviceId, EntryHash, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+
+pub use files::{FileError, PartialFile, place_file, read_sealed_chunk, seal_file};
 
 /// Tells Bound's files from other SQLite files: "Bnd1".
 const APPLICATION_ID: i32 = 0x426e_6431;
@@ -24,6 +32,27 @@ const UPGRADES: &[&str] = &[
     "CREATE TABLE conflict (
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
         log BLOB NOT NULL
+    ) STRICT;",
+    "CREATE TABLE prekey (
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        key BLOB NOT NULL CHECK (length(key) = 33),
+        time INTEGER NOT NULL,
+        is_fallback INTEGER NOT NULL,
+        UNIQUE (device, key)
+    ) STRICT;",
+    "CREATE TABLE transfer (
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        is_sending INTEGER NOT NULL,
+        other BLOB NOT NULL CHECK (length(other) = 32),
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        state INTEGER NOT NULL,
+        offer BLOB,
+        receipt BLOB,
+        PRIMARY KEY (id, is_sending)
     ) STRICT;",
 ];
 
@@ -114,6 +143,146 @@ impl ConflictStore for SqliteStore {
         self.0.execute(sql, params![log]).map_err(failed)?;
         Ok(())
     }
+}
+
+impl PrekeyStore for SqliteStore {
+    fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError> {
+        let sql = "SELECT count(*) FILTER (WHERE NOT is_fallback), max(time) FILTER (WHERE is_fallback) FROM prekey WHERE device = ?1";
+        let read = |row: &rusqlite::Row| {
+            let (one_time, fallback): (i64, Option<i64>) = (row.get(0)?, row.get(1)?);
+            Ok(PrekeysLeft { one_time: one_time.unsigned_abs(), fallback: fallback.map(i64::unsigned_abs) })
+        };
+        self.0.query_row(sql, params![device.0], read).map_err(failed)
+    }
+
+    fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
+        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        if batch.is_fallback {
+            change.execute("DELETE FROM prekey WHERE device = ?1 AND is_fallback", params![device.0]).map_err(failed)?;
+        }
+        let time = i64::try_from(batch.time).unwrap_or(i64::MAX);
+        for prekey in &batch.prekeys {
+            let sql = "INSERT INTO prekey (device, key, time, is_fallback) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING";
+            change.execute(sql, params![device.0, prekey.0.as_bytes(), time, batch.is_fallback]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
+    }
+
+    fn take_prekey(&mut self, device: DeviceId) -> Result<Option<Prekey>, StoreError> {
+        let read = |row: &rusqlite::Row| row.get::<_, [u8; 33]>(0);
+        // One statement, so that two processes can't take the same one.
+        let one_time = "DELETE FROM prekey WHERE rowid = (SELECT min(rowid) FROM prekey WHERE device = ?1 AND NOT is_fallback) RETURNING key";
+        let mut key = self.0.query_row(one_time, params![device.0], read).optional().map_err(failed)?;
+        if key.is_none() {
+            let fallback = "SELECT key FROM prekey WHERE device = ?1 AND is_fallback";
+            key = self.0.query_row(fallback, params![device.0], read).optional().map_err(failed)?;
+        }
+        key.map(|key| PublicKey::from_compressed(key).map(Prekey).map_err(|_| StoreError::Damaged)).transpose()
+    }
+}
+
+impl TransferStore for SqliteStore {
+    fn transfers(&self) -> Result<Vec<Transfer>, StoreError> {
+        let sql = format!("SELECT {TRANSFER} FROM transfer ORDER BY created_at DESC, rowid DESC");
+        let mut query = self.0.prepare(&sql).map_err(failed)?;
+        query.query_map([], read_transfer).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn transfer(&self, direction: Direction, id: TransferId) -> Result<Option<Transfer>, StoreError> {
+        let sql = format!("SELECT {TRANSFER} FROM transfer WHERE id = ?1 AND is_sending = ?2");
+        self.0.query_row(&sql, params![id.0, is_sending(direction)], read_transfer).optional().map_err(failed)
+    }
+
+    fn add_transfer(&mut self, transfer: &Transfer, offer: &[u8]) -> Result<(), StoreError> {
+        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state } = transfer;
+        let sql = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT DO NOTHING";
+        let [size, created_at, expires_at] = [size, created_at, expires_at].map(|number| i64::try_from(*number).unwrap_or(i64::MAX));
+        let values = params![id.0, is_sending(*direction), other.0, name, media_type, size, created_at, expires_at, number(*state), offer];
+        if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
+    }
+
+    fn offer(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError> {
+        let sql = "SELECT offer FROM transfer WHERE id = ?1 AND is_sending = ?2";
+        Ok(self.0.query_row(sql, params![id.0, is_sending(direction)], |row| row.get(0)).optional().map_err(failed)?.flatten())
+    }
+
+    fn receipt(&self, direction: Direction, id: TransferId) -> Result<Option<Vec<u8>>, StoreError> {
+        let sql = "SELECT receipt FROM transfer WHERE id = ?1 AND is_sending = ?2";
+        Ok(self.0.query_row(sql, params![id.0, is_sending(direction)], |row| row.get(0)).optional().map_err(failed)?.flatten())
+    }
+
+    fn move_transfer(
+        &mut self,
+        direction: Direction,
+        id: TransferId,
+        from: TransferState,
+        to: TransferState,
+        receipt: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        if !from.can_become(to) {
+            return Err(StoreError::Changed);
+        }
+        let sql = "UPDATE transfer SET state = ?1, receipt = coalesce(?2, receipt)
+            WHERE id = ?3 AND is_sending = ?4 AND state = ?5";
+        let values = params![number(to), receipt, id.0, is_sending(direction), number(from)];
+        if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
+    }
+
+    fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
+        let Some(transfer) = self.transfer(direction, id)?.filter(|transfer| transfer.state.is_over()) else { return Ok(()) };
+        let sql = "UPDATE transfer SET offer = NULL WHERE id = ?1 AND is_sending = ?2 AND state = ?3";
+        self.0.execute(sql, params![id.0, is_sending(direction), number(transfer.state)]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
+        let Some(transfer) = self.transfer(direction, id)?.filter(|transfer| transfer.state.is_over()) else { return Ok(()) };
+        let sql = "DELETE FROM transfer WHERE id = ?1 AND is_sending = ?2 AND state = ?3";
+        self.0.execute(sql, params![id.0, is_sending(direction), number(transfer.state)]).map_err(failed)?;
+        Ok(())
+    }
+}
+
+const TRANSFER: &str = "id, is_sending, other, name, media_type, size, created_at, expires_at, state";
+
+/// Every state and its number in the file. Never change one that has shipped.
+const STATES: &[(i64, TransferState)] = &[
+    (0, TransferState::Waiting),
+    (1, TransferState::Accepted),
+    (2, TransferState::Delivered),
+    (3, TransferState::Declined),
+    (4, TransferState::Expired),
+    (5, TransferState::Cancelled),
+    (6, TransferState::Failed(Problem::CannotOpen)),
+    (7, TransferState::Failed(Problem::Damaged)),
+    (8, TransferState::Failed(Problem::NoSpace)),
+];
+
+fn number(state: TransferState) -> Option<i64> {
+    // A state without a number is refused by the file, which allows no empty ones.
+    STATES.iter().find(|(_, known)| *known == state).map(|(number, _)| *number)
+}
+
+fn is_sending(direction: Direction) -> bool {
+    direction == Direction::Sending
+}
+
+fn read_transfer(row: &rusqlite::Row) -> rusqlite::Result<Transfer> {
+    let state: i64 = row.get(8)?;
+    let state = STATES.iter().find(|(number, _)| *number == state).ok_or(rusqlite::Error::IntegralValueOutOfRange(8, state))?.1;
+    let unsigned = |column| row.get::<_, i64>(column).map(i64::unsigned_abs);
+    Ok(Transfer {
+        id: TransferId(row.get(0)?),
+        direction: if row.get(1)? { Direction::Sending } else { Direction::Receiving },
+        other: DeviceId(row.get(2)?),
+        name: row.get(3)?,
+        media_type: row.get(4)?,
+        size: unsigned(5)?,
+        created_at: unsigned(6)?,
+        expires_at: unsigned(7)?,
+        state,
+    })
 }
 
 fn failed(error: rusqlite::Error) -> StoreError {
