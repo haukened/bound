@@ -1,34 +1,13 @@
 //! What an app does, called the way an app calls it.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+
 use std::sync::Arc;
 
 use bound_ffi::*;
+use common::*;
 use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
-use p256::ecdsa::{SigningKey, signature::Signer};
-
-fn key(n: u8) -> SigningKey {
-    SigningKey::from_slice(&[n; 32]).unwrap()
-}
-fn keys(first: u8) -> DeviceKeys {
-    let public = |n| key(n).verifying_key().to_sec1_point(false).as_bytes().to_vec();
-    DeviceKeys { signing: public(first), agreement: public(first + 1), admin: public(first + 2), in_hardware: true }
-}
-fn sign(first: u8, change: &PendingChange) -> Vec<u8> {
-    sign_bytes(first, &change.to_sign())
-}
-fn sign_bytes(first: u8, bytes: &[u8]) -> Vec<u8> {
-    let signature: p256::ecdsa::Signature = key(first + 2).sign(bytes);
-    signature.to_bytes().to_vec()
-}
-fn store(test: &str) -> (Arc<BoundStore>, String) {
-    let path = std::env::temp_dir().join(format!("bound-ffi-{test}-{}.sqlite", std::process::id()));
-    for ending in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
-    }
-    let path = path.to_str().unwrap().to_owned();
-    (BoundStore::open(path.clone()).unwrap(), path)
-}
 
 #[test]
 fn setting_up_is_remembered() {
@@ -69,76 +48,6 @@ fn a_second_setup_does_not_replace_the_first() {
     let (one, two) = (new_identity(keys(1), "One".into(), 1).unwrap(), new_identity(keys(1), "Two".into(), 2).unwrap());
     one.change.finish(&store, sign(1, &one.change)).unwrap();
     assert_eq!(two.change.finish(&store, sign(1, &two.change)).unwrap_err(), BoundError::Changed);
-}
-
-/// One device, doing what an app does.
-struct App {
-    first_key: u8,
-    store: Arc<BoundStore>,
-    secrets: Vec<Vec<u8>>,
-    pairing: Option<Arc<Pairing>>,
-    finished: bool,
-}
-impl App {
-    fn new(first_key: u8, store: Arc<BoundStore>, secrets: Vec<Vec<u8>>) -> Self {
-        Self { first_key, store, secrets, pairing: None, finished: false }
-    }
-    fn pairing(&self) -> Arc<Pairing> {
-        self.pairing.clone().unwrap()
-    }
-    fn identity(&self) -> Arc<Identity> {
-        self.store.identity(keys(self.first_key), self.secrets.clone()).unwrap().unwrap()
-    }
-    /// Carries out the steps, and returns the bytes to send. The user agrees to everything.
-    fn carry_out(&mut self, steps: Vec<PairingStep>) -> Vec<u8> {
-        let mut out = vec![];
-        for step in steps {
-            let more = match step {
-                PairingStep::Send { bytes, .. } => {
-                    out.extend(bytes);
-                    continue;
-                }
-                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } => self.pairing().accept(200),
-                PairingStep::Sign { bytes } => self.pairing().signed(sign_bytes(self.first_key, &bytes)),
-                PairingStep::Save { secrets } => {
-                    for secret in secrets {
-                        assert_eq!(secret.number as usize, self.secrets.len());
-                        self.secrets.push(secret.bytes);
-                    }
-                    self.pairing().save(&self.store).unwrap()
-                }
-                PairingStep::Finished => {
-                    self.finished = true;
-                    continue;
-                }
-                PairingStep::Ended { ending } => panic!("{ending:?}"),
-                _ => continue,
-            };
-            out.extend(self.carry_out(more));
-        }
-        out
-    }
-}
-
-/// Carries messages between the two until both have finished. The first one connects.
-fn talk(phone: &mut App, mac: &mut App) {
-    assert_eq!(mac.pairing().opened(1), []);
-    let mut to_mac = phone.carry_out(phone.pairing().opened(1));
-    while !to_mac.is_empty() {
-        let to_phone = mac.carry_out(mac.pairing().received(1, &to_mac));
-        to_mac = phone.carry_out(phone.pairing().received(1, &to_phone));
-    }
-    assert!(phone.finished && mac.finished);
-}
-
-/// Adds a new device by scanning its code.
-fn pair(phone: &mut App, new: &mut App, name: &str) {
-    let shown = Pairing::show_code(&PairingParty::new_device(keys(new.first_key), name.into()).unwrap()).unwrap();
-    let address = PairingAddress { ip: "192.168.1.5".into(), port: 4000 };
-    let text = shown.code_text(vec![address]).unwrap();
-    let scanned = Pairing::scanned(&PairingParty::existing(phone.identity()).unwrap(), &text).unwrap();
-    (phone.pairing, new.pairing) = (Some(scanned), Some(shown));
-    talk(phone, new);
 }
 
 #[test]
@@ -196,59 +105,6 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     let done = meet((&after, 1, &phone.store), (&macs, 4, &mac.store));
     assert_eq!(done, [[NearbyStep::OtherRemoved, NearbyStep::Close], [NearbyStep::ThisRemoved, NearbyStep::Close]]);
     assert!(mac.store.identity(keys(4), mac.secrets.clone()).unwrap().unwrap().is_removed());
-}
-
-struct TestSigner(u8);
-impl DeviceSigner for TestSigner {
-    fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
-        let signature: p256::ecdsa::Signature = key(self.0).sign(&message);
-        Some(signature.to_bytes().to_vec())
-    }
-}
-
-fn no_transfers(store: &Arc<BoundStore>) -> Arc<Transfers> {
-    Transfers::new(store.clone(), std::env::temp_dir().to_str().unwrap()).unwrap()
-}
-
-/// The first device connects to the second. Returns what each app was told.
-fn meet(one: (&Identity, u8, &Arc<BoundStore>), two: (&Identity, u8, &Arc<BoundStore>)) -> [Vec<NearbyStep>; 2] {
-    let name = two.0.advertised_name(1_000).unwrap();
-    let secret = one.0.recognize(&name, 1_100).unwrap();
-    let sides = [
-        NearbyConnection::connecting(one.0, Arc::new(TestSigner(one.1)), secret, no_transfers(one.2)).unwrap(),
-        NearbyConnection::accepting(two.0, Arc::new(TestSigner(two.1)), no_transfers(two.2)).unwrap(),
-    ];
-    let stores = [one.2, two.2];
-    let mut waiting = sides.each_ref().map(|side| side.opened());
-    let mut told = [vec![], vec![]];
-    while let Some(from) = waiting.iter().position(|steps| !steps.is_empty()) {
-        match waiting[from].remove(0) {
-            NearbyStep::Send { bytes } => waiting[1 - from].extend(sides[1 - from].received(&bytes)),
-            NearbyStep::Save { secrets } => {
-                assert_eq!(secrets, []);
-                waiting[from].extend(sides[from].save(stores[from]).unwrap());
-            }
-            NearbyStep::Ready { device } => {
-                sides[from].note_contact(stores[from], 500).unwrap();
-                waiting[from].extend(sides[from].say_prekeys_left(stores[from]).unwrap());
-                told[from].push(NearbyStep::Ready { device });
-            }
-            NearbyStep::SavePrekeys { secrets } => {
-                assert_eq!(secrets.iter().map(|s| (s.is_fallback, s.keys.len())).collect::<Vec<_>>(), [(false, 3200), (true, 32)]);
-                waiting[from].extend(sides[from].send_prekeys());
-            }
-            NearbyStep::KeepPrekeys => sides[from].keep_prekeys(stores[from]).unwrap(),
-            NearbyStep::Conflict => {
-                sides[from].note_conflict(stores[from]).unwrap();
-                told[from].push(NearbyStep::Conflict);
-            }
-            other => {
-                sides[from].note_contact(stores[from], 500).unwrap();
-                told[from].push(other);
-            }
-        }
-    }
-    told
 }
 
 #[test]

@@ -1,0 +1,385 @@
+//! The owner's relay. The app sends the requests and hands back the answers.
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+use bound_client::{Invite, LogAtRelay, LogFromRelay, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code};
+use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature};
+
+use crate::{
+    BoundError, BoundStore, DeviceSigner, Identity, PendingChange, Rest, SealedOwnerSecret,
+    nearby::{split, unix_now},
+    rng,
+};
+
+/// How long the relay may hold a request while there's nothing new, in seconds.
+const WAIT: u32 = 50;
+
+/// Why a relay's code can't be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
+pub enum RelayCodeError {
+    /// Not one of Bound's. Keep scanning.
+    NotBound,
+    /// It needs a newer version of Bound.
+    NewerVersion,
+    /// It's for adding a device or a person.
+    ForPairing,
+    /// It can't be read.
+    Damaged,
+}
+
+impl std::fmt::Display for RelayCodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for RelayCodeError {}
+
+/// A request to send to the relay, exactly like this. Don't follow redirects.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RelayRequest {
+    /// Hand it back with the answer.
+    pub number: u32,
+    /// The HTTP method.
+    pub method: String,
+    /// The whole address.
+    pub url: String,
+    /// The value of the header `Bound-Request`.
+    pub proof: String,
+    /// The body, which can be empty.
+    pub body: Vec<u8>,
+    /// How long the relay may take on purpose, in seconds. Wait that much longer than usual.
+    pub waits: u32,
+}
+
+/// Why the relay can't be used now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayProblem {
+    /// It can't be reached, or has a problem of its own. Try again later.
+    Offline,
+    /// It doesn't know this identity or this device. Adding it again can help.
+    Refused,
+    /// This device's clock is wrong, or the relay's.
+    WrongTime,
+    /// The setup code was used or is too old.
+    CodeUsed,
+    /// The relay said something that makes no sense.
+    Damaged,
+}
+
+/// What the app should do next.
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayStep {
+    /// Send this, then call `answered` or `failed`. Others can be on their way at the same time.
+    Ask {
+        /// The request.
+        request: RelayRequest,
+    },
+    /// Open these and save them in the keychain, then call `save`. There may be none.
+    Save {
+        /// The secrets, oldest first.
+        secrets: Vec<SealedOwnerSecret>,
+    },
+    /// Two devices made changes while apart, and only the recovery key can settle it. Call
+    /// `note_conflict`.
+    Conflict,
+    /// The relay answers, and has the same list of devices.
+    Connected,
+    /// How much of the relay the owner's transfers use, in bytes.
+    Usage {
+        /// What they take.
+        used: u64,
+        /// What they may take.
+        allowed: u64,
+        /// The largest file that the relay takes.
+        largest_file: u64,
+    },
+    /// This connection is over. Make another later.
+    Ended {
+        /// Why.
+        problem: RelayProblem,
+    },
+}
+
+/// A code that lets the owner use a relay.
+#[derive(uniffi::Object)]
+pub struct RelayCode(Invite);
+
+#[uniffi::export]
+impl RelayCode {
+    /// Reads a code that was scanned or pasted.
+    #[uniffi::constructor]
+    pub fn read(text: &str) -> Result<Arc<Self>, RelayCodeError> {
+        let invite = read_relay_code(text).map_err(|error| match error {
+            UnreadableCode::NotBound => RelayCodeError::NotBound,
+            UnreadableCode::NewerVersion => RelayCodeError::NewerVersion,
+            UnreadableCode::OtherPurpose => RelayCodeError::ForPairing,
+            UnreadableCode::Damaged => RelayCodeError::Damaged,
+        })?;
+        Ok(Arc::new(Self(invite)))
+    }
+
+    /// The relay's address without `https://`, to show to the owner.
+    pub fn name(&self) -> String {
+        shown(&self.0.relay)
+    }
+
+    /// Asks the relay to let the owner in. It's safe to repeat.
+    pub fn registration(&self, identity: &Identity, signer: Arc<dyn DeviceSigner>) -> Result<RelayRequest, BoundError> {
+        let request = bound_client::RelayRequest::registration(&self.0, &identity.log, identity.me, unix_now(), &mut rng());
+        sign(request, 0, 0, &*signer).ok_or(BoundError::Unavailable)
+    }
+
+    /// Once the relay let the owner in: starts telling the owner's other devices to use it.
+    pub fn use_relay(&self, identity: &Identity, now: u64) -> Result<Arc<PendingChange>, BoundError> {
+        identity.change_relay(Some(&self.0.relay), now)
+    }
+}
+
+/// What the answer to a registration means: `None` if the owner is in.
+#[uniffi::export]
+pub fn registration_problem(status: u16, body: &[u8]) -> Option<RelayProblem> {
+    if status == 201 { None } else { Some(problem(status, body)) }
+}
+
+#[uniffi::export]
+impl Identity {
+    /// The relay in use, without `https://`.
+    pub fn relay(&self) -> Option<String> {
+        bound_client::relay_address(&self.log, &self.secrets).map(|relay| shown(&relay))
+    }
+
+    /// Starts telling the owner's devices to stop using the relay.
+    pub fn stop_using_relay(&self, now: u64) -> Result<Arc<PendingChange>, BoundError> {
+        self.change_relay(None, now)
+    }
+}
+
+impl Identity {
+    fn change_relay(&self, relay: Option<&str>, now: u64) -> Result<Arc<PendingChange>, BoundError> {
+        let secret = self.secrets.last().ok_or(BoundError::Damaged)?;
+        let sealed = relay.map(|relay| bound_client::seal_relay(secret, relay.as_bytes(), &mut rng())).transpose()?;
+        let change = bound_client::set_relay(&self.log, self.me, sealed, now);
+        Ok(Arc::new(PendingChange {
+            to_sign: change.to_sign().to_vec(),
+            new_secret: None,
+            rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets: self.secrets.clone() })),
+        }))
+    }
+}
+
+/// Requests to the relay for as long as the identity stays the same. Once it changed, make another.
+#[derive(uniffi::Object)]
+pub struct RelayConnection(Mutex<Running>);
+
+struct Running {
+    relay: String,
+    log: IdentityLog,
+    me: DeviceId,
+    signer: Arc<dyn DeviceSigner>,
+    /// What each request was for.
+    asked: BTreeMap<u32, Purpose>,
+    next: u32,
+    arriving: LogFromRelay,
+    /// The relay's log and this device's, before they're saved.
+    merged: Option<IdentityLog>,
+    conflicting: Option<IdentityLog>,
+    /// Whether everything was sent once, including what the recovery key settled.
+    has_sent_log: bool,
+    is_connected: bool,
+    /// The newest transfer that the relay has told of.
+    newest: u64,
+}
+
+enum Purpose {
+    Inbox,
+    Usage,
+    /// More entries of the relay's log.
+    ReadLog,
+    /// Entries for the relay, and those to send after them.
+    SendLog(Vec<Vec<u8>>),
+}
+
+#[uniffi::export]
+impl RelayConnection {
+    /// Connects to the relay in use. Fails with `NotAllowed` if there's none, or if this device may
+    /// not use it.
+    #[uniffi::constructor]
+    pub fn open(identity: &Identity, signer: Arc<dyn DeviceSigner>) -> Result<Arc<Self>, BoundError> {
+        let relay = bound_client::relay_address(&identity.log, &identity.secrets).ok_or(BoundError::NotAllowed)?;
+        if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
+            return Err(BoundError::NotAllowed);
+        }
+        Ok(Arc::new(Self(Mutex::new(Running {
+            relay,
+            log: identity.log.clone(),
+            me: identity.me,
+            signer,
+            asked: BTreeMap::new(),
+            next: 1,
+            arriving: LogFromRelay::default(),
+            merged: None,
+            conflicting: None,
+            has_sent_log: false,
+            is_connected: false,
+            newest: 0,
+        }))))
+    }
+
+    /// What to do first.
+    pub fn start(&self) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        vec![running.ask_inbox(0)]
+    }
+
+    /// Asks how much of the relay is in use.
+    pub fn ask_usage(&self) -> Vec<RelayStep> {
+        vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
+    }
+
+    /// The relay answered a request.
+    pub fn answered(&self, number: u32, status: u16, body: &[u8]) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        let Some(purpose) = running.asked.remove(&number) else { return Vec::new() };
+        running.answered(purpose, status, body).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// There was no answer to a request.
+    pub fn failed(&self, number: u32) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        if running.asked.remove(&number).is_some() { running.end(RelayProblem::Offline) } else { Vec::new() }
+    }
+
+    /// The keychain has everything from `Save`. Saves the log. Load the identity afterwards, and
+    /// make a new connection.
+    pub fn save(&self, store: &BoundStore) -> Result<(), BoundError> {
+        let mut running = self.lock();
+        let Some(log) = running.merged.take() else { return Ok(()) };
+        Ok(bound_client::save_identity(&mut *store.lock(), Some(&running.log), &log)?)
+    }
+
+    /// Keeps the other version of the log for the owner to look at. Call on `Conflict`.
+    pub fn note_conflict(&self, store: &BoundStore) -> Result<(), BoundError> {
+        let running = self.lock();
+        let Some(other) = &running.conflicting else { return Ok(()) };
+        Ok(bound_client::save_conflicting(&mut *store.lock(), other)?)
+    }
+}
+
+impl RelayConnection {
+    fn lock(&self) -> MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Running {
+    /// Ends it. Answers that still come are ignored.
+    fn end(&mut self, problem: RelayProblem) -> Vec<RelayStep> {
+        self.asked.clear();
+        vec![RelayStep::Ended { problem }]
+    }
+
+    fn ask(&mut self, purpose: Purpose, what: (&'static str, String, Vec<u8>), waits: u32) -> RelayStep {
+        let request = bound_client::RelayRequest::new(&self.relay, &self.log, self.me, what, unix_now(), &mut rng());
+        let number = self.next;
+        self.next += 1;
+        match sign(request, number, waits, &*self.signer) {
+            Some(request) => {
+                self.asked.insert(number, purpose);
+                RelayStep::Ask { request }
+            }
+            // The keys can't be used before the first unlock.
+            None => RelayStep::Ended { problem: RelayProblem::Offline },
+        }
+    }
+
+    fn ask_inbox(&mut self, wait: u32) -> RelayStep {
+        let path = format!("/v1/inbox?after={}&wait={wait}", self.newest);
+        self.ask(Purpose::Inbox, ("GET", path, Vec::new()), wait)
+    }
+
+    fn read_log(&mut self) -> RelayStep {
+        let path = format!("{}?from={}", bound_client::log_path(&self.log), self.arriving.next());
+        self.ask(Purpose::ReadLog, ("GET", path, Vec::new()), 0)
+    }
+
+    fn send_log(&mut self, mut runs: Vec<Vec<u8>>) -> RelayStep {
+        self.has_sent_log = true;
+        if runs.is_empty() {
+            return self.ask_inbox(0);
+        }
+        let first = runs.remove(0);
+        self.ask(Purpose::SendLog(runs), ("POST", bound_client::log_path(&self.log), first), 0)
+    }
+
+    fn answered(&mut self, purpose: Purpose, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
+        if !(200..300).contains(&status) {
+            // The relay's log changed since it was last read. The next connection reads it again.
+            let is_behind = matches!(purpose, Purpose::SendLog(_)) && status == 409;
+            return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
+        }
+        let step = match purpose {
+            Purpose::Usage => {
+                let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
+                RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
+            }
+            Purpose::SendLog(rest) => self.send_log(rest),
+            Purpose::ReadLog => {
+                if !self.arriving.add(body).map_err(|_| RelayProblem::Damaged)? {
+                    return Ok(vec![self.read_log()]);
+                }
+                let merged = core::mem::take(&mut self.arriving).merge(&self.log, self.me).map_err(|_| RelayProblem::Damaged)?;
+                match merged.outcome {
+                    MergeOutcome::Extended | MergeOutcome::Replaced => {
+                        self.merged = Some(merged.log);
+                        RelayStep::Save { secrets: merged.sealed_secrets.into_iter().filter_map(split).collect() }
+                    }
+                    MergeOutcome::Conflict => {
+                        self.conflicting = Some(merged.theirs);
+                        RelayStep::Conflict
+                    }
+                    _ if self.has_sent_log => return Err(RelayProblem::Damaged),
+                    _ => self.send_log(bound_client::whole_log(&self.log, None)),
+                }
+            }
+            Purpose::Inbox => {
+                let inbox = decode_inbox(body).map_err(|_| RelayProblem::Damaged)?;
+                match bound_client::compare_with_relay(&self.log, inbox.log, !self.has_sent_log) {
+                    LogAtRelay::Different => self.read_log(),
+                    LogAtRelay::Behind(runs) => self.send_log(runs),
+                    LogAtRelay::Same => {
+                        self.newest = self.newest.max(inbox.newest);
+                        let waiting = self.ask_inbox(WAIT);
+                        if !core::mem::replace(&mut self.is_connected, true) {
+                            return Ok(vec![RelayStep::Connected, waiting]);
+                        }
+                        waiting
+                    }
+                }
+            }
+        };
+        Ok(vec![step])
+    }
+}
+
+fn problem(status: u16, body: &[u8]) -> RelayProblem {
+    match (status, body) {
+        (401, b"wrong_time") => RelayProblem::WrongTime,
+        (403, b"bad_invite") => RelayProblem::CodeUsed,
+        (401 | 403 | 404, _) => RelayProblem::Refused,
+        (429 | 500.., _) => RelayProblem::Offline,
+        _ => RelayProblem::Damaged,
+    }
+}
+
+fn shown(relay: &str) -> String {
+    relay.strip_prefix("https://").unwrap_or(relay).into()
+}
+
+fn sign(request: bound_client::RelayRequest, number: u32, waits: u32, signer: &dyn DeviceSigner) -> Option<RelayRequest> {
+    let signature = Signature(signer.sign(request.to_sign())?.try_into().ok()?);
+    let (url, proof) = (format!("{}{}", request.relay, request.path), request.header(&signature));
+    Some(RelayRequest { number, method: request.method.into(), url, proof, body: request.body, waits })
+}

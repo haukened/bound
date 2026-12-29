@@ -282,15 +282,21 @@ dependencies = [
 name = "bound-ffi"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "bound-client",
  "bound-domain",
  "bound-lan",
+ "bound-relay",
+ "bound-relay-core",
  "bound-store",
+ "bound-wire",
  "getrandom 0.4.4",
  "hpke",
  "p256",
  "rand_core",
  "rusqlite",
+ "tokio",
+ "tower",
  "uniffi",
 ]
 
