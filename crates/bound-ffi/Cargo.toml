@@ -1,0 +1,39 @@
+[package]
+name = "bound-ffi"
+description = "Lets the Swift and Kotlin apps use Bound's core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[features]
+# Only for generating the bindings.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[dependencies]
+bound-client = { path = "../bound-client" }
+bound-domain = { path = "../bound-domain" }
+bound-store = { path = "../bound-store" }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rand_core = { version = "0.10", default-features = false }
+uniffi = "0.33"
+
+[dev-dependencies]
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+
+# Not the workspace's lints: the generated code needs `unsafe`, which they forbid.
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+all = "warn"
+indexing_slicing = "warn"
+unwrap_used = "warn"

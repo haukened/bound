@@ -1,0 +1,132 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; path = "Shared"; sourceTree = "<group>"; };
+		B00000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = "iPhone"; sourceTree = "<group>"; };
+		B00000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = "Mac"; sourceTree = "<group>"; };
+		B00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; name = Bindings; path = "Generated/Swift"; sourceTree = "<group>"; };
+		B00000000000000000000005 = {isa = PBXFileSystemSynchronizedRootGroup; path = "UITests"; sourceTree = "<group>"; };
+		B00000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = folder; path = Config; sourceTree = "<group>"; };
+		B00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BoundCore.xcframework; path = Generated/BoundCore.xcframework; sourceTree = "<group>"; };
+		B00000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bound.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000000A = {isa = PBXBuildFile; fileRef = B00000000000000000000007; };
+		B0000000000000000000000B = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (B0000000000000000000000A, ); runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000000C = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000000E = {isa = PBXNativeTarget; buildConfigurationList = B0000000000000000000000D; buildPhases = (B00000000000000000000009, B0000000000000000000000B, B0000000000000000000000C, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (B00000000000000000000002, B00000000000000000000001, B00000000000000000000004, ); name = Bound; productName = Bound; productReference = B00000000000000000000008; productType = "com.apple.product-type.application"; };
+		B0000000000000000000000F = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.bound;
+				PRODUCT_NAME = Bound;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Confirms changes to your devices.";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+			}; name = Debug; };
+		B00000000000000000000010 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.bound;
+				PRODUCT_NAME = Bound;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Confirms changes to your devices.";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+			}; name = Release; };
+		B0000000000000000000000D = {isa = XCConfigurationList; buildConfigurations = (B0000000000000000000000F, B00000000000000000000010, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B00000000000000000000011 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bound.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000000000000000000012 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000013 = {isa = PBXBuildFile; fileRef = B00000000000000000000007; };
+		B00000000000000000000014 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (B00000000000000000000013, ); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000015 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000017 = {isa = PBXNativeTarget; buildConfigurationList = B00000000000000000000016; buildPhases = (B00000000000000000000012, B00000000000000000000014, B00000000000000000000015, ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (B00000000000000000000003, B00000000000000000000001, B00000000000000000000004, ); name = BoundMac; productName = BoundMac; productReference = B00000000000000000000011; productType = "com.apple.product-type.application"; };
+		B00000000000000000000018 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = macosx;
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.bound;
+				PRODUCT_NAME = Bound;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/Mac.entitlements;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+			}; name = Debug; };
+		B00000000000000000000019 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = macosx;
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.bound;
+				PRODUCT_NAME = Bound;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/Mac.entitlements;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+			}; name = Release; };
+		B00000000000000000000016 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000018, B00000000000000000000019, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B0000000000000000000001A = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BoundUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B0000000000000000000001B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B0000000000000000000001D = {isa = PBXContainerItemProxy; containerPortal = B0000000000000000000001C; proxyType = 1; remoteGlobalIDString = B0000000000000000000000E; remoteInfo = Bound; };
+		B0000000000000000000001E = {isa = PBXTargetDependency; target = B0000000000000000000000E; targetProxy = B0000000000000000000001D; };
+		B00000000000000000000020 = {isa = PBXNativeTarget; buildConfigurationList = B0000000000000000000001F; buildPhases = (B0000000000000000000001B, ); buildRules = (); dependencies = (B0000000000000000000001E, ); fileSystemSynchronizedGroups = (B00000000000000000000005, ); name = BoundUITests; productName = BoundUITests; productReference = B0000000000000000000001A; productType = "com.apple.product-type.bundle.ui-testing"; };
+		B00000000000000000000021 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.bound.uitests;
+				PRODUCT_NAME = BoundUITests;
+				TEST_TARGET_NAME = Bound;
+			}; name = Debug; };
+		B00000000000000000000022 = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				PRODUCT_BUNDLE_IDENTIFIER = us.hauken.bound.uitests;
+				PRODUCT_NAME = BoundUITests;
+				TEST_TARGET_NAME = Bound;
+			}; name = Release; };
+		B0000000000000000000001F = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000021, B00000000000000000000022, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B00000000000000000000023 = {isa = XCBuildConfiguration; buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				ARCHS = arm64;
+				SWIFT_VERSION = 6.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			}; name = Debug; };
+		B00000000000000000000024 = {isa = XCBuildConfiguration; buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				ARCHS = arm64;
+				SWIFT_VERSION = 6.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			}; name = Release; };
+		B00000000000000000000025 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000023, B00000000000000000000024, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		B00000000000000000000026 = {isa = PBXGroup; children = (B00000000000000000000008, B00000000000000000000011, B0000000000000000000001A, ); name = Products; sourceTree = "<group>"; };
+		B00000000000000000000027 = {isa = PBXGroup; children = (B00000000000000000000001, B00000000000000000000002, B00000000000000000000003, B00000000000000000000005, B00000000000000000000006, B00000000000000000000004, B00000000000000000000007, B00000000000000000000026, ); sourceTree = "<group>"; };
+		B0000000000000000000001C = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = B00000000000000000000025; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = B00000000000000000000027; productRefGroup = B00000000000000000000026; projectDirPath = ""; projectRoot = ""; targets = (B0000000000000000000000E, B00000000000000000000017, B00000000000000000000020, ); };
+	};
+	rootObject = B0000000000000000000001C;
+}

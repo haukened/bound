@@ -1,0 +1,35 @@
+# Builds the iPhone and Mac apps and runs the iPhone tests. Uses no third-party actions.
+name: Apple
+
+on:
+  pull_request:
+    paths:
+      - apps/apple/**
+      - crates/**
+      - Cargo.*
+      - .github/workflows/apple.yml
+
+permissions:
+  contents: read
+
+jobs:
+  apps:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Get the code
+        env:
+          REF: ${{ github.ref }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - name: Build the core
+        run: ./apps/apple/build-core.sh
+      - name: Build the Mac app
+        run: |
+          xcodebuild -quiet -project apps/apple/Bound.xcodeproj -scheme BoundMac \
+            -destination 'platform=macOS,arch=arm64' CODE_SIGN_IDENTITY=- build
+      - name: Test the iPhone app
+        run: |
+          xcodebuild -quiet -project apps/apple/Bound.xcodeproj -scheme Bound \
+            -destination 'platform=iOS Simulator,name=iPhone 17' test
