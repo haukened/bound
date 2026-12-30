@@ -55,8 +55,8 @@ struct BoundApp: App {
         PickedFile.discardLeftovers()
         PhoneInbox.discardLeftovers()
         Self.model.files.refreshed = {
-            guard case .ready(let identity) = Self.model.stage else { return }
-            Self.notices.update(Self.model.files.all) { identity.name(of: $0) }
+            guard case .ready = Self.model.stage else { return }
+            Self.notices.update(Self.model.files.all, name: Self.model.name)
         }
     }
 
@@ -78,7 +78,7 @@ private struct MainTabs: View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: MainTab.home) { DeviceNavigation { HomeView(identity: identity) } }
             Tab("People", systemImage: "person.2", value: MainTab.people) { DeviceNavigation { PeopleView(identity: identity) } }
-            Tab("History", systemImage: "clock", value: MainTab.history) { DeviceNavigation { HistoryView(identity: identity) } }
+            Tab("History", systemImage: "clock", value: MainTab.history) { DeviceNavigation { HistoryView() } }
             Tab("You", systemImage: "person", value: MainTab.you) { DeviceNavigation { YouView(identity: identity) } }
         }
     }
@@ -95,9 +95,9 @@ private struct HomeView: View {
         let nearby = others.filter { model.nearby.devices.contains($0.id) }
         let waiting = model.files.all.filter(model.asksOwner)
         let recent = recent
-        Screen(others.isEmpty ? "No devices" : "Home") {
+        Screen(others.isEmpty && !model.canSend ? "No devices" : "Home") {
             ConflictCard(identity: identity)
-            if !waiting.isEmpty { WaitingList(files: waiting, identity: identity) }
+            if !waiting.isEmpty { WaitingList(files: waiting) }
             if !others.isEmpty {
                 VStack(alignment: .leading, spacing: Space.small) {
                     Text(nearby.isEmpty ? "Devices" : "Nearby").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -105,11 +105,11 @@ private struct HomeView: View {
                 }
             }
             if !recent.isEmpty {
-                FileList(title: "Recent", files: recent, identity: identity, clear: clearing(recent))
+                FileList(title: "Recent", files: recent, clear: clearing(recent))
             }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {
-            if others.isEmpty { AddDeviceButton() } else if !identity.receivers.isEmpty { SendButton(identity: identity) }
+            if model.canSend { SendButton(identity: identity) } else if others.isEmpty { AddDeviceButton() }
         }
         .filesProblem(model.files)
     }
@@ -126,6 +126,14 @@ private struct HomeView: View {
     private func clearing(_ files: [TransferInfo]) -> (() -> Void)? {
         guard files.contains(where: isDone) else { return nil }
         return { cleared = model.files.all.filter(isDone).map { $0.key.base64EncodedString() }.joined(separator: " ") }
+    }
+}
+
+private struct HistoryView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Screen(model.files.all.isEmpty ? "No files" : "History") { FilesByDay(files: model.files.all) } buttons: {}
     }
 }
 

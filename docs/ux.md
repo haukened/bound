@@ -237,7 +237,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 
 **Where.** On the iPhone, People is a tab between Home and History. On the Mac, a button next to Devices opens it. "Contact" is never used on screen.
 
-**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you." "Added a device" stays until the owner has opened the person's screen.
+**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". If several apply, the first of "Sending paused", "Added a device", "New name" and "Nearby" is shown. The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you." "Added a device" stays until the owner has opened the person's screen.
 
 ### Adding
 
@@ -290,7 +290,7 @@ The name, then "Nearby" or "Last contact: Today" or a date, and **Send**. Below 
 | Name | The name, which can be changed for oneself: "Only your devices show it.", with **Save**, and **Use Sam** to go back to their own. If theirs changed: "Now called Samuel", with **Use** |
 | Sends through | The address of their relay, or "Only nearby" |
 | Devices | "3 devices". It opens the changes with their dates: "Device added", "Device added with the recovery key", "Device removed", "Recovery key replaced" |
-| Files | The files sent to and received from them, as in History |
+| Files | How many were sent to and received from them. It opens them, as in History. The row is there once there are any |
 | **Remove** | In red |
 
 **Remove** asks "Remove Sam?", then "You can't send each other files any more. Files already saved stay." If files are waiting: "2 files from Sam are waiting and will be gone." It needs no Face ID, Touch ID or passcode, so that it's quick. While another own device doesn't know yet, that device's row says "Not updated".
@@ -304,34 +304,38 @@ The name, then "Nearby" or "Last contact: Today" or a date, and **Send**. Below 
 
 ### Sending to a person
 
-"Send to" has two cards, "Devices" and "People". People who are nearby come first, then the rest by when something was last sent. One tap chooses a person or a device, never both and never several. If there are more than 8 people, there's a search field.
+"Send to" has two cards, "Devices" and "People". People who are nearby come first, then the rest by when something was last sent. One tap chooses a person or a device, never both and never several. If there are more than 8 people, there's a search field. The headings are only there if there are people. Nobody is chosen already, unless the owner came from their screen: only a device can be, if it's the only one.
+
+Somebody who can't be sent to now is still shown, but can't be chosen, and the row says why: "Sending paused, needs your approval", "Sending paused, their devices changed twice" or "Sending paused, add each other again".
 
 | Situation | Text | Action |
 |---|---|---|
 | Uploaded to their relay | "Sent" | **Cancel** |
-| No relay, not near | "Not sent, Sam not nearby", then "Sam has no relay. Open Bound near each other." | |
+| No relay, not near | "Not sent, Sam not nearby", then "Sam has no relay. Open Bound near each other." | **Cancel** |
+| The same, and this device isn't shown to people nearby | "Not sent, Sam not nearby", then "Turn on "Show me to people nearby" in Settings, then open Bound near each other." | **Cancel** |
+| Paused after it was sent | "Not sent, sending paused", then "Open Sam in People." | **Cancel** |
 | Their relay offline | "Not sent, Sam's relay is offline" | |
 | Their share full | "Not sent, Sam's relay is full" | **Retry** |
 | Too large for their relay | "Not sent, over 5 GB", then "Send it when Sam is nearby." | |
 | Removed there, or the relay changed and nobody heard | "Not sent, no longer available" | |
-| All of their devices have an older Bound, or no keys are here yet | "Not sent, waiting for Sam's devices" | |
+| All of their devices have an older Bound, or no keys are here yet | "Not sent, waiting for Sam's devices", then "Open Bound near each other, with its latest version on both. Leave this open until then." It goes on by itself | **Cancel** |
 
-Names of people replace names of devices in statuses and notifications: "Sent to Sam", "Delivered to Sam".
+Names of people replace names of devices in statuses and notifications: "Sent to Sam", "Delivered to Sam", "Declined by Sam". Several files are sent to one person at once, as to a device.
 
 ### Receiving from a person
 
 The same cards and notifications as from own devices, with "From Sam", **Decline** and **Save**. The differences:
 
-- The picture is covered, with "Show preview". For a file, there's only its type and size.
+- The picture is covered, with "Show preview" on the file's own screen, on the iPhone, and on its card on the Mac. Lists show a symbol. It's covered again the next time. For a file, there's only its type and size.
 - "Save automatically" gets the line "Only from your own devices".
 - On the other devices, the card changes to "Saving on My Mac", then "Saved on My Mac" or "Declined on My Mac", and moves to "Recent". A notification that's still there opens the same.
-- If somebody chooses **Save** a moment too late: "Being saved on My Mac".
+- If somebody chooses **Save** a moment too late: "Being saved on My Mac". Until it's known which device it is: "Saving on another device".
 - A file sent before this device was added isn't shown on it.
 
 ### Settings
 
 - **Your name:** in You, above the devices. On the Mac, in Settings.
-- **"Show me to people nearby":** starts on. When off: "People can reach you only through your relay." Own devices still see each other.
+- **"Show me to people nearby":** starts on, and is for one device: "On this iPhone" or "On this Mac". When off, this device doesn't look for people either: "People can reach you only through your relay." Own devices still see each other.
 - On the relay's screen, if it's too old: "Update your relay to get files from people". If its operator turned people off: "This relay only takes files from your own devices".
 - On an own device with an older version: "Update Bound on My Mac to get files from people".
 

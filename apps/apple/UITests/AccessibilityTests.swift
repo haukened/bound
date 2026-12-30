@@ -21,6 +21,85 @@ final class AccessibilityTests: AppTestCase {
         try visitPeople()
     }
 
+    func testPeopleNearby() throws { try visitPeopleNearby() }
+
+    func testPeopleNearbyWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitPeopleNearby()
+    }
+
+    /// Sends something to a person who's near, and gets something from them.
+    private func visitPeopleNearby() throws {
+        createIdentity()
+        app.buttons["Later"].tap()
+        openPeople()
+        let sam = try OtherDevice(person: "Sam")
+        defer { sam.stop() }
+        try type(sam.showDigitsToPerson())
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 30))
+        app.buttons["Done"].tap()
+        try sam.meetOthers()
+        let near = app.buttons["Sam, Nearby"]
+        XCTAssertTrue(near.waitForExistence(timeout: 30))
+        audit("people-near")
+        near.tap()
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
+        audit("person-near")
+        pickPhoto()
+        // While the sheet slides in, contrast is measured in the wrong places.
+        let title = app.staticTexts["Send to"]
+        var place = CGRect.zero
+        wait(for: "the sheet to stand still") {
+            defer { place = title.frame }
+            return title.frame == place
+        }
+        audit("send-to-person")
+        send()
+        wait(for: "the offer") { sam.files.first?.status == .waiting }
+        audit("sending-to-person")
+        try sam.accept(sam.files[0])
+        XCTAssertTrue(app.staticTexts["Delivered"].waitForExistence(timeout: 30))
+        reach(app.buttons["Done"]).tap()
+        XCTAssertTrue(app.buttons["Files, 1"].waitForExistence(timeout: 30))
+        // With large text it's behind "Send" at first, which counts as within reach.
+        if app.buttons["Files, 1"].frame.maxY > app.buttons["Send"].frame.minY { app.swipeUp() }
+        app.buttons["Files, 1"].tap()
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 30))
+        audit("person-files")
+
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 240)).image { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 320, height: 240))
+        }
+        let photo = URL.temporaryDirectory.appending(path: "Photo \(UUID().uuidString.prefix(6)).jpg")
+        try picture.jpegData(compressionQuality: 0.8)!.write(to: photo)
+        defer { try? FileManager.default.removeItem(at: photo) }
+        _ = try sam.send(photo, to: sam.people!.people[0].id, mediaType: "image/jpeg", thumbnail: Data(contentsOf: photo))
+        app.tabBars.buttons["Home"].tap()
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(photo.lastPathComponent), Sam")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        audit("waiting-from-person")
+        reach(card).tap()
+        XCTAssertTrue(app.buttons["Show preview"].waitForExistence(timeout: 30))
+        audit("covered")
+        reach(app.buttons["Show preview"]).tap()
+        XCTAssertTrue(app.images["Preview"].waitForExistence(timeout: 30))
+        audit("preview")
+
+        app.tabBars.buttons["You"].tap()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 30))
+        reach(app.buttons["Settings"]).tap()
+        let shown = app.switches["Show me to people nearby"].firstMatch
+        XCTAssertTrue(shown.waitForExistence(timeout: 30))
+        reach(shown.switches.firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["People can reach you only through your relay."].waitForExistence(timeout: 30))
+        audit("not-shown")
+        XCTAssertEqual(problems, [])
+    }
+
     private func visitPeople() throws {
         createIdentity()
         app.buttons["Later"].tap()

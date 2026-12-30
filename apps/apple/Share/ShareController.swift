@@ -38,9 +38,9 @@ private struct ShareView: View {
             case .new, .removed: message("Not set up", "Open Bound to set up this iPhone.")
             case .failed: message("Bound can't open its data", "Restart this iPhone, then try again.")
             case .ready(let identity):
-                if identity.devices().count < 2 {
+                if identity.devices().count < 2, !model.canSend {
                     message("No devices", "Open Bound to add a device.")
-                } else if identity.receivers.isEmpty {
+                } else if !model.canSend {
                     message("Sending is turned off", "Change it on another of your devices.")
                 } else if model.isInConflict {
                     message("Sending paused", "Open Bound to go on.")

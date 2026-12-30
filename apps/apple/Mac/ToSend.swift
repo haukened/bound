@@ -7,7 +7,7 @@ final class ToSend {
     struct Picked: Identifiable {
         let id = UUID()
         let files: [PickedFile]
-        let device: DeviceInfo?
+        let receiver: Receiver?
     }
 
     /// The first is on screen. More can come from the Dock or another app meanwhile.
@@ -23,8 +23,8 @@ final class ToSend {
     init(model: AppModel, showWindow: @escaping () -> Void) { (self.model, self.showWindow) = (model, showWindow) }
 
     /// Files from a file dialog, the Dock or the Share menu.
-    func add(_ files: [URL], for device: DeviceInfo? = nil) async {
-        await add(files, for: device) { file throws(PickFailure) in
+    func add(_ files: [URL], for receiver: Receiver? = nil) async {
+        await add(files, for: receiver) { file throws(PickFailure) in
             // The Share menu's own copy goes once it's encrypted.
             file.isFromShareMenu ? try await PickedFile.copied(file) : try await PickedFile.chosen(file)
         }
@@ -44,7 +44,7 @@ final class ToSend {
         for file in picked.remove(at: place).files { file.discard() }
     }
 
-    private func add<Item>(_ items: [Item], for device: DeviceInfo?, pick: @MainActor (Item) async throws(PickFailure) -> PickedFile) async {
+    private func add<Item>(_ items: [Item], for receiver: Receiver?, pick: @MainActor (Item) async throws(PickFailure) -> PickedFile) async {
         guard !items.isEmpty else { return }
         adding += 1
         defer { adding -= 1 }
@@ -63,7 +63,7 @@ final class ToSend {
             for file in files { file.discard() }
             return model.problem = problem
         }
-        picked.append(Picked(files: files, device: device))
+        picked.append(Picked(files: files, receiver: receiver))
     }
 
     /// Why nothing can be sent now.
@@ -72,8 +72,8 @@ final class ToSend {
         guard case .ready(let identity) = model.stage, FolderInbox.settings.bool(forKey: FolderInbox.Setting.isChosen) else {
             return .init(title: "Not set up", detail: "Set up this Mac, then try again.")
         }
-        if identity.devices().count < 2 { return .init(title: "No devices", detail: "Add a device, then try again.") }
-        if identity.receivers.isEmpty { return .init(title: "Sending is turned off", detail: "Change it on another of your devices.") }
+        if identity.devices().count < 2, !model.canSend { return .init(title: "No devices", detail: "Add a device, then try again.") }
+        if !model.canSend { return .init(title: "Sending is turned off", detail: "Change it on another of your devices.") }
         if model.isInConflict { return .init(title: "Sending paused", detail: "Your devices changed twice.") }
         return nil
     }
@@ -103,7 +103,7 @@ struct SendArea<Content: View>: View {
                 return true
             }
             .sheet(item: Binding(get: { shown }, set: { if $0 == nil, let shown { toSend.finish(shown.id) } })) { picked in
-                SendView(files: picked.files, identity: identity, first: picked.device) { toSend.finish(picked.id) }
+                SendView(files: picked.files, identity: identity, first: picked.receiver) { toSend.finish(picked.id) }
                     .frame(width: 480, height: 480)
             }
     }

@@ -4,19 +4,21 @@ import SwiftUI
 /// A file that another device sends: a question at first, and once it's saved, a way to it.
 struct ReceivedView: View {
     let file: TransferInfo
-    let identity: Identity
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        let device = identity.name(of: file.device)
         let reach = model.reach(of: file)
         let place = deviceInbox.savedPlace(of: file)
-        Screen(file.shownStatus(deviceName: device, reach: reach)) {
-            FilePicture(path: file.thumbnail, kind: file.kind, size: 160)
+        Screen(model.status(of: file)) {
+            if let preview = file.coveredPreview {
+                CoveredPreview(file: file, path: preview)
+            } else {
+                FilePicture(path: file.thumbnail, kind: file.kind, size: 160)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.name).font(.body.weight(.semibold))
-                Text("From \(device)").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+                Text("From \(model.name(of: file))").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
             }
             .accessibilityElement(children: .combine)
             if let part = model.files.part(of: file) {
@@ -51,7 +53,6 @@ struct ReceivedView: View {
 /// Files that wait for an answer.
 struct WaitingList: View {
     let files: [TransferInfo]
-    let identity: Identity
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -59,10 +60,9 @@ struct WaitingList: View {
         VStack(alignment: .leading, spacing: Space.small) {
             Text("Waiting").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
             ForEach(files, id: \.key) { file in
-                let device = identity.name(of: file.device)
                 Card {
                     NavigationLink(value: FileLink(id: file.key)) {
-                        FileRow(file: file, deviceName: "", detail: "\(device), \(file.kind.lowercasedUnlessShort), \(file.shownSize)") {}
+                        FileRow(file: file, detail: "\(model.name(of: file)), \(file.kind.lowercasedUnlessShort), \(file.shownSize)") {}
                     }
                     .buttonStyle(.plain)
                     let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.small)) : AnyLayout(HStackLayout(spacing: Space.small))

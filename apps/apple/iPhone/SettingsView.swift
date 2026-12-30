@@ -9,7 +9,7 @@ struct SettingsView: View {
     var body: some View {
         Screen("Settings") {
             Card {
-                SwitchRow(title: "Save automatically", isOn: $savesAutomatically)
+                SwitchRow(title: "Save automatically", detail: "Only from your own devices", isOn: $savesAutomatically)
                 LifetimeRow(title: "Files expire after", lifetime: $lifetime)
                 Menu {
                     Picker("Cellular use", selection: $cellular) {
@@ -22,6 +22,7 @@ struct SettingsView: View {
                 .onChange(of: cellular) { model.relay.cellularChanged() }
                 NotificationsRow(setting: SentNotices.setting, store: SentNotices.settings)
             }
+            ShownToPeopleCard()
             HelpCard()
         } buttons: {}
     }

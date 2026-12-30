@@ -98,7 +98,18 @@ final class OtherDevice {
         tellOthers()
     }
 
-    private func tellOthers() { if let identity { nearby?.use(identity, signer: Signer(key: keys[0]), transfers: storage.kept) } }
+    private func tellOthers() {
+        guard let identity else { return }
+        nearby?.use(identity, signer: Signer(key: keys[0]), transfers: storage.kept, people: isShown ? nearbyPeople : nil)
+    }
+
+    /// Whether people nearby can see this device.
+    var isShown = true { didSet { tellOthers() } }
+    private var nearbyPeople: NearbyPeople? { try? identity?.nearbyPeople(store: store, signer: Signer(key: keys[0])) }
+    /// The IDs of people who can be reached directly now.
+    var peopleNearby: Set<Data> { nearby?.people ?? [] }
+    /// The ID of the owner, as people know them.
+    var ownerID: Data { identity!.id() }
 
     /// Each attempt needs a new one.
     private func person() throws -> PairingParty { try .person(identity: identity!, store: store, signer: Signer(key: keys[0])) }
@@ -186,24 +197,33 @@ final class OtherDevice {
         return sent
     }
 
-    /// Goes on the network as one of the owner's devices, once paired.
+    /// Sends a file to somebody else.
+    func send(_ file: URL, to person: Data, mediaType: String, thumbnail: Data? = nil) throws -> TransferInfo {
+        let now = UInt64(Date.now.timeIntervalSince1970)
+        let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: thumbnail, expiresAt: now + 3600)
+        let sent = try storage.kept.sendToPerson(
+            identity: identity!, person: person, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
+        )
+        nearby?.updateTransfers()
+        return sent
+    }
+
+    /// Goes on the network as one of the owner's devices, once paired. People find it too.
     func meetOthers(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) throws {
-        let keys = keys[0]
-        let transfers = storage.kept
         let nearby = Nearby(
             storage: storage,
             changed: { [weak self] in
-                guard let self, (try? load()) != nil, let identity else { return }
-                self.nearby?.use(identity, signer: Signer(key: keys), transfers: transfers)
+                guard let self, (try? load()) != nil else { return }
+                tellOthers()
             },
-            hasWork: { [weak self] device in
-                self?.files.contains { $0.device == device && $0.status == ($0.isSending ? .waiting : .accepted) } == true
+            hasWork: { [weak self] other in
+                self?.files.contains { $0.otherSide == other && $0.status == ($0.isSending ? .waiting : .accepted) } == true
             },
             makeLink: makeLink
         )
         self.nearby = nearby
         try load()
-        nearby.use(identity!, signer: Signer(key: keys), transfers: transfers)
+        tellOthers()
     }
 
     /// Has the owner's devices use a relay, from its code.
@@ -214,7 +234,7 @@ final class OtherDevice {
         let change = try code.useRelay(identity: identity!, now: UInt64(Date.now.timeIntervalSince1970))
         _ = try change.finish(store: store, signature: sign(change.toSign()))
         try load()
-        nearby?.use(identity!, signer: Signer(key: keys[0]), transfers: storage.kept)
+        tellOthers()
     }
 
     /// Leaves the local network, and reaches the others only through the relay.
@@ -267,7 +287,15 @@ final class OtherDevice {
         secrets.append(change.newSecret()!)
         _ = try change.finish(store: store, signature: sign(change.toSign()))
         try load()
-        nearby?.use(identity!, signer: Signer(key: keys[0]), transfers: storage.kept)
+        tellOthers()
+    }
+
+    /// Changes what one of the owner's other devices may do.
+    func limit(_ device: Data, _ rules: DeviceRules) throws {
+        let change = try identity!.setRules(device: device, rules: rules, now: UInt64(Date.now.timeIntervalSince1970))
+        _ = try change.finish(store: store, signature: sign(change.toSign()))
+        try load()
+        tellOthers()
     }
 
     func load() throws {
@@ -375,12 +403,15 @@ private final class Storage: NearbyStorage, RelayStorage {
         try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: savesAutomatically)
     }
     private func open(_ key: SealedFileKey) throws -> OpenedFileKey {
-        let found = prekeys.lazy.compactMap { batch in findPrekey(keys: batch, prekey: key.prekey).map { (batch, Int($0) * 32) } }.first
-        let (batch, start) = found!
         var recipient = try HPKE.Recipient(
             privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/transfer/device".utf8), encapsulatedKey: key.encapsulatedKey
         )
-        return OpenedFileKey(inner: try recipient.open(key.ciphertext, authenticating: key.context), prekey: Data(batch[start..<start + 32]))
+        let inner = try recipient.open(key.ciphertext, authenticating: key.context)
+        // The core has the prekeys for people.
+        if key.isFromPerson { return OpenedFileKey(inner: inner, prekey: Data()) }
+        let found = prekeys.lazy.compactMap { batch in findPrekey(keys: batch, prekey: key.prekey).map { (batch, Int($0) * 32) } }.first
+        let (batch, start) = found!
+        return OpenedFileKey(inner: inner, prekey: Data(batch[start..<start + 32]))
     }
     private func open(_ sealed: [SealedOwnerSecret]) throws {
         for secret in sealed {

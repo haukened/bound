@@ -4,9 +4,9 @@ import Network
 /// How `Nearby` reaches other devices. Tests have one without a network.
 @MainActor
 protocol Link: AnyObject {
-    func start(as name: String) throws
+    func start(as name: AdvertisedName) throws
     /// Advertises another name from now on.
-    func rename(to name: String)
+    func rename(to name: AdvertisedName)
     /// Connects to the device that advertises this name, if it still does.
     func connect(to name: String) -> UInt64?
     func send(_ bytes: Data, on number: UInt64)
@@ -19,18 +19,25 @@ protocol Link: AnyObject {
     func stop()
 }
 
-/// Advertises this device to its owner's others, and lists the names that others advertise.
+/// What a device is called for a while. Its owner's others recognize the name, and people the tags.
+struct AdvertisedName {
+    let name: String
+    /// The entries `0` to `3` of the TXT record, or fewer.
+    let tags: [Data]
+}
+
+/// Advertises this device to its owner's others and to people, and lists the names that others advertise.
 @MainActor
 final class NearbyLink: Link {
     enum Event {
-        /// Every name on the network now, Bound's or not.
-        case names(Set<String>)
+        /// Every name on the network now with its tags, Bound's or not.
+        case names([String: [Data]])
         case connection(Connections.Event)
     }
 
     private static let service = "_bound._tcp"
-    /// More than an owner has devices nearby. Further connections are refused.
-    private static let mostConnections = 16
+    /// More than an owner has devices and people nearby. Further connections are refused.
+    private static let mostConnections = 32
 
     private let handle: (Event) -> Void
     private var connections: Connections!
@@ -43,9 +50,9 @@ final class NearbyLink: Link {
         connections = Connections { [weak self] in self?.handle(.connection($0)) }
     }
 
-    func start(as name: String) throws {
+    func start(as name: AdvertisedName) throws {
         let listener = try NWListener(using: Connections.parameters)
-        listener.service = NWListener.Service(name: name, type: Self.service)
+        listener.service = Self.service(name)
         listener.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
                 if case .waiting(let error) = state { self?.connections.check(error) }
@@ -60,7 +67,7 @@ final class NearbyLink: Link {
         self.listener = listener
         listener.start(queue: .main)
 
-        let browser = NWBrowser(for: .bonjour(type: Self.service, domain: nil), using: Connections.parameters)
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.service, domain: nil), using: Connections.parameters)
         browser.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
                 if case .waiting(let error) = state { self?.connections.check(error) }
@@ -70,18 +77,41 @@ final class NearbyLink: Link {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.endpoints = [:]
+                var names: [String: [Data]] = [:]
                 for result in results {
-                    if case .service(let name, _, _, _) = result.endpoint { self.endpoints[name] = result.endpoint }
+                    guard case .service(let name, _, _, _) = result.endpoint else { continue }
+                    self.endpoints[name] = result.endpoint
+                    // The same name can be there once for each network, and the record can come later.
+                    let tags = Self.tags(of: result)
+                    if names[name]?.isEmpty ?? true { names[name] = tags }
                 }
-                self.handle(.names(Set(self.endpoints.keys)))
+                self.handle(.names(names))
             }
         }
         self.browser = browser
         browser.start(queue: .main)
     }
 
-    func rename(to name: String) {
-        listener?.service = NWListener.Service(name: name, type: Self.service)
+    func rename(to name: AdvertisedName) {
+        listener?.service = Self.service(name)
+    }
+
+    private static func service(_ name: AdvertisedName) -> NWListener.Service {
+        var record = NWTXTRecord()
+        for (key, tags) in name.tags.enumerated() { record.setEntry(.data(tags), for: "\(key)") }
+        return NWListener.Service(name: name.name, type: service, txtRecord: record)
+    }
+
+    private static func tags(of result: NWBrowser.Result) -> [Data] {
+        guard case .bonjour(let record) = result.metadata else { return [] }
+        return (0..<4).compactMap { key in
+            // Those that happen to be text come as text.
+            switch record.getEntry(for: "\(key)") {
+            case .data(let tags): tags
+            case .string(let text): Data(text.utf8)
+            default: nil
+            }
+        }
     }
 
     func connect(to name: String) -> UInt64? {

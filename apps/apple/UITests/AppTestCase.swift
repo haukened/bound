@@ -12,8 +12,14 @@ class AppTestCase: XCTestCase {
         app.resetAuthorizationStatus(for: .camera)
     }
 
+    private var isDescribing = false
+
     /// Says what was on screen, since a build server keeps no pictures.
     override func record(_ issue: XCTIssue) {
+        // Reading the screen can fail too, and would end up here again.
+        guard !isDescribing else { return super.record(issue) }
+        isDescribing = true
+        defer { isDescribing = false }
         var issue = issue
         let texts = app.state == .runningForeground ? app.staticTexts.allElementsBoundByIndex.prefix(12).map { $0.label } : ["(not in front)"]
         let alerts = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.allElementsBoundByIndex.map { $0.label }
@@ -229,6 +235,8 @@ extension AppTestCase {
         XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
         app.buttons["Photo"].tap()
         let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        // With large text, what the system says about access fills the screen first.
+        for _ in 0..<5 where !(photo.waitForExistence(timeout: 5) && photo.isHittable) { app.swipeUp() }
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         photo.tap()
         XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))

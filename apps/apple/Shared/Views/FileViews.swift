@@ -52,6 +52,27 @@ extension Image {
     }
 }
 
+/// The picture that a person sent along with a file. It may be anything, so it isn't even read until the
+/// owner wants to see it.
+struct CoveredPreview: View {
+    let file: TransferInfo
+    let path: String
+    /// Whether to show what kind of file it is meanwhile.
+    var hasCover = true
+    /// The `key` of the file whose picture is shown, as another one can take its place here.
+    @State private var shown: Data?
+
+    var body: some View {
+        if shown == file.key {
+            FilePicture(path: path, kind: file.kind, size: 160)
+                .accessibilityHidden(false).accessibilityElement().accessibilityLabel("Preview").accessibilityAddTraits(.isImage)
+        } else {
+            if hasCover { FilePicture(path: nil, kind: file.kind, size: 160) }
+            Button("Show preview") { shown = file.key }.buttonStyle(.boundSoft)
+        }
+    }
+}
+
 /// How far a file is.
 struct ProgressLine: View {
     let part: Double
@@ -73,8 +94,8 @@ struct ProgressLine: View {
 /// One file in a list: its name, where it is, and the device.
 struct FileRow<Trailing: View>: View {
     let file: TransferInfo
-    /// Empty if it's clear from elsewhere.
-    let deviceName: String
+    /// Whether to say who's on the other side, if it isn't clear from elsewhere.
+    var showsName = true
     /// Replaces the usual status.
     var detail: String?
     var isProblem = false
@@ -83,14 +104,14 @@ struct FileRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        let status = detail ?? file.shownStatus(deviceName: deviceName, reach: model.reach(of: file))
+        let status = detail ?? model.status(of: file)
         let part = isProblem ? nil : model.files.part(of: file)
         HStack(spacing: Space.medium) {
             FilePicture(path: file.thumbnail, kind: file.kind)
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.name).font(.body.weight(.semibold)).lineLimit(textSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle)
                 Text(status).font(.subheadline).foregroundStyle(file.hasFailed || isProblem ? Color.boundRed : .boundTextSecondary)
-                if textSize.isAccessibilitySize { device }
+                if textSize.isAccessibilitySize, detail == nil { name }
                 #if os(iOS)
                 if let part { ProgressLine(part: part, label: status, height: 6) }
                 #endif
@@ -101,7 +122,7 @@ struct FileRow<Trailing: View>: View {
             #endif
             // A long name leaves room for the file's.
             if !textSize.isAccessibilitySize, detail == nil {
-                device.lineLimit(1).truncationMode(.middle).frame(maxWidth: 112, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
+                name.lineLimit(1).truncationMode(.middle).frame(maxWidth: 112, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
             }
             if Trailing.self != EmptyView.self { HStack(spacing: Space.small) { trailing } }
         }
@@ -113,14 +134,19 @@ struct FileRow<Trailing: View>: View {
         .accessibilityElement(children: Trailing.self == EmptyView.self ? .combine : .contain)
     }
 
-    @ViewBuilder private var device: some View {
-        if !deviceName.isEmpty { Text(deviceName).font(.subheadline).foregroundStyle(Color.boundTextSecondary) }
+    @ViewBuilder private var name: some View {
+        if showsName { Text(model.name(of: file)).font(.subheadline).foregroundStyle(Color.boundTextSecondary) }
     }
 }
 
 extension String {
     /// "photo", but still "PDF"
     var lowercasedUnlessShort: String { self == uppercased() ? self : lowercased() }
+}
+
+extension TransferInfo {
+    /// Where its preview is, if there's one to ask for. Files that aren't pictures only have their type and size.
+    var coveredPreview: String? { kind == "Photo" || kind == "Video" ? preview : nil }
 }
 
 extension FilesModel {

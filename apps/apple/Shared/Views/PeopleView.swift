@@ -5,6 +5,7 @@ enum PeopleStep: Hashable {
     case person(Data)
     case rename(Data)
     case changes(Data)
+    case files(Data)
     case approve
 
     @MainActor @ViewBuilder var screen: some View {
@@ -12,6 +13,7 @@ enum PeopleStep: Hashable {
         case .person(let id): WithPerson(id: id) { PersonView(person: $0) }
         case .rename(let id): WithPerson(id: id) { RenameView(person: $0) }
         case .changes(let id): WithPerson(id: id) { ChangesView(person: $0) }
+        case .files(let id): WithPerson(id: id) { PersonFilesView(person: $0) }
         case .approve: ApproveView()
         }
     }
@@ -69,7 +71,8 @@ struct PeopleView: View {
     private func status(of person: PersonInfo) -> String? {
         if person.status != .ready { return "Sending paused" }
         if model.hasNewDevice(person) { return "Added a device" }
-        return person.newName == nil ? nil : "New name"
+        if person.newName != nil { return "New name" }
+        return model.nearby.people.contains(person.id) ? "Nearby" : nil
     }
 }
 
@@ -81,8 +84,13 @@ private struct PersonView: View {
 
     private var canChange: Bool { if case .ready(let identity) = model.stage { identity.canChangeDevices() } else { false } }
 
+    private var contact: String? {
+        model.nearby.people.contains(person.id) ? "Nearby" : person.lastContact.map { "Last contact: \(shownDay($0))" }
+    }
+
     var body: some View {
-        Screen(person.name, subtitle: person.lastContact.map { "Last contact: \(shownDay($0))" }) {
+        let files = model.files.all.filter { $0.person == person.id }
+        Screen(person.name, subtitle: contact) {
             if let problem {
                 Card {
                     if person.status == .needsApproval, canChange {
@@ -113,8 +121,14 @@ private struct PersonView: View {
                 } else {
                     NavigationLink(value: PeopleStep.changes(person.id)) { devices { Chevron() } }.buttonStyle(.plain)
                 }
+                if !files.isEmpty {
+                    NavigationLink(value: PeopleStep.files(person.id)) { Row(title: "Files", value: files.count.formatted()) { Chevron() } }.buttonStyle(.plain)
+                }
             }
         } buttons: {
+            if case .ready(let identity) = model.stage, model.receivingPeople.contains(where: { $0.id == person.id && $0.status == .ready }) {
+                SendButton(identity: identity, receiver: .person(person))
+            }
             if canChange { Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy) }
         }
         .modifier(RemovePerson(person: person, isPresented: $asking))
@@ -152,8 +166,14 @@ struct RemovePerson: ViewModifier {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { Task { if await model.remove(person) { done() } } }
         } message: { _ in
-            Text("You can't send each other files any more. Files already saved stay.")
+            Text(["You can't send each other files any more. Files already saved stay.", waiting].compactMap { $0 }.joined(separator: " "))
         }
+    }
+
+    private var waiting: String? {
+        let count = model.files.all.count { !$0.isSending && !$0.status.isOver && $0.person == person?.id }
+        guard let person, count > 0 else { return nil }
+        return count == 1 ? "1 file from \(person.name) is waiting and will be gone." : "\(count) files from \(person.name) are waiting and will be gone."
     }
 }
 
@@ -183,6 +203,29 @@ private struct RenameView: View {
     private var canSave: Bool { isUsableName(name: name) && !model.busy }
     private func save() { if canSave { rename(to: name == person.theirName ? nil : name) } }
     private func rename(to name: String?) { Task { if await model.rename(person, to: name) { dismiss() } } }
+}
+
+/// What went to somebody and came from them.
+private struct PersonFilesView: View {
+    let person: PersonInfo
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Screen("Files", subtitle: person.name) { FilesByDay(files: model.files.all.filter { $0.person == person.id }) } buttons: {}
+            .filesProblem(model.files)
+    }
+}
+
+extension PersonInfo {
+    /// Why nothing can be sent to them, in a few words.
+    var whyPaused: String? {
+        switch status {
+        case .ready: nil
+        case .needsApproval: "Sending paused, needs your approval"
+        case .changedTwice: "Sending paused, their devices changed twice"
+        case .changedForGood: "Sending paused, add each other again"
+        }
+    }
 }
 
 /// What changed about somebody's devices, newest first.
@@ -262,6 +305,9 @@ struct AddedPersonView: View {
         } buttons: {
             Button(others.isEmpty ? "Done" : others.count == 1 ? "Keep both" : "Keep all") { model.finishAddingPerson() }
                 .buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
+            if others.isEmpty, let person = model.receivingPeople.first(where: { $0.id == added.id && $0.status == .ready }), case .ready(let identity) = model.stage {
+                SendButton(identity: identity, receiver: .person(person), title: "Send a file", isMain: false) { model.finishAddingPerson() }
+            }
         }
         .modifier(
             RemovePerson(person: toRemove, isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } })) { model.finishAddingPerson() }

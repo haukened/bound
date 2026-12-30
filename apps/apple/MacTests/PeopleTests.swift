@@ -225,32 +225,6 @@ final class PeopleTests: TwoDevicesTestCase {
         if entry == .showCode { try await wait(for: "the code") { self.pairing.code != nil } }
     }
 
-    private func addSam() async throws -> (id: Data, other: OtherDevice) {
-        let isNamed = await model.setOwnName("Ana")
-        XCTAssertTrue(isNamed)
-        let sam = try OtherDevice(person: "Sam", makePairingLink: table.makeLink)
-        return (try await add(sam).id, sam)
-    }
-
-    /// Nobody can confirm it here, so this goes around the screens.
-    @discardableResult
-    private func add(_ other: OtherDevice) async throws -> AddedPerson {
-        let vault = model.vault
-        var added: AddedPerson?
-        try await other.add(
-            vault.withPeople { try PairingParty.person(identity: $0, store: $1, signer: $2) },
-            sign: { try await vault.signChange($0, confirmed: LAContext()) },
-            save: { pairing, secrets in
-                let steps = try await vault.finish(pairing, saving: secrets)
-                added = pairing.addedPerson()
-                return steps
-            }
-        )
-        XCTAssertTrue(other.finished)
-        await model.load()
-        return try XCTUnwrap(added)
-    }
-
     private func addKimOnThePhone() async throws -> OtherDevice {
         let kim = try OtherDevice(person: "Kim", makePairingLink: table.makeLink)
         let isNamed = await model.setOwnName("Ana")

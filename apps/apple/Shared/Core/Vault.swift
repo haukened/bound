@@ -259,6 +259,8 @@ actor Vault: NearbyStorage, RelayStorage {
     /// the file must wait.
     private func open(_ key: SealedFileKey) throws -> OpenedFileKey? {
         let (keys, _) = try current()
+        // The core has the prekeys for people.
+        if key.isFromPerson { return OpenedFileKey(inner: try keys.open(key), prekey: Data()) }
         for name in try keychain.names() where name.hasPrefix(Item.prekeys(from: key.sender)) {
             guard let batch = try keychain.read(name), let place = findPrekey(keys: batch, prekey: key.prekey) else { continue }
             return OpenedFileKey(inner: try keys.open(key), prekey: Self.key(place, of: batch))

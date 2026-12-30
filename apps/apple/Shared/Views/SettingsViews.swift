@@ -12,6 +12,20 @@ struct SwitchRow: View {
     }
 }
 
+/// Whether people nearby can see this device.
+struct ShownToPeopleCard: View {
+    @AppStorage(ShownToPeople.setting, store: Lifetime.settings) private var isOn = true
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.small) {
+            Card { SwitchRow(title: "Show me to people nearby", detail: "On this \(deviceKind)", isOn: $isOn) }
+            if !isOn { Text("People can reach you only through your relay.").font(.subheadline).foregroundStyle(Color.boundTextSecondary) }
+        }
+        .onChange(of: isOn) { Task { await model.load() } }
+    }
+}
+
 /// Which Bound this is, and the log for finding out what's wrong with it. Needs a `NavigationStack`
 /// around it.
 struct HelpCard: View {

@@ -90,6 +90,7 @@ final class AppModel {
 
     /// Whether a file's device can be reached now, and how.
     func reach(of file: TransferInfo) -> TransferInfo.Reach {
+        if let person = file.person { return reach(of: person, isSending: file.isSending) }
         guard case .ready(let identity) = stage, let (sender, receiver) = identity.ends(of: file) else { return file.isSending ? .away : .removed }
         guard sender.rules.sends, receiver.rules.receives else { return .turnedOff }
         if nearby.devices.contains(file.device) { return .nearby }
@@ -110,6 +111,49 @@ final class AppModel {
         case (nil, .offline): return .relayOffline
         case (nil, .refused), (nil, .wrongTime), (nil, .turnedOff): return away
         }
+    }
+
+    /// Only directly, as nothing goes through people's relays yet.
+    private func reach(of person: Data, isSending: Bool) -> TransferInfo.Reach {
+        guard case .ready(let identity) = stage, let known = people?.people.first(where: { $0.id == person }) else { return .removed }
+        guard known.status == .ready else { return .paused }
+        guard let rules = identity.devices().first(where: \.isThisDevice)?.rules, isSending ? rules.sends : rules.receives else { return .turnedOff }
+        return nearby.people.contains(person) ? .nearby : away
+    }
+
+    /// What to call whoever sent a file or gets it: a person, or one of the owner's devices.
+    func name(of file: TransferInfo) -> String {
+        if let person = file.person { return people?.people.first { $0.id == person }?.name ?? "Removed person" }
+        return if case .ready(let identity) = stage { identity.name(of: file.device) } else { "Removed device" }
+    }
+
+    /// A few words about where a file is.
+    func status(of file: TransferInfo) -> String {
+        var elsewhere: String?
+        if let device = file.elsewhere?.device, case .ready(let identity) = stage { elsewhere = identity.name(of: device) }
+        return file.shownStatus(with: name(of: file), elsewhere: elsewhere, reach: reach(of: file))
+    }
+
+    /// Everybody that this device could send to: those nearby first, then by when something last went to
+    /// them. Sending to some can be paused.
+    var receivingPeople: [PersonInfo] {
+        guard case .ready(let identity) = stage, identity.devices().first(where: \.isThisDevice)?.rules.sends == true, let people else { return [] }
+        let sent = files.all.reduce(into: [Data: UInt64]()) { sent, file in
+            if file.isSending, let person = file.person { sent[person] = max(sent[person] ?? 0, file.createdAt) }
+        }
+        let places = people.people.enumerated().map { place, person in
+            (person: person, isNear: nearby.people.contains(person.id), sent: sent[person.id] ?? 0, place: place)
+        }
+        return places.sorted { one, other in
+            if one.isNear != other.isNear { return one.isNear }
+            return one.sent == other.sent ? one.place < other.place : one.sent > other.sent
+        }.map(\.person)
+    }
+
+    /// Whether there's anybody or anything to send to.
+    var canSend: Bool {
+        guard case .ready(let identity) = stage else { return false }
+        return !identity.receivers.isEmpty || receivingPeople.contains { $0.status == .ready }
     }
 
     /// Whether the owner can still say yes or no to a file.
@@ -485,11 +529,20 @@ final class AppModel {
         stage = .ready(opened.identity)
         await files.refresh()
         if let signer = try? await vault.signer(), !inBackground { relay.use(opened.identity, signer: signer) }
-        // With no other device ever, there's nobody to look for, and no reason to ask for Local
-        // Network. A removed one still has to hear about it.
-        guard opened.identity.hadOthers(), !inBackground else { return nearby.stop() }
+        // With no other device ever, and no people, there's nobody to look for, and no reason to ask for
+        // Local Network. A removed device still has to hear about it.
+        let hasOthers = opened.identity.hadOthers() || people?.people.isEmpty == false
+        guard hasOthers, !inBackground else { return nearby.stop() }
+        let known = ShownToPeople.isOn ? await nearbyPeople() : nil
         if let signer = try? await vault.signer(), let transfers = try? await vault.transfers(), !inBackground {
-            nearby.use(opened.identity, signer: signer, transfers: transfers)
+            nearby.use(opened.identity, signer: signer, transfers: transfers, people: known)
+        }
+    }
+
+    private func nearbyPeople() async -> NearbyPeople? {
+        do { return try await vault.withPeople { try $0.nearbyPeople(store: $1, signer: $2) } } catch {
+            log.error("Not looking for people", .error(error))
+            return nil
         }
     }
 
@@ -518,6 +571,13 @@ final class AppModel {
             return Problem(title: "\(failure)", detail: "Restart this \(deviceKind), then try again.")
         }
     }
+}
+
+/// Whether people nearby can see this device, and it looks for them. Each device has its own setting, and
+/// the share sheet follows it.
+enum ShownToPeople {
+    static let setting = "shownToPeople" + (profile.map { "-\($0)" } ?? "")
+    static var isOn: Bool { Lifetime.settings?.object(forKey: setting) as? Bool ?? true }
 }
 
 private enum SeenChanges {

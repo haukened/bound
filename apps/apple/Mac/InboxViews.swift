@@ -37,6 +37,7 @@ struct SettingsView: View {
                 LifetimeRow(title: "Files expire after", lifetime: $lifetime)
                 NotificationsRow(setting: Notices.setting, store: FolderInbox.settings)
             }
+            ShownToPeopleCard()
             UpdatesCard()
             RecoveryKeyCard()
             RelayCard()
@@ -87,7 +88,7 @@ struct ChooseFolderButton: View {
 private struct SaveAutomaticallyRow: View {
     @AppStorage(FolderInbox.Setting.savesAutomatically, store: FolderInbox.settings) private var savesAutomatically = false
 
-    var body: some View { SwitchRow(title: "Save automatically", isOn: $savesAutomatically) }
+    var body: some View { SwitchRow(title: "Save automatically", detail: "Only from your own devices", isOn: $savesAutomatically) }
 }
 
 private struct OpenAtLoginRow: View {

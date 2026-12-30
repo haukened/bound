@@ -8,6 +8,8 @@ final class MemoryNetwork {
     fileprivate var lastNumber: UInt64 = 0
     /// Loses what a device sends next, and soon breaks that connection. Then it's `false` again.
     var breaksNext = false
+    /// Everything that was ever advertised, oldest first.
+    fileprivate(set) var advertised: [AdvertisedName] = []
     var connections: Int { links.values.map(\.others.count).reduce(0, +) / 2 }
 
     /// Breaks every connection. New ones can be made.
@@ -18,7 +20,7 @@ final class MemoryNetwork {
     func makeLink(handle: @escaping (NearbyLink.Event) -> Void) -> any Link { MemoryLink(self, handle) }
 
     fileprivate func tellNames() {
-        for link in links.values { link.tell(.names(Set(links.keys))) }
+        for link in links.values { link.tell(.names(links.mapValues { $0.name?.tags ?? [] })) }
     }
 }
 
@@ -26,7 +28,7 @@ final class MemoryNetwork {
 private final class MemoryLink: Link {
     private let network: MemoryNetwork
     private let handle: (NearbyLink.Event) -> Void
-    private var name: String?
+    fileprivate private(set) var name: AdvertisedName?
     fileprivate var others: [UInt64: MemoryLink] = [:]
 
     init(_ network: MemoryNetwork, _ handle: @escaping (NearbyLink.Event) -> Void) { (self.network, self.handle) = (network, handle) }
@@ -36,12 +38,13 @@ private final class MemoryLink: Link {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.handle(event) } }
     }
 
-    func start(as name: String) { rename(to: name) }
+    func start(as name: AdvertisedName) { rename(to: name) }
 
-    func rename(to name: String) {
-        if let old = self.name { network.links[old] = nil }
+    func rename(to name: AdvertisedName) {
+        if let old = self.name { network.links[old.name] = nil }
         self.name = name
-        network.links[name] = self
+        network.links[name.name] = self
+        network.advertised.append(name)
         network.tellNames()
     }
 
@@ -84,7 +87,7 @@ private final class MemoryLink: Link {
 
     func stop() {
         closeAll(except: nil)
-        if let name { network.links[name] = nil }
+        if let name { network.links[name.name] = nil }
         network.tellNames()
     }
 }
