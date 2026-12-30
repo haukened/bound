@@ -49,6 +49,13 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
         audit("person-near")
         pickPhoto()
+        // While the sheet slides in, contrast is measured in the wrong places.
+        let title = app.staticTexts["Send to"]
+        var place = CGRect.zero
+        wait(for: "the sheet to stand still") {
+            defer { place = title.frame }
+            return title.frame == place
+        }
         audit("send-to-person")
         send()
         wait(for: "the offer") { sam.files.first?.status == .waiting }

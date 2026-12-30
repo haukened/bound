@@ -71,6 +71,33 @@ final class PeopleNearbyTests: AppTestCase {
         wait(for: "the third offer") { self.sam.files.contains { $0.status == .waiting } }
     }
 
+    func testShareWithAPerson() throws {
+        try addSam()
+        app.buttons["Done"].tap()
+        try sam.meetOthers()
+        let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
+        photos.launch()
+        if photos.buttons["Continue"].waitForExistence(timeout: 5) { photos.buttons["Continue"].tap() }
+        XCTAssertTrue(photos.buttons["Select"].waitForExistence(timeout: 30))
+        photos.buttons["Select"].tap()
+        tapPhotos(1, in: photos)
+        photos.buttons["Share"].firstMatch.tap()
+        let bound = photos.cells["Bound"].firstMatch
+        XCTAssertTrue(bound.waitForExistence(timeout: 30))
+        bound.tap()
+        let row = photos.buttons["Sam, Nearby"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertFalse(photos.buttons["Send"].isEnabled)
+        row.tap()
+        capture("99-share")
+        photos.buttons["Send"].tap()
+        wait(for: "the offer") { self.sam.files.first?.status == .waiting }
+        try sam.accept(sam.files[0])
+        XCTAssertTrue(photos.staticTexts["Delivered"].firstMatch.waitForExistence(timeout: 30))
+        photos.buttons["Done"].tap()
+        photos.terminate()
+    }
+
     /// Also with "Save automatically", and nothing of theirs is shown before the owner wants it.
     func testAPersonsFileAlwaysAsks() throws {
         try addSam()
