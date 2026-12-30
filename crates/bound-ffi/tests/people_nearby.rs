@@ -8,8 +8,24 @@ mod changes;
 mod common;
 #[path = "people_nearby/far.rs"]
 mod far;
+#[path = "people_nearby/old.rs"]
+mod old;
+#[path = "v0.2/peer.rs"]
+mod peer;
 #[path = "people_nearby/privacy.rs"]
 mod privacy;
+
+/// What `v0.2/program.rs` has for v0.2.
+mod version {
+    use super::*;
+
+    pub fn accepting(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Arc<NearbyConnection> {
+        NearbyConnection::accepting(identity, signer, transfers, None).unwrap()
+    }
+    pub fn header(request: &RelayRequest) -> &str {
+        &request.header
+    }
+}
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
