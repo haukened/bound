@@ -1,6 +1,6 @@
 # E17: Receiving from people
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E17-01 Approve a person's file
 **As a** recipient **I want** to decide about every file from others **so that** nothing gets onto my device unasked.

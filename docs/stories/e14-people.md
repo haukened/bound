@@ -1,6 +1,6 @@
 # E14: People
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E14-01 Add a person with a code
 **As an** owner **I want** to add a friend by scanning a code **so that** we can send each other files.

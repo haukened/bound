@@ -1,6 +1,6 @@
 # 0007: The relay knows a drop, not who sends
 
-Date: 2026-12-30 · Status: proposed
+Date: 2026-12-30 · Status: accepted
 
 ## Context
 

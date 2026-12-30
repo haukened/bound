@@ -151,11 +151,11 @@ Nobody outside the project has reviewed its security, so v0.1 is labelled experi
 | [E12-02](e12-waking.md) | Send pushes from the relay | L | E7-02, E7-04 |
 | [E12-03](e12-waking.md) | Run a relay without push | S | E12-02 |
 
-## v0.3 (proposed, not approved)
+## v0.3
 
-The stories below belong to the [proposal for v0.3](../plan.md#v03).
+The stories below belong to [v0.3](../plan.md#v03).
 
-### M9 (7 stories, proposed)
+### M9 (7 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -167,7 +167,7 @@ The stories below belong to the [proposal for v0.3](../plan.md#v03).
 | [E14-07](e14-people.md) | Remove a person | M | E14-05 |
 | [E20-02](e20-people-release.md) | Share test vectors for people | M | E9-04 |
 
-### M10 (5 stories, proposed)
+### M10 (5 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -177,7 +177,7 @@ The stories below belong to the [proposal for v0.3](../plan.md#v03).
 | [E16-01](e16-sending-to-people.md) | Choose a person | S | E14-04, E2-02 |
 | [E17-01](e17-receiving-from-people.md) | Approve a person's file | M | E14-04, E5-02, E11-01 |
 
-### M11 (11 stories, proposed)
+### M11 (11 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -193,7 +193,7 @@ The stories below belong to the [proposal for v0.3](../plan.md#v03).
 | [E19-02](e19-relay-for-people.md) | Limit what people can use | M | E19-01, E7-03 |
 | [E19-03](e19-relay-for-people.md) | Keep the list of people | M | E14-05, E7-05 |
 
-### M12 (8 stories, proposed)
+### M12 (8 stories)
 
 | ID | Story | Size | Depends on |
 |---|---|---|---|
@@ -204,7 +204,13 @@ The stories below belong to the [proposal for v0.3](../plan.md#v03).
 | [E18-05](e18-changes-at-the-other-end.md) | Add somebody who started over | S | E14-07 |
 | [E19-04](e19-relay-for-people.md) | Prove what the relay learns | M | E16-03, E17-04, E9-05 |
 | [E20-01](e20-people-release.md) | Keep older versions working | M | E15-03, E17-02, E19-03 |
-| [E20-03](e20-people-release.md) | Have the new cryptography reviewed | L | E9-06, E18-04, E19-04, E20-01 |
+| [E20-03](e20-people-release.md) | Say that v0.3 is experimental | M | E18-04, E19-04, E20-01 |
+
+### After M12 (1 story)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E20-04](e20-people-release.md) | Have the new cryptography reviewed | L | E9-06, E20-02 |
 
 ## Template
 

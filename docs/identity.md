@@ -43,7 +43,7 @@ An unlocked stolen device could enroll an attacker's device or revoke the owner'
 - The recovery key outranks devices. An entry signed by it can undo earlier device-signed entries.
 - If a contact sees two different entries with the same sequence number, sending to that person pauses until a recovery-signed entry resolves it.
 - Contacts are told when a person's devices change.
-- Contacts see each other when they're nearby, once both have added the other. Nobody else nearby is ever shown, and strangers can't tell whose device it is. How contacts recognize each other is [proposed for v0.3](protocol.md#people-nearby).
+- Contacts see each other when they're nearby, once both have added the other. Nobody else nearby is ever shown, and strangers can't tell whose device it is. How contacts recognize each other is [specified for v0.3](protocol.md#people-nearby).
 - Conflicts can also happen innocently, when two devices make changes while apart. The owner resolves either kind with the recovery key.
 
 **Settling a conflict.** The device shows both versions from where they part, and the owner chooses one and enters the 24 words. The recovery key then signs the first entry of that version, in place of the device that did. Its hash stays the same, so the changes after it remain valid, and every other device adopts that version when it next connects.
@@ -87,7 +87,7 @@ v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([prot
 
 ## People in v0.3
 
-> **Proposed, not approved.** Nothing here is built, and it doesn't change v0.1 or v0.2.
+> **For v0.3, not built yet.** It doesn't change v0.1 or v0.2.
 
 "Contact" and "person" mean the same. Apps say "person".
 
@@ -122,6 +122,6 @@ The other side hears of any of this only from the person's devices, directly or 
 
 ## Open questions
 
-- How the contact list is backed up. An answer is [proposed for v0.3](#people-in-v03).
-- How contacts are verified when they can't meet in person. [Proposed](decisions/0010-add-people-in-person-only.md): not in v0.3.
+- How the contact list is backed up. [From v0.3](#people-in-v03), with the relay.
+- How contacts are verified when they can't meet in person. [Not in v0.3](decisions/0010-add-people-in-person-only.md).
 - Whether personal identities need an optional second approval for enrollment.

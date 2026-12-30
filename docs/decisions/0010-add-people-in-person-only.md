@@ -1,6 +1,6 @@
 # 0010: v0.3 adds people in person only
 
-Date: 2026-12-30 · Status: proposed
+Date: 2026-12-30 · Status: accepted
 
 ## Context
 

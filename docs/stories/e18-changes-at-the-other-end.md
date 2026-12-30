@@ -1,6 +1,6 @@
 # E18: Changes at the other end
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E18-01 Follow somebody's devices
 **As an** owner **I want** to know when a person's devices change **so that** I notice if something is wrong.

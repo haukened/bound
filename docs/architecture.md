@@ -227,7 +227,7 @@ Hardware keys can't move to another device, so Bound's data is excluded from bac
 
 ## People
 
-> **Proposed for v0.3, not approved.** Nothing here is built, and it changes nothing for v0.1 and v0.2.
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
 
 Everything new goes where the same kind of thing is now. No crate or port changes its place, and no new library is needed.
 

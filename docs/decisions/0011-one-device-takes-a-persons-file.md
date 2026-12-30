@@ -1,6 +1,6 @@
 # 0011: One device takes a file, and two may when they're apart
 
-Date: 2026-12-30 · Status: proposed
+Date: 2026-12-30 · Status: accepted
 
 ## Context
 

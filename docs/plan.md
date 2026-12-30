@@ -146,7 +146,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 
 ## v0.3
 
-> **Proposed, not approved.** Written on 2026-12-30 for the owner to decide. Nothing is built before that. Every part of the other documents that belongs to it says so too.
+> **Not built yet.** The owner decided the six questions below on 2026-12-30. Work starts after v0.2.
 
 **Goal:** two people who know each other can send each other files. They add each other once, in person. From then on it works next to each other without internet, or from anywhere through the recipient's own relay.
 
@@ -154,16 +154,16 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 
 **Out:** adding somebody from afar, sending to several people at once, groups, "Save automatically" for files from people, fetching from the sender's relay, relays that talk to each other, sending to one chosen device of a person, a policy for whom a device may send to, Android, Windows and NFC.
 
-### What the owner has to decide
+### What the owner decided
 
-| # | Question | Options | Recommendation | What it costs |
+| # | Question | Options | Decided | What it costs |
 |---|---|---|---|---|
 | 1 | Where does a file for somebody else wait, and is it all right that it's uploaded, encrypted, before they approve? ([0006](decisions/0006-files-wait-at-the-recipients-relay.md)) | **a)** At the recipient's relay, from their storage. **b)** Also at the sender's. **c)** Nothing is uploaded before approval | **a** | People without a relay receive only from people nearby. **b** adds a large story and more to test. With **c** the sender has to stay online |
 | 2 | Can somebody be added from afar? ([0010](decisions/0010-add-people-in-person-only.md)) | **a)** Not in v0.3. **b)** With a code compared over a call | **a** | People who live apart have to meet once. **b** adds one or two large stories, and shouldn't ship without outside review |
 | 3 | May the relay's operator know who sends? ([0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)) | **a)** Only "the same person as before". **b)** Everybody's identity. **c)** Not even that | **a** | About one story more than **b**. **c** would be the largest part of v0.3 |
 | 4 | Can files from chosen people be saved without asking? | **a)** No. **b)** A switch for each person, off at first | **a** | A tap for each file, also between partners. **b** is a small story and can come later |
 | 5 | Is somebody told that they were removed? | **a)** No, their files just stop with "no longer available". **b)** Yes | **a** | They may wonder or guess. **b** needs a message that a removed person's app has to be allowed to fetch |
-| 6 | Who may get v0.3 before somebody outside the project has reviewed it? | **a)** Testers, labelled experimental. **b)** Everybody, labelled experimental. **c)** Nobody | **a** | A public release waits for a reviewer, and maybe a budget. With **b**, other people's files depend on designs that nobody else has checked |
+| 6 | Who may get v0.3 before somebody outside the project has reviewed it? | **a)** Testers, labelled experimental. **b)** Everybody, labelled experimental. **c)** Nobody | **b** | Other people's files depend on designs that nobody else has checked. The recommendation was **a**. The review goes on being wanted, but the release doesn't wait for it |
 
 Everything else in the proposal follows from the documents, or is a detail that can change later without breaking anything.
 
@@ -188,7 +188,7 @@ Everything else in the proposal follows from the documents, or is a detail that 
 | Relay | E19-01 | E19-03, E19-02 | E17-04 |
 | Apps | E14-02 to E14-04, E14-07 | E15-02, E16-01, E17-01 | E14-06, E16-03, E16-04, E17-05 |
 
-4. **M12** after that. Within it, E18-02, E18-03, E18-05 and E19-04 can go next to each other. E20-03, the review, comes last, but the reviewer can start with the protocol after step 2.
+4. **M12** after that. Within it, E18-02, E18-03, E18-05 and E19-04 can go next to each other. E20-03, our own check and the label, comes last. The outside review ([E20-04](stories/e20-people-release.md)) can start after step 2, and the release doesn't wait for it.
 
 In M10 and M11 the core and the apps change the same files of the iPhone and Mac app, so there they take turns. v0.3 starts after v0.2's M8, because it uses receiving on the iPhone, background downloads and push.
 
@@ -209,18 +209,20 @@ In M10 and M11 the core and the apps change the same files of the iPhone and Mac
 - **Old against new:** the released v0.2 app core and relay run against v0.3 ([E20-01](stories/e20-people-release.md)).
 - **Search for traces:** the test that searches the relay for marked names gets marked people and devices too ([E19-04](stories/e19-relay-for-people.md)).
 - **On real devices:** adding, nearby, without shared Wi-Fi, notifications, and M11's walk, with two people. A recording of the network by a third device is checked for anything that lasts.
-- **From outside:** the [new uses of cryptography](protocol.md#new-uses-of-cryptography) that need it.
+- **From outside:** the [new uses of cryptography](protocol.md#new-uses-of-cryptography) that need it. The release doesn't wait for this, and says so.
 
 ### v0.3 decisions
 
 | Date | Decision |
 |---|---|
-| Proposed | Files wait at the recipient's relay, from their storage ([0006](decisions/0006-files-wait-at-the-recipients-relay.md)) |
-| Proposed | The relay knows a key for each pair of people, not the sender ([0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)) |
-| Proposed | People nearby recognize each other by tags that change every 15 minutes ([0008](decisions/0008-recognizing-people-nearby.md)) |
-| Proposed | The list of people is separate from the identity log ([0009](decisions/0009-people-list-outside-the-identity-log.md)) |
-| Proposed | People are added in person only ([0010](decisions/0010-add-people-in-person-only.md)) |
-| Proposed | One device takes a file, and two may if they're apart ([0011](decisions/0011-one-device-takes-a-persons-file.md)) |
+| 2026-12-30 | Files wait at the recipient's relay, from their storage ([0006](decisions/0006-files-wait-at-the-recipients-relay.md)) |
+| 2026-12-30 | The relay knows a key for each pair of people, not the sender ([0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)) |
+| 2026-12-30 | People nearby recognize each other by tags that change every 15 minutes ([0008](decisions/0008-recognizing-people-nearby.md)) |
+| 2026-12-30 | The list of people is separate from the identity log ([0009](decisions/0009-people-list-outside-the-identity-log.md)) |
+| 2026-12-30 | People are added in person only ([0010](decisions/0010-add-people-in-person-only.md)) |
+| 2026-12-30 | One device takes a file, and two may if they're apart ([0011](decisions/0011-one-device-takes-a-persons-file.md)) |
+| 2026-12-30 | Files from people are never saved without asking, and nobody is told that they were removed |
+| 2026-12-30 | v0.3 goes to everyone before an outside review, labelled experimental |
 
 ## Risks
 

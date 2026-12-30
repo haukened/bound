@@ -1,6 +1,6 @@
 # 0008: Recognizing people nearby
 
-Date: 2026-12-30 · Status: proposed
+Date: 2026-12-30 · Status: accepted
 
 ## Context
 

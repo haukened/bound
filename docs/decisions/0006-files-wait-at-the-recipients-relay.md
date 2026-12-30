@@ -1,6 +1,6 @@
 # 0006: Files for another person wait at that person's relay
 
-Date: 2026-12-30 · Status: proposed
+Date: 2026-12-30 · Status: accepted
 
 ## Context
 

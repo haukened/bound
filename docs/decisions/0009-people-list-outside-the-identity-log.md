@@ -1,6 +1,6 @@
 # 0009: Keep the list of people outside the identity log
 
-Date: 2026-12-30 · Status: proposed
+Date: 2026-12-30 · Status: accepted
 
 ## Context
 

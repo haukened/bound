@@ -1,6 +1,6 @@
 # E16: Sending to people
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E16-01 Choose a person
 **As a** sender **I want** people in "Send to" **so that** sending to them is like sending to my own devices.

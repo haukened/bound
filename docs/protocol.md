@@ -182,7 +182,7 @@ Both carry the same messages, framed as in [LAN](#lan). The connecting device tr
 
 ## Adding a person
 
-Planned for v0.3, where [the details are proposed](#people). It uses the same steps to open a channel as [enrollment](#enrollment), with a separate code made for adding a person. Nothing is added to either device list.
+Planned for v0.3, as [specified here](#people). It uses the same steps to open a channel as [enrollment](#enrollment), with a separate code made for adding a person. Nothing is added to either device list.
 
 1. Each side sends its identity log and display name inside the channel.
 2. Each side checks the other's log, and that the device it's talking to is active in it.
@@ -443,7 +443,7 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 ## People
 
-> **Proposed for v0.3, not approved.** Nothing in this section is built, and it changes nothing for v0.1 and v0.2. Only the codes and channels for adding a person exist already, with their tests.
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. Only the codes and channels for adding a person exist already, with their tests.
 
 A is one person and B the other. Each has an identity with up to 32 devices. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
 

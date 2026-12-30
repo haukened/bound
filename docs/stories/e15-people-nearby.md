@@ -1,6 +1,6 @@
 # E15: People nearby
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E15-01 See people who are near
 **As an** owner **I want** to see people I've added when they're near **so that** I can send to them directly.

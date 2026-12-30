@@ -52,9 +52,9 @@ Status: draft, not independently reviewed
 | False updates of the Mac app | The app and the list of versions are both signed, with a key that isn't on GitHub | E13-03 |
 | Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |
 
-### People (v0.3, proposed)
+### People (v0.3)
 
-> **Proposed for v0.3, not approved.** Nothing here is built, and it changes nothing for v0.1 and v0.2.
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
 
 | Threat | Control | Stories |
 |---|---|---|

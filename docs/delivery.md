@@ -99,7 +99,7 @@ Every limit is configurable. These are the defaults:
 
 ## Sending to people
 
-> **Proposed for v0.3, not approved.** Nothing here is built, and it changes nothing for v0.1 and v0.2.
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
 
 **The way of a file**, from Ana to Sam:
 
@@ -147,6 +147,6 @@ If Sam's share for Ana is full, her app says "Not sent, Sam's relay is full" and
 
 ## Open questions
 
-- Quotas per contact. An answer is [proposed for v0.3](#limits-for-people).
+- Quotas per contact. [Specified for v0.3](#limits-for-people).
 - Whether to pad the number of wrapped keys and the file size.
-- Whether the relay needs to know which device sent a contact transfer. [Proposed](decisions/0007-the-relay-knows-a-drop-not-a-sender.md): no.
+- Whether the relay needs to know which device sent a contact transfer. [No](decisions/0007-the-relay-knows-a-drop-not-a-sender.md).

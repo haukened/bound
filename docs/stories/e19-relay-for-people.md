@@ -1,6 +1,6 @@
 # E19: A relay for people
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E19-01 Let my people upload
 **As an** owner **I want** my relay to take files from people I've added **so that** they reach me when I'm away.

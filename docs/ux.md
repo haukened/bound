@@ -231,7 +231,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 
 ## People
 
-> **Proposed for v0.3, not approved.** Nothing here is built, and it changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
 
 **Where.** On the iPhone, People is a tab between Home and History. On the Mac, a button next to Devices opens it. "Contact" is never used on screen.
 

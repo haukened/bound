@@ -1,6 +1,6 @@
 # E20: Ready for other people
 
-Proposed for v0.3, not approved.
+For v0.3, not built yet.
 
 ## E20-01 Keep older versions working
 **As an** owner **I want** to update one device at a time **so that** nothing breaks meanwhile.
@@ -21,11 +21,20 @@ M9 · Size M · Depends on: E9-04 · Spec: [people](../protocol.md#people)
 - Given vectors for adding, notes, the list and its merging, tags, version 2 of the transfer and drop requests, then the code matches them, valid and invalid.
 - Given each milestone, then its vectors exist before the apps use the format.
 
-## E20-03 Have the new cryptography reviewed
+## E20-03 Say that v0.3 is experimental
+**As a** user **I want** to know that nobody outside the project has checked this **so that** I can decide what to send with it.
+
+M12 · Size M · Depends on: E18-04, E19-04, E20-01 · Spec: [new uses](../protocol.md#new-uses-of-cryptography)
+
+- Given each row of that table, then the project has gone through it itself, in writing, and every critical and high finding is fixed before public release.
+- Given nobody outside the project has reviewed it, then the release notes, the help and the first screen for adding a person say "Experimental", and what that means in one sentence.
+- Given the README and the threat model, then neither calls v0.3 secure without saying that.
+
+## E20-04 Have the new cryptography reviewed
 **As a** user **I want** somebody independent to look at it **so that** I can rely on it with other people's files.
 
-M12 · Size L · Depends on: E9-06, E18-04, E19-04, E20-01 · Spec: [new uses](../protocol.md#new-uses-of-cryptography)
+After M12 · Size L · Depends on: E9-06, E20-02 · Spec: [new uses](../protocol.md#new-uses-of-cryptography)
 
 - Given each row of that table, then the review says whether it's sound.
-- Given the review, then every critical and high finding is fixed and checked again before public release.
-- Given nobody outside the project has reviewed it, then v0.3 is labelled experimental, and the release notes say so.
+- Given a critical or high finding, then it's fixed, checked again and released before any new feature.
+- Given the review is done and its findings are fixed, then the label "Experimental" goes.
