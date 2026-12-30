@@ -7,7 +7,7 @@ use bound_domain::{Change, DeviceName, EntryHash, Histories, KnownPerson, Signat
 use crate::{BoundError, BoundStore, DeviceSigner, Identity, nearby::unix_now, relay::shown, rng};
 
 /// How often to start over when another process saves at the same time.
-const TRIES: usize = 5;
+pub(crate) const TRIES: usize = 5;
 
 /// Everything about people that a screen shows.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -132,6 +132,8 @@ impl Identity {
     }
 
     /// Removes a person, and destroys the keys that this device had for them. Needs nobody's presence.
+    /// Connections with them end at their next `tick`. Then call `Transfers::list`, which deletes the
+    /// files that were on their way.
     pub fn remove_person(&self, store: &BoundStore, signer: Arc<dyn DeviceSigner>, person: Vec<u8>) -> Result<(), BoundError> {
         let person = read_id(person)?;
         change(store, self.keeper(signer), |people| people.remove(person, unix_now())).map(drop)
@@ -179,6 +181,11 @@ impl PendingPeople {
 }
 
 impl Identity {
+    /// For looking at the list, without signing anything.
+    pub(crate) fn reader(&self) -> Keeper {
+        Keeper { me: self.me, log: self.log.clone(), secrets: self.secrets.clone(), sign: Arc::new(|_| None) }
+    }
+
     pub(crate) fn keeper(&self, signer: Arc<dyn DeviceSigner>) -> Keeper {
         let sign = Arc::new(move |bytes: &[u8]| Some(Signature(signer.sign(bytes.into())?.try_into().ok()?)));
         Keeper { me: self.me, log: self.log.clone(), secrets: self.secrets.clone(), sign }
@@ -246,6 +253,6 @@ fn newest(notes: &[LastNote]) -> Option<&LastNote> {
     notes.iter().max_by_key(|note| note.time)
 }
 
-fn read_id(person: Vec<u8>) -> Result<EntryHash, BoundError> {
+pub(crate) fn read_id(person: Vec<u8>) -> Result<EntryHash, BoundError> {
     person.try_into().map(EntryHash).map_err(|_| BoundError::Invalid)
 }

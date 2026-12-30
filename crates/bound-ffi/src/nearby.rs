@@ -1,18 +1,21 @@
-//! Direct connections to the owner's other devices on the same network.
+//! Direct connections to the owner's other devices and to people on the same network.
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use bound_client::{Advertisement, Contact, ContactStore, NewPrekeys, PeopleStore, PrekeyBatch, PrekeySecret, PrekeyStore, Synced, removed_people};
-use bound_domain::{DeviceId, IdentityLog, People, PublicKey, Signature, TransferId};
+use bound_client::{
+    Advertisement, Contact, ContactStore, Keeper, NewPrekeys, PeopleStore, PrekeyBatch, PrekeyStore, Synced, removed_people, whole_log,
+};
+use bound_domain::{DeviceId, EntryHash, Histories, IdentityLog, NearbyKey, People, PublicKey, Signature, TransferId};
 use bound_lan::{Me, Role, Session, Step};
 
 use crate::{
     BoundError, BoundStore, Identity, Transfers,
-    exchange::{Exchange, PlaceResult, SealedFileKey},
+    exchange::{Exchange, Friend, PlaceResult, SealedFileKey},
     number,
     people::change,
+    people_nearby::{FoundPerson, Known, Met, NearbyPeople, exchange, is_current, version},
     rng,
 };
 
@@ -40,7 +43,7 @@ pub struct SealedOwnerSecret {
 pub struct OpenedFileKey {
     /// What was inside the ciphertext.
     pub inner: Vec<u8>,
-    /// The private half of the prekey, 32 bytes.
+    /// The private half of the prekey, 32 bytes. Empty if the file is from a person.
     pub prekey: Vec<u8>,
 }
 
@@ -83,6 +86,12 @@ pub enum NearbyStep {
     Ready {
         /// The device.
         device: Vec<u8>,
+    },
+    /// The connection is with a device of this person, and files can go both ways. Call
+    /// `update_transfers`. Nothing else that's for `Ready` applies.
+    ReadyWithPerson {
+        /// The person's ID.
+        person: Vec<u8>,
     },
     /// The other device has been removed from the identity.
     OtherRemoved,
@@ -173,6 +182,15 @@ struct Running {
     sent: Option<People>,
     signer: Arc<dyn DeviceSigner>,
     exchange: Exchange,
+    transfers: Arc<Transfers>,
+    keeper: Keeper,
+    /// Whose nearby keys this side can prove, in the order that the session has them.
+    people: Vec<(EntryHash, NearbyKey)>,
+    role: Role,
+    /// The version of the list that this connection last went by.
+    version: Option<u64>,
+    /// The person on the other side.
+    met: Option<Met>,
 }
 
 #[uniffi::export]
@@ -180,13 +198,33 @@ impl NearbyConnection {
     /// For a connection that this device makes, with the number from `recognize`.
     #[uniffi::constructor]
     pub fn connecting(identity: &Identity, signer: Arc<dyn DeviceSigner>, secret: u32, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
-        Self::start(Role::Connecting(secret as usize), identity, signer, transfers)
+        Self::start(Role::Connecting(secret as usize), identity, signer, transfers, Vec::new())
     }
 
-    /// For a connection that another device made to this one.
+    /// For a connection that this device makes to a person's, with what `recognize` of the same `people`
+    /// returned.
     #[uniffi::constructor]
-    pub fn accepting(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
-        Self::start(Role::Listening, identity, signer, transfers)
+    pub fn to_person(
+        identity: &Identity,
+        signer: Arc<dyn DeviceSigner>,
+        people: Arc<NearbyPeople>,
+        found: FoundPerson,
+        transfers: Arc<Transfers>,
+    ) -> Result<Arc<Self>, BoundError> {
+        Self::start(Role::ToPerson(found.key as usize), identity, signer, transfers, people.theirs.clone())
+    }
+
+    /// For a connection that another device made to this one. Without `people`, only the owner's own
+    /// devices can connect: leave them out while the owner doesn't want to be seen by people nearby.
+    #[uniffi::constructor(default(people = None))]
+    pub fn accepting(
+        identity: &Identity,
+        signer: Arc<dyn DeviceSigner>,
+        transfers: Arc<Transfers>,
+        people: Option<Arc<NearbyPeople>>,
+    ) -> Result<Arc<Self>, BoundError> {
+        let people = people.map(|people| people.ours.clone()).unwrap_or_default();
+        Self::start(Role::Listening, identity, signer, transfers, people)
     }
 
     /// The connection is open. Works once.
@@ -199,6 +237,9 @@ impl NearbyConnection {
     /// Bytes arrived.
     pub fn received(&self, bytes: &[u8]) -> Vec<NearbyStep> {
         let mut running = self.lock();
+        if let Some(steps) = running.end_if_removed() {
+            return steps;
+        }
         let now = running.started.elapsed();
         let steps = running.session.received(bytes, now);
         running.translate(steps)
@@ -285,28 +326,34 @@ impl NearbyConnection {
     /// Says and asks for whatever is new in the list of transfers. Call on `Ready`, and after the
     /// owner did something. A connection that isn't ready does nothing.
     pub fn update_transfers(&self) -> Result<Vec<NearbyStep>, BoundError> {
-        let Running { session, exchange, .. } = &mut *self.lock();
-        exchange.update(session, unix_now())
+        let running = &mut *self.lock();
+        if let Some(steps) = running.end_if_removed() {
+            return Ok(steps);
+        }
+        running.exchange.update(&mut running.session, unix_now())
     }
 
     /// The network has taken what was sent. Sends more of the file.
     pub fn send_more(&self) -> Vec<NearbyStep> {
-        let Running { session, exchange, started, .. } = &mut *self.lock();
+        let running = &mut *self.lock();
+        if let Some(steps) = running.end_if_removed() {
+            return steps;
+        }
+        let Running { session, exchange, started, .. } = running;
         exchange.send_more(session, started.elapsed())
     }
 
     /// The answer to `OpenFileKey`: what the agreement key found inside, and the 32 bytes of the
     /// prekey. If there's no such prekey, or the agreement key refused, `opened` is `None`, and the
     /// sender learns that the file can't be opened. With `save_automatically`, a new file is
-    /// accepted without asking.
+    /// accepted without asking, unless it's from a person.
     pub fn file_key_opened(&self, transfer: Vec<u8>, opened: Option<OpenedFileKey>, save_automatically: bool) -> Result<Vec<NearbyStep>, BoundError> {
-        let Running { session, exchange, .. } = &mut *self.lock();
         let id = TransferId(transfer.try_into().map_err(|_| BoundError::Invalid)?);
-        let found = match &opened {
-            Some(opened) => Some((opened.inner.as_slice(), PrekeySecret(opened.prekey.as_slice().try_into().map_err(|_| BoundError::Invalid)?))),
-            None => None,
-        };
-        exchange.opened(session, id, found, save_automatically, unix_now())
+        let running = &mut *self.lock();
+        if let Some(steps) = running.end_if_removed() {
+            return Ok(steps);
+        }
+        running.exchange.opened(&mut running.session, id, opened, save_automatically, unix_now())
     }
 
     /// The answer to `PlaceFile`.
@@ -324,10 +371,10 @@ impl NearbyConnection {
         Ok(bound_client::save_conflicting(&mut *store.lock(), other)?)
     }
 
-    /// Notes that the devices were in contact. Call on `Ready` and `OtherIsCurrent`.
+    /// Notes that the owner's devices were in contact. Call on `Ready` and `OtherIsCurrent`.
     pub fn note_contact(&self, store: &BoundStore, now: u64) -> Result<(), BoundError> {
         let running = self.lock();
-        let Some(device) = running.session.other() else {
+        let Some(device) = running.session.other().filter(|_| !running.session.is_with_person()) else {
             return Ok(());
         };
         Ok(store.lock().note_contact(device, Contact { time: now, head: running.session.others_head() })?)
@@ -335,10 +382,15 @@ impl NearbyConnection {
 
     /// Call every second or so.
     pub fn tick(&self) -> Vec<NearbyStep> {
-        let mut running = self.lock();
+        let running = &mut *self.lock();
+        if let Some(steps) = running.end_if_removed() {
+            return steps;
+        }
         let now = running.started.elapsed();
         let steps = running.session.tick(now);
-        running.translate(steps)
+        let mut steps = running.translate(steps);
+        steps.extend(running.exchange.pass_on(&mut running.session, unix_now()).unwrap_or_default());
+        steps
     }
 
     /// Ends the connection. Call it also when the network did, so that another one can go on with a file.
@@ -351,19 +403,50 @@ impl NearbyConnection {
 }
 
 impl NearbyConnection {
-    fn start(role: Role, identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
+    fn start(
+        role: Role,
+        identity: &Identity,
+        signer: Arc<dyn DeviceSigner>,
+        transfers: Arc<Transfers>,
+        people: Vec<(EntryHash, NearbyKey)>,
+    ) -> Result<Arc<Self>, BoundError> {
+        // The keys can be older than the list. Whoever was removed since must not get to see this device's key.
+        let version = version(&transfers.store)?;
+        if !people.is_empty() {
+            let known = transfers.known(&identity.reader())?;
+            if identity.conflicting.is_some() || !are_current(&known, role, &people) {
+                return Err(BoundError::Changed);
+            }
+        }
         let public = identity.log.active(&identity.me).ok_or(BoundError::Invalid)?.device.signing_key;
         let me = Me {
             id: identity.me,
             log: identity.log.clone(),
             secrets: identity.secrets.clone(),
+            people: people.iter().map(|(_, key)| key.clone()).collect(),
             key: Arc::new(ForeignKey { public, signer: signer.clone() }),
         };
-        let exchange = Exchange::new(transfers, signer.clone(), identity.me);
+        let exchange = Exchange::new(transfers.clone(), signer.clone(), identity.me);
+        let keeper = identity.keeper(signer.clone());
         let started = Instant::now();
         let (session, first) = Session::new(role, me, &mut rng(), started.elapsed());
-        let running =
-            Running { session, started, before: identity.log.clone(), first, arrived: Vec::new(), lists: Vec::new(), sent: None, signer, exchange };
+        let running = Running {
+            session,
+            started,
+            before: identity.log.clone(),
+            first,
+            arrived: Vec::new(),
+            lists: Vec::new(),
+            sent: None,
+            signer,
+            exchange,
+            transfers,
+            keeper,
+            people,
+            role,
+            version,
+            met: None,
+        };
         Ok(Arc::new(Self(Mutex::new(running))))
     }
 
@@ -403,15 +486,153 @@ impl Running {
                 NearbyStep::PeopleArrived
             }
             step => {
-                let result = self.exchange.handle(&mut self.session, step, unix_now());
+                let result = match step {
+                    Step::Met(key) => self.meet(key),
+                    Step::TheirLog(run) => self.learn(&run),
+                    Step::Note(signed) => self.hear(&signed),
+                    step => self.exchange.handle(&mut self.session, step, unix_now()),
+                };
                 // If the store fails, starting over on another connection may help.
-                return result.unwrap_or_else(|_| {
-                    let steps = self.session.close();
-                    self.translate(steps)
-                });
+                return result.unwrap_or_else(|_| self.end());
             }
         };
         vec![translated]
+    }
+
+    fn end(&mut self) -> Vec<NearbyStep> {
+        let steps = self.session.close();
+        self.translate(steps)
+    }
+
+    /// Ends the connection if the list changed, and the person isn't in it any more or paused, or their
+    /// device was removed. While it isn't known who connects, that goes for everybody it could be. It also
+    /// ends if the owner's own devices changed, because that can pause people, and changes the keys.
+    fn end_if_removed(&mut self) -> Option<Vec<NearbyStep>> {
+        if self.people.is_empty() || self.session.other().is_some() && self.met.is_none() {
+            return None;
+        }
+        let store = &self.transfers.store;
+        if self.met.is_some() && !is_current(store, &self.keeper.log).is_ok_and(|is_current| is_current) {
+            return Some(self.end());
+        }
+        let is_same = version(store).is_ok_and(|now| now == self.version);
+        if is_same || self.go_by_the_list().is_ok_and(|may_go_on| may_go_on) { None } else { Some(self.end()) }
+    }
+
+    fn go_by_the_list(&mut self) -> Result<bool, BoundError> {
+        let known = self.transfers.known(&self.keeper)?;
+        self.version = known.version;
+        if self.met.is_none() {
+            return Ok(are_current(&known, self.role, &self.people));
+        }
+        Ok(self.befriend(&known, self.exchange.friend.is_some()))
+    }
+
+    /// Whether files can go to and come from the person and device on the other side. If that must already
+    /// be so, or is so now, the files go by what's known of them from here on.
+    fn befriend(&mut self, known: &Known, is_ready: bool) -> bool {
+        let (Some(met), Some(device)) = (&self.met, self.session.other()) else { return false };
+        let Some(person) = known.reachable.get(&met.person) else { return false };
+        let Some(log) = &person.log else { return !is_ready };
+        match log.active(&device) {
+            Some(_) if is_ready => {
+                self.exchange.friend = Some(Friend { id: met.person, log: log.clone(), drops: person.drops(), keeper: self.keeper.clone() });
+                true
+            }
+            Some(_) => true,
+            None => !is_ready && !was_removed(log, device),
+        }
+    }
+
+    /// The other side knows a person's nearby key. That could still be a device that they removed.
+    fn meet(&mut self, key: usize) -> Result<Vec<NearbyStep>, BoundError> {
+        let person = self.people.get(key).ok_or(BoundError::Invalid)?.0;
+        self.met = Some(Met::new(person));
+        if !is_current(&self.transfers.store, &self.keeper.log)? || !self.go_by_the_list()? {
+            return Ok(self.end());
+        }
+        if self.is_known(None)? {
+            return self.tell();
+        }
+        // The note has keys in it, so it has to wait. This owner's log hasn't, and without it neither side
+        // could go first if both have a new device.
+        let steps = self.session.introduce(&whole_log(&self.keeper.log, None), None);
+        Ok(self.translate(steps))
+    }
+
+    /// Whether the other side is one of the person's devices, given what's saved and `log`.
+    fn is_known(&self, log: Option<&IdentityLog>) -> Result<bool, BoundError> {
+        let (Some(met), Some(device)) = (&self.met, self.session.other()) else { return Ok(false) };
+        let known = self.transfers.known(&self.keeper)?;
+        let person = known.reachable.get(&met.person).ok_or(BoundError::NotAllowed)?;
+        let mut histories = person.log.clone().map_or(Histories::NONE, Histories::one);
+        if log.is_some_and(|log| !histories.learn(log)) {
+            return Err(BoundError::Invalid);
+        }
+        Ok(histories.settled().is_some_and(|log| log.active(&device).is_some()))
+    }
+
+    /// Sends this device's note, once it's sure that the other one is the person's.
+    fn tell(&mut self) -> Result<Vec<NearbyStep>, BoundError> {
+        let (Some(met), Some(device)) = (&mut self.met, self.session.other()) else { return Ok(Vec::new()) };
+        if core::mem::replace(&mut met.was_told, true) {
+            return Ok(Vec::new());
+        }
+        let to = (met.person, device);
+        let (note, known) = exchange(&self.transfers.store, &self.keeper, |people, store| {
+            let note = people.write_note(to, &store.person_prekeys(to.0)?, unix_now(), &mut rng())?;
+            let exchanged = note.exchanged.clone();
+            Ok((note, Some(exchanged)))
+        })?;
+        self.version = self.transfers.note_known(&self.keeper, known).version;
+        let steps = self.session.introduce(&note.log, Some(&note.signed));
+        Ok(self.translate(steps))
+    }
+
+    /// Part of the person's log came before their note.
+    fn learn(&mut self, run: &[u8]) -> Result<Vec<NearbyStep>, BoundError> {
+        let met = self.met.as_mut().ok_or(BoundError::Invalid)?;
+        if !met.arriving.add(run)? {
+            return Ok(Vec::new());
+        }
+        let log = core::mem::take(&mut met.arriving).into_log()?;
+        if log.id() != met.person {
+            return Err(BoundError::Invalid);
+        }
+        met.log = Some(log.clone());
+        if self.is_known(Some(&log))? { self.tell() } else { Ok(Vec::new()) }
+    }
+
+    /// The person's note arrived. Everything about it is checked and saved before anything else happens.
+    fn hear(&mut self, signed: &[u8]) -> Result<Vec<NearbyStep>, BoundError> {
+        let (Some(met), Some(device)) = (&self.met, self.session.other()) else { return Err(BoundError::Invalid) };
+        let (from, log) = ((met.person, device), met.log.as_ref());
+        let (is_new, known) = exchange(&self.transfers.store, &self.keeper, |people, store| {
+            let exchanged = people.hear(from, log, signed, &store.last_notes(from.0)?, unix_now(), &mut rng())?;
+            Ok((exchanged.is_some(), exchanged))
+        })?;
+        let known = self.transfers.note_known(&self.keeper, known);
+        self.version = known.version;
+        let mut steps = Vec::new();
+        if is_new {
+            steps.push(NearbyStep::PeopleChanged);
+            // They may have removed the device that sent a file.
+            if self.transfers.forget_removed(&self.keeper)? {
+                steps.push(NearbyStep::TransfersChanged);
+            }
+        }
+        let was_ready = self.exchange.friend.is_some();
+        if !self.befriend(&known, true) {
+            steps.extend(self.end());
+            return Ok(steps);
+        }
+        steps.extend(self.tell()?);
+        if !was_ready {
+            steps.push(NearbyStep::ReadyWithPerson { person: from.0.0.into() });
+            let early = self.session.trust();
+            steps.extend(self.translate(early));
+        }
+        Ok(steps)
     }
 
     fn new_prekeys(&mut self) -> Vec<NewPrekeySecrets> {
@@ -421,6 +642,24 @@ impl Running {
         let new = self.session.make_prekeys(unix_now(), &mut rng()).iter().map(|new| NewPrekeySecrets::of(other, new));
         new.collect()
     }
+}
+
+/// Whether these nearby keys may still be proved.
+fn are_current(known: &Known, role: Role, people: &[(EntryHash, NearbyKey)]) -> bool {
+    people.iter().all(|(id, key)| {
+        known.reachable.get(id).is_some_and(|person| {
+            let details = &person.details;
+            if role == Role::Listening {
+                details.nearby.iter().any(|made| made.key.key == *key)
+            } else {
+                details.their_nearby.iter().any(|made| made.key == *key)
+            }
+        })
+    })
+}
+
+fn was_removed(log: &IdentityLog, device: DeviceId) -> bool {
+    log.devices().any(|(id, record)| *id == device && !record.active)
 }
 
 pub(crate) fn unix_now() -> u64 {

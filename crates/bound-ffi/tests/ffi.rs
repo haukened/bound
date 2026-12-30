@@ -292,7 +292,7 @@ fn exchange_over(count: usize, one: &mut Peer, two: &mut Peer, mut during: impl 
     let connect = |_| {
         [
             NearbyConnection::connecting(&one.app.identity(), one.signer(), secret, one.transfers.clone()).unwrap(),
-            NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone()).unwrap(),
+            NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone(), None).unwrap(),
         ]
     };
     let connections: Vec<_> = (0..count).map(connect).collect();
@@ -331,7 +331,7 @@ fn exchange_over(count: usize, one: &mut Peer, two: &mut Peer, mut during: impl 
 fn connect(one: &mut Peer, two: &mut Peer) -> (Arc<NearbyConnection>, Arc<NearbyConnection>) {
     let secret = one.app.identity().recognize(&two.app.identity().advertised_name(1_000).unwrap(), 1_100).unwrap();
     let from = NearbyConnection::connecting(&one.app.identity(), one.signer(), secret, one.transfers.clone()).unwrap();
-    let to = NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone()).unwrap();
+    let to = NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone(), None).unwrap();
     let first = [from.opened(), to.opened()];
     talk_over([&from, &to], [one, two], first);
     (from, to)

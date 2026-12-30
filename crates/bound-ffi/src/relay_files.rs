@@ -99,10 +99,10 @@ impl Files {
 
     /// From when on the relay should have more of this file, as far as the owner's rules go.
     fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, now: u64) -> Option<u64> {
-        let head_start = if self.nearby.as_ref()?.contains(&transfer.other) { HEAD_START_SECONDS } else { 0 };
-        let may_go = transfer.state == TransferState::Waiting
-            && !bound_client::has_expired(transfer.expires_at, now)
-            && may_use_relay(log, me, transfer.other);
+        let other = transfer.other.device()?;
+        let head_start = if self.nearby.as_ref()?.contains(&other) { HEAD_START_SECONDS } else { 0 };
+        let may_go =
+            transfer.state == TransferState::Waiting && !bound_client::has_expired(transfer.expires_at, now) && may_use_relay(log, me, other);
         may_go.then(|| transfer.created_at.saturating_add(head_start))
     }
 }
@@ -146,7 +146,7 @@ impl Running {
         if self.is_in_conflict()? {
             return Ok(Vec::new());
         }
-        let all = self.files.transfers.store.lock().transfers().map_err(stored)?;
+        let all = self.files.transfers.with_devices().map_err(stored)?;
         let mut steps = self.work_with_system(&all, now)?;
         // What the system has downloaded can be put together without the relay.
         if self.is_connected || self.incoming.by_system.is_some() {

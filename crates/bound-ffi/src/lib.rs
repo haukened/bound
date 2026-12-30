@@ -8,9 +8,11 @@
 
 mod conflict;
 mod exchange;
+mod given;
 mod nearby;
 mod pairing;
 mod people;
+mod people_nearby;
 mod recovery;
 mod relay;
 mod relay_files;
@@ -22,6 +24,7 @@ pub use exchange::{PlaceResult, SealedFileKey};
 pub use nearby::*;
 pub use pairing::*;
 pub use people::{PendingPeople, People, PersonDeviceChange, PersonDeviceChangeKind, PersonInfo, PersonStatus};
+pub use people_nearby::{FoundPerson, NearbyPeople};
 pub use recovery::*;
 pub use relay::*;
 pub use transfers::*;
@@ -60,9 +63,10 @@ pub enum BoundError {
     WrongWords,
     /// This object has already done its one job.
     Finished,
-    /// The devices may not send to each other, or one was removed.
+    /// The devices may not send to each other, or one was removed. Or sending to a person is paused.
     NotAllowed,
-    /// There's no key to encrypt a file with for the other device. Connecting to it brings some.
+    /// There's no key to encrypt a file with for the other device, or for any of a person's. Connecting
+    /// to one brings some.
     NoPrekeys,
 }
 

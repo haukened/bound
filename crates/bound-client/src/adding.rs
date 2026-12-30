@@ -9,15 +9,15 @@ use bound_domain::{
     SignedPart, Standing, is_signed_by,
 };
 use bound_wire::{
-    LogHead, NoteContents, PersonMessage as Message, PersonProof, UnsignedPart, decode_person_message, encode_note_contents, encode_person_message,
+    NoteContents, PersonMessage as Message, PersonProof, UnsignedPart, decode_person_message, encode_note_contents, encode_person_message,
     encode_signed_note, note_to_sign, person_proof_to_sign,
 };
 use rand_core::CryptoRng;
 
 use crate::{
-    LastNote, NewFallback, NewPrekeys, OwnPeople, PrekeyBatch, PrekeySecret,
+    OwnPeople, PrekeySecret,
     channel::{Channel, Refused},
-    people::{Keeper, newest_fallbacks},
+    people::{Exchanged, Keeper, head_of, last_note, newest_fallbacks},
     read_note, relay_address,
 };
 
@@ -56,14 +56,7 @@ pub struct NewPerson {
     pub name: DeviceName,
     /// The list with only them in it.
     pub(crate) version: People,
-    /// When it was, in seconds since 1970.
-    pub(crate) time: u64,
-    pub(crate) note: LastNote,
-    pub(crate) prekeys: Option<PrekeyBatch>,
-    /// The number of this device's note to them.
-    pub(crate) sent: u64,
-    /// The private halves of what's in it. A fallback has no device.
-    pub(crate) own_prekeys: Vec<(Option<DeviceId>, PrekeySecret)>,
+    pub(crate) exchanged: Exchanged,
 }
 
 /// What to do next while adding a person.
@@ -317,17 +310,8 @@ impl Adding {
     fn introduce(&self, by: &Keeper, other: &Other, time: u64, rng: &mut impl CryptoRng) -> Result<(Made, NoteContents), CannotAdd> {
         let (drops, nearby) = by.new_keys(self.details_of(&other.id), time, rng)?;
         let sent = self.people.notes_sent(&other.id).checked_add(1).ok_or(CannotAdd::Failed)?;
-        let sign = |bytes: &[u8]| (by.sign)(bytes).ok_or(CannotAdd::Failed);
-        let (mut own_prekeys, mut prekeys) = (Vec::new(), Vec::new());
-        for (device, _) in other.log.devices().filter(|(_, record)| record.active) {
-            let new = NewPrekeys::for_person(by.me, *device, time, rng)?;
-            prekeys.push(new.signed(sign(&new.to_sign())?));
-            own_prekeys.extend(new.secrets.into_iter().map(|secret| (Some(*device), secret)));
-        }
-        prekeys.sort_by_key(|signed| signed.batch.sender);
-        let fallback = NewFallback::new(by.me, other.id, time, rng)?;
-        let fallbacks = vec![fallback.signed(sign(&fallback.to_sign())?)];
-        own_prekeys.push((None, fallback.secret));
+        // Their other devices never get this note, so they start with the fallback.
+        let (prekeys, fallback, own_prekeys) = by.new_prekeys((other.id, other.device), true, None, time, rng)?;
         let note = NoteContents {
             device: by.me,
             number: sent,
@@ -338,8 +322,8 @@ impl Adding {
             drop: DropAt { relay: relay_address(&by.log, &by.secrets), seed: drops.last().ok_or(CannotAdd::Failed)?.seed.clone() },
             nearby: nearby.last().ok_or(CannotAdd::Failed)?.key.clone(),
             prekeys,
-            fallbacks,
-            seen_log: LogHead { sequence: other.log.entries().len() as u64 - 1, hash: other.log.head() },
+            fallbacks: vec![fallback],
+            seen_log: head_of(&other.log),
             seen_nearby: None,
         };
         Ok((Made { time, drops, nearby, sent, own_prekeys }, note))
@@ -353,7 +337,7 @@ impl Adding {
         if note.contents.device != other.device || note.log.settled().is_none() {
             return Err(CannotAdd::Failed);
         }
-        let prekeys = note.prekeys_for(by.me);
+        let (prekeys, last) = (note.prekeys_for(by.me), last_note(&note, made.time));
         let contents = note.contents;
         let before = self.details_of(&other.id);
         let earlier = before.and_then(|before| before.their_nearby.iter().rfind(|key| key.number < contents.nearby.number)).cloned();
@@ -369,25 +353,8 @@ impl Adding {
         let known = self.people.everybody().get(&other.id).and_then(|person| person.details.as_ref());
         let details = by.details(other.id, known.map(|known| known.details.number()), details)?;
         let person = Person { standing, details: Some(KnownPerson { details, log: note.log }) };
-        let last = LastNote {
-            device: contents.device,
-            number: contents.number,
-            time: contents.time,
-            read_at: made.time,
-            name: contents.name,
-            seen_log: contents.seen_log,
-            seen_nearby: contents.seen_nearby,
-        };
-        Ok(NewPerson {
-            person: other.id,
-            name: other.name,
-            version: People::new(None, [(other.id, person)]),
-            time: made.time,
-            note: last,
-            prekeys,
-            sent: made.sent,
-            own_prekeys: made.own_prekeys,
-        })
+        let exchanged = Exchanged { person: other.id, time: made.time, heard: Some((last, prekeys)), sent: made.sent, own_prekeys: made.own_prekeys };
+        Ok(NewPerson { person: other.id, name: other.name, version: People::new(None, [(other.id, person)]), exchanged })
     }
 
     fn details_of(&self, person: &EntryHash) -> Option<&Details> {

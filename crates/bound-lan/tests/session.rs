@@ -54,7 +54,7 @@ fn start() -> (IdentityLog, Vec<OwnerSecret>) {
     (finish(pending, MAC), secrets)
 }
 fn me(first: u8, log: &IdentityLog, secrets: &[OwnerSecret]) -> Me {
-    Me { id: id(first), log: log.clone(), secrets: secrets.to_vec(), key: Arc::new(key(first)) }
+    Me { id: id(first), log: log.clone(), secrets: secrets.to_vec(), people: vec![], key: Arc::new(key(first)) }
 }
 
 /// Passes messages on until both sides have nothing to say. Returns the other steps.

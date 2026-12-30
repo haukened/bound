@@ -4,7 +4,7 @@ use std::{
 };
 
 use bound_client::Greeting;
-use bound_domain::{DeviceId, OwnerSecret};
+use bound_domain::{DeviceId, NearbyKey, OwnerSecret};
 use bound_wire::{Frame, FrameReader, write_frame};
 use rand_core::CryptoRng;
 
@@ -26,8 +26,27 @@ const GREETING_BYTES: usize = 32;
 pub enum Role {
     /// This device connected, after recognizing a name made with the secret of this number.
     Connecting(usize),
+    /// This device connected to another person's, after recognizing a tag made with the nearby key of
+    /// this number.
+    ToPerson(usize),
     /// The other device connected.
     Listening,
+}
+
+/// What this side can prove, and accepts as a proof.
+#[derive(Clone, Default)]
+pub struct Secrets {
+    /// The owner's secrets, oldest first.
+    pub own: Vec<OwnerSecret>,
+    /// Nearby keys. For [`Role::ToPerson`], the ones that people made for this owner. For
+    /// [`Role::Listening`], the ones that the owner made for them.
+    pub people: Vec<NearbyKey>,
+}
+
+impl From<Vec<OwnerSecret>> for Secrets {
+    fn from(own: Vec<OwnerSecret>) -> Self {
+        Self { own, people: Vec::new() }
+    }
 }
 
 /// What happened on a connection.
@@ -36,7 +55,7 @@ pub enum Event {
     /// Send these bytes.
     Send(Vec<u8>),
     /// The channel is open, and the other side has proved that it's this device. Whether it
-    /// belongs to the owner is still to be checked against the log.
+    /// belongs to the owner, or to the person whose key it knows, is still to be checked against the log.
     Open(DeviceId),
     /// A message arrived.
     Message {
@@ -65,7 +84,9 @@ enum Stage {
 /// One connection, fed with bytes from a socket that the platform holds.
 pub struct Connection {
     role: Role,
-    secrets: Vec<OwnerSecret>,
+    secrets: Secrets,
+    /// Whose nearby key both sides proved, if the other side is another person's.
+    person: Option<usize>,
     key: Arc<dyn SigningKey>,
     /// What this side offers.
     protocols: &'static [&'static [u8]],
@@ -75,11 +96,17 @@ pub struct Connection {
 
 impl Connection {
     /// Starts one. Send the bytes that come back.
-    pub fn new(role: Role, secrets: Vec<OwnerSecret>, key: Arc<dyn SigningKey>, rng: &mut impl CryptoRng) -> (Self, Vec<Event>) {
+    pub fn new(role: Role, secrets: impl Into<Secrets>, key: Arc<dyn SigningKey>, rng: &mut impl CryptoRng) -> (Self, Vec<Event>) {
         let greeting = Greeting::new(role != Role::Listening, rng);
         let hello = Event::Send(write_frame(NONCE, greeting.nonce()));
         let stage = Stage::Greeting { greeting, reader: FrameReader::default() };
-        (Self { role, secrets, key, protocols: tls::PROTOCOLS, version: 1, stage }, vec![hello])
+        (Self { role, secrets: secrets.into(), person: None, key, protocols: tls::PROTOCOLS, version: 1, stage }, vec![hello])
+    }
+
+    /// The number of the nearby key that both sides proved, or `None` if it was one of the owner's
+    /// secrets. It counts once the channel is open.
+    pub fn person(&self) -> Option<usize> {
+        self.person
     }
 
     /// The version of the protocol. It counts once the channel is open.
@@ -153,7 +180,7 @@ impl Connection {
         }
         if !*open && !tls.is_handshaking() {
             let key = peer.key().filter(|key| *key != self.key.public()).ok_or(Broken)?;
-            self.version = tls::version(tls).ok_or(Broken)?;
+            self.version = tls::version(tls, self.person.is_some()).ok_or(Broken)?;
             *open = true;
             events.push(Event::Open(DeviceId::of(&key)));
         }
@@ -172,21 +199,36 @@ impl Connection {
             (NONCE, role) => {
                 greeting.receive_nonce(&frame.body).map_err(|_| Broken)?;
                 // The side that connected goes first, so that listening alone reveals nothing.
-                if let Role::Connecting(number) = role {
-                    let secret = self.secrets.get(number).ok_or(Broken)?;
-                    events.push(Event::Send(write_frame(PROOF, &greeting.proof(secret).map_err(|_| Broken)?)));
-                }
+                let proof = match role {
+                    Role::Connecting(number) => greeting.proof(self.secrets.own.get(number).ok_or(Broken)?),
+                    Role::ToPerson(number) => greeting.person_proof(self.secrets.people.get(number).ok_or(Broken)?),
+                    Role::Listening => return Ok(true),
+                };
+                events.push(Event::Send(write_frame(PROOF, &proof.map_err(|_| Broken)?)));
                 Ok(true)
             }
             (PROOF, role) => {
-                let known = greeting.check(&frame.body, &self.secrets).ok_or(Broken)?;
+                let own = || greeting.check(&frame.body, &self.secrets.own);
                 let (mut tls, peer) = match role {
                     Role::Listening => {
-                        let secret = self.secrets.get(known).ok_or(Broken)?;
-                        events.push(Event::Send(write_frame(PROOF, &greeting.proof(secret).map_err(|_| Broken)?)));
+                        let proof = if let Some(secret) = own().and_then(|known| self.secrets.own.get(known)) {
+                            greeting.proof(secret)
+                        } else {
+                            let known = greeting.check_person(&frame.body, &self.secrets.people).ok_or(Broken)?;
+                            self.person = Some(known);
+                            self.protocols = tls::PERSON_PROTOCOLS;
+                            greeting.person_proof(self.secrets.people.get(known).ok_or(Broken)?)
+                        };
+                        events.push(Event::Send(write_frame(PROOF, &proof.map_err(|_| Broken)?)));
                         tls::listen(self.key.clone(), self.protocols)?
                     }
-                    Role::Connecting(number) if number == known => tls::connect(self.key.clone(), self.protocols)?,
+                    Role::Connecting(number) if own() == Some(number) => tls::connect(self.key.clone(), self.protocols)?,
+                    Role::ToPerson(number) => {
+                        let key = self.secrets.people.get(number).ok_or(Broken)?;
+                        greeting.check_person(&frame.body, core::slice::from_ref(key)).ok_or(Broken)?;
+                        self.person = Some(number);
+                        tls::connect(self.key.clone(), tls::PERSON_PROTOCOLS)?
+                    }
                     Role::Connecting(_) => return Err(Broken),
                 };
                 let mut out = Vec::new();

@@ -28,6 +28,8 @@ const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
 /// Both sides must name Bound's protocol, so its connections can't be confused with another's.
 /// The best comes first. Version 2 has more types of message, which version 1 would refuse.
 pub(crate) const PROTOCOLS: &[&[u8]] = &[b"bound/2", b"bound/1"];
+/// Between devices of two people, so that such a connection is never taken for one of the owner's.
+pub(crate) const PERSON_PROTOCOLS: &[&[u8]] = &[b"bound-person/1"];
 /// What comes before a P-256 public key in its standard encoding (SubjectPublicKeyInfo).
 const KEY_PREFIX: [u8; 26] = [
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
@@ -73,11 +75,12 @@ pub(crate) fn listen(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(r
     Ok((connection.into(), peer))
 }
 
-/// The version of Bound's protocol that both sides agreed on, if any.
-pub(crate) fn version(tls: &rustls::Connection) -> Option<u8> {
-    match tls.alpn_protocol()? {
-        b"bound/2" => Some(2),
-        b"bound/1" => Some(1),
+/// The version of Bound's protocol that both sides agreed on, if any: the one for two people or the
+/// one for an owner's devices.
+pub(crate) fn version(tls: &rustls::Connection, is_person: bool) -> Option<u8> {
+    match (tls.alpn_protocol()?, is_person) {
+        (b"bound/2", false) => Some(2),
+        (b"bound/1", false) | (b"bound-person/1", true) => Some(1),
         _ => None,
     }
 }

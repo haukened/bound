@@ -1,4 +1,8 @@
 //! Devices that do what an app does.
+// Each test file uses only some of these.
+#[allow(dead_code)]
+pub mod people;
+
 use std::sync::Arc;
 
 use bound_ffi::*;
@@ -35,10 +39,12 @@ pub struct App {
     pub secrets: Vec<Vec<u8>>,
     pub pairing: Option<Arc<Pairing>>,
     pub finished: bool,
+    /// When people are added, in seconds since 1970.
+    pub now: u64,
 }
 impl App {
     pub fn new(first_key: u8, store: Arc<BoundStore>, secrets: Vec<Vec<u8>>) -> Self {
-        Self { first_key, store, secrets, pairing: None, finished: false }
+        Self { first_key, store, secrets, pairing: None, finished: false, now: 200 }
     }
     pub fn pairing(&self) -> Arc<Pairing> {
         self.pairing.clone().unwrap()
@@ -55,7 +61,7 @@ impl App {
                     out.extend(bytes);
                     continue;
                 }
-                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } | PairingStep::AskToAddPerson { .. } => self.pairing().accept(200),
+                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } | PairingStep::AskToAddPerson { .. } => self.pairing().accept(self.now),
                 PairingStep::Sign { bytes } => self.pairing().signed(sign_bytes(self.first_key, &bytes)),
                 PairingStep::Save { secrets } => {
                     for secret in secrets {
@@ -116,7 +122,7 @@ pub fn meet(one: (&Identity, u8, &Arc<BoundStore>), two: (&Identity, u8, &Arc<Bo
     let secret = one.0.recognize(&name, 1_100).unwrap();
     let sides = [
         NearbyConnection::connecting(one.0, Arc::new(TestSigner(one.1)), secret, no_transfers(one.2)).unwrap(),
-        NearbyConnection::accepting(two.0, Arc::new(TestSigner(two.1)), no_transfers(two.2)).unwrap(),
+        NearbyConnection::accepting(two.0, Arc::new(TestSigner(two.1)), no_transfers(two.2), None).unwrap(),
     ];
     let stores = [one.2, two.2];
     let mut waiting = sides.each_ref().map(|side| side.opened());
@@ -153,11 +159,15 @@ pub fn meet(one: (&Identity, u8, &Arc<BoundStore>), two: (&Identity, u8, &Arc<Bo
 
 /// Opens an offer with this device's agreement key, if it still has the prekey.
 pub fn open_file_key(first_key: u8, prekeys: &[NewPrekeySecrets], key: &SealedFileKey) -> Option<OpenedFileKey> {
-    type Kem = DhP256HkdfSha256;
     let (batch, place) = prekeys.iter().find_map(|batch| Some((batch, find_prekey(&batch.keys, &key.prekey)? as usize)))?;
+    Some(OpenedFileKey { inner: open_inner(first_key, key), prekey: batch.keys[place * 32..][..32].to_vec() })
+}
+
+/// What only this device's agreement key can open.
+pub fn open_inner(first_key: u8, key: &SealedFileKey) -> Vec<u8> {
+    type Kem = DhP256HkdfSha256;
     let own = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first_key + 1; 32]).unwrap();
     let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&key.encapsulated_key).unwrap();
     let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, b"bound/v1/transfer/device").unwrap();
-    let inner = receiver.open(&key.ciphertext, &key.context).unwrap();
-    Some(OpenedFileKey { inner, prekey: batch.keys[place * 32..][..32].to_vec() })
+    receiver.open(&key.ciphertext, &key.context).unwrap()
 }

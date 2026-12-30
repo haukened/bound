@@ -77,8 +77,9 @@ impl TransferState {
             // A failed one can be tried again, given up, or run out of time.
             Self::Failed(_) => next != self,
             // The receipt can come after the end. It proves that the file was saved before.
-            Self::Expired | Self::Cancelled => next == Self::Delivered,
-            Self::Delivered | Self::Declined => false,
+            // One of a person's devices can also decline what another has saved.
+            Self::Expired | Self::Cancelled | Self::Declined => next == Self::Delivered,
+            Self::Delivered => false,
         }
     }
 }

@@ -49,15 +49,16 @@ pub use file_names::{numbered_file_name, safe_file_name};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
-pub use people::{Keeper, OwnPeople, SignWith, removed_people};
+pub use people::{DirectNote, Exchanged, Keeper, OwnPeople, Reachable, SignWith, removed_people};
 pub use people_list::{open_people, seal_people};
 pub use person_relay::{DropRequest, PEOPLE_PATH, drop_path, new_note_slot, note_path};
 pub use prekeys::{
-    BATCH_PREKEYS, BATCH_PREKEYS_FOR_PERSON, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up,
-    unwrap_key, wrap_key,
+    BATCH_PREKEYS, BATCH_PREKEYS_FOR_PERSON, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, PREKEY_KEPT, PREKEY_SECONDS, Prekey, PrekeyBatch, PrekeySecret,
+    WRAPPING_INFO, top_up, unwrap_key, wrap_key,
 };
 pub use receiving::{
-    OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, read_receipt, wrapped_for, wrapping_context, write_receipt,
+    OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, on_person_offer, read_receipt, receipt_device, wrapped_for,
+    wrapping_context, write_receipt,
 };
 pub use recovery::{RecoveryKey, WrongWords};
 pub use relay::{
@@ -68,9 +69,9 @@ pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, s
 pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LoadError, PeopleStore, PersonChange, PrekeyStore, Removals,
-    SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore, load_conflicting, load_identity, may_miss_a_removal, save_conflicting,
-    save_identity,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LoadError, Other, PeopleStore, PersonChange, PrekeyStore,
+    Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore, load_conflicting, load_identity, may_miss_a_removal,
+    save_conflicting, save_identity,
 };
 pub use sync::{LogSync, SyncStep, Synced};
 pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, open_person_manifest, seal_manifest, sealed_manifest_bytes};

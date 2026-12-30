@@ -1,7 +1,9 @@
 //! From an offer to a checked file.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Manifest, Outcome, PrekeyId, Problem, Receipt, Signature, TransferState, is_signed_by};
+use bound_domain::{
+    DeviceId, DropId, EntryHash, IdentityLog, Manifest, Outcome, PrekeyId, Problem, Receipt, Sender, Signature, TransferState, is_signed_by,
+};
 use bound_wire::{Offer, decode_receipt, decode_signed_receipt, encode_offer, encode_preamble, encode_receipt};
 use sha2::{Digest, Sha256};
 
@@ -42,13 +44,43 @@ pub enum OnOffer {
 
 /// Decides about an offer, given what's known of the same transfer from the same device.
 pub fn on_offer(log: &IdentityLog, me: DeviceId, from: DeviceId, offer: &Offer, known: Option<TransferState>, now: u64) -> OnOffer {
+    let is_theirs = offer.preamble.sender == from.into();
+    decide(log, me, offer, is_theirs, || may_transfer(log, from, me).is_some(), known, now)
+}
+
+/// Decides about an offer from another person's device, given the person's log and the drops that only
+/// they were given. `log` is this owner's.
+pub fn on_person_offer(
+    log: &IdentityLog,
+    me: DeviceId,
+    (person, from): (&IdentityLog, DeviceId),
+    drops: &[DropId],
+    offer: &Offer,
+    known: Option<TransferState>,
+    now: u64,
+) -> OnOffer {
+    let is_theirs = drops.iter().any(|drop| offer.preamble.sender == Sender::Drop(*drop));
+    let is_allowed =
+        || person.active(&from).is_some_and(|record| record.policy.may_send) && log.active(&me).is_some_and(|record| record.policy.may_receive);
+    decide(log, me, offer, is_theirs, is_allowed, known, now)
+}
+
+fn decide(
+    log: &IdentityLog,
+    me: DeviceId,
+    offer: &Offer,
+    is_theirs: bool,
+    is_allowed: impl FnOnce() -> bool,
+    known: Option<TransferState>,
+    now: u64,
+) -> OnOffer {
     let Offer { preamble, keys, .. } = offer;
-    let is_for_me = preamble.sender == from.into() && preamble.recipient == log.id() && keys.iter().any(|key| key.device == me);
+    let is_for_me = is_theirs && preamble.recipient == log.id() && keys.iter().any(|key| key.device == me);
     // A receipt is repeated even after the end, or the sender would never learn.
     if is_for_me && matches!(known, Some(TransferState::Delivered | TransferState::Declined)) {
         return OnOffer::Repeat;
     }
-    if !is_for_me || may_transfer(log, from, me).is_none() || has_expired(preamble.expires_at, now) {
+    if !is_for_me || !is_allowed() || has_expired(preamble.expires_at, now) {
         return OnOffer::Ignore;
     }
     match known {
@@ -168,6 +200,11 @@ pub fn read_receipt(log: &IdentityLog, offer: &Offer, signed: &[u8]) -> Result<R
         && offer.keys.iter().any(|key| key.device == receipt.device)
         && is_signed_by(&device.device.signing_key, &receipt_to_sign(encoded), &signature);
     if is_right { Ok(receipt) } else { Err(Refused) }
+}
+
+/// Which device wrote this signed receipt, as it says. For one that was checked before.
+pub fn receipt_device(signed: &[u8]) -> Option<DeviceId> {
+    Some(decode_receipt(decode_signed_receipt(signed).ok()?.0).ok()?.device)
 }
 
 /// What to do after a failure: sending the same encrypted file again is only of use for some.
