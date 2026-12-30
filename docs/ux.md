@@ -124,7 +124,7 @@ From v0.2.
 | New version, and it doesn't install by itself | Bound 0.2.1, New version | **Update** |
 | Downloading | Bound 0.2.1, "Downloading, 45%" | |
 | Ready, with a window open | Bound 0.2.1, "Installs when you close this window" | **Update**, to not wait |
-| **Update** was chosen while a file is moving | Bound 0.2.1, "Installs when your files are done" | |
+| **Update** was chosen while a file is moving or "Send to" is open | Bound 0.2.1, "Installs when your files are done" | |
 | Failed | "Not checked, offline", "Not checked, try again later" or "Not checked, file damaged". The same with "Not updated", which can also say "macOS too old" or "move Bound to Applications" | **Check for updates** |
 
 ## Adding a relay

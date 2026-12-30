@@ -46,6 +46,34 @@ final class SendingTests: TwoDevicesTestCase {
         try await capture("62", listed + [("delivered", fileScreen("Lease.pdf"), sheet)])
     }
 
+    /// Not even when the owner chose **Update**.
+    func testNoUpdateWhileFilesGoOut() async throws {
+        XCTAssertEqual(update, .install)
+        let video = folder.appending(path: "Holiday.mov")
+        try Data(count: 100_000_000).write(to: video)
+        let adding = Task { await toSend.add([video]) }
+        while !toSend.isBusy { await Task.yield() }
+        await adding.value
+        let picked = try XCTUnwrap(toSend.picked.first)
+        XCTAssertEqual(update, .wait, "Send to is open")
+
+        let encrypting = Task { await model.files.send(picked.files[0], to: receiver, for: 3600) }
+        try await wait(for: "the encryption") { self.model.files.isPreparing }
+        toSend.finish(picked.id)
+        XCTAssertEqual(update, .wait, "It's being encrypted")
+        _ = await encrypting.value
+        // Nothing would be lost while the other device makes up its mind.
+        try await wait(for: "the offer") { self.phone.files.contains { $0.status == .waiting } }
+        XCTAssertEqual(update, .install)
+
+        try phone.accept(phone.files[0])
+        try await wait(for: "the first bytes") { self.moved > 0 }
+        XCTAssertEqual(sent("Holiday.mov")?.status, .waiting)
+        XCTAssertEqual(update, .wait, "It's on its way")
+        try await wait(for: "the end") { self.sent("Holiday.mov")?.status == .delivered }
+        XCTAssertEqual(update, .install)
+    }
+
     func testAPictureHasAThumbnail() async throws {
         let picture = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 900, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -222,6 +250,7 @@ final class SendingTests: TwoDevicesTestCase {
         try (0..<258).reduce(into: Data(capacity: 260 << 20)) { video, number in video += [UInt8(number & 255)] + block }.write(to: video)
         try await send(video)
         try await wait(for: "the second part") { self.moved > part }
+        XCTAssertEqual(update, .wait)
 
         // Whatever is asked for now gets no answer.
         setenv("BOUND_TEST_RELAY", "http://localhost:9", 1)
@@ -246,6 +275,7 @@ final class SendingTests: TwoDevicesTestCase {
         try await wait(for: "the upload to go on") { self.moved > 0 }
         XCTAssertGreaterThanOrEqual(moved + part, before, "Repeated more than a part")
         try await wait(for: "the relay to have it", seconds: 120) { self.sent("Holiday.mov")?.isSent == true }
+        XCTAssertEqual(update, .install)
         try await capture("66", listed + [("sent", fileScreen("Holiday.mov"), sheet)])
 
         // The other device gets it while this Mac is off, and the Mac learns of it later.
@@ -261,6 +291,10 @@ final class SendingTests: TwoDevicesTestCase {
 
     // MARK: Helpers
 
+    /// What would happen if the owner chose **Update** now.
+    private var update: UpdateRules.Next {
+        UpdateRules.next(isAsked: true, isAutomatic: false, UpdateRules.activity(of: model, toSend, hasWindow: true))
+    }
     private var moved: UInt64 { sent("Holiday.mov").flatMap { model.files.moved[$0.id] } ?? 0 }
     private func sent(_ name: String) -> TransferInfo? { model.files.all.first { $0.isSending && $0.name == name } }
 

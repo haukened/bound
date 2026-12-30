@@ -12,6 +12,9 @@ final class ToSend {
 
     /// The first is on screen. More can come from the Dock or another app meanwhile.
     private(set) var picked: [Picked] = []
+    /// How often files are being looked at or copied right now.
+    @ObservationIgnored private var adding = 0
+    var isBusy: Bool { adding > 0 || !picked.isEmpty }
 
     @ObservationIgnored private let model: AppModel
     /// Opens Bound's window, or brings it to the front.
@@ -43,6 +46,8 @@ final class ToSend {
 
     private func add<Item>(_ items: [Item], for device: DeviceInfo?, pick: @MainActor (Item) async throws(PickFailure) -> PickedFile) async {
         guard !items.isEmpty else { return }
+        adding += 1
+        defer { adding -= 1 }
         showWindow()
         // Files can be what opened Bound.
         while case .loading = model.stage { try? await Task.sleep(for: .milliseconds(50)) }

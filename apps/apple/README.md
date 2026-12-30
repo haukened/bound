@@ -28,9 +28,8 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there. The same goes for debug builds with a `BOUND_PROFILE`, because nobody is there while tests run.
 - The iPhone app and its share sheet share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements`.
 - With `BOUND_PROFILE`, the Mac saves files in its own temporary folder instead of Downloads.
-- `Config/Mac-Info.plist` is `Config/Info.plist` plus the files that the Dock icon takes, so change both.
 - An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team. Release builds have the entitlement for it in `Config/Mac-Release.entitlements`. Otherwise that file is the same as `Config/Mac.entitlements`, so change both.
-- `Config/Mac-Info.plist` is `Config/Info.plist` plus what only the Mac app has, such as the settings for updates. Change both.
+- `Config/Mac-Info.plist` is `Config/Info.plist` plus what only the Mac app has, such as the settings for updates and the files that the Dock icon takes. Change both.
 - Only the Mac app contains [Sparkle](https://sparkle-project.org), which Xcode downloads at the version in `Package.resolved`. `Mac/UpdateRules.swift` decides when an update may be installed. Debug builds never look for updates.
 - Each `PrivacyInfo.xcprivacy` tells Apple which [sensitive system functions](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) the code uses, and why. Update it when that changes.
 

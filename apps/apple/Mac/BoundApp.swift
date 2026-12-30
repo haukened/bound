@@ -24,12 +24,9 @@ struct BoundApp: App {
             notices?.update { identity.name(of: $0) }
         }
         let start = Date.now
-        updates = Updates { [weak model] in
-            UpdateRules.Activity(
-                // Right after Bound was opened, its window is still on the way.
-                hasWindow: NSApp.hasWindow() || start.timeIntervalSinceNow > -10, isMoving: model?.files.isMoving == true,
-                isWaitingForOwner: model?.files.waiting.isEmpty == false, isAddingDevice: model?.pairing != nil
-            )
+        updates = Updates { [toSend] in
+            // Right after Bound was opened, its window is still on the way.
+            UpdateRules.activity(of: model, toSend, hasWindow: NSApp.hasWindow() || start.timeIntervalSinceNow > -10)
         }
         // Files arrive without a window too.
         Task { await model.loadOnce() }
