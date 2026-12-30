@@ -518,6 +518,12 @@ impl RelayStore for SqliteStore {
         self.db.query_row(sql, params![signed(after), identity.0, device.0], |row| unsigned(row, 0)).map_err(failed)
     }
 
+    fn transfers_pushed(&self, sender: Sender, except: TransferId, after: u64) -> Result<u64, StoreError> {
+        let sql = "SELECT count(DISTINCT transfer) FROM push JOIN transfer ON id = transfer
+            WHERE sent_at > ?1 AND sender = ?2 AND transfer != ?3";
+        self.db.query_row(sql, params![signed(after), sender.bytes(), except.0], |row| unsigned(row, 0)).map_err(failed)
+    }
+
     fn remove_push(&mut self, transfer: TransferId, device: DeviceId) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM push WHERE transfer = ?1 AND device = ?2", params![transfer.0, device.0]).map_err(failed)?;
         Ok(())

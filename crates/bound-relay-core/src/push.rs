@@ -14,6 +14,8 @@ use crate::{
 const HEAD_START: u64 = 10;
 /// The most pushes for one device in an hour.
 const MAX_EACH_HOUR: u64 = 60;
+/// How many files from one other person cause pushes in an hour. Each can go to several phones.
+const MAX_FILES_EACH_HOUR: u64 = 10;
 const HOUR: u64 = 60 * 60;
 /// How long a token counts that the app doesn't send again.
 const TOKEN_SECONDS: u64 = 90 * 24 * HOUR;
@@ -160,6 +162,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let token = self.store.push_token(identity, device)?.filter(|token| token.saved_at + TOKEN_SECONDS > now);
         let (Some(transfer), Some(_), Some(token)) = (transfer, log, token) else { return Ok(None) };
         if self.store.pushes_sent(identity, device, now.saturating_sub(HOUR))? >= MAX_EACH_HOUR {
+            return Ok(None);
+        }
+        let sender = transfer.preamble.sender;
+        if sender.device().is_none() && self.store.transfers_pushed(sender, id, now.saturating_sub(HOUR))? >= MAX_FILES_EACH_HOUR {
             return Ok(None);
         }
         Ok(Some(PushToSend { transfer: id, token: token.token, expires_at: transfer.expires_at, push }))

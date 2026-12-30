@@ -243,6 +243,43 @@ fn a_device_gets_at_most_60_in_an_hour() {
     send(&mut relay, &disk, 71, NOW + HOUR + 1);
     next(&mut relay, NOW + HOUR + 1);
 }
+#[test]
+fn one_person_causes_pushes_for_10_files_in_an_hour() {
+    let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
+    let (mut relay, disk, one, two) = with_identity(&log, limits());
+    relay.turn_on_push();
+    save(&mut relay, &two, b"two", NOW);
+    save(&mut relay, &Session { device: id(3), ..one }, b"three", NOW);
+    for drop in [100, 101] {
+        relay.make_drop(&one, drop_id(drop), &encode_new_drop(&public(drop))).unwrap();
+    }
+    // Returns how many phones are told.
+    let mut told = |n, drop, now| {
+        let mut preamble = Upload::from_person(&log, n, 1000, drop, &[2]).preamble;
+        preamble.expires_at = now + DAY;
+        let file = Upload::with_keys(preamble, &[2, 3]);
+        for number in [0, 1] {
+            file.send(&mut relay, &disk, number, now).unwrap();
+        }
+        let mut tokens = vec![];
+        while let NextPush::Send(push) = relay.next_push(now).unwrap() {
+            assert_eq!(push.transfer, file.id());
+            relay.pushed(&push, PushAnswer::Sent, now).unwrap();
+            tokens.push(push.token);
+        }
+        // It counts even if the person takes it back.
+        assert_eq!(relay.cancel(&Visitor { drop: drop_id(drop) }, file.id(), now), Ok(true));
+        tokens.len()
+    };
+    for n in 1..=10 {
+        assert_eq!(told(n, 100, NOW), 2, "one for each phone");
+    }
+    assert_eq!(told(11, 100, NOW), 0);
+    assert_eq!(told(12, 101, NOW), 2, "somebody else");
+    assert_eq!(told(13, 100, NOW + HOUR - 1), 0);
+    assert_eq!(told(14, 100, NOW + HOUR), 2);
+}
+
 fn receipt(n: u8) -> Vec<u8> {
     let mut preamble = Upload::new(&two_devices(), n, MIB).preamble;
     preamble.expires_at = NOW + 7 * DAY;

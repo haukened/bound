@@ -124,6 +124,14 @@ impl RelayStore for Memory {
         let is_recent = |push: &&Push| (push.identity, push.device) == (identity, device) && push.sent_at.is_some_and(|at| at > after);
         Ok(self.pushes.values().filter(is_recent).count() as u64)
     }
+    fn transfers_pushed(&self, sender: Sender, except: TransferId, after: u64) -> Result<u64, StoreError> {
+        let is_one = |push: &&Push| {
+            let is_theirs = self.transfers.get(&push.transfer).is_some_and(|t| t.preamble.sender == sender);
+            is_theirs && push.transfer != except && push.sent_at.is_some_and(|at| at > after)
+        };
+        let found: std::collections::BTreeSet<_> = self.pushes.values().filter(is_one).map(|push| push.transfer).collect();
+        Ok(found.len() as u64)
+    }
     fn remove_push(&mut self, transfer: TransferId, device: DeviceId) -> Result<(), StoreError> {
         self.pushes.remove(&(transfer, device));
         Ok(())

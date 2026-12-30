@@ -92,7 +92,7 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 - A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one. It can't be made again meanwhile (`410`).
 - Requests through a drop are logged without a device, as the relay knows none.
 - `bound-relay backup` includes the lists of people, because recovery needs them, and drops, but no notes. `bound-relay remove` deletes all of them.
-- A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, up to 10 an hour each. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
+- A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, for up to 10 files an hour each. Beyond that, their files wait without one. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
 - New [metrics](#metrics): `bound_drops`, and `source` on `bound_transfers` and `bound_stored_bytes`. Totals only. A dashboard that names only `state` has to add up both sources.
 
 ## Logging
@@ -194,7 +194,7 @@ From v0.2. Push tells an iPhone about a file while Bound is closed. **It's optio
 **What causes a push.** A transfer became **Stored**, and the device it's for saved a push token. Nothing else does, and no request asks for one.
 
 - There's one push for each transfer. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
-- A device gets at most 60 in an hour. Beyond that, files wait without one.
+- A device gets at most 60 in an hour. Beyond that, files wait without one. For files from people there's [another limit](#settings-for-people).
 - The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends: from 30 seconds up to an hour, and at least 15 minutes after an error on Apple's side, as Apple asks. Uploads never wait for it.
 - If Apple says that the token isn't valid, the relay deletes it. It also deletes the token of a removed device, and one that the app hasn't renewed for 90 days.
 

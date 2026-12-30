@@ -239,6 +239,9 @@ pub trait RelayStore {
     /// How many were sent to a device after this time.
     fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError>;
 
+    /// For how many of this sender's transfers, apart from one, a push was sent after this time.
+    fn transfers_pushed(&self, sender: Sender, except: TransferId, after: u64) -> Result<u64, StoreError>;
+
     /// Deletes a push, if there is one.
     fn remove_push(&mut self, transfer: TransferId, device: DeviceId) -> Result<(), StoreError>;
 
