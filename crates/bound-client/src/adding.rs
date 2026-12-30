@@ -116,6 +116,8 @@ pub struct Adding {
     /// The other side may agree first.
     they_agreed: bool,
     they_are_done: bool,
+    /// Stays, whatever happens to the session after it.
+    is_saved: bool,
 }
 
 #[derive(Clone)]
@@ -160,7 +162,7 @@ impl Adding {
             return Err(Refused);
         }
         let name = people.everybody().own_name().ok_or(Refused)?.content().clone();
-        Ok(Self { people, name, state: State::AwaitingHello, they_agreed: false, they_are_done: false })
+        Ok(Self { people, name, state: State::AwaitingHello, they_agreed: false, they_are_done: false, is_saved: false })
     }
 
     /// The first message to send.
@@ -239,6 +241,7 @@ impl Adding {
     pub fn saved(&mut self, showed_code: bool) -> Result<Vec<AddingStep>, CannotAdd> {
         let State::Saving = self.state else { return Err(CannotAdd::Failed) };
         self.state = State::Saved;
+        self.is_saved = true;
         let mut steps = if showed_code { vec![say(&Message::Done)] } else { Vec::new() };
         if self.they_are_done {
             steps.extend(self.finish(showed_code));
@@ -263,7 +266,7 @@ impl Adding {
 
     /// Whether the person is saved here.
     pub fn is_saved(&self) -> bool {
-        matches!(self.state, State::Saved | State::Finished)
+        self.is_saved
     }
 
     /// Whether both have saved each other.

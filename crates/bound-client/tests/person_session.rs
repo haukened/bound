@@ -142,6 +142,34 @@ fn a_session_that_stops_leaves_nothing_until_both_agreed() {
     assert!(halves > 0, "never tested");
 }
 
+/// Whoever leaves, or gets something that makes no sense, hears whether the other person is saved.
+#[test]
+fn leaving_never_hides_that_somebody_was_added() {
+    let mut late = 0;
+    for side in [0, 1] {
+        for messages in 1.. {
+            let mut world = world(false);
+            world.connect();
+            world.deliver(messages);
+            if world.both_finished() {
+                break;
+            }
+            let steps = world.sessions[side].cancel();
+            world.carry_out(side, steps);
+            world.run();
+            let have = world.have_each_other();
+            for side in [0, 1] {
+                // The other may not even know yet that somebody was there.
+                let last = world.seen[side].last().map_or("nothing", String::as_str);
+                let is_added = last == "Unfinished" || last == "finished";
+                assert_eq!(have[side], is_added, "{last} after {messages} messages");
+            }
+            late += usize::from(have[side]);
+        }
+    }
+    assert!(late > 0, "never tested");
+}
+
 #[test]
 fn nobody_is_kept_unless_both_agree() {
     for with_digits in [false, true] {
