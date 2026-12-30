@@ -1,6 +1,6 @@
 # E20: Ready for other people
 
-For v0.3, not built yet.
+For v0.3. [Where it stands](README.md#where-v03-stands)
 
 ## E20-01 Keep older versions working
 **As an** owner **I want** to update one device at a time **so that** nothing breaks meanwhile.

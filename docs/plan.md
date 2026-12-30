@@ -146,7 +146,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 
 ## v0.3
 
-> **Not built yet.** The owner decided the six questions below on 2026-12-30. Work starts after v0.2.
+> **Built, and not tried on real devices yet**, except push for files from people ([E17-04](stories/e17-receiving-from-people.md)). The owner decided the six questions below on 2026-12-30.
 
 **Goal:** two people who know each other can send each other files. They add each other once, in person. From then on it works next to each other without internet, or from anywhere through the recipient's own relay.
 

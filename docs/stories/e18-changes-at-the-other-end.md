@@ -1,6 +1,6 @@
 # E18: Changes at the other end
 
-For v0.3, not built yet.
+For v0.3. [Where it stands](README.md#where-v03-stands)
 
 ## E18-01 Follow somebody's devices
 **As an** owner **I want** to know when a person's devices change **so that** I notice if something is wrong.

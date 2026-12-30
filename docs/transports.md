@@ -27,7 +27,7 @@ A blocked transfer must never move to another route. Policy is checked again bef
 
 ### Routes to a person
 
-> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
+> **From v0.3.** It changes nothing for v0.1 and v0.2.
 
 The order is the same: policy, then direct, then relay, then the outbox. The differences:
 

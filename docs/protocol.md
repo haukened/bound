@@ -455,7 +455,7 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 ## People
 
-> **For v0.3, being built.** It changes nothing for v0.1 and v0.2.
+> **From v0.3.** It changes nothing for v0.1 and v0.2.
 
 A is one person and B the other. Each has an identity with up to 16 devices, and up to 32 during a recovery. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
 
