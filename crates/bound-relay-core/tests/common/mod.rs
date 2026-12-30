@@ -278,6 +278,8 @@ pub fn limits() -> Limits {
         lifetime: 30 * 86400,
         unfinished: 5,
         allows_people: true,
+        person_bytes: 500 * MIB,
+        people_bytes: 1000 * MIB,
     }
 }
 pub fn relay_with(limits: Limits) -> (Tested, Disk) {

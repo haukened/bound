@@ -82,16 +82,18 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 | Setting | Default |
 |---|---|
 | `BOUND_PEOPLE` | `on`. With `off`, nobody can make a drop, and only owners' devices can upload: `403 forbidden`. Files that are here can still be fetched, and drops deleted |
-| `BOUND_PERSON_QUOTA` | 5 GB, plus what encryption adds to a file of that size |
-| `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA` |
+| `BOUND_PERSON_QUOTA` | 5 GB, plus what encryption adds and 64 MiB for that person's notes. Never less than one file of the largest size needs |
+| `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA`, of which it's a part |
 
 - An upload through a drop is refused from its headers, before the body is read, if the signature is wrong, a limit is reached or the drop is gone.
+- Own devices can use what people don't, but not the other way round. One person can have 50 files here (`507` beyond that) and 5 unfinished uploads (`429`), and these don't count for own devices.
+- Of the parts that may arrive at once, people get at most half, and one person at most a quarter.
 - Requests are limited for each drop as they are for each identity, so one person can't use up another's.
 - A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one. It can't be made again meanwhile (`410`).
 - Requests through a drop are logged without a device, as the relay knows none.
 - `bound-relay backup` includes the lists of people, because recovery needs them, and drops, but no notes. `bound-relay remove` deletes all of them.
 - A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, up to 10 an hour each. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
-- New metrics: `bound_drops`, and `source` (`own` or `person`) on `bound_transfers` and `bound_stored_bytes`. Totals only.
+- New [metrics](#metrics): `bound_drops`, and `source` on `bound_transfers` and `bound_stored_bytes`. Totals only. A dashboard that names only `state` has to add up both sources.
 
 ## Logging
 
@@ -160,11 +162,11 @@ The internal port is `BOUND_INTERNAL_LISTEN`, default `0.0.0.0:9090`. It has no 
 
 | Metric | Type | Labels |
 |---|---|---|
-| `bound_transfers` | Gauge | `state`: uploading, stored, claimed |
-| `bound_stored_bytes` | Gauge | `state` |
+| `bound_transfers` | Gauge | `state`: uploading, stored, claimed. `source`: own, person (from v0.3) |
+| `bound_stored_bytes` | Gauge | `state`, `source` |
 | `bound_reserved_bytes`, `bound_storage_limit_bytes`, `bound_disk_free_bytes` | Gauge | - |
 | `bound_next_expiry_seconds` | Gauge | - |
-| `bound_identities`, `bound_devices` | Gauge | - |
+| `bound_identities`, `bound_devices`, `bound_drops` | Gauge | - |
 | `bound_transfers_finished_total` | Counter | `result`: delivered, declined, expired, cancelled, failed |
 | `bound_parts_received_total`, `bound_received_bytes_total`, `bound_sent_bytes_total` | Counter | - |
 | `bound_pushes_total` | Counter | `result`: sent, refused, failed |

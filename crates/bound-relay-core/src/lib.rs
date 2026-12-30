@@ -23,7 +23,7 @@ pub use access::{Session, Side, Visitor};
 pub use identities::{INVITE_SECONDS, MAX_LOG_BYTES, hash_invite};
 pub use ports::{Claim, DropBox, End, How, Note, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 pub use push::{NextPush, PushAnswer, PushToSend};
-pub use transfers::{Arrival, PartTicket, Saved, Totals};
+pub use transfers::{Arrival, Kept, PartTicket, Saved, Totals};
 
 /// Why a request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +81,11 @@ pub struct Limits {
     pub unfinished: usize,
     /// Whether other people can be given a place here.
     pub allows_people: bool,
+    /// The files that one person may keep here, before encryption. There's always enough room for one
+    /// of the largest size, and for that person's notes.
+    pub person_bytes: u64,
+    /// What an identity may keep here from all people together. Part of `identity_bytes`.
+    pub people_bytes: u64,
 }
 
 /// A relay, given where it keeps its data. Calls must come one at a time.

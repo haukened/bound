@@ -84,6 +84,12 @@ Run these in `bound/deploy`.
 
 A backup has your devices and their keys' public halves, but no files. Keep `.env` with it. The new server must have the same domain name.
 
+## Files from other people
+
+From v0.3 you can add people in the app, and they can send you files through your relay. They need no invite and can't see who else uses it. All of them together get at most half of your 20 GB, so there's always room for your own devices. [What the relay learns about people](relay.md#what-the-relay-learns-about-people) says what you can see as its operator.
+
+If you don't want that, add `BOUND_PEOPLE=off` to `.env` and run `docker compose up -d`. Files that are waiting can still be fetched.
+
 ## Use another proxy
 
 The relay speaks plain HTTP on port 8080 and needs a proxy in front of it for HTTPS. The proxy must:
@@ -94,7 +100,7 @@ The relay speaks plain HTTP on port 8080 and needs a proxy in front of it for HT
 - **Not ask for a login.** Phones can't answer that in the background.
 - **Keep port 9090 private.** It has [status and metrics](relay.md#health-state-and-metrics) without a password.
 
-Proxies usually log addresses and paths. Bound puts no names or secrets in paths, but they contain device and transfer IDs, so turn that log off or keep it short. The example doesn't write one.
+Proxies usually log addresses and paths. Bound puts no names or secrets in paths, but they contain device, transfer and drop IDs, so turn that log off or keep it short. The example doesn't write one.
 
 All settings are in [relay.md](relay.md#deployment).
 
@@ -134,7 +140,7 @@ sudo systemctl restart crowdsec
 
 - `acquis.yaml` reads the log of the container `deploy-relay-1`. Change the name if `docker compose ps` shows another.
 - CrowdSec only decides. A bouncer enforces it, and it must also cover traffic to containers, which skips the usual firewall rules (`DOCKER-USER` with iptables).
-- Removed devices and devices with a wrong clock are never banned, as they're probably yours.
+- Removed devices and devices with a wrong clock are never banned, as they're probably yours. Nor is somebody you removed from your people, whose app may still ask for a while.
 - With your own proxy, check `BOUND_TRUSTED_PROXIES` first. If it's wrong, CrowdSec could ban the proxy, and with it everyone.
 
 ## If something is wrong

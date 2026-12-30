@@ -313,6 +313,93 @@ fn nobody_replaces_a_list_they_havent_seen() {
     assert_eq!(put(&mut relay, &two, Some(&most[1..]), b"x"), Err(Refusal::Removed));
 }
 
+/// How much an upload of this many encrypted bytes sets aside.
+const fn room(payload: u64) -> u64 {
+    payload + MIB
+}
+
+#[test]
+fn one_person_uses_only_their_share() {
+    let (mut relay, disk, log, [one, two, _]) = with_people(limits());
+    let (ana, ben, drop) = (Side::from(&visitor(ANA)), Side::from(&visitor(BEN)), drop_id(ANA));
+    let left = |relay: &Tested, side: &Side, drop| relay.drop_status(side, drop, 0).unwrap().room_left;
+    let start = left(&relay, &ana, drop);
+    // Even when the notes take all they can, one file of the largest size fits.
+    for (side, n) in [&ana, &(&one).into()].into_iter().flat_map(|side| (0..32).map(move |n| (side, n))) {
+        relay.leave_note(side, drop, slot(n), &vec![1; MAX_NOTE_BYTES], NOW).unwrap();
+    }
+    let most = encrypted_bytes(500 * MIB).unwrap();
+    assert_eq!((left(&relay, &ana, drop), start), (most, most + 64 * MIB));
+    let one_more = Upload::from_person(&log, 7, most + 1, ANA, &[2]);
+    assert_eq!(one_more.arrive(&mut relay, 1, NOW), Err(Refusal::TooLarge));
+    let large = Upload::from_person(&log, 7, most, ANA, &[2]);
+    large.send_all(&mut relay, &disk);
+    assert_eq!(left(&relay, &ana, drop), 0);
+    assert_eq!(Upload::from_person(&log, 8, 1, ANA, &[2]).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
+    // A note of the same size can still replace one.
+    relay.leave_note(&ana, drop, slot(1), &vec![2; MAX_NOTE_BYTES], NOW).unwrap();
+
+    // The share of all people: Ben gets what's left of it, to the byte.
+    let rest = 1000 * MIB - room(most) - 64 * MIB;
+    assert_eq!(left(&relay, &ben, drop_id(BEN)), rest - MIB);
+    assert_eq!(Upload::from_person(&log, 9, rest - MIB + 1, BEN, &[2]).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
+    Upload::from_person(&log, 9, rest - MIB, BEN, &[2]).send(&mut relay, &disk, 1, NOW).unwrap();
+    assert_eq!(relay.leave_note(&ben, drop_id(BEN), slot(1), b"x", NOW), Err(Refusal::Full));
+
+    // The other half is for own devices, whatever people do.
+    for n in 20..22 {
+        Upload::new(&log, n, 499 * MIB).send_all(&mut relay, &disk);
+    }
+    assert_eq!(relay.usage(&two).unwrap().used, 2000 * MIB);
+    assert_eq!(Upload::new(&log, 22, 1).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
+    let totals = relay.totals(NOW).unwrap();
+    assert_eq!((totals.own.stored.0, totals.people.stored.0, totals.people.uploading.0, totals.reserved_bytes), (2, 1, 1, 2000 * MIB));
+
+    // An end makes room.
+    relay.answer(&two, large.id(), &large.receipt(Outcome::Delivered, 2), NOW).unwrap();
+    relay.leave_note(&ben, drop_id(BEN), slot(1), b"x", NOW).unwrap();
+    Upload::from_person(&log, 8, 400 * MIB, ANA, &[2]).send(&mut relay, &disk, 1, NOW).unwrap();
+}
+
+#[test]
+fn own_devices_can_use_what_people_dont() {
+    let (mut relay, disk, log, _) = with_people(limits());
+    for n in 1..=4 {
+        Upload::new(&log, n, if n < 4 { 499 * MIB } else { 399 * MIB }).send_all(&mut relay, &disk);
+    }
+    let ana = Side::from(&visitor(ANA));
+    assert_eq!(relay.drop_status(&ana, drop_id(ANA), 0).unwrap().room_left, 99 * MIB);
+    assert_eq!(Upload::from_person(&log, 9, 100 * MIB, ANA, &[2]).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
+    assert!(Upload::from_person(&log, 9, 99 * MIB, ANA, &[2]).arrive(&mut relay, 1, NOW).is_ok());
+}
+
+#[test]
+fn one_person_has_only_so_many_files() {
+    let (mut relay, disk, log, [_, two, _]) = with_people(limits());
+    let file = |n, drop| Upload::from_person(&log, n, 1000, drop, &[2]);
+    for n in 1..=5 {
+        file(n, ANA).send(&mut relay, &disk, 1, NOW).unwrap();
+    }
+    assert_eq!(file(6, ANA).arrive(&mut relay, 1, NOW), Err(Refusal::TooMany));
+    file(200, BEN).send(&mut relay, &disk, 1, NOW).unwrap();
+    // Nor do they count for own devices, which also have 5 here.
+    for n in 201..=205 {
+        Upload::new(&log, n, 1000).send(&mut relay, &disk, 1, NOW).unwrap();
+    }
+    assert_eq!(Upload::new(&log, 206, 1000).arrive(&mut relay, 1, NOW), Err(Refusal::TooMany));
+
+    for n in 1..=5 {
+        file(n, ANA).send(&mut relay, &disk, 0, NOW).unwrap();
+    }
+    for n in 6..=50 {
+        file(n, ANA).send_all(&mut relay, &disk);
+    }
+    assert_eq!(file(51, ANA).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
+    let first = file(1, ANA);
+    relay.answer(&two, first.id(), &first.receipt(Outcome::Declined, 2), NOW).unwrap();
+    file(51, ANA).send_all(&mut relay, &disk);
+}
+
 #[test]
 fn an_operator_can_turn_people_off() {
     let log = two_devices();

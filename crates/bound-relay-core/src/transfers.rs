@@ -3,8 +3,8 @@ use alloc::{vec, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, Sender, TransferId, encrypted_bytes};
 use bound_wire::{
-    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer, decode_person_offer, decode_person_part,
-    decode_receipt, decode_signed_receipt, decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
+    Inbox, MAX_FIRST_PART_BYTES, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer,
+    decode_person_offer, decode_person_part, decode_receipt, decode_signed_receipt, decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
 };
 
 use crate::{
@@ -22,6 +22,11 @@ pub(crate) const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// How far ahead a sender may set the end: 30 days, and one for clocks that differ. The end is
 /// remembered until then at least, so without a limit that could be forever.
 const LONGEST_AHEAD: u64 = 31 * 24 * 60 * 60;
+/// How many files one person can have here at once, and how many of those unfinished.
+const MAX_FROM_PERSON: usize = 50;
+const MAX_UNFINISHED_FROM_PERSON: usize = 5;
+/// The most that the notes at a drop can take, from both sides.
+const NOTES_AT_DROP: u64 = 2 * (MAX_NOTES_AT_DROP * MAX_NOTE_BYTES) as u64;
 
 /// Permission to upload one part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,15 +59,24 @@ pub enum Saved {
     Stored,
 }
 
-/// What's on the relay. Without anything that names a device or a transfer.
+/// Transfers from one sort of sender.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Totals {
+pub struct Kept {
     /// Transfers with missing parts, and the bytes that are here.
     pub uploading: (u64, u64),
     /// Complete transfers, and their bytes.
     pub stored: (u64, u64),
     /// Transfers that a device is getting now, and their bytes.
     pub claimed: (u64, u64),
+}
+
+/// What's on the relay. Without anything that names a device, a drop or a transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// From the owners' own devices.
+    pub own: Kept,
+    /// From other people.
+    pub people: Kept,
     /// The room set aside for all of them, and what notes take.
     pub reserved_bytes: u64,
     /// When the next one ends.
@@ -150,33 +164,62 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let transfer = Transfer { preamble, expires_at, recipients: vec![], parts: vec![], stored: None, claim: None, end: None };
 
         let all = self.store.open_transfers()?;
-        let ours = all.iter().filter(|t| t.preamble.recipient == transfer.preamble.recipient && !is_from_person(t));
-        if !is_from_person(&transfer) && ours.filter(|t| t.stored.is_none()).count() >= self.limits.unfinished {
+        let (recipient, sender) = (transfer.preamble.recipient, transfer.preamble.sender);
+        let alike = |t: &&Transfer| match sender {
+            Sender::Device(_) => t.preamble.recipient == recipient && !is_from_person(t),
+            Sender::Drop(_) => t.preamble.sender == sender,
+        };
+        let most = if is_from_person(&transfer) { MAX_UNFINISHED_FROM_PERSON } else { self.limits.unfinished };
+        if all.iter().filter(alike).filter(|t| t.stored.is_none()).count() >= most {
             return Err(Refusal::TooMany);
         }
-        let taken = self.taken(&all, transfer.preamble.recipient)?;
-        self.check_fits(&taken, transfer.reserved())?;
+        if is_from_person(&transfer) && all.iter().filter(alike).count() >= MAX_FROM_PERSON {
+            return Err(Refusal::Full);
+        }
+        self.check_fits(&self.taken(&all, recipient, sender)?, sender, transfer.reserved())?;
         Ok(transfer)
     }
 
-    /// Adds up what these transfers, which aren't over, and all notes may take.
-    fn taken(&self, all: &[Transfer], identity: EntryHash) -> Result<Taken, StoreError> {
+    /// Adds up what these transfers, which aren't over, and all notes may take: together, for this
+    /// identity and for this sender.
+    fn taken(&self, all: &[Transfer], identity: EntryHash, sender: Sender) -> Result<Taken, StoreError> {
         let mut taken = Taken::default();
+        let mut add = |owner: EntryHash, from: Sender, bytes: u64| {
+            taken.all += bytes;
+            if owner == identity {
+                taken.identity += bytes;
+                taken.people += if from.device().is_none() { bytes } else { 0 };
+                taken.sender += if from == sender { bytes } else { 0 };
+            }
+        };
+        let mut to_come = 0;
         for transfer in all {
-            taken.add(identity, transfer.preamble.recipient, transfer.reserved());
+            add(transfer.preamble.recipient, transfer.preamble.sender, transfer.reserved());
             if transfer.stored.is_none() {
-                taken.to_come += transfer.reserved().saturating_sub(transfer.arrived());
+                to_come += transfer.reserved().saturating_sub(transfer.arrived());
             }
         }
-        for (owner, _, bytes) in self.store.note_bytes()? {
-            taken.add(identity, owner, bytes);
+        for (owner, drop, bytes) in self.store.note_bytes()? {
+            add(owner, Sender::Drop(drop), bytes);
         }
-        Ok(taken)
+        Ok(Taken { to_come, ..taken })
     }
 
-    fn check_fits(&self, taken: &Taken, new: u64) -> Result<(), Refusal> {
+    /// What an identity still has for this sender. Own devices can use what people don't, but not the
+    /// other way round.
+    fn left(&self, taken: &Taken, sender: Sender) -> u64 {
+        let left = self.limits.identity_bytes.saturating_sub(taken.identity);
+        if sender.device().is_some() {
+            return left;
+        }
+        let files = encrypted_bytes(self.limits.person_bytes.max(self.limits.file_bytes)).unwrap_or(u64::MAX);
+        let person = files.saturating_add(MAX_FIRST_PART_BYTES + NOTES_AT_DROP);
+        left.min(self.limits.people_bytes.saturating_sub(taken.people)).min(person.saturating_sub(taken.sender))
+    }
+
+    fn check_fits(&self, taken: &Taken, sender: Sender, new: u64) -> Result<(), Refusal> {
         let fits = |used: u64, most: u64| used.saturating_add(new) <= most;
-        let is_good = fits(taken.identity, self.limits.identity_bytes)
+        let is_good = new <= self.left(taken, sender)
             && self.limits.total_bytes.is_none_or(|most| fits(taken.all, most))
             && fits(taken.to_come.saturating_add(self.limits.free_bytes), self.parts.free_bytes()?);
         if is_good { Ok(()) } else { Err(Refusal::Full) }
@@ -184,13 +227,15 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 
     /// Checks a note that takes this much more room at a drop.
     pub(crate) fn check_note_fits(&self, drop: &DropBox, new: u64) -> Result<(), Refusal> {
-        self.check_fits(&self.taken(&self.store.open_transfers()?, drop.owner)?, new)
+        let sender = Sender::Drop(drop.id);
+        self.check_fits(&self.taken(&self.store.open_transfers()?, drop.owner, sender)?, sender, new)
     }
 
     /// The largest encrypted file that still fits, as far as that's about the drop and its owner.
     pub(crate) fn room_left(&self, drop: &DropBox) -> Result<u64, StoreError> {
-        let taken = self.taken(&self.store.open_transfers()?, drop.owner)?;
-        Ok(self.limits.identity_bytes.saturating_sub(taken.identity).saturating_sub(MAX_FIRST_PART_BYTES))
+        let sender = Sender::Drop(drop.id);
+        let taken = self.taken(&self.store.open_transfers()?, drop.owner, sender)?;
+        Ok(self.left(&taken, sender).saturating_sub(MAX_FIRST_PART_BYTES))
     }
 
     /// A part is safely saved, and is what the ticket says. Part 0 is also needed here. If this
@@ -265,7 +310,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `GET /v1/usage`. What the caller's identity uses.
     pub fn usage(&self, session: &Session) -> Result<RelayUse, Refusal> {
         self.log_of(session)?;
-        let used = self.taken(&self.store.open_transfers()?, session.identity)?.identity;
+        let used = self.taken(&self.store.open_transfers()?, session.identity, session.device.into())?.identity;
         Ok(RelayUse { used, allowed: self.limits.identity_bytes, largest_file: self.limits.file_bytes })
     }
 
@@ -461,10 +506,11 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     pub fn totals(&self, now: u64) -> Result<Totals, StoreError> {
         let mut totals = Totals::default();
         for transfer in self.store.open_transfers()? {
+            let kept = if is_from_person(&transfer) { &mut totals.people } else { &mut totals.own };
             let group = match transfer.stored {
-                None => &mut totals.uploading,
-                Some(_) if transfer.claimed_at(now).is_some() => &mut totals.claimed,
-                Some(_) => &mut totals.stored,
+                None => &mut kept.uploading,
+                Some(_) if transfer.claimed_at(now).is_some() => &mut kept.claimed,
+                Some(_) => &mut kept.stored,
             };
             group.0 += 1;
             group.1 += transfer.arrived();
@@ -513,15 +559,10 @@ struct Taken {
     to_come: u64,
     /// For one identity.
     identity: u64,
-}
-
-impl Taken {
-    fn add(&mut self, identity: EntryHash, owner: EntryHash, bytes: u64) {
-        self.all += bytes;
-        if owner == identity {
-            self.identity += bytes;
-        }
-    }
+    /// What of that is from people, or about them.
+    people: u64,
+    /// What of that is from the sender in question. Notes from both sides count for a drop.
+    sender: u64,
 }
 
 /// Whether it came through a drop, and not from one of the owner's devices.

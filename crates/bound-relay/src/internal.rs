@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use bound_relay_core::{PartStore as _, Totals};
+use bound_relay_core::{Kept, PartStore as _, Totals};
 use serde_json::json;
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
 struct Now {
     totals: Totals,
     identities: (u64, u64),
+    drops: u64,
     free: u64,
 }
 
@@ -35,9 +36,13 @@ const STATES: [&str; 5] = ["starting", "ready", "degraded", "draining", "failed"
 
 impl App {
     fn health(&self) -> Health {
-        let (totals, identities, free) = self.relay(|relay| (relay.totals(now()), relay.store().count_identities(), relay.parts().free_bytes()));
+        let (totals, counts, free) = self.relay(|relay| {
+            let store = relay.store();
+            let counts = store.count_identities().and_then(|identities| Ok((identities, store.count_drops()?)));
+            (relay.totals(now()), counts, relay.parts().free_bytes())
+        });
         let limits = &self.config.limits;
-        let has_database = totals.is_ok() && identities.is_ok();
+        let has_database = totals.is_ok() && counts.is_ok();
         let has_disk = free.as_ref().is_ok_and(|free| *free > limits.free_bytes);
         let has_room = totals.as_ref().is_ok_and(|totals| limits.total_bytes.is_none_or(|most| totals.reserved_bytes < most));
         let cleans_up = !self.is_broken.load(Relaxed);
@@ -67,8 +72,8 @@ impl App {
         } else {
             ("ready", "working normally")
         };
-        let now = match (totals, identities, free) {
-            (Ok(totals), Ok(identities), Ok(free)) => Some(Now { totals, identities, free }),
+        let now = match (totals, counts, free) {
+            (Ok(totals), Ok((identities, drops)), Ok(free)) => Some(Now { totals, identities, drops, free }),
             _ => None,
         };
         // Each change is logged once.
@@ -107,11 +112,18 @@ impl App {
         metric(&mut out, "bound_build_info", "gauge", &[(concat!("{version=\"", env!("CARGO_PKG_VERSION"), "\"}"), 1)]);
         let states = STATES.map(|state| (format!("{{state=\"{state}\"}}"), u64::from(state == health.state)));
         metric(&mut out, "bound_state", "gauge", &states.each_ref().map(|(labels, is)| (labels.as_str(), *is)));
-        if let Some(Now { totals, identities, free }) = health.now {
-            let Totals { uploading, stored, claimed, reserved_bytes, next_expiry } = totals;
-            let [a, b, c] = ["{state=\"uploading\"}", "{state=\"stored\"}", "{state=\"claimed\"}"];
-            metric(&mut out, "bound_transfers", "gauge", &[(a, uploading.0), (b, stored.0), (c, claimed.0)]);
-            metric(&mut out, "bound_stored_bytes", "gauge", &[(a, uploading.1), (b, stored.1), (c, claimed.1)]);
+        if let Some(Now { totals, identities, drops, free }) = health.now {
+            let Totals { own, people, reserved_bytes, next_expiry } = totals;
+            let kept: Vec<_> = [("own", own), ("person", people)]
+                .into_iter()
+                .flat_map(|(source, Kept { uploading, stored, claimed })| {
+                    let states = [("uploading", uploading), ("stored", stored), ("claimed", claimed)];
+                    states.map(|(state, kept)| (format!("{{source=\"{source}\",state=\"{state}\"}}"), kept))
+                })
+                .collect();
+            let values = |of: fn(&(u64, u64)) -> u64| kept.iter().map(|(labels, kept)| (labels.as_str(), of(kept))).collect::<Vec<_>>();
+            metric(&mut out, "bound_transfers", "gauge", &values(|kept| kept.0));
+            metric(&mut out, "bound_stored_bytes", "gauge", &values(|kept| kept.1));
             metric(&mut out, "bound_reserved_bytes", "gauge", &[("", reserved_bytes)]);
             if let Some(most) = self.config.limits.total_bytes {
                 metric(&mut out, "bound_storage_limit_bytes", "gauge", &[("", most)]);
@@ -121,6 +133,7 @@ impl App {
                 metric(&mut out, "bound_next_expiry_seconds", "gauge", &[("", next.saturating_sub(now()))]);
             }
             metric(&mut out, "bound_identities", "gauge", &[("", identities.0)]);
+            metric(&mut out, "bound_drops", "gauge", &[("", drops)]);
             metric(&mut out, "bound_devices", "gauge", &[("", identities.1)]);
         }
         self.counters.write(&mut out);

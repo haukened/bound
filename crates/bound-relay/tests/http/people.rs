@@ -268,6 +268,99 @@ fn logs_say_nothing_about_people() {
     }
 }
 
+/// Starts five uploads from each of these people at the same moment, and returns how many the relay
+/// took.
+async fn rush(server: &Server, log: &IdentityLog, drops: std::ops::Range<u8>, first: u8) -> usize {
+    let mut uploads = tokio::task::JoinSet::new();
+    for (drop, n) in drops.flat_map(|drop| (0..5).map(move |n| (drop, n))) {
+        let file = file_from(log, drop, first + (drop - ANA) * 5 + n, 1000, &[2]);
+        let (outside, header) = (server.outside, write_header(&Upload::person_header(&file.part(1), drop)));
+        uploads.spawn(async move {
+            let path = format!("{}/parts/1", file.path());
+            let reply = ask(outside, "PUT", &path, &[("Bound-Part", header)], file.body(1)).await;
+            (reply.status, reply.text().to_owned())
+        });
+    }
+    let replies = uploads.join_all().await;
+    let expected = [(202, String::new()), (507, "full".into()), (429, "too_many".into())];
+    assert!(replies.iter().all(|reply| expected.contains(reply)), "{replies:?}");
+    replies.iter().filter(|(status, _)| *status == 202).count()
+}
+
+fn metric(metrics: &str, name: &str) -> u64 {
+    let line = metrics.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
+    line.unwrap_or_else(|| panic!("no {name}:\n{metrics}")).parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_uploads_at_once_stay_within_the_share_of_people() {
+    let folder = Folder::new("person-limits");
+    let with = |share: &'static str| {
+        move |name: &str| match name {
+            "BOUND_IDENTITY_QUOTA" => Some("20MB".into()),
+            "BOUND_PEOPLE_QUOTA" => Some(share.to_owned()),
+            "BOUND_MAX_FILE_SIZE" => Some("9MB".into()),
+            "BOUND_MAX_CONCURRENT" => Some("100".into()),
+            _ => None,
+        }
+    };
+    let (server, log) = with_people(&folder.0, with("10MB")).await;
+    for drop in 102..106 {
+        server.make_drop(&log, drop).await.is(204, "");
+    }
+    // Each sets aside a mebibyte and its 1,000 bytes.
+    assert_eq!(rush(&server, &log, ANA..106, 1).await, 9);
+    let metrics = server.metrics().await;
+    assert_eq!(metric(&metrics, "bound_transfers{source=\"person\",state=\"uploading\"}"), 9);
+    assert_eq!(metric(&metrics, "bound_stored_bytes{source=\"person\",state=\"uploading\"}"), 9000);
+    assert_eq!(metric(&metrics, "bound_transfers{source=\"own\",state=\"uploading\"}"), 0);
+    assert_eq!(metric(&metrics, "bound_drops"), 6);
+    assert!(metric(&metrics, "bound_reserved_bytes") <= 10_000_000);
+    server.visit(ANA, "PUT", &note_path(ANA, 1), &[1; 600_000]).await.is(507, "full");
+    // Own devices have what they were promised.
+    let own = File::new(&log, 200, 8_900_000);
+    server.put(&own, 1, own.body(1)).await.is(202, "");
+
+    // The new limits count after a restart, with what's here already.
+    server.app.stop();
+    drop(server);
+    let server = start_with(&folder.0, with("11MB")).await;
+    assert_eq!(rush(&server, &log, ANA..106, 50).await, 0, "own devices have the rest");
+    server.signed(&log, 1, "DELETE", &own.path(), b"").await.is(204, "");
+    // Whoever has five unfinished ones already gets another answer.
+    for drop in 106..108 {
+        server.make_drop(&log, drop).await.is(204, "");
+    }
+    assert_eq!(rush(&server, &log, 106..108, 100).await, 1);
+    server.app.stop();
+    drop(server);
+    let server = start_with(&folder.0, with("5MB")).await;
+    server.make_drop(&log, 108).await.is(204, "");
+    assert_eq!(rush(&server, &log, 108..109, 200).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_people_leave_places_for_own_devices() {
+    let folder = Folder::new("person-places");
+    let (server, log) = with_people(&folder.0, |name| (name == "BOUND_MAX_CONCURRENT").then(|| "8".into())).await;
+    server.make_drop(&log, 102).await.is(204, "");
+    // Nobody sends more than the start of a part. One person has 2 of the 8 places, and all have 4.
+    let mut open = vec![];
+    for (n, drop) in [(1, ANA), (2, ANA), (3, BEN), (4, BEN)] {
+        let file = file_from(&log, drop, n, 1000, &[2]);
+        let header = write_header(&Upload::person_header(&file.part(1), drop));
+        open.push(begin(server.outside, "PUT", &format!("{}/parts/1", file.path()), ("Bound-Part", &header), 1000, &[0; 10]).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let again = file_from(&log, drop, 10 + n, 1000, &[2]);
+        let expected = if n % 2 == 0 { (429, "too_many") } else { (202, "") };
+        server.put_from(drop, &again, 1).await.is(expected.0, expected.1);
+    }
+    server.put_from(102, &file_from(&log, 102, 20, 1000, &[2]), 1).await.is(429, "too_many");
+    let own = File::new(&log, 30, 1000);
+    server.put(&own, 1, own.body(1)).await.is(202, "");
+    drop(open);
+}
+
 fn update(previous: Option<&[u8]>, list: &[u8]) -> Vec<u8> {
     encode_people_update(&PeopleUpdate { previous: previous.map(|list| Sha256::digest(list).into()), list: list.into() })
 }

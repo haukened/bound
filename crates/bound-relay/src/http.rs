@@ -19,7 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use bound_domain::{DeviceId, EntryHash, Outcome, PART_BYTES, TransferId};
+use bound_domain::{DeviceId, DropId, EntryHash, Outcome, PART_BYTES, Sender, TransferId};
 use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, Refusal, Relay, Saved, Session, Side};
 use bound_wire::{MAX_FIRST_PART_BYTES, encode_batches, encode_inbox, encode_people_inbox, encode_relay_status, encode_relay_use, read_header};
 use futures_util::{StreamExt as _, stream};
@@ -89,9 +89,12 @@ pub struct App {
     pub(crate) config: Config,
     relay: Mutex<Relay<SqliteStore, DiskParts>>,
     parts: DiskParts,
-    /// Parts to receive at once. Only the owner's devices ever take a place.
+    /// Parts to receive at once. Only owners' devices and people they know ever take a place.
     uploads: Semaphore,
     uploads_each: Crowd<EntryHash>,
+    /// The places that people can take, so that they leave some for the owners' devices.
+    uploads_by_people: Semaphore,
+    uploads_by_each: Crowd<DropId>,
     turns: Turns,
     small_bodies: Semaphore,
     large_bodies: Semaphore,
@@ -134,6 +137,8 @@ impl App {
         Ok(Arc::new(Self {
             uploads: Semaphore::new(config.max_concurrent),
             uploads_each: Crowd::default(),
+            uploads_by_people: Semaphore::new(config.max_concurrent.div_ceil(2)),
+            uploads_by_each: Crowd::default(),
             turns: Turns::default(),
             small_bodies: Semaphore::new(MAX_SMALL_BODIES),
             large_bodies: Semaphore::new(MAX_LARGE_BODIES),
@@ -591,10 +596,18 @@ async fn read_rest(app: &App, ip: IpAddr, body: &mut BodyDataStream) {
 
 /// Receives a part, alone.
 async fn take(app: &App, ticket: &PartTicket, arrives: impl Fn() -> Result<Arrival, Refusal>, body: &mut BodyDataStream) -> Answer {
-    // The other half is for other identities, if there are any.
+    let too_many = || refuse(Refusal::TooMany);
+    // The other half is for other identities, if there are any, and for people.
     let most = app.config.max_concurrent.div_ceil(2);
-    let _place = app.uploads_each.enter(ticket.identity, most).ok_or_else(|| refuse(Refusal::TooMany))?;
-    let _permit = app.uploads.try_acquire().map_err(|_| refuse(Refusal::TooMany))?;
+    let (_own, _person, _people);
+    match ticket.sender {
+        Sender::Device(_) => _own = app.uploads_each.enter(ticket.identity, most).ok_or_else(too_many)?,
+        Sender::Drop(drop) => {
+            _person = app.uploads_by_each.enter(drop, most.div_ceil(2)).ok_or_else(too_many)?;
+            _people = app.uploads_by_people.try_acquire().map_err(|_| too_many())?;
+        }
+    }
+    let _permit = app.uploads.try_acquire().map_err(|_| too_many())?;
     let turn = app.turns.take((ticket.transfer, ticket.part.number)).await.ok_or_else(interrupted)?;
     // The one before may have saved it after all.
     match arrives().map_err(refuse)? {

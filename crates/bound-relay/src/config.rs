@@ -62,6 +62,7 @@ impl Config {
             let text = get(name).unwrap_or_else(|| usual.into());
             text.trim().parse().map_err(|_| format!("{name} must look like 0.0.0.0:8080"))
         };
+        let identity_bytes = size("BOUND_IDENTITY_QUOTA", 20 * GB)?;
         Ok(Self {
             public_url: read_url(get("BOUND_PUBLIC_URL"))?,
             trusted_proxies: read_proxies(get("BOUND_TRUSTED_PROXIES"))?,
@@ -76,7 +77,7 @@ impl Config {
             },
             limits: Limits {
                 file_bytes: size("BOUND_MAX_FILE_SIZE", 5 * GB)?,
-                identity_bytes: size("BOUND_IDENTITY_QUOTA", 20 * GB)?,
+                identity_bytes,
                 total_bytes: get("BOUND_MAX_STORAGE").map(|_| size("BOUND_MAX_STORAGE", 0)).transpose()?,
                 free_bytes: size("BOUND_MIN_FREE_DISK", 5 * GB)?,
                 lifetime: number("BOUND_MAX_LIFETIME_DAYS", 30)?.min(30) * DAY,
@@ -86,6 +87,8 @@ impl Config {
                     Some("off") => false,
                     Some(_) => return Err("BOUND_PEOPLE must be on or off".into()),
                 },
+                person_bytes: size("BOUND_PERSON_QUOTA", 5 * GB)?,
+                people_bytes: size("BOUND_PEOPLE_QUOTA", identity_bytes / 2)?,
             },
             push: read_push(&get)?,
         })
@@ -180,6 +183,10 @@ mod tests {
         assert_eq!((config.public_url.as_str(), config.trusted_proxies.len()), ("https://relay.example", 3));
         assert_eq!((config.limits.file_bytes, config.limits.total_bytes, config.limits.lifetime), (5 * GB, None, 30 * DAY));
         assert!(config.limits.allows_people);
+        assert_eq!((config.limits.person_bytes, config.limits.people_bytes), (5 * GB, 10 * GB));
+        let limits = |setting| load(&[URL, PROXY, setting]).unwrap().limits;
+        assert_eq!(limits(("BOUND_IDENTITY_QUOTA", "8GB")).people_bytes, 4 * GB);
+        assert_eq!((limits(("BOUND_PEOPLE_QUOTA", "3GB")).people_bytes, limits(("BOUND_PERSON_QUOTA", "2GB")).person_bytes), (3 * GB, 2 * GB));
         assert!(load(&[PROXY]).unwrap_err().contains("BOUND_PUBLIC_URL"));
         assert!(load(&[URL]).unwrap_err().contains("BOUND_TRUSTED_PROXIES"));
     }
