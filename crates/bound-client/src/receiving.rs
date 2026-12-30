@@ -1,7 +1,7 @@
 //! From an offer to a checked file.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, IdentityLog, Manifest, Outcome, PrekeyId, Problem, Receipt, Signature, TransferState, is_signed_by};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Manifest, Outcome, PrekeyId, Problem, Receipt, Signature, TransferState, is_signed_by};
 use bound_wire::{Offer, decode_receipt, decode_signed_receipt, encode_offer, encode_preamble, encode_receipt};
 use sha2::{Digest, Sha256};
 
@@ -9,7 +9,7 @@ use crate::{
     channel::Refused,
     prekeys::{PrekeySecret, unwrap_key},
     sending::may_transfer,
-    transfer::{Payload, open_manifest},
+    transfer::{Payload, open_manifest, open_person_manifest},
 };
 
 /// How far apart two devices' clocks may be, in seconds.
@@ -43,7 +43,7 @@ pub enum OnOffer {
 /// Decides about an offer, given what's known of the same transfer from the same device.
 pub fn on_offer(log: &IdentityLog, me: DeviceId, from: DeviceId, offer: &Offer, known: Option<TransferState>, now: u64) -> OnOffer {
     let Offer { preamble, keys, .. } = offer;
-    let is_for_me = preamble.sender == from && preamble.recipient == log.id() && keys.iter().any(|key| key.device == me);
+    let is_for_me = preamble.sender == from.into() && preamble.recipient == log.id() && keys.iter().any(|key| key.device == me);
     // A receipt is repeated even after the end, or the sender would never learn.
     if is_for_me && matches!(known, Some(TransferState::Delivered | TransferState::Declined)) {
         return OnOffer::Repeat;
@@ -80,11 +80,26 @@ impl Opened {
     /// Opens the offer, given what the hardware key found inside the outer seal. Everything the
     /// sender said about the file is checked here, before anyone sees it.
     pub fn new(log: &IdentityLog, offer: &Offer, inner: &[u8], prekey: &PrekeySecret) -> Result<Self, Refused> {
-        let sender = log.active(&offer.preamble.sender).ok_or(Refused)?;
+        let sender = offer.preamble.sender.device().and_then(|sender| log.active(&sender)).ok_or(Refused)?;
         let key = unwrap_key(inner, &offer.preamble, prekey)?;
         let manifest = open_manifest(&key, &offer.preamble, &offer.keys, &sender.device.signing_key, &offer.manifest)?;
         let payload = Payload::new(&key, manifest.size)?;
         Ok(Self { manifest, payload })
+    }
+
+    /// Opens an offer from another person, given the drop that they alone were given, and their log.
+    /// `me` is the owner's identity. Also returns which of the person's devices sent it.
+    pub fn from_person(
+        person: (DropId, &IdentityLog),
+        me: EntryHash,
+        offer: &Offer,
+        inner: &[u8],
+        prekey: &PrekeySecret,
+    ) -> Result<(Self, DeviceId), Refused> {
+        let key = unwrap_key(inner, &offer.preamble, prekey)?;
+        let (manifest, device) = open_person_manifest(&key, &offer.preamble, &offer.keys, person, me, &offer.manifest)?;
+        let payload = Payload::new(&key, manifest.size)?;
+        Ok((Self { manifest, payload }, device))
     }
 
     #[cfg(feature = "store-tests")]

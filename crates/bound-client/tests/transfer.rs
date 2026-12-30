@@ -14,7 +14,7 @@ fn sample(size: u64) -> (Preamble, Vec<WrappedKey>, Manifest) {
     let manifest = Manifest { name: "Ünï.HEIC".into(), media_type: "image/heic".into(), size, hash: [7; 32], thumbnail: Some(vec![5; 3000]) };
     let preamble = Preamble {
         transfer: TransferId([1; 16]),
-        sender: DeviceId::of(&public(1)),
+        sender: DeviceId::of(&public(1)).into(),
         recipient: EntryHash([2; 32]),
         expires_at: 1_800_000_000,
         payload_bytes: encrypted_bytes(size).unwrap(),

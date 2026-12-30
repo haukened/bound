@@ -8,7 +8,7 @@ use crate::{
     cbor::{Malformed, encode, exact, expect_array},
     prekeys::{PrekeysLeft, decode_prekeys_left, encode_prekeys_left},
     sync::{LogHead, decode_log_head, encode_log_head},
-    transfer::{decode_preamble, encode_preamble},
+    transfer::{decode_person_preamble, decode_preamble, encode_preamble},
 };
 
 const VERSION: u8 = 1;
@@ -136,8 +136,19 @@ pub fn encode_upload_part(part: &UploadPart, signature: &Signature) -> Vec<u8> {
     })
 }
 
-/// Decodes a part's description. The signature is checked elsewhere.
+/// Decodes a part's description, from one of the owner's devices. The signature is checked
+/// elsewhere.
 pub fn decode_upload_part(bytes: &[u8]) -> Result<(UploadPart, Signature), Malformed> {
+    read_upload_part(bytes, decode_preamble)
+}
+
+/// Decodes a part's description, from another person. The signature, by the drop's key, is checked
+/// elsewhere.
+pub fn decode_person_part(bytes: &[u8]) -> Result<(UploadPart, Signature), Malformed> {
+    read_upload_part(bytes, decode_person_preamble)
+}
+
+fn read_upload_part(bytes: &[u8], decode_preamble: fn(&[u8]) -> Result<Preamble, Malformed>) -> Result<(UploadPart, Signature), Malformed> {
     let d = &mut start(bytes, MAX_PROOF_BYTES, 6)?;
     let part = UploadPart { preamble: decode_preamble(d.bytes()?)?, number: d.u64()?, bytes: d.u64()?, hash: exact(d.bytes()?)? };
     let signature = Signature(exact(d.bytes()?)?);

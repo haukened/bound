@@ -1,7 +1,7 @@
 //! Encrypted files on their way.
 use alloc::{vec, vec::Vec};
 
-use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
+use bound_domain::{DeviceId, DeviceRecord, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
 use bound_wire::{
     Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer, decode_receipt, decode_signed_receipt,
     decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
@@ -100,8 +100,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             return Err(Refusal::Malformed);
         }
         // For now, people only send to their own devices.
+        let sender = preamble.sender.device().ok_or(Refusal::Malformed)?;
         let log = self.store.log(preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
-        let sender = signed_by_active(&log, preamble.sender, &part_to_sign(&part), &signature)?;
+        let sender = signed_by_active(&log, sender, &part_to_sign(&part), &signature)?;
         if !may_send(sender.policy) {
             return Err(Refusal::Forbidden);
         }
@@ -174,7 +175,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
         // Things can have changed during a long upload.
         let log = self.store.log(transfer.preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
-        if !may_send(log.active(&transfer.preamble.sender).ok_or(Refusal::Removed)?.policy) {
+        if !may_send(sender_in(&log, &transfer).ok_or(Refusal::Removed)?.policy) {
             return Err(Refusal::Forbidden);
         }
         if ticket.part.number == 0 {
@@ -381,7 +382,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Whether the sender is still one of its owner's devices.
     fn is_active(&self, transfer: &Transfer) -> Result<bool, StoreError> {
         let log = self.store.log(transfer.preamble.recipient)?;
-        Ok(log.is_some_and(|log| log.active(&transfer.preamble.sender).is_some()))
+        Ok(log.is_some_and(|log| sender_in(&log, transfer).is_some()))
     }
 
     /// Deletes parts that a crash left behind, and forgets transfers whose parts are gone, as after
@@ -443,8 +444,13 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 
     fn sent_by(&self, session: &Session, id: TransferId) -> Result<Transfer, Refusal> {
         self.log_of(session)?;
-        self.store.transfer(id)?.filter(|t| t.preamble.sender == session.device).ok_or(Refusal::NotFound)
+        self.store.transfer(id)?.filter(|t| t.preamble.sender == session.device.into()).ok_or(Refusal::NotFound)
     }
+}
+
+/// The device that sends it, if it's still one of its owner's.
+fn sender_in<'a>(log: &'a IdentityLog, transfer: &Transfer) -> Option<&'a DeviceRecord> {
+    log.active(&transfer.preamble.sender.device()?)
 }
 
 /// Whether its time is up. A device that's getting it may finish until its claim lapses.

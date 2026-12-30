@@ -33,9 +33,9 @@ mod typed_code;
 pub use adding::{check_person, prove_to_person};
 pub use bound_wire::{
     Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, NoteContents, Offer, PrekeysLeft, RelayStatus, RelayUse, SealedNote, SignedPrekeys, UnreadableCode,
-    UnsignedPart, decode_batches, decode_inbox, decode_offer, decode_relay_status, decode_relay_use, decode_sealed_note, decode_signed_prekeys,
-    details_part, encode_note_contents, encode_offer, encode_push_token, encode_signed_note, encode_signed_prekeys, encode_signed_receipt,
-    log_for_note, note_to_sign, own_name_part, read_device_code, read_relay_code, standing_part,
+    UnsignedPart, decode_batches, decode_inbox, decode_offer, decode_person_offer, decode_relay_status, decode_relay_use, decode_sealed_note,
+    decode_signed_prekeys, details_part, encode_note_contents, encode_offer, encode_push_token, encode_signed_note, encode_signed_prekeys,
+    encode_signed_receipt, log_for_note, note_to_sign, own_name_part, read_device_code, read_relay_code, standing_part,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -66,5 +66,5 @@ pub use store::{
     load_conflicting, load_identity, may_miss_a_removal, save_conflicting, save_identity,
 };
 pub use sync::{LogSync, SyncStep, Synced};
-pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, seal_manifest, sealed_manifest_bytes};
+pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, open_person_manifest, seal_manifest, sealed_manifest_bytes};
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};

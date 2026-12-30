@@ -55,7 +55,7 @@ impl RelayStore for Memory {
         Ok(self.transfers.values().filter(|t| t.end.is_none()).cloned().collect())
     }
     fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError> {
-        Ok(self.transfers.values().filter(|t| t.preamble.sender == sender && t.end.is_some()).count() as u64)
+        Ok(self.transfers.values().filter(|t| t.preamble.sender == sender.into() && t.end.is_some()).count() as u64)
     }
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
         self.transfers.remove(&id);
@@ -244,7 +244,7 @@ impl Upload {
     pub fn to(log: &IdentityLog, n: u8, payload_bytes: u64, to: u8) -> Self {
         let preamble = Preamble {
             transfer: TransferId([n; 16]),
-            sender: id(1),
+            sender: id(1).into(),
             recipient: log.id(),
             expires_at: NOW + 7 * 86400,
             payload_bytes,

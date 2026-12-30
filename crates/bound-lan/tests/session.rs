@@ -199,7 +199,7 @@ fn connected() -> [Session; 2] {
 fn offer(n: u8) -> Offer {
     let preamble = Preamble {
         transfer: TransferId([n; 16]),
-        sender: id(PHONE),
+        sender: id(PHONE).into(),
         recipient: EntryHash([2; 32]),
         expires_at: 1,
         payload_bytes: 16,

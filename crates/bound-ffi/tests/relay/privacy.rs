@@ -60,7 +60,7 @@ fn keys_of(relay: &TestRelay, mac: &Mac, transfer: &[u8]) -> Vec<(String, Vec<u8
     let (prekey, sealed) = wrapped_for(&offer, DeviceId::of(&me)).unwrap();
     let key = SealedFileKey {
         transfer: transfer.into(),
-        sender: offer.preamble.sender.0.into(),
+        sender: offer.preamble.sender.bytes().into(),
         prekey: prekey.0.into(),
         encapsulated_key: sealed[..65].into(),
         ciphertext: sealed[65..].into(),

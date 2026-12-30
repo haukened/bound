@@ -30,6 +30,6 @@ pub use people_list::{
 };
 pub use receipt::{Outcome, Problem, Receipt, TransferState};
 pub use transfer::{
-    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, PART_BYTES, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes,
+    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, PART_BYTES, Preamble, PrekeyId, Sender, SentBy, TransferId, WrappedKey, chunks, encrypted_bytes,
     is_signed_by,
 };

@@ -9,7 +9,7 @@ use bound_wire::*;
 fn preamble(payload: u64, part: u64) -> Preamble {
     Preamble {
         transfer: TransferId([1; 16]),
-        sender: DeviceId([2; 32]),
+        sender: DeviceId([2; 32]).into(),
         recipient: EntryHash([3; 32]),
         expires_at: 2_000_000_000,
         payload_bytes: payload,

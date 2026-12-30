@@ -594,7 +594,7 @@ manifest = [name, media type, size, SHA-256, thumbnail or null, sender identity 
 
 - Version 2 is only for people, and version 1 only for own devices. Each is refused where the other belongs.
 - The file key is wrapped for every active device of the recipient that may receive and whose prekeys or fallback the sender has. A device with v0.1 or v0.2 has none for people, so it's left out. If none is left, the file waits.
-- The manifest's signature covers `bound/v2/transfer/manifest`, the header hash and the manifest. The recipient checks that the sending device is active in the log of the person **who was given this drop**. A file that names somebody else is refused.
+- The manifest's signature covers `bound/v2/transfer/manifest`, the header hash and the manifest. The labels of the keys for the file and the manifest don't change. The recipient checks that the sending device is active in the log of the person **who was given this drop**, and that the file is for its own identity. A file that names somebody else is refused.
 - A sender leaves its newest note at the relay **before** it uploads. If a recipient doesn't know the sending device, it reads the notes again. If that doesn't help, the file isn't shown.
 - Receipts don't change. The sender checks the signature against the recipient's log. `delivered` from any device counts, also after a `declined` from another.
 - While a file waits, at most 50 from one person are kept. More are ignored directly, and refused by the relay.

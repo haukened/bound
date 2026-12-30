@@ -218,7 +218,7 @@ impl Transfers {
         let prekey = self.store.lock().take_prekey(other, now.saturating_sub(PREKEY_SECONDS))?.ok_or(BoundError::NoPrekeys)?;
         let info = FileInfo { name: name.clone(), media_type: media_type.clone(), size, thumbnail: thumbnail.clone() };
         let mut sealing = Sealing::new(&identity.log, identity.me, other, &prekey, info, expires_at, &mut rng()).map_err(|error| match error {
-            CannotSend::NotAllowed => BoundError::NotAllowed,
+            CannotSend::NotAllowed | CannotSend::NoPrekeys => BoundError::NotAllowed,
             CannotSend::Unsuitable => BoundError::Invalid,
         })?;
         let id = sealing.transfer();
@@ -397,7 +397,7 @@ impl Transfers {
     /// Whether an offer is the one that a known transfer began with. The same name for something
     /// else could replace what the owner said yes to.
     pub(crate) fn is_same(&self, known: &Transfer, offer: &Offer) -> Result<bool, BoundError> {
-        Ok(known.other == offer.preamble.sender && self.offer(known)?.is_none_or(|first| first == *offer))
+        Ok(offer.preamble.sender == known.other.into() && self.offer(known)?.is_none_or(|first| first == *offer))
     }
 
     fn find(&self, direction: Direction, id: Vec<u8>) -> Result<Transfer, BoundError> {
@@ -436,7 +436,7 @@ impl Transfers {
                 let transfer = Transfer {
                     id,
                     direction: Direction::Receiving,
-                    other: offer.preamble.sender,
+                    other: offer.preamble.sender.device().ok_or(BoundError::Invalid)?,
                     name: opened.manifest.name.clone(),
                     media_type: opened.manifest.media_type.clone(),
                     size: opened.manifest.size,
@@ -550,7 +550,7 @@ pub(crate) fn sealed_key(offer: &Offer, me: DeviceId) -> Option<SealedFileKey> {
     let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
     Some(SealedFileKey {
         transfer: offer.preamble.transfer.0.into(),
-        sender: offer.preamble.sender.0.into(),
+        sender: offer.preamble.sender.device()?.0.into(),
         prekey: prekey.0.into(),
         encapsulated_key: encapsulated_key.into(),
         ciphertext: ciphertext.into(),

@@ -58,7 +58,7 @@ fn send(number: u8, size: u64, file_name: &str, thumbnail: Option<Vec<u8>>) -> S
     let manifest = Manifest { name: file_name.into(), media_type: "image/heic".into(), size, hash: sha256(&file), thumbnail };
     let preamble = Preamble {
         transfer: TransferId([number; 16]),
-        sender: id(PHONE),
+        sender: id(PHONE).into(),
         recipient: log().id(),
         expires_at: NOW + 7 * 86400,
         payload_bytes: encrypted_bytes(size).unwrap(),
@@ -168,7 +168,123 @@ fn transfers_match() {
             if order == [0] { "small file" } else { "three chunks" }, hex(&offer)
         ));
     }
+    cases.extend(person_cases(&small));
     check_vectors("transfer", &cases);
+}
+
+/// Ana's drop for the owner of [`log`], whose phone sends a file to Ana's two devices.
+const DROP: DropId = DropId([31; 32]);
+const ANA: u8 = 11;
+fn ana() -> IdentityLog {
+    common::log_of(&[ANA, ANA + 3], 60)
+}
+
+struct SentToAna {
+    offer: Offer,
+    chunk: Vec<u8>,
+    file: FileInfo,
+}
+
+fn send_to_ana(from: &IdentityLog, by: u8, drop: DropId, signed_by: u8) -> SentToAna {
+    let file = FileInfo { name: "Ünï.HEIC".into(), media_type: "image/heic".into(), size: 5, thumbnail: Some(vec![0xff, 0xd8, 0xff]) };
+    let prekeys = [ANA, ANA + 3].map(|device| (id(device), PREKEY.public().unwrap())).into();
+    let mut sealing = Sealing::for_person(from, id(by), (drop, &ana()), &prekeys, file.clone(), NOW + 7 * 86400, &mut Counting(9)).unwrap();
+    let chunk = sealing.seal(&[0, 1, 2, 3, 4]).unwrap();
+    let signature = sign(signed_by, &sealing.to_sign().unwrap());
+    SentToAna { offer: sealing.finish(&signature).unwrap(), chunk, file }
+}
+
+fn open_outer_by(offer: &Offer, device: u8) -> Option<Vec<u8>> {
+    type Kem = DhP256HkdfSha256;
+    let sealed = wrapped_for(offer, id(device))?.1;
+    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[device + 1; 32]).unwrap();
+    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
+    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
+    receiver.open(&sealed[65..], &wrapping_context(offer)).ok()
+}
+
+/// Receives like Ana's first device, which gave the drop to the person with this log.
+fn receive_as_ana(offer: &[u8], person: &IdentityLog) -> Result<DeviceId, String> {
+    let offer = decode_person_offer(offer).map_err(|why| format!("\"refused_at\": \"offer\", \"reason\": \"{why:?}\""))?;
+    let at = |step: &str| format!("\"refused_at\": \"{step}\"");
+    let inner = open_outer_by(&offer, ANA).ok_or(at("wrapped key"))?;
+    unwrap_key(&inner, &offer.preamble, &PREKEY).map_err(|_| at("wrapped key"))?;
+    Ok(Opened::from_person((DROP, person), ana().id(), &offer, &inner, &PREKEY).map_err(|_| at("manifest"))?.1)
+}
+
+fn person_cases(own: &Sent) -> Vec<String> {
+    let sent = send_to_ana(&log(), PHONE, DROP, PHONE);
+    let encoded = encode_offer(&sent.offer);
+    assert_eq!(receive_as_ana(&encoded, &log()), Ok(id(PHONE)));
+    let known = |person: &IdentityLog| {
+        format!(
+            "\"recipient\": \"{}\", \"drop\": \"{}\",\n     \"sender_log\": \"{}\",\n     \"agreement_private_key\": \"{}\", \"prekey_private_key\": \"{}\"",
+            hex(&ana().id().0),
+            hex(&DROP.0),
+            hex(&encode_log(person.entries())),
+            hex(&[ANA + 1; 32]),
+            hex(&PREKEY.0)
+        )
+    };
+    let (sealed, inner) = (wrapped_for(&sent.offer, id(ANA)).unwrap().1, open_outer_by(&sent.offer, ANA).unwrap());
+    let key = unwrap_key(&inner, &sent.offer.preamble, &PREKEY).unwrap();
+    let mut cases = vec![format!(
+        "    {{\"name\": \"for a person\", \"valid\": true, {},\n     \"sender_device\": \"{}\", \"file_name\": \"{}\", \"media_type\": \"{}\", \"size\": {}, \"file_hash\": \"{}\", \"thumbnail\": \"{}\",\n     \"preamble\": \"{}\",\n     \"wrapped_key\": \"{}\",\n     \"inner\": \"{}\", \"file_key\": \"{}\",\n     \"chunk_hashes\": [\"{}\"],\n     \"payload\": \"{}\",\n     \"offer\": \"{}\"}}",
+        known(&log()),
+        hex(&id(PHONE).0),
+        sent.file.name,
+        sent.file.media_type,
+        sent.file.size,
+        hex(&sha256(&[0, 1, 2, 3, 4])),
+        hex(sent.file.thumbnail.as_ref().unwrap()),
+        hex(&encode_preamble(&sent.offer.preamble)),
+        hex(sealed),
+        hex(&inner),
+        hex(&key.0),
+        hex(&sha256(&sent.chunk)),
+        hex(&sent.chunk),
+        hex(&encoded)
+    )];
+
+    let kim = common::log_of(&[21], 80);
+    let mut without_phone = log();
+    common::remove(&mut without_phone, MAC, PHONE);
+    let mut other_drop = sent.offer.clone();
+    other_drop.preamble.sender = Sender::Drop(DropId([32; 32]));
+    // Whoever may open it knows the file key, and can lock it again for somebody else.
+    let mut passed_on = sent.offer.clone();
+    passed_on.preamble.recipient = EntryHash([9; 32]);
+    let lock = |keys: &[WrappedKey], preamble: &Preamble| -> Vec<WrappedKey> {
+        let key_of = |device| public(if device == id(ANA) { ANA + 1 } else { ANA + 4 });
+        keys.iter()
+            .map(|one| wrap_key(&key, preamble, one.device, &key_of(one.device), &PREKEY.public().unwrap(), &mut Counting(9)).unwrap())
+            .collect()
+    };
+    passed_on.keys = lock(&passed_on.keys, &passed_on.preamble);
+    other_drop.keys = lock(&other_drop.keys, &other_drop.preamble);
+    for (name, offer, person) in [
+        ("for a person, but between own devices", encode_offer(&own.offer), log()),
+        ("for a person, newer version", common::changed(&encoded, 4, 2, 3), log()),
+        ("for a person, signed by another device than it names", encode_offer(&send_to_ana(&log(), PHONE, DROP, MAC).offer), log()),
+        ("for a person, from a device that was removed", encoded.clone(), without_phone),
+        // Kim sends with her own drop, and says that it's from somebody else.
+        ("for a person, from somebody who names another person", encoded.clone(), kim.clone()),
+        ("for a person, from somebody who wasn't given this drop", encode_offer(&send_to_ana(&kim, 21, DROP, 21).offer), log()),
+        ("for a person, with another drop", encode_offer(&other_drop), log()),
+        ("for a person, passed on to another identity", encode_offer(&passed_on), log()),
+    ] {
+        let refused = receive_as_ana(&offer, &person).expect_err(name);
+        cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", known(&person), hex(&offer)));
+    }
+    // And the other way round.
+    let refused = receive(&encoded, &[], &[]).expect_err("version 2 between own devices");
+    let name = "between own devices, but for a person";
+    cases.push(format!(
+        "    {{\"name\": \"{name}\", \"valid\": false, {refused}, \"sender_signing_key\": \"{}\",\n     \"offer\": \"{}\"}}",
+        hex(public(PHONE).as_bytes()),
+        hex(&encoded)
+    ));
+    cases
 }
 
 #[test]

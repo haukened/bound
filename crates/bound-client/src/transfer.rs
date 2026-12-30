@@ -5,15 +5,24 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit},
 };
-use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, Preamble, PublicKey, Signature, WrappedKey, chunks, encrypted_bytes, is_signed_by};
+use bound_domain::{
+    CHUNK_BYTES, CHUNK_OVERHEAD, DeviceId, DropId, EntryHash, IdentityLog, Manifest, Preamble, PublicKey, Sender, SentBy, Signature, WrappedKey,
+    chunks, encrypted_bytes, is_signed_by,
+};
 use bound_wire::{
-    decode_manifest, encode_manifest, encode_preamble, encode_wrapped_keys, read_signed_manifest, signed_manifest_bytes, write_signed_manifest,
+    Malformed, decode_manifest, decode_person_manifest, encode_manifest, encode_person_manifest, encode_preamble, encode_wrapped_keys,
+    read_signed_manifest, signed_manifest_bytes, write_signed_manifest,
 };
 use hkdf::Hkdf;
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
 
 use crate::{channel::Refused, pairing::random};
+
+/// The label of the manifest's key, and of its signature between own devices.
+const MANIFEST: &[u8] = b"bound/v1/transfer/manifest";
+/// The label of the signature for another person.
+const PERSON_MANIFEST: &[u8] = b"bound/v2/transfer/manifest";
 
 /// Opens one transfer's file and manifest. New for every transfer, which is why nonces can count.
 #[derive(Clone, PartialEq, Eq)]
@@ -92,41 +101,93 @@ impl Payload {
 /// How long the encrypted manifest will be. It doesn't depend on the hash, so the preamble can be
 /// written before the file is read.
 pub fn sealed_manifest_bytes(manifest: &Manifest) -> Result<u32, Refused> {
-    let encoded = encode_manifest(manifest).map_err(|_| Refused)?.len();
+    sealed_bytes(manifest, None)
+}
+
+/// The same for a file for another person, if `by` says who sends it. So do the next two.
+pub(crate) fn sealed_bytes(manifest: &Manifest, by: Option<&SentBy>) -> Result<u32, Refused> {
+    let encoded = encode_for(manifest, by).map_err(|_| Refused)?.len();
     u32::try_from(signed_manifest_bytes(encoded) as u64 + CHUNK_OVERHEAD).map_err(|_| Refused)
 }
 
 /// What the sender signs about the file. It covers who the transfer is for, so a recipient can't
 /// pass it on as if it were for someone else.
 pub fn manifest_to_sign(preamble: &Preamble, keys: &[WrappedKey], manifest: &Manifest) -> Result<Vec<u8>, Refused> {
-    let encoded = encode_manifest(manifest).map_err(|_| Refused)?;
-    Ok(signed_part(preamble, keys, &encoded))
+    to_sign_by(preamble, keys, manifest, None)
+}
+
+pub(crate) fn to_sign_by(preamble: &Preamble, keys: &[WrappedKey], manifest: &Manifest, by: Option<&SentBy>) -> Result<Vec<u8>, Refused> {
+    let encoded = encode_for(manifest, by).map_err(|_| Refused)?;
+    let label = if by.is_some() { PERSON_MANIFEST } else { MANIFEST };
+    Ok(signed_part(label, preamble, keys, &encoded))
 }
 
 /// Encrypts the manifest with its signature.
 pub fn seal_manifest(key: &FileKey, manifest: &Manifest, signature: &Signature) -> Result<Vec<u8>, Refused> {
-    let encoded = encode_manifest(manifest).map_err(|_| Refused)?;
+    seal_by(key, manifest, None, signature)
+}
+
+pub(crate) fn seal_by(key: &FileKey, manifest: &Manifest, by: Option<&SentBy>, signature: &Signature) -> Result<Vec<u8>, Refused> {
+    let encoded = encode_for(manifest, by).map_err(|_| Refused)?;
     let plain = write_signed_manifest(&encoded, signature).map_err(|_| Refused)?;
     // The key is used for this one message.
-    key.cipher(b"bound/v1/transfer/manifest")?.encrypt(&[0; 12].into(), plain.as_slice()).map_err(|_| Refused)
+    key.cipher(MANIFEST)?.encrypt(&[0; 12].into(), plain.as_slice()).map_err(|_| Refused)
 }
 
 /// Decrypts the manifest, and checks that this sender made it for this transfer.
 pub fn open_manifest(key: &FileKey, preamble: &Preamble, keys: &[WrappedKey], sender: &PublicKey, sealed: &[u8]) -> Result<Manifest, Refused> {
-    if sealed.len() as u64 != u64::from(preamble.manifest_bytes) || bound_domain::DeviceId::of(sender) != preamble.sender {
+    if preamble.sender != Sender::Device(DeviceId::of(sender)) {
         return Err(Refused);
     }
-    let plain = key.cipher(b"bound/v1/transfer/manifest")?.decrypt(&[0; 12].into(), sealed).map_err(|_| Refused)?;
+    let plain = decrypt_manifest(key, preamble, sealed)?;
     let (encoded, signature) = read_signed_manifest(&plain).map_err(|_| Refused)?;
-    if !is_signed_by(sender, &signed_part(preamble, keys, encoded), &signature) {
+    if !is_signed_by(sender, &signed_part(MANIFEST, preamble, keys, encoded), &signature) {
         return Err(Refused);
     }
-    let manifest = decode_manifest(encoded).map_err(|_| Refused)?;
+    fitting(preamble, decode_manifest(encoded).map_err(|_| Refused)?)
+}
+
+/// Decrypts the manifest of a file from another person, and checks that one of their devices made it
+/// for this transfer to the identity `me`. `drop` is the one that this person was given, and
+/// `person` their log. So nobody can send in another's name, whatever the file says.
+pub fn open_person_manifest(
+    key: &FileKey,
+    preamble: &Preamble,
+    keys: &[WrappedKey],
+    (drop, person): (DropId, &IdentityLog),
+    me: EntryHash,
+    sealed: &[u8],
+) -> Result<(Manifest, DeviceId), Refused> {
+    if (preamble.sender, preamble.recipient) != (Sender::Drop(drop), me) {
+        return Err(Refused);
+    }
+    let plain = decrypt_manifest(key, preamble, sealed)?;
+    let (encoded, signature) = read_signed_manifest(&plain).map_err(|_| Refused)?;
+    let (manifest, by) = decode_person_manifest(encoded).map_err(|_| Refused)?;
+    let device = person.active(&by.device).filter(|_| by.identity == person.id()).ok_or(Refused)?;
+    if !is_signed_by(&device.device.signing_key, &signed_part(PERSON_MANIFEST, preamble, keys, encoded), &signature) {
+        return Err(Refused);
+    }
+    Ok((fitting(preamble, manifest)?, by.device))
+}
+
+fn encode_for(manifest: &Manifest, by: Option<&SentBy>) -> Result<Vec<u8>, Malformed> {
+    by.map_or_else(|| encode_manifest(manifest), |by| encode_person_manifest(manifest, by))
+}
+
+fn decrypt_manifest(key: &FileKey, preamble: &Preamble, sealed: &[u8]) -> Result<Vec<u8>, Refused> {
+    if sealed.len() as u64 != u64::from(preamble.manifest_bytes) {
+        return Err(Refused);
+    }
+    key.cipher(MANIFEST)?.decrypt(&[0; 12].into(), sealed).map_err(|_| Refused)
+}
+
+fn fitting(preamble: &Preamble, manifest: Manifest) -> Result<Manifest, Refused> {
     if encrypted_bytes(manifest.size) == Some(preamble.payload_bytes) { Ok(manifest) } else { Err(Refused) }
 }
 
-fn signed_part(preamble: &Preamble, keys: &[WrappedKey], encoded: &[u8]) -> Vec<u8> {
-    [b"bound/v1/transfer/manifest".as_slice(), &header_hash(preamble, keys), encoded].concat()
+fn signed_part(label: &[u8], preamble: &Preamble, keys: &[WrappedKey], encoded: &[u8]) -> Vec<u8> {
+    [label, &header_hash(preamble, keys), encoded].concat()
 }
 
 /// Each part says where it ends, so joining them can't be ambiguous.
