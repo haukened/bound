@@ -5,7 +5,7 @@ use bound_domain::{DeviceId, EntryHash, Preamble, Signature, TransferId};
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, encode, exact, expect_array},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array},
     prekeys::{PrekeysLeft, decode_prekeys_left, encode_prekeys_left},
     sync::{LogHead, decode_log_head, encode_log_head},
     transfer::{decode_person_preamble, decode_preamble, encode_preamble},
@@ -320,18 +320,28 @@ pub struct Inbox {
 /// Encodes what a relay has for a device.
 pub fn encode_inbox(inbox: &Inbox) -> Vec<u8> {
     encode(|e| {
-        e.array(5)?.u64(inbox.newest)?.array(inbox.waiting.len() as u64)?;
-        inbox.waiting.iter().try_for_each(|id| e.bytes(&id.0)?.ok())?;
-        e.bytes(&encode_log_head(&inbox.log))?.array(inbox.prekeys.len() as u64)?;
-        inbox.prekeys.iter().try_for_each(|(device, left)| e.array(2)?.bytes(&device.0)?.bytes(&encode_prekeys_left(left))?.ok())?;
-        e.u64(inbox.over)?.ok()
+        e.array(5)?;
+        write_inbox(e, inbox)
     })
+}
+
+pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
+    e.u64(inbox.newest)?.array(inbox.waiting.len() as u64)?;
+    inbox.waiting.iter().try_for_each(|id| e.bytes(&id.0)?.ok())?;
+    e.bytes(&encode_log_head(&inbox.log))?.array(inbox.prekeys.len() as u64)?;
+    inbox.prekeys.iter().try_for_each(|(device, left)| e.array(2)?.bytes(&device.0)?.bytes(&encode_prekeys_left(left))?.ok())?;
+    e.u64(inbox.over)?.ok()
 }
 
 /// Decodes what a relay has for a device.
 pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 5)?;
+    let inbox = read_inbox(d)?;
+    if encode_inbox(&inbox) == bytes { Ok(inbox) } else { Err(Malformed::NotCanonical) }
+}
+
+pub(crate) fn read_inbox(d: &mut Decoder) -> Result<Inbox, Malformed> {
     let newest = d.u64()?;
     let waiting = list(d, |d| Ok(TransferId(exact(d.bytes()?)?)))?;
     let log = decode_log_head(d.bytes()?)?;
@@ -339,8 +349,7 @@ pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
         expect_array(d, 2)?;
         Ok((DeviceId(exact(d.bytes()?)?), decode_prekeys_left(d.bytes()?)?))
     })?;
-    let inbox = Inbox { newest, waiting, log, prekeys, over: d.u64()? };
-    if encode_inbox(&inbox) == bytes { Ok(inbox) } else { Err(Malformed::NotCanonical) }
+    Ok(Inbox { newest, waiting, log, prekeys, over: d.u64()? })
 }
 
 /// Where a transfer is, as a relay tells its sender.
@@ -405,7 +414,7 @@ fn list<T>(d: &mut Decoder, mut read: impl FnMut(&mut Decoder) -> Result<T, Malf
 }
 
 /// Checks the length and version, and returns what reads the rest.
-fn start(bytes: &[u8], most: usize, fields: u64) -> Result<Decoder<'_>, Malformed> {
+pub(crate) fn start(bytes: &[u8], most: usize, fields: u64) -> Result<Decoder<'_>, Malformed> {
     if bytes.len() > most {
         return Err(Malformed::TooLarge);
     }

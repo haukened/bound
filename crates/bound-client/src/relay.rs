@@ -147,7 +147,7 @@ pub fn may_use_relay(log: &IdentityLog, me: DeviceId, to: DeviceId) -> bool {
     may_transfer(log, me, to).is_some() && may(me) && may(to)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

@@ -16,6 +16,7 @@ mod identity;
 mod notes;
 mod pairing;
 mod people_list;
+mod person_relay;
 mod prekeys;
 mod receiving;
 mod recovery;
@@ -32,10 +33,12 @@ mod typed_code;
 
 pub use adding::{check_person, prove_to_person};
 pub use bound_wire::{
-    Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, NoteContents, Offer, PrekeysLeft, RelayStatus, RelayUse, SealedNote, SignedPrekeys, UnreadableCode,
-    UnsignedPart, decode_batches, decode_inbox, decode_offer, decode_person_offer, decode_relay_status, decode_relay_use, decode_sealed_note,
-    decode_signed_prekeys, details_part, encode_note_contents, encode_offer, encode_push_token, encode_signed_note, encode_signed_prekeys,
-    encode_signed_receipt, log_for_note, note_to_sign, own_name_part, read_device_code, read_relay_code, standing_part,
+    DropStatus, Fate, Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, NoteContents, NoteSlot, Offer, PeopleInbox, PeopleRun, PeopleUpdate, PrekeysLeft,
+    RelayStatus, RelayUse, SealedNote, Settled, SignedPrekeys, UnreadableCode, UnsignedPart, decode_batches, decode_drop_status, decode_inbox,
+    decode_offer, decode_people_answer, decode_people_inbox, decode_people_run, decode_person_offer, decode_relay_status, decode_relay_use,
+    decode_sealed_note, decode_settled, decode_signed_prekeys, decode_taken, details_part, encode_new_drop, encode_note_contents, encode_offer,
+    encode_people_run, encode_people_update, encode_push_token, encode_settled, encode_signed_note, encode_signed_prekeys, encode_signed_receipt,
+    encode_taken, log_for_note, note_to_sign, own_name_part, read_device_code, read_relay_code, standing_part,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -46,6 +49,7 @@ pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remov
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use people_list::{open_people, seal_people};
+pub use person_relay::{DropRequest, PEOPLE_PATH, drop_path, new_note_slot, note_path};
 pub use prekeys::{
     BATCH_PREKEYS, BATCH_PREKEYS_FOR_PERSON, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up,
     unwrap_key, wrap_key,

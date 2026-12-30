@@ -577,8 +577,8 @@ tag = the first 8 bytes of HMAC-SHA-256(nearby key,
 |---|---|---|
 | 12 | `taken` | Transfer ID. Another device accepted it first |
 | 13 | `note` | `[contents, signature]` |
-| 14 | `people` | `[position of the first byte, whether this is the last run, bytes]` of the encrypted list. Only between own devices |
-| 15 | `settled` | `[[transfer ID, result, device ID], ...]`: what this owner's devices did with files from people. Only between own devices |
+| 14 | `people` | `[position of the first byte, whether this is the last run, bytes]` of the encrypted list. A run has at least one byte and ends within 4 MiB. Only between own devices |
+| 15 | `settled` | `[[transfer ID, state, device ID], ...]`: what this owner's devices did with files from people, at most the last 100. `state` is as in the [inbox](#relay-api-for-people). Only between own devices |
 
 **Between own devices,** v0.3 offers the application protocols `bound/2` and `bound/1`, and prefers the first. Types 14 and 15 are used only with `bound/2`, because older versions close the connection when they get an unknown type.
 
@@ -614,13 +614,15 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 
 | Request | By | Purpose |
 |---|---|---|
-| `GET`, `PUT /v1/people` | Owner | Read or replace the encrypted list: `[1, SHA-256 of the one before or null, list]`. `409` if there's another one meanwhile |
+| `GET`, `PUT /v1/people` | Owner | Read the encrypted list, as `[1, list or null]`, or replace it with `[1, SHA-256 of the one before or null, list]`. `409` if there's another one meanwhile |
 | `PUT`, `DELETE /v1/drops/{id}` | Owner | Make a drop, with `[1, public key]`, or delete it with everything in it |
-| `GET /v1/drops/{id}?after=&wait=60` | Drop | `[1, newest, largest file, room left, [[slot, number], ...], over]`. Waits like the inbox |
+| `GET /v1/drops/{id}?after=&wait=60` | Both | `[1, newest, largest file, room left, [[slot, number], ...], over]`. Waits like the inbox |
 | `GET`, `PUT /v1/drops/{id}/notes/{slot}` | Both | Read a note of the other side, or replace an own one. A slot is 16 random bytes that a device picks once |
 | `PUT /v1/transfers/{id}/parts/{n}`, `GET .../status`, `DELETE /v1/transfers/{id}` | Drop | As for own devices |
-| `GET /v1/inbox?after=&wait=60&people=1` | Owner | Adds a sixth field: `[hash of the list, [drops with new notes], [[transfer ID, device ID, state], ...]]` |
+| `GET /v1/inbox?after=&wait=60&people=1` | Owner | Adds a sixth field: `[SHA-256 of the list or null, [[drop ID, number], ...], [[transfer ID, device ID, state], ...]]` |
 
+- The body of a note is the [sealed note](#notes) itself. For a drop, the slots are those of the notes that the **other** side left, in ascending order, and `number` goes up when a note is replaced. The inbox has the drops with notes for the owner, in order of their IDs, and `number` goes up with every new one. The owner then asks for the drop, to learn the slots. The other fields of a drop are in bytes, and `over` counts the files that were sent there and are over.
+- A relay that doesn't know about people ignores `people=1` and answers with five fields.
 - In the inbox, `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days. So the other devices can say who took a file.
 - An identity can have 250 drops, a drop 32 notes for each side, and a note 1 MiB. Notes count toward the drop's share.
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
