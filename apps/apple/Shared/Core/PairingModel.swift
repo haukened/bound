@@ -190,6 +190,8 @@ final class PairingModel {
             case .askToJoin(let name):
                 self.name = name
                 stage = .askToJoin(name: name)
+            // Only when adding a person, which has no screens yet.
+            case .askToAddPerson: break
             case .waitFor(let name):
                 self.name = name
                 stage = .waiting(name: name)

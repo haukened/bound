@@ -123,7 +123,7 @@ struct PairingView: View {
         case .declined: "Not added, declined"
         case .expired: "Not added, code expired"
         case .unfinished: "Not finished"
-        case .cancelled, .failed, .codeUsedTwice: "Not added"
+        case .cancelled, .failed, .codeUsedTwice, .yourself, .tooManyPeople, .twoHistories: "Not added"
         }
     }
 

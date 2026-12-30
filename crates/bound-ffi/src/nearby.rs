@@ -4,14 +4,16 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use bound_client::{Advertisement, Contact, ContactStore, NewPrekeys, PrekeyBatch, PrekeySecret, PrekeyStore, Synced};
-use bound_domain::{DeviceId, IdentityLog, PublicKey, Signature, TransferId};
+use bound_client::{Advertisement, Contact, ContactStore, NewPrekeys, PeopleStore, PrekeyBatch, PrekeySecret, PrekeyStore, Synced, removed_people};
+use bound_domain::{DeviceId, IdentityLog, People, PublicKey, Signature, TransferId};
 use bound_lan::{Me, Role, Session, Step};
 
 use crate::{
     BoundError, BoundStore, Identity, Transfers,
     exchange::{Exchange, PlaceResult, SealedFileKey},
-    number, rng,
+    number,
+    people::change,
+    rng,
 };
 
 /// Signs with this device's signing key, which stays in secure hardware.
@@ -97,6 +99,10 @@ pub enum NearbyStep {
     },
     /// Call `keep_prekeys`.
     KeepPrekeys,
+    /// The other device's list of people arrived. Call `exchange_people`.
+    PeopleArrived,
+    /// The list of people changed. Load it again, and call `exchange_people` on other connections.
+    PeopleChanged,
     /// The list of transfers changed. Load it again.
     TransfersChanged,
     /// Open this with the agreement key, find the prekey in the keychain, and call
@@ -161,6 +167,11 @@ struct Running {
     first: Vec<Step>,
     /// Prekeys that arrived and aren't saved yet.
     arrived: Vec<PrekeyBatch>,
+    /// Lists of people that arrived and aren't merged yet, encrypted.
+    lists: Vec<Vec<u8>>,
+    /// The list of people that the other device was last sent here.
+    sent: Option<People>,
+    signer: Arc<dyn DeviceSigner>,
     exchange: Exchange,
 }
 
@@ -231,6 +242,44 @@ impl NearbyConnection {
             store.lock().keep_prekeys(other, &batch)?;
         }
         Ok(())
+    }
+
+    /// Takes in the other device's list of people if it arrived, and sends this one's if the other
+    /// device doesn't have it. Call it on `Ready` and `PeopleArrived`, and after any change to the
+    /// people, with the identity as it's saved now. Does nothing if the other device has an older
+    /// version of Bound.
+    pub fn exchange_people(&self, store: &BoundStore, identity: &Identity) -> Result<Vec<NearbyStep>, BoundError> {
+        let running = &mut *self.lock();
+        let Some(other) = running.session.other().filter(|_| running.session.shares_people()) else { return Ok(Vec::new()) };
+        // Another connection brought a change of the devices. The next one starts from there.
+        if identity.log.head() != running.session.log().head() {
+            return Ok(Vec::new());
+        }
+        let lists = core::mem::take(&mut running.lists);
+        let people = change(store, identity.keeper(running.signer.clone()), |people| {
+            for list in &lists {
+                // A thief's removal can leave the devices with different secrets until the next one.
+                let Ok(theirs) = people.open(list) else { continue };
+                people.merge(theirs, unix_now(), &mut rng())?;
+            }
+            Ok(())
+        })?;
+        if let Some(theirs) = lists.last().and_then(|list| people.open(list).ok()) {
+            store.lock().note_known_removals(other, &removed_people(&theirs))?;
+        }
+        let mut steps = Vec::new();
+        let ours = people.people();
+        if running.sent.as_ref() != Some(&ours) {
+            let sealed = people.sealed(&mut rng())?;
+            let sent = running.session.send_people(&sealed);
+            steps = running.translate(sent);
+            running.sent = Some(ours);
+        }
+        // Also if it's the same, because then the other device is up to date.
+        if !lists.is_empty() {
+            steps.push(NearbyStep::PeopleChanged);
+        }
+        Ok(steps)
     }
 
     /// Says and asks for whatever is new in the list of transfers. Call on `Ready`, and after the
@@ -310,10 +359,11 @@ impl NearbyConnection {
             secrets: identity.secrets.clone(),
             key: Arc::new(ForeignKey { public, signer: signer.clone() }),
         };
-        let exchange = Exchange::new(transfers, signer, identity.me);
+        let exchange = Exchange::new(transfers, signer.clone(), identity.me);
         let started = Instant::now();
         let (session, first) = Session::new(role, me, &mut rng(), started.elapsed());
-        let running = Running { session, started, before: identity.log.clone(), first, arrived: Vec::new(), exchange };
+        let running =
+            Running { session, started, before: identity.log.clone(), first, arrived: Vec::new(), lists: Vec::new(), sent: None, signer, exchange };
         Ok(Arc::new(Self(Mutex::new(running))))
     }
 
@@ -347,6 +397,10 @@ impl Running {
             Step::KeepPrekeys(batch) => {
                 self.arrived.push(batch);
                 NearbyStep::KeepPrekeys
+            }
+            Step::People(sealed) => {
+                self.lists.push(sealed);
+                NearbyStep::PeopleArrived
             }
             step => {
                 let result = self.exchange.handle(&mut self.session, step, unix_now());

@@ -353,6 +353,8 @@ final class Nearby {
                     try await storage.keepPrekeys(from: session.connection)
                     return []
                 }
+            // The screens for people aren't there yet.
+            case .peopleArrived, .peopleChanged: break
             case .transfersChanged: moved(nil)
             case .openFileKey(let key):
                 add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }

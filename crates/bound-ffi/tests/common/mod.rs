@@ -55,7 +55,7 @@ impl App {
                     out.extend(bytes);
                     continue;
                 }
-                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } => self.pairing().accept(200),
+                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } | PairingStep::AskToAddPerson { .. } => self.pairing().accept(200),
                 PairingStep::Sign { bytes } => self.pairing().signed(sign_bytes(self.first_key, &bytes)),
                 PairingStep::Save { secrets } => {
                     for secret in secrets {
