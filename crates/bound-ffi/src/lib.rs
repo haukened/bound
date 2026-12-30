@@ -8,6 +8,7 @@
 
 mod conflict;
 mod exchange;
+mod farewell;
 mod given;
 mod nearby;
 mod pairing;

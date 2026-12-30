@@ -285,11 +285,15 @@ impl OwnPeople {
     /// Everybody to whom something can be sent now. Whoever waits for the owner's approval isn't there,
     /// nor is anybody whose log has two histories.
     pub fn reachable(&self) -> BTreeMap<EntryHash, Reachable> {
-        let reachable = |person: &Person| {
-            let known = person.details.as_ref().filter(|known| person.standing.content().added && !known.log.disagree())?;
-            Some(Reachable { log: known.log.settled().cloned(), details: known.details.content().clone() })
-        };
-        self.people().iter().filter_map(|(id, person)| Some((*id, reachable(person)?))).collect()
+        let settled = self.listened_to().into_iter().filter(|(_, known)| !known.log.disagree());
+        settled.map(|(id, known)| (id, Reachable { log: known.log.settled().cloned(), details: known.details.content().clone() })).collect()
+    }
+
+    /// Everybody whose notes are read. Unlike in [`OwnPeople::reachable`], that's also whoever has a log
+    /// with two histories, because only their notes can say that it was settled.
+    pub fn listened_to(&self) -> BTreeMap<EntryHash, KnownPerson> {
+        let added = |person: &Person| person.details.clone().filter(|_| person.standing.content().added);
+        self.people().iter().filter_map(|(id, person)| Some((*id, added(person)?))).collect()
     }
 
     /// The version that was loaded or saved last, as [`PeopleStore::people_version`] tells it.
@@ -530,8 +534,13 @@ impl OwnPeople {
         let mut details = known.details.content().clone();
         // With two histories, that's all it's good for.
         if let Some(settled) = log.settled() {
+            // The recovery key overruled what somebody else may have said as this person, or have been told.
+            let is_overruled = known.log.logs().iter().any(|before| before.shared_with(settled) < before.entries().len());
+            if is_overruled {
+                details.their_nearby.clear();
+            }
             learn(&mut details, contents, settled, last.iter().map(|last| last.time).max());
-            if known.log.settled().is_some_and(|before| removals(before) < removals(settled)) {
+            if is_overruled || known.log.settled().is_some_and(|before| removals(before) < removals(settled)) {
                 (details.drops, details.nearby) = self.by.new_keys(Some(&details), now, rng)?;
             }
         }

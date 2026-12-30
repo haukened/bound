@@ -86,10 +86,14 @@ fn files_it_must_not_touch_are_refused() {
     for (version, application) in [(99, 0x426e_6431), (1, 5)] {
         let folder = Folder::new();
         let db = rusqlite::Connection::open(folder.file()).unwrap();
+        // As every Bound leaves it.
+        db.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(())).unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
         db.pragma_update(None, "application_id", application).unwrap();
         drop(db);
+        let before = std::fs::read(folder.file()).unwrap();
         assert_eq!(SqliteStore::open(&folder.file()).err(), Some(StoreError::Damaged));
+        assert!(std::fs::read(folder.file()).unwrap() == before);
     }
     assert_eq!(SqliteStore::open(Path::new("/no/such/folder/file")).err(), Some(StoreError::Unavailable));
 }

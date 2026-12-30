@@ -2,8 +2,8 @@
 //! The relays are real, without a network between them and the apps.
 use super::{common::relay::TestRelay, *};
 
-type Answer = (u16, Vec<u8>);
-type Lie<'a> = &'a dyn Fn(&RelayRequest, Answer) -> Answer;
+pub type Answer = (u16, Vec<u8>);
+pub type Lie<'a> = &'a dyn Fn(&RelayRequest, Answer) -> Answer;
 
 /// A connection to a relay, doing what an app does.
 struct Visit<'a> {
@@ -165,12 +165,21 @@ pub fn sync(device: &Device, relay: &TestRelay) -> Vec<RelayStep> {
 pub fn visit(device: &Device, relay: &TestRelay) -> Vec<RelayStep> {
     visit_later(device, relay, 0)
 }
-fn visit_later(device: &Device, relay: &TestRelay, seconds: u64) -> Vec<RelayStep> {
-    let places = device.transfers.relays_to_ask(&device.app.identity(), now() + seconds).unwrap();
+pub fn visit_later(device: &Device, relay: &TestRelay, seconds: u64) -> Vec<RelayStep> {
+    let mut places = device.transfers.relays_to_ask(&device.app.identity(), now() + seconds).unwrap();
+    places.retain(|place| format!("https://{}", place.relay) == relay.address);
     assert!(!places.is_empty());
     places.into_iter().flat_map(|place| Visit::at(device, relay, place).run()).collect()
 }
-fn change(app: &App, change: &PendingChange) {
+/// The same, with a relay that changes what it says.
+pub fn visit_with(device: &Device, relay: &TestRelay, lie: Lie<'_>) {
+    for place in device.transfers.relays_to_ask(&device.app.identity(), now()).unwrap() {
+        let mut away = Visit::at(device, relay, place);
+        away.lie = Some(lie);
+        assert!(away.run_for(usize::MAX));
+    }
+}
+pub fn change(app: &App, change: &PendingChange) {
     change.finish(&app.store, sign(app.first_key, change)).unwrap();
 }
 /// The owner starts to use this relay on their first device.
@@ -181,7 +190,7 @@ pub fn use_relay(app: &App, relay: &TestRelay) {
     change(app, &code.use_relay(&app.identity(), 200).unwrap());
 }
 /// Ana and Sam, who added each other when they had these relays.
-fn friends_at(test: &str, anas: Option<&TestRelay>, sams: Option<&TestRelay>) -> [Device; 2] {
+pub fn friends_at(test: &str, anas: Option<&TestRelay>, sams: Option<&TestRelay>) -> [Device; 2] {
     let tests = [format!("{test}-ana"), format!("{test}-sam")];
     let (mut ana, mut sam) = (somebody(&tests[0], 1, "Ana"), somebody(&tests[1], 11, "Sam"));
     for (app, relay) in [(&ana, anas), (&sam, sams)] {
@@ -297,7 +306,7 @@ fn device_id(device: &Device) -> Vec<u8> {
     DeviceId::of(&public(device.app.first_key)).0.into()
 }
 /// Ana, and Sam with a phone, a Mac and a relay. Everybody has heard of everybody.
-fn sams_devices(test: &str) -> (TestRelay, [Device; 3]) {
+pub fn sams_devices(test: &str) -> (TestRelay, [Device; 3]) {
     let (relay, [ana, mut phone]) = sam_at_home(test);
     let mac = with_another(&format!("{test}-mac"), 14, &mut phone);
     sync(&phone, &relay);
@@ -961,6 +970,8 @@ fn recovery_brings_people_back_with_new_keys() {
 
     // Ana hears of the new phone at the drop that she knows, and what she sends then arrives.
     assert!(visit(&ana, &relay).contains(&RelayStep::PeopleChanged));
+    let shown: Vec<_> = people(&ana.app).people[0].changes.iter().map(|change| change.kind).collect();
+    assert_eq!(shown, [PersonDeviceChangeKind::AddedWithRecoveryKey, PersonDeviceChangeKind::Removed]);
     let drops = own_people(&new).reachable()[&hash(&ana.id())].drops();
     assert_eq!((drops.len(), relay.count("drop_box WHERE deleted_at IS NULL")), (2, 2), "the old one stays for a while");
     ana.send(&new, "After.txt", b"after").unwrap();

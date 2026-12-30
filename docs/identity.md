@@ -103,7 +103,7 @@ v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([prot
 | **Device removed** | Stops encrypting for it, refuses its files, and makes new keys for this person |
 | **Recovery key replaced** | Follows the log. The old key no longer counts ([rule 5](protocol.md#identity-log)) |
 | **Two histories** | Stops sending to and accepting from this person, until an entry signed by their recovery key settles it. If both histories have one, the two have to remove and add each other again |
-| **Relay changed or removed** | Learns of it from a [note](protocol.md#notes) at the old relay, at their own relay, or directly when near. Uses the new address from then on. Files at the old relay can be fetched until they expire. If the old relay is gone and the sender has none, they have to meet once |
+| **Relay changed or removed** | Learns of it from a [note](protocol.md#notes) at the old relay, at their own relay, or directly when near. Uses the new address from then on. Files at the old relay stay there until they expire, and can still go directly. If the old relay is gone and the sender has none, they have to meet once |
 | **Everything lost, new identity** | It's a new person. After adding them, the app asks whether they replaced somebody |
 
 The other side hears of any of this only from the person's devices, directly or through a relay. Until then it goes by what it knows, as [described above](#revocation-limits).

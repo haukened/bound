@@ -78,7 +78,7 @@ fn transfers_to_search_for() {
     let delivered = send(&outbox, &phone, &mac.app);
     visit();
     secrets.extend(keys_of(&relay, &mac, &delivered));
-    copy(&relay.folder, &folder.join("stored"));
+    relay.copy_to(&folder.join("stored"));
     assert!(mac.visit(usize::MAX, 0).0 == [CONTENT.repeat(4000)]);
     visit();
 
@@ -87,7 +87,7 @@ fn transfers_to_search_for() {
     visit();
     secrets.extend(keys_of(&relay, &mac, &declined));
     mac.visit(usize::MAX, 0);
-    copy(&relay.folder, &folder.join("asked"));
+    relay.copy_to(&folder.join("asked"));
     mac.inbox.transfers.decline(&mac.app.identity(), Arc::new(TestSigner(4)), declined.clone(), http::now()).unwrap();
     mac.visit(usize::MAX, 0);
     visit();
@@ -99,7 +99,7 @@ fn transfers_to_search_for() {
         assert!(records.execute("UPDATE transfer SET receipt = CAST(?1 AS BLOB)", [NAME.to_uppercase()]).unwrap() > 0);
         println!("{{\"event\":\"planted\",\"header\":\"{}\"}}", write_header(b"??My iPhone"));
     }
-    copy(&relay.folder, &folder.join("ended"));
+    relay.copy_to(&folder.join("ended"));
     // The relay is meant to know these, so the search must find them.
     secrets.extend([("(transfer)".into(), delivered), ("(transfer)".into(), declined), ("(push token)".into(), PUSH_TOKEN.into())]);
     leave(&folder, &secrets);

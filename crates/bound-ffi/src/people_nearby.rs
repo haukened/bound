@@ -5,7 +5,7 @@ use std::{
 };
 
 use bound_client::{Advertisement, DropKey, Exchanged, IdentityStore, Keeper, LogFromRelay, OwnPeople, PeopleStore, Reachable, StoreError};
-use bound_domain::{DropId, DropSeed, EntryHash, IdentityLog, NearbyKey};
+use bound_domain::{DropId, DropSeed, EntryHash, IdentityLog, KnownPerson, NearbyKey};
 use bound_store::SqliteStore;
 
 use crate::{BoundError, BoundStore, DeviceSigner, Identity, number, people::TRIES, people::renewed, rng};
@@ -17,6 +17,8 @@ pub(crate) struct Known {
     pub added: BTreeSet<EntryHash>,
     /// Those to whom files can go, and from whom they can come.
     pub reachable: BTreeMap<EntryHash, Reachable>,
+    /// Those whose notes are read. That's also whoever's log has two histories, as a note may settle it.
+    pub heard: BTreeMap<EntryHash, KnownPerson>,
     /// Their drops at the owner's relay, and who was given each.
     pub drops: BTreeMap<DropId, (EntryHash, DropSeed)>,
 }
@@ -24,13 +26,13 @@ pub(crate) struct Known {
 impl Known {
     pub fn of(people: &OwnPeople) -> Self {
         let added = people.everybody().iter().filter(|(_, person)| person.standing.content().added).map(|(id, _)| *id).collect();
-        let reachable = people.reachable();
+        let (reachable, heard) = (people.reachable(), people.listened_to());
         let mut drops = BTreeMap::new();
-        for (id, person) in &reachable {
-            let made = person.details.drops.iter();
+        for (id, person) in &heard {
+            let made = person.details.content().drops.iter();
             drops.extend(made.filter_map(|drop| Some((DropKey::new(&drop.seed).ok()?.id().ok()?, (*id, drop.seed.clone())))));
         }
-        Self { version: people.version(), added, reachable, drops }
+        Self { version: people.version(), added, reachable, heard, drops }
     }
 }
 
@@ -56,7 +58,7 @@ pub struct NearbyPeople {
 #[uniffi::export]
 impl NearbyPeople {
     /// Whose device advertises this name with these `tags`, the entries `0` to `3` of its TXT record.
-    /// `None` if it's nobody's that the owner added, or if it's paused with them. Any device may put
+    /// `None` if it's nobody's that the owner added, or if they need the owner's approval. Any device may put
     /// anything there, so whoever it is still has to prove it.
     pub fn recognize(&self, name: &str, tags: Vec<Vec<u8>>, now: u64) -> Option<FoundPerson> {
         let key = bound_client::recognize_person(name, &tags, &self.theirs, now)?;
@@ -78,10 +80,11 @@ impl Identity {
         let (mut ours, mut theirs) = (Vec::new(), Vec::new());
         if self.conflicting.is_none() && !self.is_removed() {
             let people = renewed(store, &self.keeper(signer))?;
-            for (id, person) in people.reachable() {
-                ours.extend(person.details.nearby.into_iter().map(|made| (made.confirmed, id, made.key.key)));
+            for (id, person) in people.listened_to() {
+                let details = person.details.content();
+                ours.extend(details.nearby.iter().map(|made| (made.confirmed, id, made.key.key.clone())));
                 // The newest is the likeliest.
-                theirs.extend(person.details.their_nearby.into_iter().rev().map(|key| (id, key.key)));
+                theirs.extend(details.their_nearby.iter().rev().map(|key| (id, key.key.clone())));
             }
         }
         ours.sort_by_key(|(is_confirmed, ..)| !is_confirmed);

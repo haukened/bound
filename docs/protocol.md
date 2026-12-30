@@ -345,7 +345,7 @@ There are two exceptions:
 
 **Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
-**Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. Files that the relay still has expire there.
+**Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. If the owner knows people, it also leaves [notes](#notes) with the new address for them. Files that the relay still has expire there.
 
 **Receiving.** A device reads the offer of each waiting transfer once per connection and treats it like one from the local network. When its owner has accepted, it claims the transfer, continues after its last verified chunk, renews the lease every 4 minutes, and sends the receipt after saving the file. If the disk is full or the folder is missing, it releases the lease and tries again later. A damaged file is fetched once more before a `failed` receipt ends the transfer.
 
@@ -498,6 +498,7 @@ signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of
 - `seen` tells the reader which of its removals and new keys have arrived.
 - A log of over 512 KiB is left out. It then only travels directly, in `log_entries` runs before the note.
 - A reader accepts a note only from a device that's active in the writer's log, including the entries the note brings. The [log rules](#identity-log) decide about those. If the log then has two histories, that's all the note is good for.
+- While there are two, notes are still read, directly and at the relay, because only a note can bring the entry that settles them. The nearby keys known from before then don't count any more, whatever their numbers, and the person gets a new nearby key and drop, as after a removal: a device of the other history knows the old ones.
 - Contents have at most 1,040,256 bytes, so that a sealed note always fits in 1 MiB.
 
 **Sealed for a relay,** a note is encrypted once with AES-256-GCM, under a random 32-byte key that's used for nothing else, with an all-zero nonce. What's encrypted is `[contents, signature]`. That key is sealed for each of the reader's active devices with HPKE, as for [owner secrets](#identity-log), with `info` `bound/v1/person/note` and the drop's ID as associated data.
@@ -510,7 +511,7 @@ The sealed keys don't name their devices and come in random order. Others fill t
 
 **A device writes a new note** when its log, name, relay, drop or nearby key changed, when the other person's devices have fewer than 5 of its prekeys or a fallback is a week old, and after reading a note that lacks something. It leaves notes at its own relay, and at the other person's when it [contacts that](#relay-api-for-people), because it can't know whether they've heard of its owner's relay yet.
 
-**When the owner changes or removes their relay,** the new address, or none, goes into a note for each person. A device leaves it at the old relay, and at the other person's relay if there's one. The first device that can reach them does so, also if the owner's relay is already gone. The owner's identity and drops stay at the old relay for 30 days, so that people can read the note, and files that were waiting can still be fetched. The relay isn't told about the move, because the address in the log is encrypted, and needs nothing for it: an app reads the notes at a drop before every upload and while a file of its own is open there, so it finds the new address by itself.
+**When the owner changes or removes their relay,** the new address, or none, goes into a note for each person. A device leaves it at the old relay, and at the other person's relay if there's one. The first device that can reach them does so, also if the owner's relay is already gone. The owner's identity and drops stay at the old relay for 30 days, so that people can read the note. Files that were waiting there expire there, because no app visits a relay that its owner has left. Until then they can still go directly. The relay isn't told about the move, because the address in the log is encrypted, and needs nothing for it: an app reads the notes at a drop before every upload and while a file of its own is open there, so it finds the new address by itself.
 
 ### Numbers
 

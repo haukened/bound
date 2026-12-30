@@ -1,5 +1,9 @@
 //! A real relay, without a network.
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     Router,
@@ -13,6 +17,11 @@ use bound_wire::{Invite, decode_people_inbox, encode_inbox, write_relay_code};
 use tokio::runtime::Runtime;
 use tower::ServiceExt as _;
 
+use super::privacy::{copy, hex, unhex};
+
+/// Answers the lines that `v0.2/peer.rs` knows.
+pub type Other = Box<dyn Fn(&str) -> Vec<String>>;
+
 pub struct TestRelay {
     pub address: String,
     /// It's from before there were people.
@@ -21,7 +30,11 @@ pub struct TestRelay {
     /// Whom it was asked by, for what, and the status, in that order.
     pub asked: RefCell<Vec<(String, u16)>>,
     router: Router,
+    /// What only its operator reaches.
+    inside: Router,
     runtime: Runtime,
+    /// Another version of the relay.
+    other: Option<Other>,
 }
 impl TestRelay {
     pub fn new(test: &str) -> Self {
@@ -53,7 +66,42 @@ impl TestRelay {
         });
         let store = SqliteStore::open(&folder.join("relay.sqlite")).unwrap();
         let app = http::App::new(config.unwrap(), store, DiskParts::open(&folder.join("transfers")).unwrap()).unwrap();
-        Self { router: http::public(app), runtime: Runtime::new().unwrap(), folder, address, is_old: false, asked: RefCell::default() }
+        let (inside, router) = (http::internal(app.clone()), http::public(app));
+        Self { router, inside, runtime: Runtime::new().unwrap(), folder, address, is_old: false, asked: RefCell::default(), other: None }
+    }
+    /// The relay of another version, with its data in this folder.
+    pub fn of_another_version(folder: PathBuf, address: &str, other: Other) -> Self {
+        let runtime = Runtime::new().unwrap();
+        Self {
+            router: Router::new(),
+            inside: Router::new(),
+            runtime,
+            folder,
+            address: address.into(),
+            is_old: false,
+            asked: RefCell::default(),
+            other: Some(other),
+        }
+    }
+    /// What the relay answers.
+    fn send(&self, (method, path): (&str, &str), headers: &[(&str, &str)], body: Vec<u8>) -> (u16, Vec<u8>) {
+        if let Some(other) = &self.other {
+            let headers: String = headers.iter().map(|(name, value)| format!(" {name} {value}")).collect();
+            let [answer] = other(&format!("http {method} {path} x{}{headers}", hex(&body))).try_into().unwrap();
+            let (status, body) = answer.split_once(" x").unwrap();
+            return (status.parse().unwrap(), unhex(body));
+        }
+        let mut sent = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            sent = sent.header(*name, *value);
+        }
+        self.answer(&self.router, sent.body(Body::from(body)).unwrap())
+    }
+    fn answer(&self, router: &Router, sent: Request<Body>) -> (u16, Vec<u8>) {
+        self.runtime.block_on(async {
+            let answer = router.clone().oneshot(sent).await.unwrap();
+            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
+        })
     }
     pub fn restarted(mut self) -> Self {
         let folder = std::mem::take(&mut self.folder);
@@ -61,18 +109,18 @@ impl TestRelay {
         Self::at(folder, self.address.clone())
     }
     pub fn invite(&self, code: u8) -> Arc<RelayCode> {
+        if let Some(other) = &self.other {
+            let answer = other(&format!("invite {code} {}", self.address));
+            return RelayCode::read(&String::from_utf8(unhex(&answer[0][1..])).unwrap()).unwrap();
+        }
         let mut store = SqliteStore::open(&self.folder.join("relay.sqlite")).unwrap();
         store.add_invite(hash_invite(&[code; 16]), http::now() + 60).unwrap();
         RelayCode::read(&write_relay_code(&Invite { relay: self.address.clone(), code: [code; 16] })).unwrap()
     }
     pub fn ask(&self, request: &RelayRequest) -> (u16, Vec<u8>) {
         let path = request.url.strip_prefix(self.address.as_str()).unwrap();
-        let sent = Request::builder().method(request.method.as_str()).uri(path).header(request.header.as_str(), &request.proof);
-        let sent = sent.body(Body::from(request.body.clone())).unwrap();
-        let (mut status, mut body) = self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
-        });
+        let headers = [(request.header.as_str(), request.proof.as_str())];
+        let (mut status, mut body) = self.send((&request.method, path), &headers, request.body.clone());
         if self.is_old {
             if path.starts_with("/v1/people") || path.starts_with("/v1/drops") {
                 (status, body) = (404, vec![]);
@@ -86,28 +134,25 @@ impl TestRelay {
     /// What the relay sends of a file, from this byte on.
     pub fn download(&self, request: &RelayRequest, from: u64) -> (u16, Vec<u8>) {
         let path = request.url.strip_prefix(self.address.as_str()).unwrap();
-        let mut sent = Request::builder().uri(path).header(request.header.as_str(), &request.proof);
-        if from > 0 {
-            sent = sent.header("range", format!("bytes={from}-"));
-        }
-        let sent = sent.body(Body::empty()).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
-        })
+        let range = format!("bytes={from}-");
+        let headers = [(request.header.as_str(), request.proof.as_str()), ("range", range.as_str())];
+        self.send(("GET", path), if from > 0 { &headers } else { &headers[..1] }, vec![])
     }
     /// What the relay answers to the system, which sends only what it was given.
     pub fn fetch(&self, download: &RelayDownload) -> (u16, Vec<u8>) {
         let path = download.url.strip_prefix(self.address.as_str()).unwrap();
-        let sent = Request::builder().uri(path).header("bound-fetch", &download.proof).body(Body::empty()).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
-        })
+        self.send(("GET", path), &[("bound-fetch", &download.proof)], vec![])
     }
     /// What it was asked for since this was called last, such as `Bound-Drop PUT /v1/drops`.
     pub fn take_asked(&self) -> Vec<(String, u16)> {
         std::mem::take(&mut self.asked.borrow_mut())
+    }
+    /// Leaves a copy of its data in this folder, and its metrics beside that.
+    pub fn copy_to(&self, folder: &Path) {
+        copy(&self.folder, folder);
+        let (status, metrics) = self.answer(&self.inside, Request::get("/metrics").body(Body::empty()).unwrap());
+        assert_eq!(status, 200);
+        std::fs::write(folder.with_extension("metrics"), metrics).unwrap();
     }
     /// Its records, past all the rules.
     pub fn records(&self) -> rusqlite::Connection {
@@ -124,12 +169,8 @@ impl TestRelay {
     pub fn upload(&self, upload: &RelayUpload) -> (u16, Vec<u8>) {
         let path = upload.url.strip_prefix(self.address.as_str()).unwrap();
         let part = std::fs::read(&upload.path).unwrap();
-        let sent = Request::builder().method("PUT").uri(path).header("bound-part", &upload.proof).header("content-length", part.len());
-        let sent = sent.body(Body::from(part)).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
-        })
+        let length = part.len().to_string();
+        self.send(("PUT", path), &[("bound-part", &upload.proof), ("content-length", &length)], part)
     }
 }
 impl Drop for TestRelay {

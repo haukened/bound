@@ -474,6 +474,10 @@ impl Running {
             Other::Person { person, .. } => {
                 let keeper = self.folk.as_ref().map(|folk| &folk.keeper).ok_or(RelayProblem::Offline)?;
                 let known = self.files.transfers.known(keeper).map_err(stored)?;
+                if known.heard.get(&person).is_some_and(|person| person.log.disagree()) {
+                    // Which devices may answer is in doubt. It's asked again once that's settled.
+                    return Ok(Vec::new());
+                }
                 known.reachable.get(&person).and_then(|person| person.log.clone())
             }
         };

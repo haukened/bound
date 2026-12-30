@@ -44,8 +44,8 @@ pub(crate) struct Visits {
     refusals: BTreeMap<TransferId, RelayRefusal>,
     /// When each drop was tried last, and whether the relay refused it.
     tried: BTreeMap<DropId, (u64, bool)>,
-    /// When a note was last written for a drop, and what it says.
-    pub written: BTreeMap<DropId, (u64, [u8; 32])>,
+    /// When a note was last written for a drop at a relay, and what it says.
+    pub written: BTreeMap<([u8; 32], DropId), (u64, [u8; 32])>,
 }
 
 impl Visits {
@@ -159,8 +159,8 @@ impl Transfers {
     fn places(&self, keeper: &Keeper) -> Result<Vec<(Place, Vec<Transfer>)>, BoundError> {
         let known = self.known(keeper)?;
         let mut places = Vec::new();
-        for (id, person) in &known.reachable {
-            let to = &person.details.their_drop;
+        for (id, person) in &known.heard {
+            let to = &person.details.content().their_drop;
             if let Some(relay) = &to.relay {
                 places.push((Place { person: *id, relay: relay.clone(), seed: to.seed.clone() }, Vec::new()));
             }
@@ -177,7 +177,7 @@ impl Transfers {
             let relay = if has_copy(&transfer) {
                 sent_to.relay
             } else {
-                known.reachable.get(&person).and_then(|person| person.details.their_drop.relay.clone())
+                known.heard.get(&person).and_then(|person| person.details.content().their_drop.relay.clone())
             };
             let Some(relay) = relay else { continue };
             let place = Place { person, relay, seed: sent_to.seed };
