@@ -96,7 +96,7 @@ From v0.2.
 - **Settings** gets "Save automatically", which starts off.
 - **Over the cellular limit:** "Waiting for Wi-Fi" with **Receive now**. With cellular use off there's no **Receive now**.
 - **Too little space:** "Not saved, 1.2 GB needed". Nothing is left of it on the phone. The file is below "Waiting" again the next time that Bound connects.
-- **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place.
+- **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place. After **Save**, one that ended meanwhile says "No longer available", and one that can't come now says why, such as "Not received, relay offline". Tapping a notification opens the file.
 - **A relay without push** has "Can't notify this iPhone" on its screen, then "Open Bound to get your files."
 
 ## Receiving (Mac)

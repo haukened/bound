@@ -4,6 +4,9 @@ import Foundation
 protocol Inbox: Sendable {
     /// Whether this device receives files at all.
     var canReceive: Bool { get }
+    /// Whether this process destroys keys that have done their work. Two at once would undo what the
+    /// other does.
+    var looksAfterKeys: Bool { get }
     /// Whether files from the owner's other devices are saved without asking.
     var savesAutomatically: Bool { get }
     /// Asks the owner for what saving this file takes, while they're looking.
@@ -25,6 +28,7 @@ enum SavedPlace: Equatable {
 }
 
 extension Inbox {
+    var looksAfterKeys: Bool { canReceive }
     func prepare(for file: TransferInfo) async {}
     func savedPlace(of file: TransferInfo) -> SavedPlace? { nil }
 }

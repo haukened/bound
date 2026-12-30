@@ -158,32 +158,6 @@ private struct FileThumbnail: View {
     }
 }
 
-/// How long a file may take to arrive.
-enum Lifetime: Int, CaseIterable {
-    case hour = 3600
-    case day = 86400
-    case week = 604_800
-    case month = 2_592_000
-
-    var name: String {
-        switch self {
-        case .hour: "1 hour"
-        case .day: "1 day"
-        case .week: "7 days"
-        case .month: "30 days"
-        }
-    }
-
-    /// Where the owner's usual choice is kept. The share sheet uses it too.
-    static let setting = "lifetime" + (profile.map { "-\($0)" } ?? "")
-    #if os(iOS)
-    nonisolated(unsafe) static let settings = UserDefaults(suiteName: appGroup)
-    #else
-    nonisolated(unsafe) static let settings: UserDefaults? = FolderInbox.settings
-    #endif
-    static var usual: Self { (settings?.object(forKey: setting) as? Int).flatMap(Self.init) ?? .week }
-}
-
 struct LifetimeRow: View {
     let title: String
     @Binding var lifetime: Lifetime

@@ -139,11 +139,6 @@ struct FileRow<Trailing: View>: View {
     }
 }
 
-extension String {
-    /// "photo", but still "PDF"
-    var lowercasedUnlessShort: String { self == uppercased() ? self : lowercased() }
-}
-
 extension TransferInfo {
     /// Where its preview is, if there's one to ask for. Files that aren't pictures only have their type and size.
     var coveredPreview: String? { kind == "Photo" || kind == "Video" ? preview : nil }
@@ -154,13 +149,6 @@ extension FilesModel {
     func part(of file: TransferInfo) -> Double? {
         guard !file.status.isOver, let bytes = moved[file.id] else { return nil }
         return file.size == 0 ? 1 : Double(bytes) / Double(file.size)
-    }
-}
-
-extension Identity {
-    /// What a device is called, even one that isn't there any more.
-    func name(of device: Data) -> String {
-        devices().first { $0.id == device }?.shownName ?? "Removed device"
     }
 }
 

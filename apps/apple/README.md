@@ -17,6 +17,7 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 | `iPhone`, `Mac` | What differs |
 | `Sending` | Choosing files, for the iPhone app and its share sheet |
 | `Share` | The iPhone's share sheet. It never receives: its inbox says so |
+| `Notice` | Asks the relay what a push is about, before iOS shows it. It has little memory, so it gets only a few files from `Shared` and `iPhone`, which the project lists one by one. It never saves files or destroys keys |
 | `ShareMac` | Bound in the Mac's Share menu. It has no keys, and only passes files to the app |
 | `UITests` | Tests that drive the iPhone app in the simulator. The test itself is the second device, on the real network |
 | `MacTests` | Tests that run inside the Mac app, and send and receive files without a network |
@@ -30,7 +31,10 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - `BOUND_TEST_SCAN` is the text of a code that the camera pretends to see once, in debug builds only. The simulator has no camera.
 - Three more settings are for tests of receiving, in debug builds only: `BOUND_TEST_CELLULAR` pretends that there's only a cellular network, `BOUND_TEST_FREE` says how many bytes are free, and `BOUND_TEST_STOP` stops Bound right after it saved a file, before it can write that down.
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there. The same goes for debug builds with a `BOUND_PROFILE`, because nobody is there while tests run.
-- The iPhone app and its share sheet share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements`.
+- The iPhone app, its share sheet and its notifications share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements` and `Config/iPhone-Extension.entitlements`. Only the app has push.
+- Debug builds give relays no push token. With `BOUND_TEST_PUSH`, they give its text instead, to see how a relay answers. For a push in the simulator, `with-relay.sh` passes on what a test leaves in the folder `PUSHES`. By hand: `xcrun simctl push <simulator> us.hauken.bound file.apns`, with the content that [the protocol](../../docs/protocol.md#push) describes.
+- A simulator shows a push as it comes and never starts the `Notice` extension. So with `BOUND_TEST_NOTICE`, a debug build of the app does the extension's work for the transfer ID in it, and shows the result as a notification of its own a few seconds later. Release builds of the app leave that code out.
+- iOS gives extensions no environment, and none to the app when it starts that itself. So debug builds note their settings in the app group, and use that note for 10 minutes.
 - With `BOUND_PROFILE`, the Mac saves files in its own temporary folder instead of Downloads.
 - An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team. Release builds have the entitlement for it in `Config/Mac-Release.entitlements`. Otherwise that file is the same as `Config/Mac.entitlements`, so change both.
 - `Config/Mac-Info.plist` is `Config/Info.plist` plus what only the Mac app has, such as the settings for updates and the files that the Dock icon takes. Change both.

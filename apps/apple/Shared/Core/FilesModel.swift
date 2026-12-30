@@ -290,15 +290,6 @@ extension TransferInfo {
     /// Tells it from one that another device happened to name the same.
     var key: Data { id + [isSending ? 1 : 0] }
     var date: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
-    /// "3.2 MB"
-    var shownSize: String { Int64(clamping: size).formatted(.byteCount(style: .file)) }
-    /// "Photo", "Video" or the kind of document
-    var kind: String {
-        let type = UTType(mimeType: mediaType)
-        if type?.conforms(to: .image) == true { return "Photo" }
-        if type?.conforms(to: .movie) == true { return "Video" }
-        return URL(filePath: name).pathExtension.isEmpty ? "File" : URL(filePath: name).pathExtension.uppercased()
-    }
 
     /// How its device can be reached now, or why it can't.
     enum Reach: Equatable {
@@ -326,8 +317,6 @@ extension TransferInfo {
 
     /// The relay has all of it, so this device can go offline.
     var isSent: Bool { isSending && status == .waiting && relayCopy == .everything }
-    /// It waits for the owner's answer, and can still be had.
-    var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over && !isTaken && elsewhere?.state != .saving }
     /// The relay hasn't heard yet that it was cancelled.
     var isCancelling: Bool { isSending && status == .cancelled && (relayCopy == .something || relayCopy == .everything) }
 

@@ -1,11 +1,20 @@
 import SwiftUI
 
-/// Hears from iOS when uploads or downloads have finished while Bound was closed.
+private let log = Log("app")
+
+/// Hears from iOS when uploads or downloads have finished while Bound was closed, and when the owner
+/// answers a notification.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     private var isAwake = false
     private var time = UIBackgroundTaskIdentifier.invalid
+    /// What to do once Bound is awake.
+    private var work: [() async -> Void] = []
+    private var notices: Notices?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        #if DEBUG
+        if NoticeTrial.transfer != nil { return true }
+        #endif
         // iOS doesn't wake Bound for this while it's still running for a moment after it was left.
         BoundApp.model.relay.broughtWhileClosed = { [weak self] in self?.wake(application) }
         SystemUploads.shared.failedWhileClosed = { [weak self] in self?.wake(application) }
@@ -15,7 +24,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 BoundApp.model.peopleRelays.opened()
             }
         }
+        // iOS tells right after this what the owner chose in a notification.
+        let notices = Notices(model: BoundApp.model) { [weak self] work in self?.whileAwake(application, work) }
+        self.notices = notices
+        BoundApp.model.files.refreshed = { notices.update() }
+        Task { await Notices.sayHowToReach() }
         return true
+    }
+
+    /// Notifications can be turned off in iPhone Settings meanwhile.
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        guard notices != nil else { return }
+        Task { await Notices.sayHowToReach() }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        BoundApp.model.relay.notify(with: token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        log.error("No push token", .error(error))
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession name: String, completionHandler: @escaping () -> Void) {
@@ -23,18 +51,33 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         wake(application)
     }
 
-    private func wake(_ application: UIApplication) {
+    private func whileAwake(_ application: UIApplication, _ work: @escaping () async -> Void) {
+        guard application.applicationState == .background else {
+            Task { await work() }
+            return
+        }
+        self.work.append(work)
+        wake(application, forOwner: true)
+    }
+
+    /// What iOS wakes Bound for by itself may start later. What the owner asked for may not.
+    private func wake(_ application: UIApplication, forOwner: Bool = false) {
         let uploads = SystemUploads.shared
+        if forOwner { uploads.isWoken = false }
         guard application.applicationState == .background else { return uploads.sleep() }
         guard !isAwake else { return }
         isAwake = true
         time = application.beginBackgroundTask { [weak self] in self?.letGo(application) }
         Task {
-            uploads.isWoken = true
+            uploads.isWoken = !forOwner
             await uploads.hearAll()
-            await BoundApp.model.wake()
-            // The owner may have opened Bound meanwhile.
-            if application.applicationState == .background { await BoundApp.model.moved(toBackground: true) }
+            repeat {
+                await BoundApp.model.wake()
+                while !work.isEmpty { await work.removeFirst()() }
+                // The owner may have opened Bound meanwhile.
+                if application.applicationState == .background { await BoundApp.model.moved(toBackground: true) }
+            } while !work.isEmpty
+            await notices?.finish()
             (uploads.isWoken, isAwake) = (false, false)
             uploads.sleep()
             letGo(application)
@@ -50,13 +93,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct BoundApp: App {
     @UIApplicationDelegateAdaptor private var delegate: AppDelegate
-    fileprivate static let model = AppModel()
+    static let model = AppModel()
     private var model: AppModel { Self.model }
 
-    private static let notices = SentNotices()
     /// Kept here because adding a device or a person takes the tabs off the screen.
     @State private var tab = MainTab.home
     private var isNew: Bool { if case .new = model.stage { true } else { false } }
+    private var root: some View {
+        RootView(model: model) { MainTabs(identity: $0, tab: $tab) }
+            .onChange(of: isNew) { if isNew { tab = .home } }
+    }
 
     init() {
         #if DEBUG
@@ -65,16 +111,15 @@ struct BoundApp: App {
         #endif
         PickedFile.discardLeftovers()
         PhoneInbox.discardLeftovers()
-        Self.model.files.refreshed = {
-            guard case .ready = Self.model.stage else { return }
-            Self.notices.update(Self.model.files.all, name: Self.model.name)
-        }
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: model) { MainTabs(identity: $0, tab: $tab) }
-                .onChange(of: isNew) { if isNew { tab = .home } }
+            #if DEBUG
+            if NoticeTrial.transfer != nil { NoticeTrial() } else { root }
+            #else
+            root
+            #endif
         }
     }
 }
@@ -83,15 +128,17 @@ private enum MainTab { case home, people, history, you }
 
 private struct MainTabs: View {
     let identity: Identity
+    @Environment(AppModel.self) private var model
     @Binding var tab: MainTab
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: MainTab.home) { DeviceNavigation { HomeView(identity: identity) } }
-            Tab("People", systemImage: "person.2", value: MainTab.people) { DeviceNavigation { PeopleView(identity: identity) } }
-            Tab("History", systemImage: "clock", value: MainTab.history) { DeviceNavigation { HistoryView() } }
-            Tab("You", systemImage: "person", value: MainTab.you) { DeviceNavigation { YouView(identity: identity) } }
+            Tab("People", systemImage: "person.2", value: MainTab.people) { DeviceNavigation(showsChosen: false) { PeopleView(identity: identity) } }
+            Tab("History", systemImage: "clock", value: MainTab.history) { DeviceNavigation(showsChosen: false) { HistoryView() } }
+            Tab("You", systemImage: "person", value: MainTab.you) { DeviceNavigation(showsChosen: false) { YouView(identity: identity) } }
         }
+        .onChange(of: model.files.toShow) { _, file in if file != nil { tab = .home } }
     }
 }
 

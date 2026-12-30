@@ -7,8 +7,8 @@ private let log = Log("system")
 /// own, and its proof stays good, so nothing has to run here in between.
 ///
 /// Each process makes its own sessions, as only one may use a session at a time. The app takes over
-/// those of earlier launches and of the share sheet. The share sheet leaves the app's alone and only
-/// reads which files they're for.
+/// those of earlier launches, of the share sheet and of the process that shows notifications. Those two
+/// leave the app's alone and only read which files they're for.
 @MainActor
 final class SystemUploads: NSObject {
     static let shared = SystemUploads()
@@ -54,14 +54,24 @@ final class SystemUploads: NSObject {
     private lazy var earlier = Self.noted(true)
     private var bodies: [String: Data] = [:]
     private var waiting: [String: () -> Void] = [:]
+    /// Files of which the last part came, failed or was taken back during this launch.
+    private var ended: Set<Data> = []
     /// The sessions among those that have told everything.
     private var heard: Set<String> = []
 
     private static let namesKey = "uploads" + (profile.map { "-\($0)" } ?? "")
     private static let downloads = "us.hauken.bound.downloads."
     private static let settings = UserDefaults(suiteName: appGroup)
-    private let isInShareSheet = Bundle.main.bundleURL.pathExtension == "appex"
+    private let isInNotice: Bool = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BOUND_TEST_NOTICE"] != nil { return true }
+        #endif
+        return Bundle.main.bundleIdentifier?.hasSuffix(".notice") == true
+    }()
+    private let isInShareSheet = Bundle.main.bundleIdentifier?.hasSuffix(".share") == true
     private static func busyKey(_ inShareSheet: Bool) -> String { namesKey + (inShareSheet ? "-share" : "-app") }
+    private static let appDownloadsKey = namesKey + "-app-downloads"
+    private static let noticeDownloadsKey = namesKey + "-notice"
     private static func noted(_ inShareSheet: Bool) -> [Upload] {
         (settings?.stringArray(forKey: busyKey(inShareSheet)) ?? []).compactMap { noted in
             let words = noted.split(separator: " ").map { Data(base64Encoded: String($0)) }
@@ -74,17 +84,37 @@ final class SystemUploads: NSObject {
     }
 
     private var uploading: Set<Upload> { Set(busy.keys.filter(\.isSending).map { Upload(transfer: $0.transfer, place: $0.place) }) }
+    private var downloading: Set<Data> { Set(busy.keys.filter { !$0.isSending }.map(\.transfer)) }
 
     func isUploading(_ transfer: Data) -> Bool { busy.keys.contains { $0.isSending && $0.transfer == transfer } }
 
     private func note() {
+        if isInNotice {
+            // When each began.
+            let begun = downloading.map { ($0.base64EncodedString(), Date.now.timeIntervalSince1970) }
+            return Self.settings?.set(Self.begunByNotice.merging(begun) { old, _ in old }, forKey: Self.noticeDownloadsKey) ?? ()
+        }
         let all = isInShareSheet ? uploading.union(earlier) : uploading
         Self.settings?.set(all.map { [$0.transfer, $0.place].compactMap { $0?.base64EncodedString() }.joined(separator: " ") }, forKey: Self.busyKey(isInShareSheet))
+        if !isInShareSheet { Self.settings?.set(downloading.map { $0.base64EncodedString() }, forKey: Self.appDownloadsKey) }
     }
+
+    /// What notifications began to download in the last minute. The app can't see it for as long as that
+    /// process holds on to its session.
+    private static var begunByNotice: [String: Double] {
+        let all = settings?.dictionary(forKey: noticeDownloadsKey) as? [String: Double] ?? [:]
+        return all.filter { abs(Date.now.timeIntervalSince1970 - $0.value) < 60 }
+    }
+    /// Whether some of it can't be seen yet, so that it's worth another look in a minute.
+    private(set) var isLeftToNotice = false
 
     /// The files that iOS is still busy with, from this launch or an earlier one.
     func transfers() async -> (uploads: [Upload], downloads: [Data]) {
         if isInShareSheet { return (Array(uploading.union(earlier).union(Self.noted(false))), []) }
+        if isInNotice {
+            let others = (Self.settings?.stringArray(forKey: Self.appDownloadsKey) ?? []) + Self.begunByNotice.keys
+            return ([], Array(downloading.union(others.compactMap { Data(base64Encoded: $0) })))
+        }
         for name in Self.names where !own.values.contains(name) {
             let session = session(name)
             let tasks = await session.allTasks.filter { $0.state != .completed }
@@ -93,14 +123,16 @@ final class SystemUploads: NSObject {
                 busy[file, default: [:]][part] = Part(task: task, left: Self.left(of: task))
             }
             // Nothing is left in it, so it needn't be looked at again.
-            if tasks.isEmpty, waiting[name] == nil { forget(name) }
+            if tasks.isEmpty, waiting[name] == nil, Self.begunByNotice.isEmpty { forget(name) }
         }
         // The owner is here now, so the relay is asked again, and they start at once.
         if !isWoken { for file in delayed { takeBack(file.transfer) } }
+        let hidden = Set(Self.begunByNotice.keys.compactMap { Data(base64Encoded: $0) }).subtracting(downloading).subtracting(ended)
+        isLeftToNotice = !hidden.isEmpty
         for (file, parts) in busy { moved(file.transfer, file.isSending, parts.values.map(\.left).reduce(0, +)) }
         // From here on, the app keeps track of what the share sheet handed over.
         Self.settings?.removeObject(forKey: Self.busyKey(true))
-        return (Array(uploading), busy.keys.filter { !$0.isSending }.map(\.transfer))
+        return (Array(uploading), Array(downloading.union(hidden)))
     }
 
     /// Downloads from when iOS woke Bound that have yet to start.
@@ -175,7 +207,9 @@ final class SystemUploads: NSObject {
         let isLate = isWoken && file.isSending
         let words = [file.transfer.base64EncodedString(), "\(part)"] + (place.map { [$0] } ?? (isLate ? ["-"] : [])) + (isLate ? [Self.late] : [])
         task.taskDescription = words.joined(separator: " ")
-        let start = isWoken ? max(notBefore, .now + 600) : notBefore
+        // iOS wakes Bound only for what ends once the process that began it is gone. The one that shows a
+        // notification is done by then.
+        let start = isWoken ? max(notBefore, .now + 600) : isInNotice ? .now + 10 : notBefore
         if start > .now { task.earliestBeginDate = start }
         busy[file, default: [:]][part] = Part(task: task, left: bytes)
         #if DEBUG
@@ -196,6 +230,7 @@ final class SystemUploads: NSObject {
         for (file, parts) in busy.filter({ isMeant($0.key) }) {
             // What's cancelled isn't in the list any more, so nobody hears of it.
             busy[file] = nil
+            if !file.isSending { ended.insert(file.transfer) }
             let transfer = file.transfer
             log.debug("Taken back", .file(transfer))
             for part in parts.values { part.task.cancel() }
@@ -284,7 +319,10 @@ final class SystemUploads: NSObject {
         let isKnown = busy[file]?[part]?.task === task
         if isKnown { busy[file]?[part] = nil }
         let left = busy[file]?.count ?? 0
-        if left == 0 { busy[file] = nil }
+        if left == 0 {
+            busy[file] = nil
+            if !file.isSending { ended.insert(file.transfer) }
+        }
         if file.isSending {
             // One that was taken back, or that ended before this launch. The relay is asked about those.
             guard isKnown else { return }
@@ -352,7 +390,7 @@ extension SystemUploads: URLSessionDataDelegate, URLSessionDownloadDelegate {
         MainActor.assumeIsolated { _ = heard.insert(name) }
     }
 
-    /// The share sheet still has it. It's looked at again later.
+    /// The share sheet or a notification still has it. It's looked at again later.
     nonisolated func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
         guard let name = session.configuration.identifier else { return }
         MainActor.assumeIsolated { if sessions[name] === session { sessions[name] = nil } }

@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import Synchronization
+#if os(iOS)
+import UserNotifications
+#endif
 
 /// For errors only. Never log names, words, keys or secrets.
 private let log = Log("app")
@@ -412,10 +415,14 @@ final class AppModel {
     func leave() async {
         await run("Not changed") {
             _ = try await confirmOwner("set up this \(deviceKind) again")
+            #if os(iOS)
+            await self.relay.stopNotifying()
+            #endif
             self.disconnect()
             try await self.vault.leave()
             #if os(iOS)
             SystemUploads.shared.takeBackAll()
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             #endif
             self.files.forgetAll()
             self.stage = .new

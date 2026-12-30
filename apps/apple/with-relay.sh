@@ -48,16 +48,29 @@ TEST_RUNNER_SENDING_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_RECEIVING_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_CLOSED_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_TROUBLE_RELAY_CODE=$(invite "${ours[@]}")
+TEST_RUNNER_NOTICE_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_PEOPLE_RELAY_CODES=$(invites 8 "${ours[@]}")
 TEST_RUNNER_THEIR_RELAY_CODES=$(invites 16 "${theirs[@]}")
 export TEST_RUNNER_PEOPLE_RELAY_CODES TEST_RUNNER_THEIR_RELAY_CODES TEST_RUNNER_BOUND_TEST_THEIR_RELAY=http://localhost:$((port + 2))
+# Real pushes come from Apple. For a simulator, a test leaves one here in a file that starts with the
+# simulator's ID, and this passes it on.
+export TEST_RUNNER_PUSHES=$work/pushes
+mkdir "$TEST_RUNNER_PUSHES"
+while sleep 0.5; do
+  for push in "$TEST_RUNNER_PUSHES"/*.apns; do
+    [ -f "$push" ] || continue
+    name=$(basename "$push")
+    xcrun simctl push "${name%%_*}" us.hauken.bound "$push" >&2 || true
+    rm -f "$push"
+  done
+done & running+=($!)
 # The Mac app's tests run inside its sandbox, which can't read this folder.
 TEST_RUNNER_TRANSFER_VECTORS=$(cat "$root/test-vectors/transfer.json")
 TEST_RUNNER_SECRET_VECTORS=$(cat "$root/test-vectors/identity-secrets.json")
 export TEST_RUNNER_TRANSFER_VECTORS TEST_RUNNER_SECRET_VECTORS
 export TEST_RUNNER_BOUND_TEST_RELAY=http://localhost:$port TEST_RUNNER_RELAY_CODE TEST_RUNNER_RECOVERY_RELAY_CODE
 export TEST_RUNNER_SENDING_RELAY_CODE TEST_RUNNER_RECEIVING_RELAY_CODE
-export TEST_RUNNER_CLOSED_RELAY_CODE TEST_RUNNER_TROUBLE_RELAY_CODE
+export TEST_RUNNER_CLOSED_RELAY_CODE TEST_RUNNER_TROUBLE_RELAY_CODE TEST_RUNNER_NOTICE_RELAY_CODE
 status=0
 "$@" || status=$?
 exit $status

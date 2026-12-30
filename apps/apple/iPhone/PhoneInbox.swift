@@ -12,7 +12,6 @@ struct PhoneInbox: Inbox {
 
     enum Setting {
         static let suffix = profile.map { "-\($0)" } ?? ""
-        static let savesAutomatically = "savesAutomatically" + suffix
         static let saved = "savedFiles" + suffix
     }
 
@@ -22,9 +21,11 @@ struct PhoneInbox: Inbox {
     static let folder = URL.documentsDirectory
 
     var canReceive: Bool { true }
-    var savesAutomatically: Bool { Self.settings?.bool(forKey: Setting.savesAutomatically) ?? false }
+    var savesAutomatically: Bool { SavesAutomatically.isOn }
 
     func prepare(for file: TransferInfo) async {
+        // Nobody would see the question, such as after Save in a notification.
+        guard await UIApplication.shared.applicationState != .background else { return }
         if Self.libraryType(name: file.name, mediaType: file.mediaType) != nil { _ = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
     }
 

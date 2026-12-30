@@ -61,6 +61,8 @@ struct DeviceView: View {
 
 /// Lets rows inside open the screen of a device or a person, or the choice between two versions.
 struct DeviceNavigation<Content: View>: View {
+    /// Whether this is where a file opens that was chosen elsewhere, such as in a notification.
+    var showsChosen = true
     @ViewBuilder let content: Content
     @Environment(AppModel.self) private var model
     @State private var path = NavigationPath()
@@ -85,19 +87,15 @@ struct DeviceNavigation<Content: View>: View {
                     }
                 }
         }
-        #if os(macOS)
         .onChange(of: model.files.toShow, initial: true) {
-            guard let file = model.files.toShow else { return }
+            guard showsChosen, let file = model.files.toShow else { return }
             (path, model.files.toShow) = (NavigationPath([FileLink(id: file)]), nil)
         }
-        #endif
         .onChange(of: model.isInConflict) { if !model.isInConflict { path = NavigationPath() } }
     }
 }
 
 extension DeviceInfo {
-    var shownName: String { name ?? "Unknown device" }
-
     var symbol: String {
         #if os(iOS)
         isThisDevice ? "iphone" : "laptopcomputer"

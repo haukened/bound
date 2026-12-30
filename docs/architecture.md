@@ -198,7 +198,10 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 
 **From v0.2, for receiving:**
 
-- A push starts Bound's notification extension for about 30 seconds. It reads the offer, shows what the file is and, with "Save automatically" on, starts the download. It shares the app's data in the same way as the share extension.
+- A push starts Bound's notification extension for about 30 seconds. It reads the offer, shows what the file is and, with "Save automatically" on, starts the download. It shares the app's data in the same way as the share extension. It opens file keys but never destroys any, and it doesn't put files together. That's left to the app, which may run at the same time.
+- The extension notes what it began to download. For a minute, the app leaves those files to it, as it can't see another process's downloads while that still runs. These downloads begin 10 seconds later: iOS wakes the app only for downloads that end once the process that began them is gone.
+- **Save** and **Decline** in a notification wake the app for a few seconds. It asks the relay first, so that it can say if the file is no longer available.
+- The app gives the relay its push token when it connects, if the token is new or the relay got it more than a week ago. It has the token deleted when notifications are turned off, in Bound or in iPhone Settings, and before it leaves a relay.
 - Downloads use background sessions too, [one request for each part](protocol.md#downloading-in-parts). When they're done, iOS wakes the app, which checks and saves the file and sends the receipt.
 - When the owner leaves Bound right after **Save**, the app stays awake until the relay has answered and the downloads are handed over. iOS decides when to start those that were handed over after the app left the screen, and may wait for power and Wi-Fi.
 - The app can't run when the phone is unlocked. A file that couldn't be saved while it was locked is saved the next time Bound runs, at the latest when it's opened.

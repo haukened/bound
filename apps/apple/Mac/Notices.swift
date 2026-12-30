@@ -55,7 +55,7 @@ final class Notices: NSObject {
         for file in received where known[file.id] != now[file.id] {
             let id = file.id.base64EncodedString()
             if file.asksOwner {
-                show(.waiting, id, title: "From \(name(file))", body: "\(file.name), \(file.kind.lowercasedUnlessShort), \(file.shownSize)")
+                show(.waiting, id, title: "From \(name(file))", body: file.shownDetails)
             } else {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
             }

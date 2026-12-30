@@ -2,9 +2,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @AppStorage(Lifetime.setting, store: Lifetime.settings) private var lifetime = Lifetime.week
-    @AppStorage(PhoneInbox.Setting.savesAutomatically, store: PhoneInbox.settings) private var savesAutomatically = false
+    @AppStorage(SavesAutomatically.setting, store: SavesAutomatically.settings) private var savesAutomatically = false
     @Environment(AppModel.self) private var model
     @AppStorage(CellularRule.setting, store: CellularRule.settings) private var cellular = CellularRule.upTo200MB
+
+    @AppStorage(Notices.setting, store: Notices.settings) private var notifies = true
 
     var body: some View {
         Screen("Settings") {
@@ -20,7 +22,8 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .onChange(of: cellular) { model.cellularChanged() }
-                NotificationsRow(setting: SentNotices.setting, store: SentNotices.settings)
+                NotificationsRow(setting: Notices.setting, store: Notices.settings)
+                    .onChange(of: notifies) { Task { await Notices.sayHowToReach() } }
             }
             ShownToPeopleCard()
             HelpCard()
