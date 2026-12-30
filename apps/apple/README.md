@@ -15,10 +15,11 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 | `Network` | Finding other devices, talking to the relay, and carrying bytes. Also used by the tests |
 | `Shared/Views` | Bound's look, and the screens both apps use |
 | `iPhone`, `Mac` | What differs |
-| `Sending` | Choosing and sending files, for the iPhone app and its share sheet |
-| `Share` | The share sheet |
+| `Sending` | Choosing files, for the iPhone app and its share sheet |
+| `Share` | The iPhone's share sheet |
+| `ShareMac` | Bound in the Mac's Share menu. It has no keys, and only passes files to the app |
 | `UITests` | Tests that drive the iPhone app in the simulator. The test itself is the second device, on the real network |
-| `MacTests` | Tests that run inside the Mac app and receive files, without a network |
+| `MacTests` | Tests that run inside the Mac app, and send and receive files without a network |
 | `Testing` | The second device that both kinds of tests use |
 
 - Debug builds read `BOUND_PROFILE`. Each value has its own data and keychain items, so tests and several copies on one computer stay apart.
@@ -27,6 +28,7 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there. The same goes for debug builds with a `BOUND_PROFILE`, because nobody is there while tests run.
 - The iPhone app and its share sheet share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements`.
 - With `BOUND_PROFILE`, the Mac saves files in its own temporary folder instead of Downloads.
+- `Config/Mac-Info.plist` is `Config/Info.plist` plus the files that the Dock icon takes, so change both.
 - An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team. Release builds have the entitlement for it in `Config/Mac-Release.entitlements`. Otherwise that file is the same as `Config/Mac.entitlements`, so change both.
 - `Config/Mac-Info.plist` is `Config/Info.plist` plus what only the Mac app has, such as the settings for updates. Change both.
 - Only the Mac app contains [Sparkle](https://sparkle-project.org), which Xcode downloads at the version in `Package.resolved`. `Mac/UpdateRules.swift` decides when an update may be installed. Debug builds never look for updates.

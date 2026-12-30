@@ -1,0 +1,98 @@
+import LocalAuthentication
+import SwiftUI
+import XCTest
+@testable import Bound
+
+/// This Mac with everything the app has, except its network, and `OtherDevice` as the owner's iPhone.
+@MainActor
+class TwoDevicesTestCase: XCTestCase {
+    let network = MemoryNetwork()
+    var phone: OtherDevice!
+    var model: AppModel!
+    var folder: URL!
+
+    override func setUp() async throws {
+        try await clear()
+        folder = .temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        phone = try OtherDevice(setUpAs: "My iPhone")
+        let vault = Vault(inbox: deviceInbox)
+        try await phone.add(
+            vault.prepareToJoin(), named: "My Mac",
+            // Under a test profile, the key doesn't ask for anyone.
+            sign: { try await vault.signChange($0, confirmed: LAContext()) }, save: { try await vault.finish($0, saving: $1) }
+        )
+        model = AppModel(makeLink: network.makeLink)
+        await model.load()
+        try phone.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "keys to encrypt files with") { self.phone.hasPrekeys }
+    }
+
+    override func tearDown() async throws {
+        model.nearby.stop()
+        model.relay.stop()
+        phone.stop()
+        try FileManager.default.removeItem(at: folder)
+        try await clear()
+    }
+
+    func write(_ size: Int, as name: String) throws -> URL {
+        let file = folder.appending(path: name)
+        try Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) }).write(to: file)
+        return file
+    }
+
+    func saved(_ name: String) -> URL { FolderInbox.usual.appending(path: name) }
+    func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: saved(name).path) }
+
+    func clear() async throws {
+        try await Vault(inbox: deviceInbox).leave()
+        FolderInbox.settings.removePersistentDomain(forName: "us.hauken.bound.\(profile!)")
+        try? FileManager.default.removeItem(at: FolderInbox.usual)
+        let folders = try FileManager.default.contentsOfDirectory(at: .applicationSupportDirectory, includingPropertiesForKeys: nil)
+        for folder in folders where folder.lastPathComponent.hasPrefix("Bound-\(profile!)") { try FileManager.default.removeItem(at: folder) }
+    }
+
+    @nonobjc func wait(for what: String, seconds: Int = 30, line: UInt = #line, _ isDone: () -> Bool) async throws {
+        for _ in 0..<seconds * 20 {
+            if isDone() { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Waited too long for \(what)", line: line)
+        // With `continueAfterFailure` off, XCTest would wait forever for an asynchronous teardown.
+        throw CancellationError()
+    }
+
+    /// Saves pictures of every screen in both appearances, if asked to.
+    func capture(_ name: String, _ more: [(String, AnyView, CGSize)] = []) async throws {
+        guard ProcessInfo.processInfo.environment["SCREENSHOTS"] != nil, case .ready(let identity) = model.stage else { return }
+        let size = CGSize(width: 640, height: 560)
+        let screens: [(String, AnyView, CGSize)] = more.isEmpty ? [
+            ("files", AnyView(NavigationStack { FilesView(identity: identity) }), size),
+            ("inbox", AnyView(InboxSetupView()), size),
+            ("settings", AnyView(NavigationStack { SettingsView() }), size),
+            ("menu", AnyView(MenuView(model: model)), CGSize(width: 360, height: 300)),
+        ] : more
+        let out = URL.temporaryDirectory.appending(path: "Screenshots")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        for (screen, view, size) in screens {
+            for dark in [false, true] {
+                let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.titlebarAppearsTransparent = true
+                window.titleVisibility = .hidden
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                window.contentView = NSHostingView(rootView: view.environment(model).environment(ToSend(model: model) {}).environment(Updates { .init() }).tint(.boundLink).background(Color.boundBackground))
+                window.orderFront(nil)
+                try await Task.sleep(for: .milliseconds(700))
+                let frame = window.contentView!.superview!
+                let picture = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
+                frame.cacheDisplay(in: frame.bounds, to: picture)
+                try picture.representation(using: .png, properties: [:])!.write(to: out.appending(path: "\(name)-\(screen)-\(dark ? "dark" : "light").png"))
+                window.close()
+            }
+        }
+        print("Screenshots in \(out.path)")
+    }
+}

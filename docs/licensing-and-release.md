@@ -87,6 +87,7 @@ In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/re
 - [ ] App ID `us.hauken.bound.share`, for the share sheet, with the same App Groups setting
 - [ ] A **Developer ID Application** certificate, in the keychain of the Mac that builds. Only the Account Holder can [create one](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 - [ ] A **Developer ID** profile for `us.hauken.bound` with that certificate, named `Bound Mac`. Download it on the Mac that builds and put it in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`
+- The Mac's Share menu needs nothing here. Its extension, `us.hauken.bound.share-mac`, has no keychain or app group, so it needs no profile. *Unconfirmed* until a build is signed with Developer ID
 - [ ] The iPhone and the Mac under Devices. *Unconfirmed:* Xcode needs one of each to sign the archives
 
 In [App Store Connect](https://appstoreconnect.apple.com):

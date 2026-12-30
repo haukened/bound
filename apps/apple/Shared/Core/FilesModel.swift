@@ -82,8 +82,9 @@ final class FilesModel {
     private func waitForExpiry() {
         expiry?.cancel()
         guard let next = all.filter({ !$0.status.isOver }).map(\.expiresAt).min() else { return }
-        // One that arrives just then goes on, so it isn't asked about all the time.
-        let left = max(60, Double(next) - Double(now()) + 1)
+        // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so
+        // it isn't asked about all the time.
+        let left = max(60, Double(next) - Double(now()) + 5 * 60 + 1)
         expiry = Task { [weak self] in
             // This counts while the device sleeps too.
             try? await Task.sleep(for: .seconds(left), clock: .continuous)

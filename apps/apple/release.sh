@@ -188,6 +188,22 @@ notarized() {
 }
 check_list() { xcrun swift check-update.swift "$public" "$@"; }
 
+# The Mac app's share extension passes files on to the app, so it has no keys and needs no profile.
+check_mac_share() {
+  local share=$1/Contents/PlugIns/BoundShareMac.appex entitlements=$work/share.plist
+  codesign --verify --strict "$share"
+  [ "$(plist "$share/Contents/Info.plist" CFBundleIdentifier)" = "$bundle.share-mac" ] || fail "$share has the wrong bundle ID"
+  [ "$(plist "$share/Contents/Info.plist" CFBundleVersion)" = "$BOUND_BUILD" ] || fail "$share has the wrong build number"
+  [ -f "$share/Contents/Resources/PrivacyInfo.xcprivacy" ] || fail "$share has no privacy manifest"
+  codesign --display --verbose=2 "$share" 2> "$work/signature"
+  grep -q '^Authority=Developer ID Application: ' "$work/signature" && grep -q "^TeamIdentifier=$BOUND_TEAM_ID$" "$work/signature" \
+    || fail "$share isn't signed with your Developer ID"
+  grep -q 'flags=.*runtime' "$work/signature" || fail "$share lacks the hardened runtime"
+  codesign --display --entitlements "$entitlements" --xml "$share" 2>/dev/null
+  [ "$(plist "$entitlements" 'com\.apple\.security\.app-sandbox')" = true ] || fail "$share isn't in a sandbox, so macOS wouldn't run it"
+  ! grep -q -e keychain-access-groups -e get-task-allow "$entitlements" || fail "$share may do more than it should"
+}
+
 # Remembers what was built, for the commands that send it out.
 remember() {
   printf 'commit=%s\nversion=%s\nbuild=%s\nsum=%s\ntag=%s\n' "$(git -C "$root" rev-parse HEAD)" "$version" "$BOUND_BUILD" "$(shasum -a 256 "$out/$1/$2" | cut -d' ' -f1)" "${BOUND_TAG:-}" > "$out/$1/built"
@@ -252,6 +268,7 @@ case "$1" in
     [ -f "$app/Contents/embedded.provisionprofile" ] || fail "The app has no profile, so it couldn't save its keys"
     codesign --display --verbose=2 "$app" 2> "$work/signature"
     grep -q '^Authority=Developer ID Application: ' "$work/signature" || fail "The app isn't signed with Developer ID"
+    check_mac_share "$app"
     ditto -c -k --keepParent "$app" "$out/mac/to-notarize.zip"
     remember mac to-notarize.zip
     ;;
