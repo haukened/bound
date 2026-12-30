@@ -15,13 +15,16 @@ struct NoticeInbox: Inbox {
 /// download it. The app does everything else, and can be running at the same time.
 @MainActor
 struct PushedFile {
+    /// `elsewhere` says what another of the owner's devices did with it.
+    typealias Tell = (TransferInfo, _ sender: String, _ elsewhere: String?) -> Void
+
     let transfer: Data
     private let vault = Vault(inbox: NoticeInbox())
 
     init(transfer: Data) { self.transfer = transfer }
 
     /// `tell` hears each time that more is known.
-    func ask(tell: @escaping (TransferInfo, _ device: String) -> Void) async {
+    func ask(tell: @escaping Tell) async {
         // The network can take a moment on an iPhone that was asleep.
         for pause in [0, 1, 3, 5] {
             try? await Task.sleep(for: .seconds(pause))
@@ -36,11 +39,12 @@ struct PushedFile {
     }
 
     /// Returns `false` if there was no answer.
-    private func askOnce(tell: @escaping (TransferInfo, String) -> Void) async throws -> Bool {
+    private func askOnce(tell: @escaping Tell) async throws -> Bool {
         guard let identity = try await vault.open()?.identity, !identity.isRemoved() else { return true }
         let (transfers, signer) = try await (vault.transfers(), vault.signer())
         let show = {
-            if let file = try transfers.received(id: transfer) { tell(file, identity.name(of: file.device)) }
+            guard let file = try transfers.received(id: transfer), let sender = try await name(of: file, identity) else { return }
+            tell(file, sender, file.shownElsewhere(on: file.elsewhere.map { identity.name(of: $0.device) }))
         }
         let connection = try RelayConnection.open(identity: identity, signer: signer, transfers: transfers)
         defer { connection.close() }
@@ -53,7 +57,7 @@ struct PushedFile {
                 steps += connection.answered(number: request.number, status: answer.status, body: answer.body)
             case .openFileKey(let key):
                 steps += try await vault.openFileKey(key, on: connection)
-                try show()
+                try await show()
             case .handOverDownloads(let transfer, let downloads, _, let space):
                 // The app says so later, and offers it again.
                 if let free = freeSpace(), free < space {
@@ -67,7 +71,13 @@ struct PushedFile {
             default: break
             }
         }
-        try show()
+        try await show()
         return true
+    }
+
+    /// Whoever sent it. Nothing for somebody who was removed, as their files aren't shown any more.
+    private func name(of file: TransferInfo, _ identity: Identity) async throws -> String? {
+        guard let person = file.person else { return identity.name(of: file.device) }
+        return try await vault.withPeople { try $0.people(store: $1, signer: $2).people }.first { $0.id == person }?.name
     }
 }

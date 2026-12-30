@@ -14,7 +14,7 @@ final class NoticeService: UNNotificationServiceExtension {
         notice.begin(request.content, show)
         guard let transfer = request.content.transfer else { return notice.show() }
         Task { [notice] in
-            await PushedFile(transfer: transfer).ask { notice.tell(about: $0, from: $1) }
+            await PushedFile(transfer: transfer).ask { notice.tell(about: $0, from: $1, elsewhere: $2) }
             notice.show()
         }
     }
@@ -40,8 +40,8 @@ private final class Notice: Sendable {
         waiting.withLock { $0 = new }
     }
 
-    func tell(about file: TransferInfo, from device: String) {
-        waiting.withLock { _ = $0?.content.tell(about: file, from: device) }
+    func tell(about file: TransferInfo, from sender: String, elsewhere: String?) {
+        waiting.withLock { _ = $0?.content.tell(about: file, from: sender, elsewhere: elsewhere) }
     }
 
     func show() {

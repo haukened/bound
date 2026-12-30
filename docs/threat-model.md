@@ -48,7 +48,7 @@ Status: draft, not independently reviewed
 | Guessing or flooding | Refusal before the body is read, rate limits, security events that ban tools can read | E7-03, E7-04 |
 | Metrics reveal activity | Totals only, on an internal port | E7-08 |
 | Push messages reveal something | They say only "A file is waiting", with a random ID. The phone fetches and decrypts the rest itself | E12-01 |
-| Unwanted pushes | Only a completely stored file from the owner's own device causes one. No request asks for a push | E12-02 |
+| Unwanted pushes | Only a completely stored file causes one, and at most 10 files an hour from one person. No request asks for a push | E12-02, E17-04 |
 | Stolen push key | Limited to Bound at Apple, never logged, and revocable. It opens nothing | E12-02 |
 | False updates of the Mac app | The app and the list of versions are both signed, with a key that isn't on GitHub | E13-03 |
 | Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |

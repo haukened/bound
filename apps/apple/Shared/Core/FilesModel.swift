@@ -324,16 +324,7 @@ extension TransferInfo {
     /// device that did something with it.
     func shownStatus(with name: String, elsewhere: String?, reach: Reach) -> String {
         let isNearby = reach == .nearby
-        // Another of the owner's devices has it, or had.
-        let place = elsewhere ?? "another device"
-        switch (status, self.elsewhere?.state) {
-        case (.cancelled, .saved): return "Saved on \(place)"
-        case (.cancelled, .declined): return "Declined on \(place)"
-        case (.waiting, let state) where !isSending && (isTaken || state == .saving): return "Saving on \(place)"
-        // The owner chose to save it here a moment later.
-        case (.accepted, let state) where isTaken || state == .saving: return "Being saved on \(place)"
-        default: break
-        }
+        if let text = shownElsewhere(on: elsewhere) { return text }
         return switch status {
         case .waiting where isSent: "Sent"
         case .waiting where isSending: switch reach {

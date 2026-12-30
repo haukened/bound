@@ -335,6 +335,7 @@ The same cards and notifications as from own devices, with "From Sam", **Decline
 - The picture is covered, with "Show preview" on the file's own screen, on the iPhone, and on its card on the Mac. Lists show a symbol. It's covered again the next time. For a file, there's only its type and size.
 - "Save automatically" gets the line "Only from your own devices".
 - On the other devices, the card changes to "Saving on My Mac", then "Saved on My Mac" or "Declined on My Mac", and moves to "Recent". A notification that's still there opens the same.
+- Notifications from the relay say "From Sam", and always ask, whatever "Save automatically" says. Until this phone knows Sam's device or can open the list of people, they say "A file is waiting". If another own device was faster than **Save**, "Saved on My Mac" takes their place.
 - If somebody chooses **Save** a moment too late: "Being saved on My Mac". Until it's known which device it is: "Saving on another device".
 - A file sent before this device was added isn't shown on it.
 

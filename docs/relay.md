@@ -193,7 +193,7 @@ From v0.2. Push tells an iPhone about a file while Bound is closed. **It's optio
 
 **What causes a push.** A transfer became **Stored**, and the device it's for saved a push token. Nothing else does, and no request asks for one.
 
-- There's one push for each transfer. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
+- There's one push for each transfer and device. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
 - A device gets at most 60 in an hour. Beyond that, files wait without one. For files from people there's [another limit](#settings-for-people).
 - The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends: from 30 seconds up to an hour, and at least 15 minutes after an error on Apple's side, as Apple asks. Uploads never wait for it.
 - If Apple says that the token isn't valid, the relay deletes it. It also deletes the token of a removed device, and one that the app hasn't renewed for 90 days.

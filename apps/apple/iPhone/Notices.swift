@@ -17,6 +17,8 @@ final class Notices: NSObject {
     private struct State: Equatable {
         let sent: SentState
         let asksOwner: Bool
+        /// What another of the owner's devices did with it.
+        let elsewhere: String?
     }
     /// How each file was, or `nil` before the first list. What's old by then isn't news.
     private var known: [Data: State]?
@@ -38,7 +40,7 @@ final class Notices: NSObject {
     func update() {
         guard case .ready = model.stage else { return }
         let files = model.files.all
-        let now = Dictionary(files.map { ($0.key, State(sent: SentState($0), asksOwner: model.asksOwner(about: $0))) }) { first, _ in first }
+        let now = Dictionary(files.map { ($0.key, State(sent: SentState($0), asksOwner: model.asksOwner(about: $0), elsewhere: model.statusElsewhere(of: $0))) }) { first, _ in first }
         defer { known = now }
         open()
         tidy()
@@ -62,6 +64,10 @@ final class Notices: NSObject {
                 if SentState(file).isWorthASound { content.sound = .default }
                 // A newer one takes the place of the last about the same file.
                 post(content, as: file.id.base64EncodedString())
+            } else if let elsewhere = state?.elsewhere, before?.sent.status == .accepted, before?.elsewhere != elsewhere {
+                // The owner chose to save it here, but another device was faster.
+                let content = UNMutableNotificationContent()
+                if content.tell(about: file, from: model.name(of: file), elsewhere: elsewhere) { post(content, about: file.id) }
             } else if state?.asksOwner == true && before?.asksOwner != true || file.status == .delivered && before?.sent.status != .delivered {
                 // The relay sends no push about a file that Bound heard of itself.
                 let content = UNMutableNotificationContent()
@@ -149,6 +155,10 @@ final class Notices: NSObject {
         }
         let file = find()
         guard let file, model.asksOwner(about: file) else {
+            if let elsewhere = file.flatMap(model.statusElsewhere) {
+                // Then there's nothing left to decline.
+                return choice == .save ? tell(elsewhere) : ()
+            }
             // It may have come another way, or been answered in Bound.
             let isFine = file.map { $0.status == .accepted || $0.status == .delivered || $0.status == .declined } ?? false
             if choice == .save, !isFine { tell("No longer available") }

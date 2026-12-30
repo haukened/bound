@@ -8,7 +8,9 @@ enum NoticeKind: String {
     case waiting
     /// A file that's saved without asking.
     case coming
-    case received, sent
+    /// One that needs nothing more from the owner, here or on another device.
+    case received
+    case sent
 
     enum Choice: String { case save, decline }
 
@@ -29,8 +31,13 @@ enum NoticeKind: String {
 }
 
 extension UNMutableNotificationContent {
-    /// Says how a file from another device is doing. Returns `false` if there's nothing to say.
-    func tell(about file: TransferInfo, from device: String) -> Bool {
+    /// Says how a file from another device or a person is doing, or what another of the owner's devices
+    /// did with it. Returns `false` if there's nothing to say.
+    func tell(about file: TransferInfo, from sender: String, elsewhere: String? = nil) -> Bool {
+        if let elsewhere {
+            (title, body, categoryIdentifier) = (elsewhere, file.name, NoticeKind.received.rawValue)
+            return true
+        }
         let kind: NoticeKind
         switch file.status {
         case .waiting where file.asksOwner: kind = .waiting
@@ -38,7 +45,7 @@ extension UNMutableNotificationContent {
         case .delivered: kind = .received
         default: return false
         }
-        (title, body) = kind == .received ? ("Received from \(device)", file.name) : ("From \(device)", file.shownDetails)
+        (title, body) = kind == .received ? ("Received from \(sender)", file.name) : ("From \(sender)", file.shownDetails)
         categoryIdentifier = kind.rawValue
         return true
     }

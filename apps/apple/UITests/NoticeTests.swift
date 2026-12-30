@@ -9,6 +9,9 @@ final class NoticeTests: AppTestCase {
     private let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
     private let tag = String(UUID().uuidString.prefix(6))
     private var mac: OtherDevice!
+    private var sam: OtherDevice?
+    /// Whose files these are.
+    private var sender: OtherDevice { sam ?? mac }
 
     override func setUp() async throws {
         try await super.setUp()
@@ -17,11 +20,13 @@ final class NoticeTests: AppTestCase {
 
     override func tearDown() async throws {
         mac?.stop()
+        sam?.stop()
         try FileManager.default.removeItem(at: folder)
     }
 
     func testNotices() throws {
-        try joinThroughRelay()
+        guard let code = ProcessInfo.processInfo.environment["NOTICE_RELAY_CODE"] else { throw XCTSkip("Run it with with-relay.sh.") }
+        try joinThroughRelay(code)
 
         // If nobody could ask the relay, tapping it still leads to the file.
         let first = try send("First \(tag).pdf")
@@ -86,6 +91,62 @@ final class NoticeTests: AppTestCase {
         closeNotices()
     }
 
+    /// Somebody else's files always wait for an answer, and the owner's Mac can be first to give one.
+    func testNoticesAboutPeople() throws {
+        try joinThroughRelay(relayCode(1))
+        let sam = try OtherDevice(person: "Sam")
+        self.sam = sam
+        app.launch()
+        openPeople()
+        try add(person: sam, "Sam")
+        app.buttons["Done"].tap()
+        app.terminate()
+        try sam.useRelays()
+        wait(for: "the Mac to have Sam", atMost: 60) { self.mac.people?.people.count == 1 }
+
+        let first = try send("First \(tag).pdf")
+        ask(about: first)
+        try choose("Save", about: "First \(tag).pdf")
+        wait(for: "delivery", atMost: 90) { self.status(of: first) == .delivered }
+        openNotices()
+        XCTAssertTrue(notice("Received from Sam", "First \(tag).pdf").waitForExistence(timeout: 30))
+        closeNotices()
+        app.terminate()
+
+        // The Mac saves it while the owner looks at the question.
+        saveAutomatically()
+        let second = try send("Second \(tag).pdf")
+        ask(about: second)
+        try choose("Save", about: "Second \(tag).pdf") { try saveOnMac(second) }
+        openNotices()
+        XCTAssertTrue(notice("Saved on My Mac", "Second \(tag).pdf").waitForExistence(timeout: 60))
+        capture("98-elsewhere")
+        closeNotices()
+        XCTAssertNotNil(mac.content(of: "Second \(tag).pdf"))
+        app.terminate()
+
+        // The Mac saves it, and then the owner opens the notification, which is still there.
+        let third = try send("Third \(tag).pdf")
+        ask(about: third)
+        try saveOnMac(third)
+        openNotices()
+        let old = notice("From Sam", "Third \(tag).pdf")
+        XCTAssertTrue(old.waitForExistence(timeout: 30))
+        old.tap()
+        XCTAssertTrue(app.staticTexts["Third \(tag).pdf, From Sam"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["Saved on My Mac"].waitForExistence(timeout: 60))
+        capture("99-opened-elsewhere")
+    }
+
+    private func saveOnMac(_ file: TransferInfo) throws {
+        // Of the devices in this process, only the one that connected last hears from iOS what arrived.
+        mac.leaveRelays()
+        try mac.useRelays()
+        wait(for: "the Mac to ask") { self.mac.files.contains { $0.id == file.id && $0.status == .waiting } }
+        try mac.accept(mac.files.first { $0.id == file.id }!)
+        wait(for: "the Mac to have it", atMost: 60) { self.status(of: file) == .delivered }
+    }
+
     /// Does what iOS starts a process for, and closes it again.
     private func ask(about file: TransferInfo) { ask(about: file.id) }
     private func ask(about transfer: Data) {
@@ -104,7 +165,7 @@ final class NoticeTests: AppTestCase {
 
     /// Pulls the banner open and presses a button. `first` happens in between.
     private func choose(_ choice: String, about name: String, first: () throws -> Void = {}) throws {
-        let shown = notice("From My Mac", name)
+        let shown = notice(sam == nil ? "From My Mac" : "From Sam", name)
         XCTAssertTrue(shown.waitForExistence(timeout: 30))
         capture("92-notice")
         let middle = shown.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -145,7 +206,7 @@ final class NoticeTests: AppTestCase {
         springboard.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", title, body.isEmpty ? title : body)).firstMatch
     }
 
-    private func status(of file: TransferInfo) -> TransferStatus? { mac.files.first { $0.id == file.id }?.status }
+    private func status(of file: TransferInfo) -> TransferStatus? { sender.files.first { $0.id == file.id }?.status }
 
     private func send(_ name: String, size: Int = 3_000_000) throws -> TransferInfo {
         let file = folder.appending(path: name)
@@ -153,25 +214,18 @@ final class NoticeTests: AppTestCase {
         var sent: TransferInfo?
         // The keys to encrypt it with come through the relay.
         wait(for: "keys to encrypt files with", atMost: 60) {
-            sent = sent ?? (try? self.mac.send(file, mediaType: "application/pdf"))
+            sent = sent ?? (try? self.sam.map { try $0.send(file, to: $0.people!.people[0].id, mediaType: "application/pdf") } ?? self.mac.send(file, mediaType: "application/pdf"))
             return sent != nil
         }
-        wait(for: "the relay to have it") { self.mac.files.first { $0.id == sent!.id }?.relayCopy == .everything }
+        wait(for: "the relay to have it") { self.sender.files.first { $0.id == sent!.id }?.relayCopy == .everything }
         return sent!
     }
 
-    private func joinThroughRelay() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let relay = environment["BOUND_TEST_RELAY"], let code = environment["NOTICE_RELAY_CODE"] else { throw XCTSkip("Run it with with-relay.sh.") }
-        app.launchEnvironment["BOUND_TEST_RELAY"] = relay
+    private func joinThroughRelay(_ code: String) throws {
+        app.launchEnvironment["BOUND_TEST_RELAY"] = ProcessInfo.processInfo.environment["BOUND_TEST_RELAY"]
         app.launchEnvironment["BOUND_TEST_PUSH"] = "token"
         mac = try OtherDevice(setUpAs: "My Mac")
-        let added = expectation(description: "the relay")
-        Task { [mac] in
-            do { try await mac!.useRelay(code) } catch { XCTFail("\(error)") }
-            added.fulfill()
-        }
-        wait(for: [added], timeout: 30)
+        add(relay: code, to: mac)
         try mac.useOnlyRelay()
         wait(for: "the Mac to reach the relay") { self.mac.isOnline }
 
