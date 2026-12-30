@@ -1,7 +1,7 @@
 //! Encrypting the list of people for the owner's devices.
 use alloc::vec::Vec;
 
-use bound_domain::{IdentityLog, OwnerSecret, People};
+use bound_domain::{EntryHash, IdentityLog, OwnerSecret, People, UncheckedPeople};
 use bound_wire::{MAX_PEOPLE_BYTES, decode_people, encode_people, pad_people, unpad_people};
 use rand_core::CryptoRng;
 
@@ -21,12 +21,16 @@ pub fn seal_people(people: &People, secret: &OwnerSecret, number: usize, rng: &m
 /// Decrypts a list that was encrypted with the owner secret of this number, and leaves out whatever
 /// wasn't signed by a device that may change it now, going by the owner's log.
 pub fn open_people(sealed: &[u8], secret: &OwnerSecret, number: usize, log: &IdentityLog) -> Result<People, Refused> {
+    Ok(open_unchecked(sealed, secret, number, log.id())?.check(log))
+}
+
+/// Decrypts a list of the identity `owner`, whoever signed what's in it.
+pub(crate) fn open_unchecked(sealed: &[u8], secret: &OwnerSecret, number: usize, owner: EntryHash) -> Result<UncheckedPeople, Refused> {
     if sealed.len() > MAX_PEOPLE_BYTES {
         return Err(Refused);
     }
     let plain = open(secret, KEY, &context(number), sealed)?;
-    let people = unpad_people(&plain).and_then(|encoded| decode_people(encoded, log.id())).map_err(|_| Refused)?;
-    Ok(people.check(log))
+    unpad_people(&plain).and_then(|encoded| decode_people(encoded, owner)).map_err(|_| Refused)
 }
 
 fn context(number: usize) -> Vec<u8> {

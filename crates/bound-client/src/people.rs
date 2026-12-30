@@ -1,0 +1,506 @@
+//! This device's copy of the list of people, and every change to it.
+//!
+//! The copy keeps what it had when one of the owner's other devices was removed, although parts
+//! which that device signed no longer count. This device signs them again: by itself whatever takes
+//! only the signing key, and with the owner's approval that somebody was added.
+use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
+
+use bound_domain::{
+    Details, DeviceId, DeviceName, EntryHash, IdentityLog, KnownPerson, MadeDrop, MadeKey, NearbyKey, Number, NumberedKey, OwnerSecret, People,
+    Person, PrekeyId, Signature, SignedFallback, SignedPart, Standing, UncheckedPeople, is_signed_by,
+};
+use bound_wire::{NoteContents, UnsignedPart, details_part, own_name_part, standing_part};
+use rand_core::CryptoRng;
+
+use crate::{
+    LastNote, NewPerson, Note, PeopleStore, PersonChange, PrekeySecret, Removals, SavedPeople, SealedPrekey, StoreError,
+    channel::Refused,
+    new_drop_seed, open_people,
+    pairing::random,
+    people_list::open_unchecked,
+    seal_people,
+    secrets::{open, seal},
+};
+
+/// How long an old drop stays after there's a new one.
+const DROP_LASTS: u64 = 30 * 24 * 60 * 60;
+/// How long the last confirmed nearby key stays while the new one isn't confirmed.
+const NEARBY_KEY_LASTS: u64 = 90 * 24 * 60 * 60;
+/// The label of the key for the private halves of prekeys for people.
+const PREKEYS: &[u8] = b"bound/v1/person/prekeys";
+
+/// Signs with this device's signing key, which needs nobody's presence. `None` if the key can't be
+/// used now.
+pub type SignWith = Arc<dyn Fn(&[u8]) -> Option<Signature> + Send + Sync>;
+
+/// This device, as the one that reads and signs the list.
+#[derive(Clone)]
+pub struct Keeper {
+    /// Its ID.
+    pub me: DeviceId,
+    /// The owner's log.
+    pub log: IdentityLog,
+    /// The owner's secrets, oldest first.
+    pub secrets: Vec<OwnerSecret>,
+    /// Its signing key.
+    pub sign: SignWith,
+}
+
+impl Keeper {
+    /// Whether what this device signs counts.
+    pub fn may_sign(&self) -> bool {
+        self.log.active(&self.me).is_some_and(|me| !me.policy.is_restricted())
+    }
+
+    /// The newest secret and its number, which is the count of removals.
+    fn newest(&self) -> Result<(usize, &OwnerSecret), Refused> {
+        let number = removals(&self.log);
+        Ok((number, self.secrets.get(number).ok_or(Refused)?))
+    }
+
+    fn next(&self, before: Option<Number>) -> Result<Number, Refused> {
+        Number::next(before, &self.log).ok_or(Refused)
+    }
+
+    fn signed<T>(&self, part: UnsignedPart<T>) -> Result<SignedPart<T>, Refused> {
+        let signature = self.may_sign().then_some(part.signed_bytes()).and_then(|bytes| (self.sign)(bytes)).ok_or(Refused)?;
+        Ok(part.with_signature(signature))
+    }
+
+    /// Says that somebody is one of the owner's people. It takes the admin key.
+    pub(crate) fn adding(&self, person: EntryHash, before: Option<Number>, time: u64) -> Result<UnsignedPart<Standing>, Refused> {
+        if !self.may_sign() {
+            return Err(Refused);
+        }
+        Ok(standing_part(self.log.id(), person, self.next(before)?, self.me, Standing { added: true, time }))
+    }
+
+    /// Adds the admin key's signature.
+    pub(crate) fn added(&self, part: UnsignedPart<Standing>, signature: Signature) -> Result<SignedPart<Standing>, Refused> {
+        let key = self.log.active(&self.me).ok_or(Refused)?.device.admin_key;
+        if is_signed_by(&key, part.signed_bytes(), &signature) { Ok(part.with_signature(signature)) } else { Err(Refused) }
+    }
+
+    pub(crate) fn details(&self, person: EntryHash, before: Option<Number>, details: Details) -> Result<SignedPart<Details>, Refused> {
+        self.signed(details_part(self.log.id(), person, self.next(before)?, self.me, details))
+    }
+
+    /// A new drop and nearby key for somebody, each after the last one that they may still use.
+    pub(crate) fn new_keys(&self, before: Option<&Details>, now: u64, rng: &mut impl CryptoRng) -> Result<(Vec<MadeDrop>, Vec<MadeKey>), Refused> {
+        let mut drops: Vec<_> = before.and_then(|before| before.drops.last()).cloned().into_iter().collect();
+        // The list wants them in order, whatever the clocks say.
+        let time = drops.last().map_or(now, |drop| drop.time.max(now));
+        drops.push(MadeDrop { time, seed: new_drop_seed(rng) });
+
+        let old = before.map_or(&[][..], |before| &before.nearby);
+        let number = self.next(old.last().map(|made| made.key.number))?;
+        let mut nearby: Vec<_> = old.iter().rfind(|made| made.confirmed).or(old.last()).cloned().into_iter().collect();
+        // Somebody new either gets the first key, or doesn't have this owner at all.
+        let confirmed = nearby.is_empty();
+        nearby.push(MadeKey { key: NumberedKey { number, key: NearbyKey(random(rng)) }, time: now, confirmed });
+        Ok((drops, nearby))
+    }
+}
+
+/// This device's copy of the list.
+#[derive(Clone)]
+pub struct OwnPeople {
+    by: Keeper,
+    /// Everything, including what no longer counts since the device that signed it was removed.
+    kept: People,
+    version: Option<u64>,
+    sent: BTreeMap<EntryHash, u64>,
+}
+
+impl OwnPeople {
+    /// Loads it. [`StoreError::Changed`] if another process knows a newer log than `by` does.
+    pub fn load(store: &impl PeopleStore, by: Keeper) -> Result<Self, StoreError> {
+        let (version, kept) = match store.people()? {
+            Some((version, saved)) => {
+                let secret = by.secrets.get(saved.secret).ok_or(StoreError::Changed)?;
+                let list = open_unchecked(&saved.sealed, secret, saved.secret, by.log.id()).map_err(|_| StoreError::Damaged)?;
+                (Some(version), list.as_kept())
+            }
+            None => (None, People::default()),
+        };
+        Ok(Self { by, kept, version, sent: store.notes_sent()?.into_iter().collect() })
+    }
+
+    /// Saves it, with what was exchanged with a new person. On [`StoreError::Changed`], start over
+    /// from [`OwnPeople::load`].
+    pub fn save(&mut self, store: &mut impl PeopleStore, new: Option<&NewPerson>, rng: &mut impl CryptoRng) -> Result<(), StoreError> {
+        let removed: Vec<_> = removed_people(&self.kept).into_iter().map(|(person, _)| person).collect();
+        // One of the owner's other devices may have removed them meanwhile.
+        let new = new.filter(|new| !removed.contains(&new.person));
+        let (saved, change) = self.seal(new, rng).map_err(|_| StoreError::Damaged)?;
+        self.version = Some(store.save_people(self.version, &saved, &removed, change.as_ref())?);
+        self.sent.extend(change.map(|change| (change.person, change.sent)));
+        Ok(())
+    }
+
+    fn seal(&self, new: Option<&NewPerson>, rng: &mut impl CryptoRng) -> Result<(SavedPeople, Option<PersonChange>), Refused> {
+        let (number, secret) = self.by.newest()?;
+        let saved = SavedPeople { secret: number, sealed: seal_people(&self.kept, secret, number, rng)? };
+        let Some(new) = new else { return Ok((saved, None)) };
+        let mut own_prekeys = Vec::new();
+        for (sender, key) in &new.own_prekeys {
+            let id = key.public()?.id();
+            let sealed = seal(secret, PREKEYS, &context(new.person, id), &key.0, rng)?;
+            own_prekeys.push(SealedPrekey { id, sender: *sender, time: new.time, secret: number, sealed });
+        }
+        let change = PersonChange { person: new.person, note: new.note.clone(), prekeys: new.prekeys.clone(), sent: new.sent, own_prekeys };
+        Ok((saved, Some(change)))
+    }
+
+    /// The part of it that counts, as the owner's other devices get it.
+    pub fn people(&self) -> People {
+        UncheckedPeople::new(self.kept.clone()).check(&self.by.log)
+    }
+
+    /// Everything that's kept here, also people who only count again once the owner approves them.
+    pub fn everybody(&self) -> &People {
+        &self.kept
+    }
+
+    /// This device, as given to [`OwnPeople::load`].
+    pub fn keeper(&self) -> &Keeper {
+        &self.by
+    }
+
+    /// The number of this device's newest note to somebody.
+    pub fn notes_sent(&self, person: &EntryHash) -> u64 {
+        self.sent.get(person).copied().unwrap_or_default()
+    }
+
+    /// The list for the owner's other devices, encrypted.
+    pub fn sealed(&self, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
+        let (number, secret) = self.by.newest()?;
+        seal_people(&self.people(), secret, number, rng)
+    }
+
+    /// Decrypts what another of the owner's devices sent.
+    pub fn open(&self, sealed: &[u8]) -> Result<People, Refused> {
+        let (number, secret) = self.by.newest()?;
+        open_people(sealed, secret, number, &self.by.log)
+    }
+
+    /// Opens the private half of a prekey.
+    pub fn open_prekey(&self, person: EntryHash, prekey: &SealedPrekey) -> Result<PrekeySecret, Refused> {
+        let secret = self.by.secrets.get(prekey.secret).ok_or(Refused)?;
+        let key = open(secret, PREKEYS, &context(person, prekey.id), &prekey.sealed)?;
+        key.try_into().map(PrekeySecret).map_err(|_| Refused)
+    }
+
+    /// Whether a device that knows of these removals may still show somebody whom this one doesn't.
+    pub fn is_missing_removals(&self, known: &Removals) -> bool {
+        removed_people(&self.kept).iter().any(|(person, number)| !known.iter().any(|(other, theirs)| other == person && theirs >= number))
+    }
+
+    /// Whom the owner has to approve again, because a device that was removed or limited had added
+    /// them. Nothing is sent to them or accepted from them until then.
+    pub fn to_approve(&self) -> Vec<EntryHash> {
+        let counting = self.people();
+        let waits = |id: &EntryHash, person: &Person| person.details.is_some() && counting.get(id).is_none();
+        self.kept.iter().filter(|(id, person)| waits(id, person)).map(|(id, _)| *id).collect()
+    }
+
+    /// Starts approving them. Sign each with the admin key, then call [`OwnPeople::approved`].
+    pub fn approve(&self) -> Result<Vec<(EntryHash, UnsignedPart<Standing>)>, Refused> {
+        let again = |id: EntryHash| {
+            let standing = &self.kept.get(&id).ok_or(Refused)?.standing;
+            Ok((id, self.by.adding(id, Some(standing.number()), standing.content().time)?))
+        };
+        self.to_approve().into_iter().map(again).collect()
+    }
+
+    /// The signatures are made, in the same order. These people get new keys.
+    pub fn approved(
+        &mut self,
+        parts: Vec<(EntryHash, UnsignedPart<Standing>)>,
+        signatures: &[Signature],
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<(), Refused> {
+        if parts.len() != signatures.len() {
+            return Err(Refused);
+        }
+        let mut people = Vec::new();
+        for ((id, part), signature) in parts.into_iter().zip(signatures) {
+            let standing = self.by.added(part, *signature)?;
+            let known = self.kept.get(&id).and_then(|person| person.details.as_ref()).ok_or(Refused)?;
+            let details = self.renewed(id, known, now, rng)?;
+            people.push((id, Person { standing, details: Some(KnownPerson { details, log: known.log.clone() }) }));
+        }
+        self.kept.merge(People::new(None, people));
+        Ok(())
+    }
+
+    /// Signs again whatever a removed or limited device had signed, as far as that takes nobody's
+    /// approval, and makes new drops and nearby keys for everybody who has none from after the last
+    /// removal. Also leaves out old ones that are due. Returns whether anything changed.
+    ///
+    /// Call it before showing, sending or changing the list. Any of the owner's devices may have done
+    /// the removing, also one with a version that knows nothing of people.
+    pub fn renew(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<bool, Refused> {
+        if !self.by.may_sign() {
+            return Ok(false);
+        }
+        let counting = self.people();
+        let own_name = match self.kept.own_name() {
+            Some(part) if counting.own_name().is_none() => Some(self.own_name(part.content().clone())?),
+            _ => None,
+        };
+        let mut people = Vec::new();
+        for (id, Person { standing, details }) in self.kept.iter() {
+            match (counting.get(id), details) {
+                (None, None) if !standing.content().added => people.push((*id, self.removed(*id, standing.number(), standing.content().time)?)),
+                (Some(counts), Some(known)) => {
+                    let content = known.details.content();
+                    let details = if counts.details.is_none() || known.details.number().removals() < removals(&self.by.log) as u64 {
+                        self.renewed(*id, known, now, rng)?
+                    } else {
+                        let mut left = content.clone();
+                        leave_out_old_keys(&mut left, now);
+                        if left == *content {
+                            continue;
+                        }
+                        self.by.details(*id, Some(known.details.number()), left)?
+                    };
+                    people.push((*id, Person { standing: standing.clone(), details: Some(KnownPerson { details, log: known.log.clone() }) }));
+                }
+                _ => {}
+            }
+        }
+        let changed = own_name.is_some() || !people.is_empty();
+        self.kept.merge(People::new(own_name, people));
+        Ok(changed)
+    }
+
+    /// Takes in the list of another of the owner's devices, from [`OwnPeople::open`]. Returns whether
+    /// anything changed here.
+    pub fn merge(&mut self, other: People, now: u64, rng: &mut impl CryptoRng) -> Result<bool, Refused> {
+        let before = self.kept.clone();
+        self.renew(now, rng)?;
+        let ours = self.people();
+        let clashes: Vec<_> = other.iter().filter_map(|(id, person)| Some((*id, clash(ours.get(id)?, person)?))).collect();
+        let mut merged = ours.clone();
+        merged.merge(other);
+        // What doesn't count gives way to whatever does, unless that's from before a removal.
+        let mut waiting = Vec::new();
+        for (id, person) in self.kept.iter() {
+            let stays = match merged.get(id) {
+                None => true,
+                Some(now) if ours.get(id).is_none() => !person.standing.content().added && now.standing.number() < person.standing.number(),
+                Some(now) => {
+                    // The details were by a device that was removed, and the standing wasn't.
+                    let is_same = now.standing.content().added && now.standing.number() == person.standing.number();
+                    is_same && now.details.is_none() && person.details.is_some()
+                }
+            };
+            if stays {
+                waiting.push((*id, person.clone()));
+            }
+        }
+        let own_name = merged.own_name().or(self.kept.own_name()).cloned();
+        self.kept = People::new(own_name, merged.iter().map(|(id, person)| (*id, person.clone())).chain(waiting));
+
+        self.renew(now, rng)?;
+        for (id, both) in if self.by.may_sign() { clashes } else { Vec::new() } {
+            let log = self.kept.get(&id).and_then(|person| Some(person.details.as_ref()?.log.clone())).unwrap_or_default();
+            self.change(id, now, rng, |details, by| {
+                let newest = |details: &Details| details.nearby.last().map(|made| made.key.clone());
+                let other = both.iter().find(|one| newest(one) != newest(details)).ok_or(Refused)?;
+                settle(details, other, log.settled(), by)
+            })?;
+        }
+        Ok(self.kept != before)
+    }
+
+    /// Changes what other people call the owner.
+    pub fn set_own_name(&mut self, name: DeviceName) -> Result<(), Refused> {
+        let part = self.own_name(name)?;
+        self.kept.merge(People::new(Some(part), []));
+        Ok(())
+    }
+
+    /// Calls somebody something else, only on the owner's devices. `None` for their own name.
+    pub fn rename(&mut self, person: EntryHash, name: Option<DeviceName>, now: u64, rng: &mut impl CryptoRng) -> Result<(), Refused> {
+        self.change(person, now, rng, |details, _| {
+            details.own_name_for_them = name;
+            Ok(())
+        })
+    }
+
+    /// Accepts the name that somebody has now, instead of any that the owner gave them.
+    pub fn use_name(&mut self, person: EntryHash, name: DeviceName, now: u64, rng: &mut impl CryptoRng) -> Result<(), Refused> {
+        self.change(person, now, rng, |details, _| {
+            details.name = name;
+            details.own_name_for_them = None;
+            Ok(())
+        })
+    }
+
+    /// Removes somebody. It needs nobody's approval, so that it's quick.
+    pub fn remove(&mut self, person: EntryHash, now: u64) -> Result<(), Refused> {
+        let standing = &self.kept.get(&person).filter(|person| person.standing.content().added).ok_or(Refused)?.standing;
+        let removed = self.removed(person, standing.number(), now)?;
+        self.kept.merge(People::new(None, [(person, removed)]));
+        Ok(())
+    }
+
+    /// Takes in somebody who was just added.
+    pub fn add(&mut self, new: &NewPerson) {
+        self.kept.merge(new.version.clone());
+    }
+
+    /// Takes in a person's note, given the last ones from all of their devices. Returns whether it
+    /// was new.
+    pub fn take_note(&mut self, person: EntryHash, note: &Note, last: &[LastNote], now: u64, rng: &mut impl CryptoRng) -> Result<bool, Refused> {
+        let contents = &note.contents;
+        if last.iter().any(|last| last.device == contents.device && last.number >= contents.number) {
+            return Ok(false);
+        }
+        self.renew(now, rng)?;
+        let counting = self.people();
+        let Some(Person { standing, details: Some(known) }) = counting.get(&person) else { return Err(Refused) };
+        let mut log = known.log.clone();
+        log.merge(&note.log);
+        let mut details = known.details.content().clone();
+        // With two histories, that's all it's good for.
+        if let Some(settled) = log.settled() {
+            learn(&mut details, contents, settled, last.iter().map(|last| last.time).max());
+            if known.log.settled().is_some_and(|before| removals(before) < removals(settled)) {
+                (details.drops, details.nearby) = self.by.new_keys(Some(&details), now, rng)?;
+            }
+        }
+        let details = if details == *known.details.content() {
+            known.details.clone()
+        } else {
+            self.by.details(person, Some(known.details.number()), details)?
+        };
+        self.kept.merge(People::new(None, [(person, Person { standing: standing.clone(), details: Some(KnownPerson { details, log }) })]));
+        Ok(true)
+    }
+
+    fn own_name(&self, name: DeviceName) -> Result<SignedPart<DeviceName>, Refused> {
+        let number = self.by.next(self.kept.own_name().map(SignedPart::number))?;
+        self.by.signed(own_name_part(self.by.log.id(), number, self.by.me, name))
+    }
+
+    fn removed(&self, person: EntryHash, before: Number, time: u64) -> Result<Person, Refused> {
+        let standing = standing_part(self.by.log.id(), person, self.by.next(Some(before))?, self.by.me, Standing { added: false, time });
+        Ok(Person { standing: self.by.signed(standing)?, details: None })
+    }
+
+    /// The same details with a new drop and nearby key.
+    fn renewed(&self, person: EntryHash, known: &KnownPerson, now: u64, rng: &mut impl CryptoRng) -> Result<SignedPart<Details>, Refused> {
+        let mut details = known.details.content().clone();
+        (details.drops, details.nearby) = self.by.new_keys(Some(&details), now, rng)?;
+        self.by.details(person, Some(known.details.number()), details)
+    }
+
+    fn change(
+        &mut self,
+        person: EntryHash,
+        now: u64,
+        rng: &mut impl CryptoRng,
+        change: impl FnOnce(&mut Details, &Keeper) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        // Otherwise, the new signature would hide that this person still has old keys.
+        self.renew(now, rng)?;
+        let Some(Person { standing, details: Some(known) }) = self.kept.get(&person) else { return Err(Refused) };
+        let mut details = known.details.content().clone();
+        change(&mut details, &self.by)?;
+        let details = self.by.details(person, Some(known.details.number()), details)?;
+        let changed = Person { standing: standing.clone(), details: Some(KnownPerson { details, log: known.log.clone() }) };
+        self.kept.merge(People::new(None, [(person, changed)]));
+        Ok(())
+    }
+}
+
+/// The people that a list says were removed.
+pub fn removed_people(list: &People) -> Removals {
+    list.iter().filter(|(_, person)| !person.standing.content().added).map(|(id, person)| (*id, person.standing.number())).collect()
+}
+
+/// Takes in what a note says, given the settled log that it's from. `latest` is when the last one from
+/// any of the person's devices was written.
+pub(crate) fn learn(details: &mut Details, note: &NoteContents, log: &IdentityLog, latest: Option<u64>) {
+    // A new drop always comes with a new nearby key, so that key's number also says which drop is newer.
+    let known = details.their_nearby.last().map(|key| key.number);
+    let is_newest = known < Some(note.nearby.number) || (known == Some(note.nearby.number) && latest.is_none_or(|latest| note.time >= latest));
+    if is_newest {
+        details.their_drop = note.drop.clone();
+        let before = details.their_nearby.iter().rfind(|key| key.number < note.nearby.number).cloned();
+        details.their_nearby = before.into_iter().chain([note.nearby.clone()]).collect();
+    }
+    details.their_fallbacks = newest_fallbacks(&details.their_fallbacks, &note.fallbacks, log);
+    if let Some(seen) = details.nearby.iter_mut().find(|made| Some(made.key.number) == note.seen_nearby) {
+        seen.confirmed = true;
+    }
+}
+
+/// The newest fallback of each device that's still in the log.
+pub(crate) fn newest_fallbacks(known: &[SignedFallback], new: &[SignedFallback], log: &IdentityLog) -> Vec<SignedFallback> {
+    let mut newest: BTreeMap<DeviceId, SignedFallback> = BTreeMap::new();
+    for one in known.iter().chain(new).filter(|one| log.active(&one.fallback.device).is_some()) {
+        if newest.get(&one.fallback.device).is_none_or(|other| other.fallback.time <= one.fallback.time) {
+            newest.insert(one.fallback.device, *one);
+        }
+    }
+    newest.into_values().collect()
+}
+
+/// The details of both, if two of the owner's devices each made a nearby key with the same number.
+fn clash(one: &Person, other: &Person) -> Option<[Details; 2]> {
+    let details = |person: &Person| Some(person.details.as_ref()?.details.content().clone());
+    let both = [details(one)?, details(other)?];
+    let [ours, theirs] = both.each_ref().map(|details| details.nearby.last().map(|made| &made.key));
+    let is_same_number = ours?.number == theirs?.number && one.standing.number() == other.standing.number();
+    (is_same_number && ours != theirs).then_some(both)
+}
+
+/// Gives the nearby key that's kept the next number, so that the person can tell which is newer, and a
+/// confirmation is never about the other. They may have either now, so the other stays too if there's
+/// room, or if they surely have it. Every device that sees both does the same.
+fn settle(kept: &mut Details, other: &Details, log: Option<&IdentityLog>, by: &Keeper) -> Result<(), Refused> {
+    let mut newest = kept.nearby.pop().ok_or(Refused)?;
+    newest.key.number = by.next(Some(newest.key.number))?;
+    newest.confirmed = false;
+    let is_used = other.nearby.last().is_some_and(|made| made.confirmed);
+    if kept.nearby.is_empty() || is_used {
+        kept.nearby = other.nearby.last().cloned().into_iter().collect();
+    }
+    kept.nearby.push(newest);
+    if (kept.drops.len() == 1 || is_used)
+        && let (Some(before), Some(mut drop)) = (other.drops.last(), kept.drops.pop())
+    {
+        drop.time = drop.time.max(before.time);
+        kept.drops = vec![before.clone(), drop];
+    }
+    let number = |details: &Details| details.their_nearby.last().map(|key| key.number);
+    if number(kept) < number(other) {
+        (kept.their_drop, kept.their_nearby) = (other.their_drop.clone(), other.their_nearby.clone());
+    }
+    if let Some(log) = log {
+        kept.their_fallbacks = newest_fallbacks(&kept.their_fallbacks, &other.their_fallbacks, log);
+    }
+    Ok(())
+}
+
+fn leave_out_old_keys(details: &mut Details, now: u64) {
+    if matches!(details.drops.as_slice(), [_, newest] if now.saturating_sub(newest.time) >= DROP_LASTS) {
+        details.drops.remove(0);
+    }
+    if matches!(details.nearby.as_slice(), [_, newest] if newest.confirmed || now.saturating_sub(newest.time) >= NEARBY_KEY_LASTS) {
+        details.nearby.remove(0);
+    }
+}
+
+fn removals(log: &IdentityLog) -> usize {
+    log.secret_number(log.entries().len())
+}
+
+fn context(person: EntryHash, prekey: PrekeyId) -> Vec<u8> {
+    [person.0.as_slice(), &prekey.0].concat()
+}

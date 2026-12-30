@@ -25,6 +25,7 @@ const MAX_KEPT: usize = 2;
 const MAX_HISTORIES: usize = 2;
 
 /// A new part of the list, ready to be signed.
+#[derive(Clone)]
 pub struct UnsignedPart<T> {
     number: Number,
     by: DeviceId,

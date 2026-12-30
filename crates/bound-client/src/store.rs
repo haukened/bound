@@ -1,7 +1,7 @@
 use alloc::{string::String, vec::Vec};
 
-use bound_domain::{Change, DeviceId, EntryHash, IdentityLog, MergeOutcome, TransferId, TransferState};
-use bound_wire::{PrekeysLeft, decode_log, encode_log};
+use bound_domain::{Change, DeviceId, DeviceName, EntryHash, IdentityLog, MergeOutcome, Number, PrekeyId, TransferId, TransferState};
+use bound_wire::{LogHead, PrekeysLeft, decode_log, encode_log};
 
 use crate::prekeys::{Prekey, PrekeyBatch};
 
@@ -169,6 +169,103 @@ pub trait ConflictStore {
 
     /// Notes one, instead of any before.
     fn note_conflicting(&mut self, log: Vec<u8>) -> Result<(), StoreError>;
+}
+
+/// The list of people as a store keeps it: encrypted, like the copies that go to the owner's other
+/// devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedPeople {
+    /// The number of the owner secret it's encrypted with.
+    pub secret: usize,
+    /// The encrypted list.
+    pub sealed: Vec<u8>,
+}
+
+/// What's remembered of the last note from one of a person's devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastNote {
+    /// The device that wrote it.
+    pub device: DeviceId,
+    /// The device's number for it. Older notes are ignored.
+    pub number: u64,
+    /// When it was written, in seconds since 1970, as that device claims.
+    pub time: u64,
+    /// When it was read, in seconds since 1970.
+    pub read_at: u64,
+    /// What the person was called.
+    pub name: DeviceName,
+    /// The newest entry of this owner's log that the device had.
+    pub seen_log: LogHead,
+    /// The newest nearby key from this owner that the device had.
+    pub seen_nearby: Option<Number>,
+}
+
+/// The private half of a prekey that this device made for a person, encrypted with an owner secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedPrekey {
+    /// The prekey's name.
+    pub id: PrekeyId,
+    /// The person's device that may use it, or `None` for a fallback, which all of them may.
+    pub sender: Option<DeviceId>,
+    /// When it was made, in seconds since 1970.
+    pub time: u64,
+    /// The number of the owner secret.
+    pub secret: usize,
+    /// The encrypted key.
+    pub sealed: Vec<u8>,
+}
+
+/// What this device and a person's told each other, apart from what's in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonChange {
+    /// The person.
+    pub person: EntryHash,
+    /// The note that arrived.
+    pub note: LastNote,
+    /// The prekeys in it for this device.
+    pub prekeys: Option<PrekeyBatch>,
+    /// The number of this device's own note to them.
+    pub sent: u64,
+    /// The prekeys that this device's note brought them.
+    pub own_prekeys: Vec<SealedPrekey>,
+}
+
+/// The people that a device knows were removed, with the number of each removal.
+pub type Removals = Vec<(EntryHash, Number)>;
+
+/// Keeps the list of people, and what only this device has to know about each. Several processes may
+/// use it at once.
+pub trait PeopleStore {
+    /// The list and its version, or `None` before anything was saved.
+    fn people(&self) -> Result<Option<(u64, SavedPeople)>, StoreError>;
+
+    /// Replaces the list, if its version is still `expected`, and returns the new version. In the
+    /// same step it takes in `change`, and forgets everything else about the people in `removed`,
+    /// also what their devices made for this one. Otherwise it changes nothing and returns
+    /// [`StoreError::Changed`].
+    fn save_people(
+        &mut self,
+        expected: Option<u64>,
+        people: &SavedPeople,
+        removed: &[EntryHash],
+        change: Option<&PersonChange>,
+    ) -> Result<u64, StoreError>;
+
+    /// The last note from each of a person's devices, in order of their IDs.
+    fn last_notes(&self, person: EntryHash) -> Result<Vec<LastNote>, StoreError>;
+
+    /// The number of this device's newest note to each person. It outlives a removal, because the
+    /// other side ignores older ones.
+    fn notes_sent(&self) -> Result<Vec<(EntryHash, u64)>, StoreError>;
+
+    /// The private half of a prekey that was made for this person.
+    fn person_prekey(&self, person: EntryHash, id: PrekeyId) -> Result<Option<SealedPrekey>, StoreError>;
+
+    /// The removals that each of the owner's other devices knew of when it last sent its list.
+    fn known_removals(&self) -> Result<Vec<(DeviceId, Removals)>, StoreError>;
+
+    /// Notes which removals one of the owner's other devices knows of.
+    fn note_known_removals(&mut self, device: DeviceId, removals: &Removals) -> Result<(), StoreError>;
 }
 
 /// Notes the other version of the log.

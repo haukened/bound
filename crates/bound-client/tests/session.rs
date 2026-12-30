@@ -74,7 +74,7 @@ impl World {
                     self.carry_out(side, more);
                 }
                 Step::Sign(bytes) => {
-                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes));
+                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes), &mut rng());
                     self.carry_out(side, more);
                 }
                 Step::SaveLog(log) | Step::SaveIdentity { log, .. } => {
@@ -84,6 +84,7 @@ impl World {
                 }
                 Step::WaitFor(name) => self.seen[side].push(format!("wait {}", name.as_str())),
                 Step::HideCode => self.seen[side].push("hide".into()),
+                Step::AskToAddPerson { .. } | Step::SavePerson(_) => panic!("{step:?}"),
                 Step::Finished => self.seen[side].push("finished".into()),
                 Step::Ended(ending) => self.seen[side].push(format!("{ending:?}")),
             }
