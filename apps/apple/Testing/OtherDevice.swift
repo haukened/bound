@@ -22,6 +22,8 @@ final class OtherDevice {
     private let store: BoundStore
     private var identity: Identity? { didSet { storage.identity = identity } }
     private var secrets: [NewSecret] = []
+    /// The recovery words, on the owner's first device.
+    private(set) var words = ""
     private var nearby: Nearby?
     private var relay: RelayLink?
     private var peopleRelays: PeopleRelays?
@@ -40,7 +42,8 @@ final class OtherDevice {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = try BoundStore.open(path: folder.appending(path: "bound.sqlite").path)
         if let name {
-            let change = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000).change
+            let new = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000), change = new.change
+            words = new.words.joined(separator: " ")
             secrets = [change.newSecret()!]
             identity = try change.finish(store: store, signature: sign(change.toSign()))
             storage.identity = identity
@@ -249,6 +252,27 @@ final class OtherDevice {
         tellOthers()
     }
 
+    /// Has the owner's devices use no relay any more.
+    func stopUsingRelay() throws {
+        let change = try identity!.stopUsingRelay(now: UInt64(Date.now.timeIntervalSince1970))
+        _ = try change.finish(store: store, signature: sign(change.toSign()))
+        try load()
+        tellOthers()
+    }
+
+    /// Gets somebody's identity back with their recovery words, through their relay.
+    func recover(_ words: String, at address: String, named name: String) async throws {
+        let recovery = try Recovery.start(words: words, address: address)
+        while true {
+            let answer = try await RelayWeb.shared.send(recovery.request(now: UInt64(Date.now.timeIntervalSince1970)))
+            guard let found = try recovery.answered(status: answer.status, body: answer.body) else { continue }
+            let new = try found.join(keys: publicKeys, name: name, now: UInt64(Date.now.timeIntervalSince1970))
+            secrets += new.secrets
+            _ = try new.change.finish(store: store, signature: sign(new.change.toSign()))
+            return try load()
+        }
+    }
+
     /// Leaves the local network, and reaches the others only through the relay.
     func useOnlyRelay() throws {
         goAway()
@@ -321,6 +345,19 @@ final class OtherDevice {
     func limit(_ device: Data, _ rules: DeviceRules) throws {
         let change = try identity!.setRules(device: device, rules: rules, now: UInt64(Date.now.timeIntervalSince1970))
         _ = try change.finish(store: store, signature: sign(change.toSign()))
+        try load()
+        tellOthers()
+    }
+
+    /// Says something about the owner's other device. If that one does the same before they meet, there are two
+    /// histories.
+    func changeApart() throws { try limit(others[0], DeviceRules(sends: true, receives: true, usesRelay: true)) }
+
+    /// Keeps this device's history.
+    func settle(with words: String) throws {
+        let settlement = try identity!.settle(keepThis: true, words: words)
+        try storage.open(settlement.sealedSecrets())
+        try settlement.finish(store: store)
         try load()
         tellOthers()
     }
@@ -449,7 +486,7 @@ private final class Storage: NearbyStorage, RelayStorage {
         }.first
         return connection.noteKeyOpened(key: opened)
     }
-    private func open(_ sealed: [SealedOwnerSecret]) throws {
+    func open(_ sealed: [SealedOwnerSecret]) throws {
         for secret in sealed {
             var recipient = try HPKE.Recipient(
                 privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/owner-secrets".utf8), encapsulatedKey: secret.encapsulatedKey
@@ -476,6 +513,9 @@ private final class Storage: NearbyStorage, RelayStorage {
         return connection.publishPrekeys()
     }
     func transfers() -> Transfers { kept }
+    private var said: [String: Date] = [:]
+    func farewells() -> [String: Date] { said }
+    func keepFarewells(_ farewells: [String: Date]) { said = farewells }
     func keepPrekeys(from connection: NearbyConnection) throws {
         try connection.keepPrekeys(store: store)
         batches += 1

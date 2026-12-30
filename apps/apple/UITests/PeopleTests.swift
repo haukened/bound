@@ -23,6 +23,9 @@ final class PeopleTests: AppTestCase {
         // The other person types what this iPhone shows.
         allowCamera()
         XCTAssertTrue(app.staticTexts["Add a person"].exists)
+        let experimental = app.staticTexts["Experimental. Nobody outside the project has checked the encryption for sending to people yet."]
+        XCTAssertTrue(experimental.exists)
+        XCTAssertLessThanOrEqual(experimental.frame.maxY, app.buttons["Show my code"].frame.minY, "All of it is visible")
         capture("72-scan")
         app.buttons["Show my code"].tap()
         XCTAssertTrue(app.staticTexts["Scan with Bound on their phone"].waitForExistence(timeout: 30))
@@ -253,6 +256,67 @@ final class PeopleTests: AppTestCase {
         XCTAssertTrue(person("Kim").waitForExistence(timeout: 30))
         XCTAssertFalse(app.buttons["Kim, Sending paused"].exists)
         XCTAssertFalse(app.buttons["Sending paused, Some people need your approval"].exists)
+    }
+
+    /// He gets another device and a new name, and then his devices change apart from each other.
+    func testFollowWhatChangesForSomebody() throws {
+        createIdentity()
+        app.buttons["Later"].tap()
+        let sam = try OtherDevice(person: "Sam"), tablet = try OtherDevice()
+        defer { sam.stop(); tablet.stop() }
+        openPeople()
+        try add(person: sam, "Sam")
+        app.buttons["Done"].tap()
+        let done = expectation(description: "the tablet")
+        Task {
+            try await sam.addDevice(tablet, named: "Tablet")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 30)
+        for device in [sam, tablet] { try device.meetOthers() }
+
+        // It's news until the owner has seen it.
+        XCTAssertTrue(app.buttons["Sam, Added a device"].waitForExistence(timeout: 60))
+        wait(for: "the tablet to know this iPhone") { tablet.peopleNearby.count == 1 }
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["People"].waitForExistence(timeout: 30))
+        app.tabBars.buttons["People"].tap()
+        XCTAssertTrue(app.buttons["Sam, Added a device"].waitForExistence(timeout: 30))
+        app.buttons["Sam, Added a device"].tap()
+        let devices = app.buttons["Devices, Added a device: Today, 2 devices"]
+        XCTAssertTrue(devices.waitForExistence(timeout: 30))
+        devices.tap()
+        XCTAssertTrue(element("Device added, Today").waitForExistence(timeout: 30))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Devices, 2 devices"].waitForExistence(timeout: 30))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Sam, Nearby"].waitForExistence(timeout: 60))
+
+        try sam.call(themselves: "Samuel")
+        sam.goAway()
+        try sam.meetOthers()
+        XCTAssertTrue(app.buttons["Sam, New name"].waitForExistence(timeout: 60))
+        app.buttons["Sam, New name"].tap()
+        XCTAssertTrue(app.buttons["Now called Samuel, Use"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Name, Sam"].exists)
+        app.buttons["Now called Samuel, Use"].tap()
+        XCTAssertTrue(app.buttons["Name, Samuel"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["Now called Samuel, Use"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+
+        try changeTwice(sam, tablet, "Samuel")
+        app.buttons["Samuel, Sending paused"].tap()
+        XCTAssertTrue(element("Sending to Samuel paused, Samuel's devices changed twice. Samuel has to settle it in Bound.").waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["Send"].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+
+        try sam.meetOthers()
+        wait(for: "his devices to find out", atMost: 60) { sam.isInConflict && tablet.isInConflict }
+        try sam.settle(with: sam.words)
+        XCTAssertTrue(app.buttons["Samuel, Nearby"].waitForExistence(timeout: 120))
+        app.buttons["Samuel, Nearby"].tap()
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
     }
 
     // MARK: - What the tests have in common

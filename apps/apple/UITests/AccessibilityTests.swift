@@ -28,6 +28,13 @@ final class AccessibilityTests: AppTestCase {
         try visitPeopleNearby()
     }
 
+    func testPeopleWhoChange() throws { try visitPeopleWhoChange() }
+
+    func testPeopleWhoChangeWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitPeopleWhoChange()
+    }
+
     func testPeopleFarAway() throws { try visitPeopleFarAway(relay: 3) }
 
     func testPeopleFarAwayWithTheLargestText() throws {
@@ -152,6 +159,57 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertEqual(problems, [])
     }
 
+    /// Somebody gets a new device and a new name, and then their devices change apart from each other.
+    private func visitPeopleWhoChange() throws {
+        createIdentity()
+        app.buttons["Later"].tap()
+        let sam = try OtherDevice(person: "Sam"), tablet = try OtherDevice(), kim = try OtherDevice(person: "Kim")
+        defer { sam.stop(); tablet.stop(); kim.stop() }
+        openPeople()
+        try add(person: sam, "Sam")
+        app.buttons["Done"].tap()
+        app.buttons["Add a person"].tap()
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        try add(person: kim, "Kim")
+        app.buttons["Done"].tap()
+        let done = expectation(description: "the tablet")
+        Task {
+            try await sam.addDevice(tablet, named: "Tablet")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 30)
+        try sam.call(themselves: "Samuel")
+        for device in [sam, tablet] { try device.meetOthers() }
+        let new = app.buttons["Sam, Added a device"]
+        XCTAssertTrue(new.waitForExistence(timeout: 60))
+        audit("new-device")
+        new.tap()
+        XCTAssertTrue(app.buttons["Now called Samuel, Use"].waitForExistence(timeout: 30))
+        audit("person-changed")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Sam, New name"].waitForExistence(timeout: 30))
+        audit("new-name")
+        app.buttons["Sam, New name"].tap()
+        reach(app.buttons["Now called Samuel, Use"]).tap()
+        XCTAssertTrue(app.buttons["Name, Samuel"].waitForExistence(timeout: 30))
+        app.navigationBars.buttons.firstMatch.tap()
+        wait(for: "the tablet to know this iPhone") { tablet.peopleNearby.count == 1 }
+
+        try changeTwice(sam, tablet, "Samuel")
+        audit("sending-paused")
+        app.buttons["Samuel, Sending paused"].tap()
+        XCTAssertTrue(app.buttons["Remove"].waitForExistence(timeout: 30))
+        audit("person-paused")
+        app.tabBars.buttons["Home"].tap()
+        pickPhoto()
+        let row = app.buttons["Samuel, Sending paused, their devices changed twice"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertFalse(row.isEnabled)
+        _ = reach(row)
+        audit("send-to-paused")
+        XCTAssertEqual(problems, [])
+    }
+
     private func visitPeople() throws {
         createIdentity()
         app.buttons["Later"].tap()
@@ -193,9 +251,10 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertTrue(app.buttons["Keep both"].waitForExistence(timeout: 30))
         audit("person-replaced")
         app.buttons["Keep both"].tap()
-        XCTAssertTrue(person("Sam").waitForExistence(timeout: 30))
+        let named = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sam, Added '")).firstMatch
+        XCTAssertTrue(named.waitForExistence(timeout: 30))
         audit("people")
-        person("Sam").tap()
+        named.tap()
         XCTAssertTrue(app.buttons["Name, Sam"].waitForExistence(timeout: 30))
         audit("person")
         app.buttons["Name, Sam"].tap()

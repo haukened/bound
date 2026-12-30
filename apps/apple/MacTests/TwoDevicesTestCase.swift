@@ -42,6 +42,13 @@ class TwoDevicesTestCase: XCTestCase {
         try await clear(model.vault)
     }
 
+    /// Quits the app and opens it again.
+    func restart() async throws {
+        await model.moved(toBackground: true)
+        model = AppModel(makeLink: network.makeLink, makePairingLink: table.makeLink)
+        await model.load()
+    }
+
     func addSam() async throws -> (id: Data, other: OtherDevice) {
         let isNamed = await model.setOwnName("Ana")
         XCTAssertTrue(isNamed)

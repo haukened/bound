@@ -150,7 +150,7 @@ final class PeopleTests: TwoDevicesTestCase {
 
     func testANewDeviceAndANewNameAreShownUntilSeen() async throws {
         let sam = try await addSam()
-        XCTAssertFalse(model.hasNewDevice(model.people!.people[0]))
+        XCTAssertNil(model.newDevice(of: model.people!.people[0]))
         let tablet = try OtherDevice()
         defer { tablet.stop() }
         try await sam.other.addDevice(tablet, named: "Tablet")
@@ -158,12 +158,12 @@ final class PeopleTests: TwoDevicesTestCase {
         try await add(sam.other)
         let person = model.people!.people[0]
         XCTAssertEqual(person.devices, 2)
-        XCTAssertTrue(model.hasNewDevice(person))
+        XCTAssertNotNil(model.newDevice(of: person))
         try await take("84-new-device", list)
         try await take("85-person", screen(.person(sam.id)))
         try await take("86-changes", screen(.changes(sam.id)))
         model.sawChanges(of: person)
-        XCTAssertFalse(model.hasNewDevice(person))
+        XCTAssertNil(model.newDevice(of: person))
         XCTAssertEqual([person.name, person.newName], ["Samuel", nil], "a person who's added again has the name that was approved")
     }
 

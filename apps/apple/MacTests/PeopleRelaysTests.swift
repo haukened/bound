@@ -243,6 +243,101 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         try await wait(for: "the phone to forget them") { self.phone.people?.people.isEmpty == true }
     }
 
+    /// Ana has no relay, and the two don't meet, so she reads it at the old one.
+    func testSamChangesHisRelay() async throws {
+        try await meetSam()
+        try await send(write(1000, as: "Before.pdf"))
+        try await wait(for: "the question") { self.sent("Before.pdf").isSent && self.sam.files.count == 1 }
+        try await sam.useRelay(code("PEOPLE"))
+        try await wait(for: "the news", seconds: 60) { self.person.relay == "relay.example" }
+        XCTAssertEqual(model.status(of: sent("Before.pdf")), "Sent")
+        try await take("121-new-relay", AnyView(NavigationStack { PeopleStep.person(samID).screen }))
+        try await send(write(1000, as: "After.pdf"))
+        try await wait(for: "the next question") { self.sam.files.contains { $0.name == "After.pdf" && $0.status == .waiting } }
+        try sam.accept(sam.files.first { $0.name == "After.pdf" }!)
+        try await wait(for: "the receipt") { self.sent("After.pdf").status == .delivered }
+
+        // Then he has none, which both of the others say. What's at the first still is, and the next waits here.
+        try sam.stopUsingRelay()
+        try await wait(for: "that he has none", seconds: 60) { self.person.relay == nil }
+        XCTAssertEqual(model.warning(about: person), "Sam has no relay. Open Bound near each other.")
+        try await take("122-only-nearby", AnyView(NavigationStack { PeopleStep.person(samID).screen }))
+        try await send(write(1000, as: "Last.pdf"))
+        XCTAssertEqual(model.status(of: sent("Last.pdf")), "Not sent, Sam not nearby")
+        XCTAssertEqual(model.status(of: sent("Before.pdf")), "Sent")
+        try sam.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "the last question") { self.sam.files.contains { $0.name == "Last.pdf" && $0.status == .waiting } }
+        for name in ["Before.pdf", "Last.pdf"] { try sam.accept(sam.files.first { $0.name == name }!) }
+        try await wait(for: "both") { self.sent("Before.pdf").status == .delivered && self.sent("Last.pdf").status == .delivered }
+    }
+
+    /// The iPhone changes the owner's relay and goes away, so only the Mac can say so at the old one.
+    func testEveryDeviceSaysThatTheRelayChanged() async throws {
+        try await useOwnRelay()
+        try await meetSam()
+        XCTAssertEqual(farewells, [])
+        _ = try sam.send(write(1000, as: "Lease.pdf"), to: identity.id(), mediaType: "application/pdf")
+        try await wait(for: "the question") { self.model.files.waiting.count == 1 }
+        XCTAssertEqual(sam.people?.people[0].relay, "relay.example")
+
+        // The old relay can't be reached.
+        let ourPlace = try XCTUnwrap(ProcessInfo.processInfo.environment["BOUND_TEST_RELAY"])
+        let dead = try OneAnswer("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+        defer {
+            setenv("BOUND_TEST_RELAY", ourPlace, 1)
+            dead.stop()
+        }
+        // Sam looks there too, with another header.
+        func asks() -> Int { dead.asked.count { $0.contains("Bound-Request") } }
+        setenv("BOUND_TEST_RELAY", dead.address, 1)
+        try await phone.useRelay(code("THEIR"))
+        try await wait(for: "the new relay") { self.model.relay.address == "theirs.example" && self.model.relay.status == .online }
+        try await wait(for: "the old one to fail") { asks() > 0 && !self.model.relay.isBusy }
+        let next = try XCTUnwrap(farewells.first)
+        XCTAssertEqual(farewells.count, 1)
+        XCTAssertGreaterThan(next, .now + 550)
+        XCTAssertLessThan(next, .now + 601)
+
+        // It's left alone for 10 minutes, whatever happens.
+        let asked = asks()
+        await model.load()
+        try await restart()
+        try await wait(for: "the new relay") { self.model.relay.status == .online }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(asks(), asked)
+        XCTAssertEqual(farewells, [next])
+
+        // They're over, and it's back.
+        setenv("BOUND_TEST_RELAY", ourPlace, 1)
+        let vault = model.vault
+        vault.keepFarewells(vault.farewells().mapValues { _ in .now })
+        await model.load()
+        try await wait(for: "it to be said") { self.farewells == [.distantFuture] }
+        try await wait(for: "Sam to read it", seconds: 60) { self.sam.people?.people[0].relay == "theirs.example" }
+
+        // Once is enough.
+        setenv("BOUND_TEST_RELAY", dead.address, 1)
+        try await restart()
+        try await wait(for: "the new relay") { self.model.relay.status == .online }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(asks(), asked)
+    }
+
+    /// Sam lost his phone, and gets everything back with his recovery key.
+    func testADeviceAddedWithTheRecoveryKey() async throws {
+        try await meetSam()
+        try await send(write(1000, as: "Lease.pdf"))
+        try await wait(for: "the question") { self.sam.files.count == 1 }
+        let new = try OtherDevice()
+        defer { new.stop() }
+        try await new.recover(sam.words, at: "theirs.example", named: "New phone")
+        try new.useRelays()
+        try await wait(for: "the news", seconds: 90) { self.person.devices == 2 }
+        XCTAssertEqual(model.newDevice(of: person)?.kind, .addedWithRecoveryKey)
+        try await take("123-recovery-key", AnyView(NavigationStack { PeopleStep.person(samID).screen }))
+        try await take("124-changes", AnyView(NavigationStack { PeopleStep.changes(samID).screen }))
+    }
+
     func testWhatTheOwnersRelayCannotDo() async throws {
         try await useOwnRelay()
         let connection = try XCTUnwrap(model.relay.connection)
@@ -284,6 +379,9 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         defer { Self.used[whose, default: 0] += 1 }
         return String(codes[Self.used[whose, default: 0]])
     }
+
+    /// When the Mac tells each relay that the owner left.
+    private var farewells: [Date] { Array(model.vault.farewells().values) }
 
     private func useOwnRelay() async throws {
         try await phone.useRelay(code("PEOPLE"))
