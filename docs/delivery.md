@@ -115,7 +115,7 @@ Every limit is configurable. These are the defaults:
 | Only Sam | Direct, or Sam's relay | Direct only |
 | Neither | Direct only | Direct only |
 
-**Approval.** A file from a person always asks. "Save automatically" stays for the owner's own devices, and its setting says so. Preparing it for people would be one switch for each person, but then somebody else decides what lands on the disk.
+**Approval.** A file from a person always asks. "Save automatically" stays for the owner's own devices, and its setting says so. Offering it for people would take one switch for each person, but then somebody else decides what lands on the disk.
 
 **The preview** of a file from a person isn't opened until it's tapped. So nobody can put a picture on somebody's screen unasked, and a harmful one can't attack the program that shows it.
 

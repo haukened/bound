@@ -2,7 +2,7 @@
 
 Status: draft for review
 
-v0.2 has [its own section](#v02). Everything before it is about v0.1.
+v0.2 has [its own section](#v02), and so has the [proposal for v0.3](#v03). Everything before them is about v0.1.
 
 ## Goal
 
@@ -143,6 +143,84 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-29 | On the iPhone, photos and videos are saved in Photos, and other files in Files |
 | 2026-12-29 | The Mac app updates itself unless that's turned off. Updates are on GitHub |
 | 2026-12-29 | If the key that signs updates is lost, everyone downloads the next version by hand. The alternative would let whoever takes over the GitHub account offer an unsigned list after 20 days |
+
+## v0.3
+
+> **Proposed, not approved.** Written on 2026-12-30 for the owner to decide. Nothing is built before that. Every part of the other documents that belongs to it says so too.
+
+**Goal:** two people who know each other can send each other files. They add each other once, in person. From then on it works next to each other without internet, or from anywhere through the recipient's own relay.
+
+**In:** adding a person by QR or typed code over Wi-Fi or Bluetooth, the same people on all of an owner's devices, seeing people nearby, sending directly and through the recipient's relay, approval on any one device, following changes to somebody's devices, removing somebody, limits for each person at the relay.
+
+**Out:** adding somebody from afar, sending to several people at once, groups, "Save automatically" for files from people, fetching from the sender's relay, relays that talk to each other, sending to one chosen device of a person, a policy for whom a device may send to, Android, Windows and NFC.
+
+### What the owner has to decide
+
+| # | Question | Options | Recommendation | What it costs |
+|---|---|---|---|---|
+| 1 | Where does a file for somebody else wait, and is it all right that it's uploaded, encrypted, before they approve? ([0006](decisions/0006-files-wait-at-the-recipients-relay.md)) | **a)** At the recipient's relay, from their storage. **b)** Also at the sender's. **c)** Nothing is uploaded before approval | **a** | People without a relay receive only from people nearby. **b** adds a large story and more to test. With **c** the sender has to stay online |
+| 2 | Can somebody be added from afar? ([0010](decisions/0010-add-people-in-person-only.md)) | **a)** Not in v0.3. **b)** With a code compared over a call | **a** | People who live apart have to meet once. **b** adds one or two large stories, and shouldn't ship without outside review |
+| 3 | May the relay's operator know who sends? ([0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)) | **a)** Only "the same person as before". **b)** Everybody's identity. **c)** Not even that | **a** | About one story more than **b**. **c** would be the largest part of v0.3 |
+| 4 | Can files from chosen people be saved without asking? | **a)** No. **b)** A switch for each person, off at first | **a** | A tap for each file, also between partners. **b** is a small story and can come later |
+| 5 | Is somebody told that they were removed? | **a)** No, their files just stop with "no longer available". **b)** Yes | **a** | They may wonder or guess. **b** needs a message that a removed person's app has to be allowed to fetch |
+| 6 | Who may get v0.3 before somebody outside the project has reviewed it? | **a)** Testers, labelled experimental. **b)** Everybody, labelled experimental. **c)** Nobody | **a** | A public release waits for a reviewer, and maybe a budget. With **b**, other people's files depend on designs that nobody else has checked |
+
+Everything else in the proposal follows from the documents, or is a detail that can change later without breaking anything.
+
+### v0.3 milestones
+
+| Milestone | Done when |
+|---|---|
+| **M9 People** | Two people add each other without internet, both see each other on all their devices, and removing works |
+| **M10 Nearby** | Two people see each other, and a file goes from one iPhone to the other with internet off. A stranger's recording shows nothing |
+| **M11 Through relays** | Ana sends from a walk and turns her phone off. Sam, who has another relay, accepts on one of his two devices, and only that one gets it |
+| **M12 Changes and proof** | New, lost and stolen devices, two histories and older versions are handled. The relay is shown not to know the sender |
+
+### Order of work
+
+1. **P15 to P17 first,** with throwaway code. P15 and P16 can change the protocol.
+2. **The formats and their test vectors** ([E20-02](stories/e20-people-release.md)), because everything else builds on them.
+3. **Three parts next to each other.** The columns say when each part works on a story. The relay runs a milestone ahead, because it can be tested with the vectors alone:
+
+| Part | M9 | M10 | M11 |
+|---|---|---|---|
+| Core | E14-01, E14-05 | E15-01, E15-03 | E16-02, E17-02, E17-03 |
+| Relay | E19-01 | E19-03, E19-02 | E17-04 |
+| Apps | E14-02 to E14-04, E14-07 | E15-02, E16-01, E17-01 | E14-06, E16-03, E16-04, E17-05 |
+
+4. **M12** after that. Within it, E18-02, E18-03, E18-05 and E19-04 can go next to each other. E20-03, the review, comes last, but the reviewer can start with the protocol after step 2.
+
+In M10 and M11 the core and the apps change the same files of the iPhone and Mac app, so there they take turns. v0.3 starts after v0.2's M8, because it uses receiving on the iPhone, background downloads and push.
+
+### v0.3 prototypes
+
+| # | Question | Pass | If it fails |
+|---|---|---|---|
+| P15 | Do iPhones and Macs find each other by tags in a TXT record of up to 1 KB, on Wi-Fi and without it, next to a v0.2 device? | Within 2 seconds, 19 of 20, and nothing in a recording lasts | One advertised name for each person, filled up to a fixed number |
+| P16 | Do two iPhones that share no Wi-Fi exchange a file, with Bound open on both? | 100 MB, 20 of 20 | People need a shared network or a relay. The app says so |
+| P17 | Do two iPhones add each other over Bluetooth, whichever shows the code? | 20 of 20 in under 15 seconds. P11 is the same for an iPhone and a Mac | Wi-Fi alone |
+| P18 | Can the notification extension open the list with 100 people and show "From Sam" on a locked iPhone, in its time and memory? | 20 of 20 | "A file is waiting" stays. Can run once M9's list exists |
+
+**Test equipment:** what v0.1 needs, and **a second iPhone** with its own Bound identity. P15 to P17 can't be answered without it. M11 also needs a second relay with an address of its own.
+
+### How v0.3 is verified
+
+- **Automated:** every criterion a machine can check, including the failures. Two owners with two devices each and two relays run in one test, without a network. The merging of lists is tested with random changes in random order, and must always end the same.
+- **Old against new:** the released v0.2 app core and relay run against v0.3 ([E20-01](stories/e20-people-release.md)).
+- **Search for traces:** the test that searches the relay for marked names gets marked people and devices too ([E19-04](stories/e19-relay-for-people.md)).
+- **On real devices:** adding, nearby, without shared Wi-Fi, notifications, and M11's walk, with two people. A recording of the network by a third device is checked for anything that lasts.
+- **From outside:** the [new uses of cryptography](protocol.md#new-uses-of-cryptography) that need it.
+
+### v0.3 decisions
+
+| Date | Decision |
+|---|---|
+| Proposed | Files wait at the recipient's relay, from their storage ([0006](decisions/0006-files-wait-at-the-recipients-relay.md)) |
+| Proposed | The relay knows a key for each pair of people, not the sender ([0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)) |
+| Proposed | People nearby recognize each other by tags that change every 15 minutes ([0008](decisions/0008-recognizing-people-nearby.md)) |
+| Proposed | The list of people is separate from the identity log ([0009](decisions/0009-people-list-outside-the-identity-log.md)) |
+| Proposed | People are added in person only ([0010](decisions/0010-add-people-in-person-only.md)) |
+| Proposed | One device takes a file, and two may if they're apart ([0011](decisions/0011-one-device-takes-a-persons-file.md)) |
 
 ## Risks
 

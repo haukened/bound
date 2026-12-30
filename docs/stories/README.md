@@ -151,6 +151,61 @@ Nobody outside the project has reviewed its security, so v0.1 is labelled experi
 | [E12-02](e12-waking.md) | Send pushes from the relay | L | E7-02, E7-04 |
 | [E12-03](e12-waking.md) | Run a relay without push | S | E12-02 |
 
+## v0.3 (proposed, not approved)
+
+The stories below belong to the [proposal for v0.3](../plan.md#v03).
+
+### M9 (7 stories, proposed)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E14-01](e14-people.md) | Add a person with a code | L | E1-03, E9-04 |
+| [E14-02](e14-people.md) | Be warned about a wrong or reused code | S | E14-01 |
+| [E14-03](e14-people.md) | Add a person without Wi-Fi or a camera | S | E14-01, E1-10, E1-11 |
+| [E14-04](e14-people.md) | See my people | M | E14-01 |
+| [E14-05](e14-people.md) | Have the same people on all my devices | L | E14-04 |
+| [E14-07](e14-people.md) | Remove a person | M | E14-05 |
+| [E20-02](e20-people-release.md) | Share test vectors for people | M | E9-04 |
+
+### M10 (5 stories, proposed)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E15-01](e15-people-nearby.md) | See people who are near | L | E14-01, E3-01 |
+| [E15-02](e15-people-nearby.md) | Not be seen | S | E15-01 |
+| [E15-03](e15-people-nearby.md) | Send directly to a person | L | E15-01, E16-01, E3-02, E17-01 |
+| [E16-01](e16-sending-to-people.md) | Choose a person | S | E14-04, E2-02 |
+| [E17-01](e17-receiving-from-people.md) | Approve a person's file | M | E14-04, E5-02, E11-01 |
+
+### M11 (11 stories, proposed)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E14-06](e14-people.md) | Keep my people after losing every device | M | E14-05, E1-06, E19-03 |
+| [E16-02](e16-sending-to-people.md) | Send through their relay | L | E16-01, E19-01, E4-01 |
+| [E16-03](e16-sending-to-people.md) | Know what became of it | M | E16-02, E6-02 |
+| [E16-04](e16-sending-to-people.md) | Send to somebody without a relay | S | E16-02, E15-03 |
+| [E17-02](e17-receiving-from-people.md) | Accept on one of several devices | L | E17-01, E19-01, E4-06 |
+| [E17-03](e17-receiving-from-people.md) | Accept twice at the same moment | M | E17-02, E15-03 |
+| [E17-04](e17-receiving-from-people.md) | Hear about it on my iPhone | M | E17-02, E12-01 |
+| [E17-05](e17-receiving-from-people.md) | Stop somebody who sends too much | S | E17-01, E19-02, E14-07 |
+| [E19-01](e19-relay-for-people.md) | Let my people upload | L | E7-02, E14-01 |
+| [E19-02](e19-relay-for-people.md) | Limit what people can use | M | E19-01, E7-03 |
+| [E19-03](e19-relay-for-people.md) | Keep the list of people | M | E14-05, E7-05 |
+
+### M12 (8 stories, proposed)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E18-01](e18-changes-at-the-other-end.md) | Follow somebody's devices | M | E16-02, E15-03 |
+| [E18-02](e18-changes-at-the-other-end.md) | Follow somebody's name | S | E14-04 |
+| [E18-03](e18-changes-at-the-other-end.md) | Follow somebody's relay | S | E16-02 |
+| [E18-04](e18-changes-at-the-other-end.md) | Stop when somebody's device list has two histories | M | E18-01, E1-07 |
+| [E18-05](e18-changes-at-the-other-end.md) | Add somebody who started over | S | E14-07 |
+| [E19-04](e19-relay-for-people.md) | Prove what the relay learns | M | E16-03, E17-04, E9-05 |
+| [E20-01](e20-people-release.md) | Keep older versions working | M | E15-03, E17-02, E19-03 |
+| [E20-03](e20-people-release.md) | Have the new cryptography reviewed | L | E9-06, E18-04, E19-04, E20-01 |
+
 ## Template
 
 ```
