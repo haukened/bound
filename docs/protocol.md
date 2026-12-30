@@ -648,7 +648,7 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
 - A deleted drop answers `401` with `removed` for 30 days, which isn't treated as an attack. The app then stops asking.
 
-**When an app contacts another person's relay:** to send, while a file that it sent is still open, and otherwise at most once a day while Bound is open. More would show the relay's operator when the app is in use.
+**When an app contacts another person's relay:** to send, while a file that it sent is still open, and otherwise at most once a day while Bound is open. More would show the relay's operator when the app is in use. If the relay doesn't know the drop yet, which is normal just after adding somebody, the app tries again after 10, 40 and 160 seconds, with or without a file.
 
 ### New uses of cryptography
 

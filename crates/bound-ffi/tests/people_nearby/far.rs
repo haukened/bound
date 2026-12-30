@@ -567,6 +567,21 @@ fn a_relay_that_has_not_heard_of_somebody_is_asked_again_soon() {
     assert_eq!(sam.statuses(), WAITING);
 }
 
+/// Without a file it's asked soon too, because the keys of Sam's other devices are there.
+#[test]
+fn a_new_persons_relay_is_asked_a_few_times_without_a_file() {
+    let relay = TestRelay::named("far-early", "sams");
+    let [ana, _sam] = friends_at("early", None, Some(&relay));
+    let mut later = now();
+    for pause in [10, 40, 160, 60 * 60] {
+        let place = ana.transfers.relays_to_ask(&ana.app.identity(), later).unwrap().remove(0);
+        assert!(Visit::at(&ana, &relay, place).run() == [RelayStep::Ended { problem: RelayProblem::Refused }]);
+        later = now() + pause;
+        assert!(Visit::due(&ana, &relay, later - 3).is_none());
+        later += 1;
+    }
+}
+
 #[test]
 fn a_relay_is_only_asked_when_there_is_a_reason() {
     let (relay, [ana, sam]) = sam_at_home("reason");

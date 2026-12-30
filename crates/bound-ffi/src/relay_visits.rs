@@ -132,7 +132,9 @@ impl Transfers {
             let is_due = if is_needed {
                 !refused_again.is_some_and(is_soon)
             } else {
-                !known.is_some_and(|known| is_soon_after(known.time, now, LOOK_AGAIN)) && !is_soon(TRY_AGAIN)
+                // Just after adding each other, the keys of their other devices are still to be read.
+                let pause = refused_again.filter(|pause| *pause < REFUSED_AGAIN).unwrap_or(TRY_AGAIN);
+                !known.is_some_and(|known| is_soon_after(known.time, now, LOOK_AGAIN)) && !is_soon(pause)
             };
             if is_due {
                 due.push(PersonRelay { person: place.person.0.into(), relay: shown(&place.relay), drop: drop.0.into() });
