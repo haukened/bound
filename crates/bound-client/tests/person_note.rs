@@ -224,6 +224,25 @@ fn nothing_malformed_is_read_or_panics() {
     assert_eq!(decode_sealed_note(&vec![0; MAX_NOTE_BYTES + 1]), Err(Malformed::TooLarge));
 }
 
+/// The name in a note, as somebody's altered app could write it.
+#[test]
+fn a_note_with_a_misleading_name_is_refused() {
+    let encoded = encode_note_contents(&contents(&ana()));
+    let at = encoded.windows(4).position(|bytes| bytes == b"\x63Ana").unwrap();
+    let read = |name: &str| {
+        let length = u8::try_from(name.len()).unwrap();
+        let start = if length < 24 { vec![0x60 | length] } else { vec![0x78, length] };
+        let contents = [&encoded[..at], &start, name.as_bytes(), &encoded[at + 4..]].concat();
+        read_note(&signed(&contents, ANA, ana().id(), sam().id()), &Histories::one(ana()), sam().id())
+    };
+    for good in ["Ana", "Ana Lucía 👩‍🔬", &"a".repeat(64)] {
+        assert_eq!(read(good).unwrap().contents.name.as_str(), good);
+    }
+    for bad in ["", " ", " Ana", "Ana\n", "A\u{0}na", "A\u{200b}na", "\u{202e}anA", "A\u{2028}na", &"a".repeat(65)] {
+        assert_eq!(read(bad), Err(Refused), "{bad:?}");
+    }
+}
+
 #[test]
 fn the_largest_note_fits() {
     let all: Vec<u8> = (0..16).map(|n| 11 + 3 * n).collect();

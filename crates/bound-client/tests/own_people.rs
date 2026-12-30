@@ -398,6 +398,68 @@ fn the_newest_drop_goes_with_the_newest_nearby_key() {
     assert_eq!(details.their_drop, moved);
 }
 
+/// Neither has a relay. Both removed a device while they were apart, so each has new keys for the other.
+#[test]
+fn two_people_who_both_changed_keys_find_each_other_for_90_days() {
+    let (mut ana, mut sam) = (anas(), sam());
+    meet(&mut ana[0], &mut sam, 200);
+    let ana = &mut ana[0];
+    for (owned, by, removed) in [(&mut *ana, 1, 4), (&mut sam, 11, 14)] {
+        let mut log = owned.log.clone();
+        remove(&mut log, by, removed);
+        owned.learn(&log);
+        owned.change(1000, |_| Ok(()));
+    }
+    // What one advertises, and what the other tries.
+    let recognizes = |now: u64, one: &mut Owned, other: &mut Owned| {
+        for owned in [&mut *one, &mut *other] {
+            owned.change(now, |_| Ok(()));
+        }
+        let theirs = one.details(other.log.id()).unwrap().their_nearby;
+        let ours = other.details(one.log.id()).unwrap().nearby;
+        theirs.iter().any(|theirs| ours.iter().any(|made| made.key == *theirs))
+    };
+    for (now, finds) in [(1000 + 90 * DAY - 1, true), (1000 + 90 * DAY, false)] {
+        let (mut one, mut other) = (ana.clone(), sam.clone());
+        assert_eq!(recognizes(now, &mut one, &mut other), finds);
+        assert_eq!(recognizes(now, &mut other, &mut one), finds);
+    }
+}
+
+/// Sam's Mac was stolen. The thief made changes as Sam, and Sam settled it with the recovery key.
+#[test]
+fn what_an_overruled_history_said_does_not_count() {
+    let (mut ana, mut sam) = (anas(), sam());
+    meet(&mut ana[0], &mut sam, 200);
+    let (ana, person) = (&mut ana[0], sam.log.id());
+    let to = Owned::new(1, &log_of(&ANA, 0));
+    let mut thief = Owned::new(14, &sam.log);
+    thief.take(&sam.sealed(), 300);
+    let mut log = sam.log.clone();
+    remove(&mut log, 14, 11);
+    thief.learn(&log);
+    thief.approve_again(300);
+    let high = NumberedKey { number: Number::new(1 << 32 | 1 << 30).unwrap(), key: NearbyKey([66; 32]) };
+    let stolen = DropAt { relay: Some("https://thief.example".into()), seed: DropSeed([66; 32]) };
+    let said = note(&thief, &to, |note| (note.drop, note.nearby) = (stolen.clone(), high.clone()));
+    ana.change(300, |people| people.take_note(person, &said, &[], 300, &mut rng()));
+    let before = ana.details(person).unwrap();
+    assert_eq!(before.their_drop, stolen);
+
+    let recovery = NewIdentity::new(&device(11), &name("First"), 100, &mut Counting(50)).unwrap().recovery;
+    let mut settled = sam.log.clone();
+    remove(&mut settled, 11, 14);
+    let settled = bound_client::settle(&settled, &log, &recovery).unwrap();
+    sam.learn(&settled);
+    let said = note(&sam, &to, |_| {});
+    ana.change(400, |people| people.take_note(person, &said, &[], 400, &mut rng()));
+    let after = ana.details(person).unwrap();
+    assert_eq!(after.their_drop, said.contents.drop);
+    assert!(!after.their_nearby.contains(&high));
+    assert!(before.drops.last() != after.drops.last() && before.nearby.last() != after.nearby.last());
+    assert!(ana.people().reachable().contains_key(&person));
+}
+
 /// Sam lost a device, so what it knew about Ana's drop must not be used for long.
 #[test]
 fn a_person_who_removed_a_device_gets_new_keys() {

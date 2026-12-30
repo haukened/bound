@@ -28,7 +28,7 @@ use crate::{
 const MAKE_AGAIN: u64 = 24 * 60 * 60;
 /// How soon the same note may be written again. Each brings new prekeys, and a relay that keeps failing
 /// must not have more and more of them made.
-const WRITE_AGAIN: u64 = 10 * 60;
+pub(crate) const WRITE_AGAIN: u64 = 10 * 60;
 /// How often to write down that everything was read while nothing new comes.
 const NOTE_AGAIN: u64 = 60 * 60;
 
@@ -160,11 +160,11 @@ impl Folk {
         self.transfers.store.lock().forget_drop(drop).map_err(stored)
     }
 
-    /// Who uses a drop, as long as files can go to and come from them.
+    /// Who uses a drop, as long as their notes are read.
     fn person_of(&self, drop: DropId) -> Result<Option<EntryHash>, RelayProblem> {
         let known = self.transfers.known(&self.keeper).map_err(stored)?;
         Ok(match &self.visit {
-            Some(visit) => known.reachable.contains_key(&visit.place.person).then_some(visit.place.person),
+            Some(visit) => known.heard.contains_key(&visit.place.person).then_some(visit.place.person),
             None => known.drops.get(&drop).map(|(person, _)| *person),
         })
     }
@@ -312,7 +312,7 @@ impl Running {
         let drops = folk.drops()?;
         for drop in drops.iter().filter(|drop| drop.is_own && !known.drops.contains_key(&drop.drop) && !folk.skipped.contains(&drop.drop)) {
             // Whoever is only paused keeps theirs.
-            if known.added.contains(&drop.person) && !known.reachable.contains_key(&drop.person) {
+            if known.added.contains(&drop.person) && !known.heard.contains_key(&drop.person) {
                 continue;
             }
             if drop.relay == folk.relay {
@@ -387,6 +387,8 @@ impl Running {
             if is_new {
                 folk.transfers.note_known(&folk.keeper, known);
                 steps = self.people_changed()?;
+                // What became of files may have been in doubt until now.
+                self.files.start_over();
             }
         }
         if let Some(folk) = &self.folk {
@@ -413,7 +415,7 @@ impl Running {
             if folk.left.get(&drop) == Some(&(list, count()?)) {
                 continue;
             }
-            let last = folk.transfers.visits().written.get(&drop).copied();
+            let last = folk.transfers.visits().written.get(&(folk.relay, drop)).copied();
             let written = exchange(&folk.transfers.store, &folk.keeper, |people, store| {
                 // Without an own name, or if their log is unknown, there's nothing to write yet.
                 let note = people.write_for_relay((person, drop), &store.person_prekeys(person)?, known.said, now, &mut rng()).unwrap_or(None);
@@ -427,7 +429,7 @@ impl Running {
                 continue;
             };
             folk.transfers.note_known(&folk.keeper, saved);
-            folk.transfers.visits().written.insert(drop, (now, note.said));
+            folk.transfers.visits().written.insert((folk.relay, drop), (now, note.said));
             let what = ("PUT", note_path(drop, known.slot), note.sealed);
             return Ok(self.ask_people(PeoplePurpose::LeaveNote(drop, note.said), what));
         }

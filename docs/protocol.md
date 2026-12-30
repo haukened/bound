@@ -345,7 +345,7 @@ There are two exceptions:
 
 **Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
-**Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. Files that the relay still has expire there.
+**Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. If the owner knows people, it also leaves [notes](#notes) with the new address for them. Files that the relay still has expire there.
 
 **Receiving.** A device reads the offer of each waiting transfer once per connection and treats it like one from the local network. When its owner has accepted, it claims the transfer, continues after its last verified chunk, renews the lease every 4 minutes, and sends the receipt after saving the file. If the disk is full or the folder is missing, it releases the lease and tries again later. A damaged file is fetched once more before a `failed` receipt ends the transfer.
 
@@ -498,6 +498,7 @@ signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of
 - `seen` tells the reader which of its removals and new keys have arrived.
 - A log of over 512 KiB is left out. It then only travels directly, in `log_entries` runs before the note.
 - A reader accepts a note only from a device that's active in the writer's log, including the entries the note brings. The [log rules](#identity-log) decide about those. If the log then has two histories, that's all the note is good for.
+- While there are two, notes are still read, directly and at the relay, because only a note can bring the entry that settles them. The nearby keys known from before then don't count any more, whatever their numbers, and the person gets a new nearby key and drop, as after a removal: a device of the other history knows the old ones.
 - Contents have at most 1,040,256 bytes, so that a sealed note always fits in 1 MiB.
 
 **Sealed for a relay,** a note is encrypted once with AES-256-GCM, under a random 32-byte key that's used for nothing else, with an all-zero nonce. What's encrypted is `[contents, signature]`. That key is sealed for each of the reader's active devices with HPKE, as for [owner secrets](#identity-log), with `info` `bound/v1/person/note` and the drop's ID as associated data.

@@ -7,7 +7,7 @@ use std::{
 use bound_client::{
     Advertisement, Contact, ContactStore, Keeper, NewPrekeys, PeopleStore, PrekeyBatch, PrekeyStore, Synced, removed_people, whole_log,
 };
-use bound_domain::{DeviceId, EntryHash, Histories, IdentityLog, NearbyKey, People, PublicKey, Signature, TransferId};
+use bound_domain::{DeviceId, EntryHash, IdentityLog, NearbyKey, People, PublicKey, Signature, TransferId};
 use bound_lan::{Me, Role, Session, Step};
 
 use crate::{
@@ -540,7 +540,8 @@ impl Running {
     /// be so, or is so now, the files go by what's known of them from here on.
     fn befriend(&mut self, known: &Known, is_ready: bool) -> bool {
         let (Some(met), Some(device)) = (&self.met, self.session.other()) else { return false };
-        let Some(person) = known.reachable.get(&met.person) else { return false };
+        // If their log has two histories, only their note can say that it was settled.
+        let Some(person) = known.reachable.get(&met.person) else { return !is_ready && known.heard.contains_key(&met.person) };
         let Some(log) = &person.log else { return !is_ready };
         match log.active(&device) {
             Some(_) if is_ready => {
@@ -572,8 +573,7 @@ impl Running {
     fn is_known(&self, log: Option<&IdentityLog>) -> Result<bool, BoundError> {
         let (Some(met), Some(device)) = (&self.met, self.session.other()) else { return Ok(false) };
         let known = self.transfers.known(&self.keeper)?;
-        let person = known.reachable.get(&met.person).ok_or(BoundError::NotAllowed)?;
-        let mut histories = person.log.clone().map_or(Histories::NONE, Histories::one);
+        let mut histories = known.heard.get(&met.person).ok_or(BoundError::NotAllowed)?.log.clone();
         if log.is_some_and(|log| !histories.learn(log)) {
             return Err(BoundError::Invalid);
         }
@@ -655,8 +655,8 @@ impl Running {
 /// Whether these nearby keys may still be proved.
 fn are_current(known: &Known, role: Role, people: &[(EntryHash, NearbyKey)]) -> bool {
     people.iter().all(|(id, key)| {
-        known.reachable.get(id).is_some_and(|person| {
-            let details = &person.details;
+        known.heard.get(id).is_some_and(|person| {
+            let details = person.details.content();
             if role == Role::Listening {
                 details.nearby.iter().any(|made| made.key.key == *key)
             } else {

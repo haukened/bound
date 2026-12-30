@@ -8,11 +8,12 @@ use bound_client::{
     DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_people_inbox,
     decode_relay_use, read_relay_code,
 };
-use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
+use bound_domain::{DeviceId, DropId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
 use crate::{
     BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PersonRelay, PlaceResult, Rest, SealedFileKey,
     SealedNoteKey, SealedOwnerSecret, Transfers,
+    farewell::Farewell,
     nearby::{split, unix_now},
     relay_files::{FilePurpose, Files},
     relay_inbox::{InboxPurpose, Incoming},
@@ -372,6 +373,8 @@ pub(crate) struct Running {
     pub incoming: Incoming,
     /// `None` for the relay that the owner leaves.
     pub folk: Option<Folk>,
+    /// Only for that one.
+    pub farewell: Option<Farewell>,
 }
 
 pub(crate) enum Purpose {
@@ -386,6 +389,8 @@ pub(crate) enum Purpose {
     File(FilePurpose),
     Incoming(InboxPurpose),
     People(PeoplePurpose),
+    /// A note at the relay that the owner leaves, and what it says.
+    Farewell(DropId, [u8; 32]),
 }
 
 #[uniffi::export]
@@ -425,11 +430,17 @@ impl RelayConnection {
         Self::new(address, identity, signer, transfers, Some(folk))
     }
 
-    /// Connects to the relay that was in use `before`, to leave word there that it isn't any more.
-    /// Close it on `Connected`: it's done then.
+    /// Connects to the relay that was in use `before`, to leave word there that it isn't any more. The
+    /// owner's other devices and people then read there which one is, or that there's none. Close it on
+    /// `Connected`: it's done then. If it ends before that, try again later. `Identity::relays_left` names
+    /// the relays.
     #[uniffi::constructor]
     pub fn leave(before: &Identity, identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
-        Self::to_relay_of(before, identity, signer, transfers)
+        let connection = Self::to_relay_of(before, identity, signer.clone(), transfers.clone())?;
+        let mut running = connection.lock();
+        running.farewell = Some(Farewell::new(transfers, identity.keeper(signer), &running.relay));
+        drop(running);
+        Ok(connection)
     }
 
     /// What to do first.
@@ -653,6 +664,7 @@ impl RelayConnection {
             files: Files::new(transfers.clone()),
             incoming: Incoming::new(transfers),
             folk,
+            farewell: None,
         }))))
     }
 
@@ -699,7 +711,7 @@ impl Running {
         }
     }
 
-    fn ask_inbox(&mut self, wait: u32) -> RelayStep {
+    pub(crate) fn ask_inbox(&mut self, wait: u32) -> RelayStep {
         // Older relays ignore the last part.
         let people = if self.folk.is_some() { "&people=1" } else { "" };
         let path = format!("/v1/inbox?after={}&wait={wait}{people}", self.newest);
@@ -728,6 +740,7 @@ impl Running {
             Purpose::People(purpose) => return self.people_answered(purpose, status, body),
             Purpose::File(purpose) => return self.file_answered(purpose, status, body),
             Purpose::Incoming(purpose) => return self.inbox_answered(purpose, status, body),
+            Purpose::Farewell(drop, said) => return self.farewell_answered((drop, said), status, body),
             other => other,
         };
         if !(200..300).contains(&status) {
@@ -749,7 +762,7 @@ impl Running {
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
         }
         let step = match purpose {
-            Purpose::File(_) | Purpose::Incoming(_) | Purpose::People(_) => return Ok(Vec::new()),
+            Purpose::File(_) | Purpose::Incoming(_) | Purpose::People(_) | Purpose::Farewell(..) => return Ok(Vec::new()),
             Purpose::Usage => {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
@@ -784,6 +797,9 @@ impl Running {
                     LogAtRelay::Different => self.read_log(),
                     LogAtRelay::Behind(runs) => self.send_log(runs),
                     LogAtRelay::Same => {
+                        if let Some(step) = self.say_farewell()? {
+                            return Ok(vec![step]);
+                        }
                         self.newest = self.newest.max(inbox.newest);
                         let mut steps = vec![self.ask_inbox(WAIT)];
                         if !core::mem::replace(&mut self.is_connected, true) {

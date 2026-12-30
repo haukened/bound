@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 // Some of it is only for the owner's own devices.
+#[path = "people_nearby/changes.rs"]
+mod changes;
 #[allow(dead_code)]
 mod common;
 #[path = "people_nearby/far.rs"]
