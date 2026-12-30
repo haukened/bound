@@ -557,7 +557,9 @@ impl Running {
     fn meet(&mut self, key: usize) -> Result<Vec<NearbyStep>, BoundError> {
         let person = self.people.get(key).ok_or(BoundError::Invalid)?.0;
         self.met = Some(Met::new(person));
-        if !is_current(&self.transfers.store, &self.keeper.log)? || !self.go_by_the_list()? {
+        // Only a removed device of the owner would come as one of their people, to get the newest log.
+        let is_own = self.session.other().is_some_and(|device| self.keeper.log.devices().any(|(id, _)| *id == device));
+        if is_own || !is_current(&self.transfers.store, &self.keeper.log)? || !self.go_by_the_list()? {
             return Ok(self.end());
         }
         if self.is_known(None)? {

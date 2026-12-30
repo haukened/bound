@@ -28,6 +28,10 @@ A code works for one thing only. **Add a device** in **You** is for your own iPh
 
 If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**.
 
+## Sending to people is experimental
+
+Nobody outside the project has checked the cryptography for this yet. A mistake in it could let others read what you send or learn who you know, so don't send anything that must stay secret. The project's [own check](checks/v0.3-cryptography.md) has the details.
+
 ## Adding a person
 
 You have to be together. One shows a code, the other scans or types it, and both approve. It works over Wi-Fi or Bluetooth, without internet. All your devices then know the person.

@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use bound_client::Greeting;
+use bound_client::{Envelope, Greeting};
 use bound_domain::{DeviceId, NearbyKey, OwnerSecret};
 use bound_wire::{Frame, FrameReader, write_frame};
 use rand_core::CryptoRng;
@@ -73,6 +73,8 @@ enum Stage {
     },
     Tls {
         tls: Box<rustls::Connection>,
+        /// What TLS is in. An own device with a version before 0.3 has none.
+        envelope: Option<Envelope>,
         peer: Peer,
         open: bool,
         reader: FrameReader,
@@ -131,7 +133,7 @@ impl Connection {
 
     /// Encrypts a message.
     pub fn send(&mut self, kind: u8, body: &[u8]) -> Result<Vec<u8>, Broken> {
-        let Stage::Tls { tls, open: true, .. } = &mut self.stage else { return Err(Broken) };
+        let Stage::Tls { tls, envelope, open: true, .. } = &mut self.stage else { return Err(Broken) };
         if body.len() > MAX_BODY_BYTES {
             return Err(Broken);
         }
@@ -144,15 +146,16 @@ impl Connection {
             rest = rest.get(taken..).unwrap_or_default();
             drain(tls, &mut out)?;
         }
-        Ok(out)
+        enclose(envelope, out)
     }
 
     /// Ends the channel properly, so that the other side can tell this from an attacker cutting it.
     pub fn close(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        if let Stage::Tls { tls, .. } = &mut self.stage {
+        if let Stage::Tls { tls, envelope, .. } = &mut self.stage {
             tls.send_close_notify();
             let _ = drain(tls, &mut out);
+            out = enclose(envelope, out).unwrap_or_default();
         }
         self.stage = Stage::Closed;
         out
@@ -165,8 +168,9 @@ impl Connection {
             while self.greet(&mut events)? {}
             return Ok(events);
         }
-        let Stage::Tls { tls, peer, open, reader } = &mut self.stage else { return Err(Broken) };
-        let (mut input, mut plain, mut out) = (bytes, Vec::new(), Vec::new());
+        let Stage::Tls { tls, envelope, peer, open, reader } = &mut self.stage else { return Err(Broken) };
+        let opened = envelope.as_mut().map(|envelope| envelope.open(bytes)).transpose().map_err(|_| Broken)?;
+        let (mut input, mut plain, mut out) = (opened.as_deref().unwrap_or(bytes), Vec::new(), Vec::new());
         while !input.is_empty() {
             tls.read_tls(&mut input).map_err(|_| Broken)?;
             let state = tls.process_new_packets().map_err(|_| Broken)?;
@@ -176,7 +180,7 @@ impl Connection {
             drain(tls, &mut out)?;
         }
         if !out.is_empty() {
-            events.push(Event::Send(out));
+            events.push(Event::Send(enclose(envelope, out)?));
         }
         if !*open && !tls.is_handshaking() {
             let key = peer.key().filter(|key| *key != self.key.public()).ok_or(Broken)?;
@@ -209,39 +213,55 @@ impl Connection {
             }
             (PROOF, role) => {
                 let own = || greeting.check(&frame.body, &self.secrets.own);
-                let (mut tls, peer) = match role {
+                let (mut tls, peer, mut envelope) = match role {
                     Role::Listening => {
-                        let proof = if let Some(secret) = own().and_then(|known| self.secrets.own.get(known)) {
-                            greeting.proof(secret)
+                        let (proof, envelope) = if let Some(secret) = own().and_then(|known| self.secrets.own.get(known)) {
+                            (greeting.proof(secret), greeting.envelope(secret))
                         } else {
                             let known = greeting.check_person(&frame.body, &self.secrets.people).ok_or(Broken)?;
+                            let key = self.secrets.people.get(known).ok_or(Broken)?;
                             self.person = Some(known);
                             self.protocols = tls::PERSON_PROTOCOLS;
-                            greeting.person_proof(self.secrets.people.get(known).ok_or(Broken)?)
+                            (greeting.person_proof(key), greeting.person_envelope(key).map(Some))
                         };
+                        let envelope = envelope.map_err(|_| Broken)?;
                         events.push(Event::Send(write_frame(PROOF, &proof.map_err(|_| Broken)?)));
-                        tls::listen(self.key.clone(), self.protocols)?
+                        let (tls, peer) = tls::listen(self.key.clone(), self.protocols)?;
+                        (tls, peer, envelope)
                     }
-                    Role::Connecting(number) if own() == Some(number) => tls::connect(self.key.clone(), self.protocols)?,
+                    Role::Connecting(number) if own() == Some(number) => {
+                        let secret = self.secrets.own.get(number).ok_or(Broken)?;
+                        let (tls, peer) = tls::connect(self.key.clone(), self.protocols)?;
+                        (tls, peer, greeting.envelope(secret).map_err(|_| Broken)?)
+                    }
                     Role::ToPerson(number) => {
                         let key = self.secrets.people.get(number).ok_or(Broken)?;
                         greeting.check_person(&frame.body, core::slice::from_ref(key)).ok_or(Broken)?;
                         self.person = Some(number);
-                        tls::connect(self.key.clone(), tls::PERSON_PROTOCOLS)?
+                        let (tls, peer) = tls::connect(self.key.clone(), tls::PERSON_PROTOCOLS)?;
+                        (tls, peer, Some(greeting.person_envelope(key).map_err(|_| Broken)?))
                     }
                     Role::Connecting(_) => return Err(Broken),
                 };
                 let mut out = Vec::new();
                 drain(&mut tls, &mut out)?;
                 if !out.is_empty() {
-                    events.push(Event::Send(out));
+                    events.push(Event::Send(enclose(&mut envelope, out)?));
                 }
                 // Only the connecting side speaks next, so nothing may be left over.
-                self.stage = Stage::Tls { tls: Box::new(tls), peer, open: false, reader: FrameReader::default() };
+                self.stage = Stage::Tls { tls: Box::new(tls), envelope, peer, open: false, reader: FrameReader::default() };
                 Ok(false)
             }
             _ => Err(Broken),
         }
+    }
+}
+
+/// Puts what TLS wants to send into the envelope, if there's one.
+fn enclose(envelope: &mut Option<Envelope>, out: Vec<u8>) -> Result<Vec<u8>, Broken> {
+    match envelope {
+        Some(envelope) => envelope.seal(&out).map_err(|_| Broken),
+        None => Ok(out),
     }
 }
 

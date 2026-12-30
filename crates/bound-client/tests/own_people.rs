@@ -481,3 +481,97 @@ fn a_person_who_removed_a_device_gets_new_keys() {
     let people = ana[0].people().people();
     assert_eq!(people.get(&person).unwrap().details.as_ref().unwrap().log.settled(), Some(&log));
 }
+
+/// Somebody has Ana's Mac, unlocked. It signs details without asking for anybody's presence.
+fn forged(thief: &Owned, person: EntryHash, change: impl FnOnce(&mut Details)) -> Vec<u8> {
+    let one = thief.people().people().get(&person).unwrap().clone();
+    let known = one.details.unwrap();
+    let mut details = known.details.content().clone();
+    change(&mut details);
+    let part = details_part(thief.log.id(), person, Number::new(known.details.number().get() + 1).unwrap(), id(thief.key), details);
+    let signature = sign(thief.key, part.signed_bytes());
+    let new = Person { standing: one.standing, details: Some(KnownPerson { details: part.with_signature(signature), log: known.log }) };
+    let secrets = thief.keeper().secrets;
+    seal_people(&People::new(None, [(person, new)]), secrets.last().unwrap(), secrets.len() - 1, &mut rng()).unwrap()
+}
+
+#[test]
+fn a_stolen_device_cannot_spoil_the_list_for_good() {
+    let highest = u64::from(u32::MAX);
+    for (number, is_possible) in [(1000 << 32 | 5, false), (u64::MAX, false), (1 << 32 | 1, false), (highest, true)] {
+        let (mut ana, mut sam) = (anas(), sam());
+        let person = sam.log.id();
+        meet(&mut ana[0], &mut sam, 200);
+        settle(&mut ana, 210);
+        let before = ana[0].details(person).unwrap();
+        let list = forged(&ana[1], person, |details| details.nearby.last_mut().unwrap().key.number = Number::new(number).unwrap());
+        ana[0].take(&list, 220);
+        assert_eq!(ana[0].details(person).unwrap() != before, is_possible, "{number:x}");
+
+        let mut log = ana[0].log.clone();
+        remove(&mut log, ANA[0], ANA[1]);
+        ana.remove(1);
+        ana.iter_mut().for_each(|device| device.learn(&log));
+        ana[0].change(300, |_| Ok(()));
+        let numbers: Vec<_> = ana[0].details(person).unwrap().nearby.iter().map(|made| made.key.number).collect();
+        assert!(numbers.is_sorted() && numbers.last().unwrap().removals() == 1, "{numbers:?}");
+        // The other one can read it.
+        settle(&mut ana, 310);
+        assert_same(&ana);
+        assert!(ana[1].details(person).is_some());
+    }
+}
+
+#[test]
+fn what_a_stolen_device_said_about_a_person_ends_with_its_removal() {
+    // The second one is a number that Sam's devices could have used.
+    for number in [u64::MAX, u64::from(u32::MAX)] {
+        let (mut ana, mut sam) = (anas(), sam());
+        let person = sam.log.id();
+        meet(&mut ana[0], &mut sam, 200);
+        settle(&mut ana, 210);
+        let thiefs = DropAt { relay: Some("https://thief.example".into()), seed: DropSeed([66; 32]) };
+        let list = forged(&ana[1], person, |details| {
+            details.their_drop = thiefs.clone();
+            details.their_nearby = vec![NumberedKey { number: Number::new(number).unwrap(), key: NearbyKey([66; 32]) }];
+        });
+        ana[0].take(&list, 220);
+        assert_eq!(ana[0].details(person).unwrap().their_drop, thiefs);
+
+        let mut log = ana[0].log.clone();
+        remove(&mut log, ANA[0], ANA[1]);
+        ana[0].learn(&log);
+        ana[0].change(300, |_| Ok(()));
+        let new_key = ana[0].details(person).unwrap().nearby.last().unwrap().key.number;
+        // Sam wrote this one before he heard from Ana, and the next one after.
+        let mut take = |number, seen| {
+            let said = note(&sam, &ana[0], |note| (note.number, note.time, note.seen_nearby) = (number, 1000 + number, seen));
+            ana[0].change(400, |people| people.take_note(person, &said, &[], 400, &mut rng()));
+            ana[0].details(person).unwrap()
+        };
+        assert_eq!(take(8, None).their_drop, thiefs);
+        let details = take(9, Some(new_key));
+        let sams = sam.details(ana[0].log.id()).unwrap();
+        assert_eq!(details.their_drop.seed, sams.drops.last().unwrap().seed);
+        assert_eq!(details.their_nearby, [sams.nearby.last().unwrap().key.clone()]);
+    }
+}
+
+#[test]
+fn a_persons_limited_device_cannot_move_their_drop() {
+    let (mut ana, mut sam) = (anas(), sam());
+    let person = sam.log.id();
+    meet(&mut ana[0], &mut sam, 200);
+    let before = ana[0].details(person).unwrap();
+    let limit = Policy { may_send: false, may_receive: false, ..Policy::UNRESTRICTED };
+    let mut limited = sam.clone();
+    limited.key = 14;
+    append(&mut limited.log, Change::SetPolicy { device: id(14), policy: limit }, &[11]);
+    let said = note(&limited, &ana[0], |note| {
+        note.drop.relay = Some("https://thief.example".into());
+        note.nearby = NumberedKey { number: Number::new(note.nearby.number.get() + 5).unwrap(), key: NearbyKey([66; 32]) };
+    });
+    ana[0].change(300, |people| people.take_note(person, &said, &[], 300, &mut rng()));
+    let after = ana[0].details(person).unwrap();
+    assert_eq!((after.their_drop, after.their_nearby), (before.their_drop, before.their_nearby));
+}

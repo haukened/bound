@@ -252,10 +252,22 @@ Both devices connect to each name they recognize, because only the side that con
 
 | Type | Message | Body |
 |---|---|---|
-| 24 | `nonce` | 32 random bytes, sent by both sides at once |
+| 24 | `nonce` | 24 random bytes, then the 8 bytes `envelope`. Sent by both sides at once |
 | 25 | `proof` | HMAC-SHA-256 under the discovery key, over a label, the connecting side's nonce and the listening side's nonce |
 
 The label is `bound/v1/lan/connecting` or `bound/v1/lan/listening`, for the side that sends the proof. The connecting side goes first, using the secret that made the name. The listening side answers with the same secret. If the proof is wrong, it closes the connection without having revealed anything.
+
+**Envelope.** The proofs alone don't show that TLS runs between the same two devices. Somebody in between could pass them on, and then speak TLS with each side. So everything after the proofs, TLS included, is encrypted with keys that take the same secret:
+
+```text
+key    = HKDF-SHA256(salt = connecting side's nonce || listening side's nonce, secret = discovery key,
+                     info = the label of the proof || "/key")
+record = length of the ciphertext in 2 bytes || AES-256-GCM(key, nonce = number of the record, bytes)
+```
+
+- Each side has its own key, from the label of its own proof. Records are numbered from 0, as 12 big-endian bytes, without associated data. They hold 1 to 65,519 bytes, and it doesn't matter how TLS is split into them. A record that's empty or can't be opened closes the connection.
+- TLS inside still does its own work: it shows which device is on the other side, and keeps old connections secret if the discovery key leaks later.
+- **Versions before 0.3** send 32 random bytes as `nonce` and have no envelope. If the other side's nonce doesn't end with `envelope`, an own device goes on with bare TLS, as before. Nobody in between can bring that about for two newer devices, because the proofs cover both nonces. With an older device, somebody in between can still learn both signing keys and the newest entry's hash, but no file.
 
 **Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, and both sides must name it. There is no resumption, so every connection proves both keys again.
 
@@ -491,7 +503,7 @@ signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of
 
 - Contents, log, batches, fallbacks and `log_head` are byte strings with their own encoding, as strict as that of the [identity log](#identity-log). A relay address starts with `https://` and has at most 255 bytes.
 - `number` goes up with every note of a device. Older ones are ignored, apart from their batches: a note at a relay can be read after a direct one, and its keys count as given. The nearby number is one of [these](#numbers).
-- **Notes from different devices** of a person can name different drops. A new drop always comes with a new nearby key, so the drop in the note with the highest nearby number counts. With the same number, the note with the later `time` does, because then only the relay's address can differ. Apart from that, `time` is only for display.
+- **Notes from different devices** of a person can name different drops. A new drop always comes with a new nearby key, so the drop in the note with the highest nearby number counts. With the same number, the note with the later `time` does, because then only the relay's address can differ. Apart from that, `time` is only for display. There are two exceptions. A device with a limit doesn't get a say, so its note changes neither. And the first note whose `seen` has the newest nearby key made for them counts, whatever its number: what's known until then may come from an own device that was stolen and has been removed since.
 - **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key in its 33-byte form.
 - **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. A note that goes over a direct connection, or to somebody who's being added, has at most the one for the device on the other side, because no other device gets to read it. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback` and their bytes, and replaced and destroyed like the others.
 - A note has at most one batch for each device of the reader and one fallback for each device of the writer, both in order of the devices' IDs and at most 32. The batches are of the device that wrote the note. A fallback of a device that was removed is ignored, and one with a wrong signature or for another reader spoils the note.
@@ -535,7 +547,7 @@ nearby keys for them = [[[number, nearby key], time, confirmed], ...] one or two
 their nearby keys    = [[number, nearby key], ...]                    one or two
 ```
 
-- People are in order of their identity IDs. The newest drop and nearby key come last, and the numbers of nearby keys go up. Their drop and fallbacks are as in a [note](#notes). Every number is one of [these](#numbers), and a reader ignores parts whose number it refuses.
+- People are in order of their identity IDs. The newest drop and nearby key come last, and the numbers of nearby keys go up. Their drop and fallbacks are as in a [note](#notes). Every number is one of [these](#numbers), and a reader ignores parts whose number it refuses. It also ignores details in which the number of a nearby key for them is refused. Otherwise the next key would get a lower number, and nobody could read the list any more.
 - **Logs** are byte strings with their own encoding. There are two if the person's log has two histories, so that all of the owner's devices know. Nothing is then sent to that person or accepted from them. Of three or more, two are kept. There's none if it was too large for the list.
 
 - **Merging:** for each person, the standing with the higher number wins, and brings its details along. Otherwise, old details could return after somebody was removed and added again. With equal numbers, removed wins. Both added: the higher SHA-256 of the standing wins, and the details with the higher number do, then with the higher SHA-256. The own name is like the details. Each SHA-256 is over what was signed, followed by the signature.
@@ -571,9 +583,10 @@ tag = the first 8 bytes of HMAC-SHA-256(nearby key,
 ```
 
 - `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
-- A device that recognizes a tag connects, and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown.
+- A device that recognizes a tag connects, and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
 - TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.
+- If the other side's key belongs to a device in the owner's own log, removed or not, the connection ends at once. Only a removed one would come as a person.
 - A note has keys in it, so a device sends its own only once the other's device is in that log. If it isn't there yet, the device sends just its owner's log, as `log_entries` without a note, and the note as soon as the other's log or note shows that the device belongs to them. Otherwise two new devices would wait for each other. If the log says that the device was removed, the connection ends at once.
 - If the owner doesn't want to be seen by people nearby, a device advertises only random tags, accepts no proofs of nearby keys, and doesn't look for people either.
 
@@ -647,7 +660,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | Proof of identity in that channel | ECDSA P-256 (FIPS 186-5) over a value bound to the channel | Secure Enclave, `p256` | **Needed.** The signed content is our design |
 | Notes | HPKE base mode, AES-256-GCM (SP 800-38D), ECDSA | `hpke`, `aes-gcm`, `p256` | **Needed**, for signing then encrypting to several devices |
 | List of people, and prekeys for people in the database | AES-256-GCM, HKDF-SHA256 (RFC 5869) | `aes-gcm`, `hkdf` | Together with the merging rules |
-| Tags and proofs nearby | HMAC-SHA-256 (FIPS 198-1), then TLS 1.3 (RFC 8446) with raw public keys (RFC 7250) | `hmac`, `rustls` with `aws-lc-rs` | **Needed.** Recognizing without being tracked is our design |
+| Tags, proofs and envelope nearby | HMAC-SHA-256 (FIPS 198-1), HKDF-SHA256 and AES-256-GCM, then TLS 1.3 (RFC 8446) with raw public keys (RFC 7250) | `hmac`, `hkdf`, `aes-gcm`, `rustls` with `aws-lc-rs` | **Needed.** Recognizing without being tracked is our design |
 | Drop keys | ECDSA P-256, `DeriveKeyPair` of RFC 9180 | `p256`, `hpke` | **Needed**, with what a relay can still link |
 | Files for a person | As for own devices | As for own devices | With the changed signature |
 
@@ -661,7 +674,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | Two people, one with v0.1 or v0.2 | Can't add each other. The older app says that the code is for a person |
 | Going back to an older app or relay | Refused, as today, because the database is newer. The relay keeps a copy from before the upgrade |
 
-- **On the wire,** the version is told by the preamble's first field, TLS's application protocol, new paths and headers, and `people=1`. The version of logs, codes, receipts and requests stays 1.
+- **On the wire,** the version is told by the preamble's first field, the end of the nonce before TLS, TLS's application protocol, new paths and headers, and `people=1`. The version of logs, codes, receipts and requests stays 1.
 - **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v1/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them. With each file for a person, the database keeps the drop that it's for, because the list may have a newer one by the time it's uploaded: `drop seed || relay address`, encrypted the same way with the label `bound/v1/person/sent-to` and the transfer's ID as associated data. Of the drops at relays it keeps in the clear only their IDs, whose they are, the hash of the relay's address, and what was last read and left there.
 - **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
 

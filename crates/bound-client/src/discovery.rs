@@ -6,7 +6,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rand_core::CryptoRng;
 use sha2::Sha256;
 
-use crate::{channel::Refused, notes::shuffle, pairing::random, secrets::discovery_key};
+use crate::{channel::Refused, envelope::Envelope, notes::shuffle, pairing::random, secrets::discovery_key};
 
 /// How long one name is used on the network.
 pub const PERIOD_SECONDS: u64 = 15 * 60;
@@ -97,6 +97,12 @@ fn tag(secret: &OwnerSecret, period: u64, nonce: &[u8; NONCE]) -> Result<Hmac<Sh
 
 const OWN: [&[u8]; 2] = [b"bound/v1/lan/connecting", b"bound/v1/lan/listening"];
 const PERSON: [&[u8]; 2] = [b"bound/v1/person/connecting", b"bound/v1/person/listening"];
+const OWN_KEYS: [&[u8]; 2] = [b"bound/v1/lan/connecting/key", b"bound/v1/lan/listening/key"];
+const PERSON_KEYS: [&[u8]; 2] = [b"bound/v1/person/connecting/key", b"bound/v1/person/listening/key"];
+
+/// The end of a nonce from a device that puts TLS in an [`Envelope`]. Versions before 0.3 see only a
+/// random nonce. The proofs cover it, so nobody in between can take it away.
+const MARK: [u8; 8] = *b"envelope";
 
 /// One side's part in proving, before TLS shows anyone a permanent key, that both devices know one
 /// of the owner's secrets, or a nearby key that one person made for the other.
@@ -109,10 +115,14 @@ pub struct Greeting {
 impl Greeting {
     /// Starts a greeting, on the side that connects or the one that was connected to.
     pub fn new(connecting: bool, rng: &mut impl CryptoRng) -> Self {
-        Self { connecting, ours: random(rng), theirs: None }
+        let mut ours: [u8; 32] = random(rng);
+        if let Some(end) = ours.last_chunk_mut() {
+            *end = MARK;
+        }
+        Self { connecting, ours, theirs: None }
     }
 
-    /// The first message, which is random.
+    /// The first message, which is random apart from its end.
     pub fn nonce(&self) -> &[u8; 32] {
         &self.ours
     }
@@ -148,13 +158,37 @@ impl Greeting {
         keys.iter().position(|key| self.is_proof(proof, &key.0, PERSON))
     }
 
+    /// What encrypts everything after the proofs. `None` if the other device has a version before 0.3,
+    /// which expects bare TLS. Only ask once its proof was right.
+    pub fn envelope(&self, secret: &OwnerSecret) -> Result<Option<Envelope>, Refused> {
+        if self.has_mark()? { self.keyed(&discovery_key(secret)?, OWN_KEYS).map(Some) } else { Ok(None) }
+    }
+
+    /// The same between two people, where every version has it.
+    pub fn person_envelope(&self, key: &NearbyKey) -> Result<Envelope, Refused> {
+        if self.has_mark()? { self.keyed(&key.0, PERSON_KEYS) } else { Err(Refused) }
+    }
+
+    fn has_mark(&self) -> Result<bool, Refused> {
+        Ok(self.theirs.ok_or(Refused)?.ends_with(&MARK))
+    }
+
+    fn keyed(&self, key: &[u8; 32], labels: [&[u8]; 2]) -> Result<Envelope, Refused> {
+        Envelope::new(key, &self.nonces()?.concat(), labels, self.connecting)
+    }
+
+    /// The connecting side's, then the listening side's.
+    fn nonces(&self) -> Result<[[u8; 32]; 2], Refused> {
+        let theirs = self.theirs.ok_or(Refused)?;
+        Ok(if self.connecting { [self.ours, theirs] } else { [theirs, self.ours] })
+    }
+
     fn is_proof(&self, proof: &[u8], key: &[u8; 32], labels: [&[u8]; 2]) -> bool {
         self.mac(key, labels, !self.connecting).is_ok_and(|mac| mac.verify_slice(proof).is_ok())
     }
 
     fn mac(&self, key: &[u8; 32], [by_connecting_side, by_listening_side]: [&[u8]; 2], by_connecting: bool) -> Result<Hmac<Sha256>, Refused> {
-        let theirs = self.theirs.ok_or(Refused)?;
-        let (connecting, listening) = if self.connecting { (self.ours, theirs) } else { (theirs, self.ours) };
+        let [connecting, listening] = self.nonces()?;
         let label = if by_connecting { by_connecting_side } else { by_listening_side };
         mac(key, &[label, &connecting, &listening])
     }
