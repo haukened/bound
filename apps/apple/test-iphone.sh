@@ -10,7 +10,7 @@ type=com.apple.CoreSimulator.SimDeviceType.iPhone-17
 # What each simulator takes, but the last, which takes whatever is left, so no test can be forgotten.
 # Keep them about equally long.
 groups=(
-  "ReceivingTests SetupTests"
+  "ReceivingTests NoticeTests"
   "AccessibilityTests SendingTests/testSendAPhoto"
   "PeopleTests PairingTests RelayTests"
 )
