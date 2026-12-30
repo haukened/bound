@@ -105,6 +105,12 @@ pub enum NearbyStep {
         /// What to open.
         key: SealedFileKey,
     },
+    /// A file is about to go or arrive on this connection. If that ends before the transfer does, another
+    /// connection has to go on with it.
+    Started {
+        /// The transfer.
+        transfer: Vec<u8>,
+    },
     /// Once the network has taken everything before this, call `send_more`.
     SendMore,
     /// More of a file has gone or arrived.
@@ -286,9 +292,10 @@ impl NearbyConnection {
         running.translate(steps)
     }
 
-    /// Ends the connection.
+    /// Ends the connection. Call it also when the network did, so that another one can go on with a file.
     pub fn close(&self) -> Vec<NearbyStep> {
         let mut running = self.lock();
+        running.exchange.stop();
         let steps = running.session.close();
         running.translate(steps)
     }

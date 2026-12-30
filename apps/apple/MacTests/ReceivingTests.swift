@@ -46,6 +46,36 @@ final class ReceivingTests: TwoDevicesTestCase {
         XCTAssertTrue(exists("Lease.pdf"))
     }
 
+    /// The connection breaks when the Mac asks for the file, so that not a byte of it comes.
+    func testAFileThatNeverBeganGoesOnOverTheOtherConnection() async throws {
+        try await beAsked()
+        XCTAssertEqual(network.connections, 2)
+        network.breaksNext = true
+        await model.files.accept(model.files.waiting[0])
+        try await wait(for: "the break") { self.network.connections == 1 }
+        try await wait(for: "delivery at once", seconds: 3) { self.phone.files[0].status == .delivered }
+        XCTAssertTrue(exists("Lease.pdf"))
+    }
+
+    func testAFileThatNeverBeganGoesOnOverANewConnection() async throws {
+        try await beAsked()
+        network.breaksNext = true
+        await model.files.accept(model.files.waiting[0])
+        try await wait(for: "the break") { !self.network.breaksNext }
+        network.breakAll()
+        XCTAssertEqual(network.connections, 0)
+        XCTAssertEqual(phone.files[0].status, .waiting)
+        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        XCTAssertTrue(exists("Lease.pdf"))
+    }
+
+    private func beAsked() async throws {
+        _ = try phone.send(write(2_000_000, as: "Lease.pdf"), mediaType: "application/pdf")
+        try await wait(for: "the question") { self.model.files.waiting.count == 1 }
+        // The offer comes on both connections. After that they're quiet.
+        try await Task.sleep(for: .seconds(1))
+    }
+
     func testAnsweringFromANotification() async throws {
         var opened = 0
         let notices = Notices(files: model.files) { opened += 1 }
