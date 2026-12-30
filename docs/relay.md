@@ -41,7 +41,7 @@ One container, one data volume, SQLite for records and plain files for transfers
 2. The command prints a QR code, and the same as text, containing the relay address and a single-use code, valid for 24 hours.
 3. The owner scans or pastes it in the app. The app registers the identity.
 
-There is no open registration. Without an invite, the relay answers only a health check, the log lookup for recovery, and valid new entries for identities it already holds.
+There is no open registration. Without an invite, the relay answers only a health check, the log lookup for recovery, and valid new entries for identities it already holds. Whoever knows an identity's ID or recovery public key, such as a person the owner added, can tell from its answers whether the identity is at this relay.
 
 ## Storage rules
 
