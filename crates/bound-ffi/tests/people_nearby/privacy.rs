@@ -183,9 +183,10 @@ fn two_drops_of_one_sender_have_nothing_in_common() {
     add(&mut ana, &mut sam, false);
     add(&mut ana, &mut kim, false);
     let [ana, sam, kim] = [(ana, "drops-ana"), (sam, "drops-sam"), (kim, "drops-kim")].map(|(app, test)| Device::new(app, test));
-    for (person, relay) in [(&sam, &sams), (&kim, &kims)] {
+    // A relay does see the size and the time. The same of both would look like a link.
+    for (person, relay, length) in [(&sam, &sams, 400), (&kim, &kims, 500)] {
         sync(person, relay);
-        ana.send(person, "Lake.heic", &CONTENT.repeat(400)).unwrap();
+        ana.send(person, "Lake.heic", &CONTENT.repeat(length)).unwrap();
         visit(&ana, relay);
         sync(person, relay);
         assert_eq!((relay.count("drop_box"), relay.count("transfer"), relay.count("note WHERE is_owners = 0")), (1, 1, 1));
