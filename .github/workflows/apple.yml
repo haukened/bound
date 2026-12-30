@@ -39,11 +39,5 @@ jobs:
         run: ./apps/apple/test-iphone.sh boot
       - name: Build the core
         run: ./apps/apple/build-core.sh
-      - name: Test the Mac app
-        run: |
-          set -o pipefail
-          ./apps/apple/with-relay.sh xcodebuild -project apps/apple/Bound.xcodeproj -scheme BoundMac \
-            -destination 'platform=macOS,arch=arm64' CODE_SIGN_IDENTITY=- test \
-            | grep --line-buffered -E 'error:|^Stack dump|^[0-9]+\.\s|Test Case .* (passed|failed)|\*\* TEST'
-      - name: Test the iPhone app
-        run: ./apps/apple/with-relay.sh ./apps/apple/test-iphone.sh
+      - name: Test the apps
+        run: ./apps/apple/test-apps.sh

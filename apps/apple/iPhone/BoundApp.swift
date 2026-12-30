@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // iOS doesn't wake Bound for this while it's still running for a moment after it was left.
         BoundApp.model.relay.broughtWhileClosed = { [weak self] in self?.wake(application) }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { BoundApp.model.relay.opened() }
+        }
         return true
     }
 
@@ -52,6 +55,10 @@ struct BoundApp: App {
     private var isNew: Bool { if case .new = model.stage { true } else { false } }
 
     init() {
+        #if DEBUG
+        // Tests would wait for every one of them to end.
+        if ProcessInfo.processInfo.environment["BOUND_PROFILE"] != nil { UIView.setAnimationsEnabled(false) }
+        #endif
         PickedFile.discardLeftovers()
         PhoneInbox.discardLeftovers()
         Self.model.files.refreshed = {

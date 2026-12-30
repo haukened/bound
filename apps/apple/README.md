@@ -25,6 +25,8 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - Debug builds read `BOUND_PROFILE`. Each value has its own data and keychain items, so tests and several copies on one computer stay apart.
 - The Mac app's debug build has its own bundle ID. macOS decides about local network access by bundle ID, for apps in the simulator too. With a shared ID, the iPhone app in the simulator finds nothing while macOS waits for an answer about the Mac app.
 - The relay test needs a relay on this computer. `./with-relay.sh xcodebuild … test` builds one, runs it during the tests and tells them where it is. Without it, that test is skipped. Debug builds read its address from `BOUND_TEST_RELAY`.
+- `./test-apps.sh` runs every test of both apps at the same time, the iPhone's on four simulators, as CI does. To check one change, name what it affects instead: `./with-relay.sh xcodebuild … -only-testing:BoundMacTests/PeopleTests test`.
+- With `BOUND_PROFILE`, the iPhone app has no animations, because tests would wait for each to end.
 - `BOUND_TEST_SCAN` is the text of a code that the camera pretends to see once, in debug builds only. The simulator has no camera.
 - Three more settings are for tests of receiving, in debug builds only: `BOUND_TEST_CELLULAR` pretends that there's only a cellular network, `BOUND_TEST_FREE` says how many bytes are free, and `BOUND_TEST_STOP` stops Bound right after it saved a file, before it can write that down.
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there. The same goes for debug builds with a `BOUND_PROFILE`, because nobody is there while tests run.
