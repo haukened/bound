@@ -32,7 +32,7 @@ In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arri
 
 ## Requests to a relay
 
-One relay gets all of them, in this order. Its address is `https://relay.example`, its clock stays at 1,800,000,000, and it has given out `setup_code`. `value` is the header called `header`. `answer` is `ok` or the word for the refusal. The recovery key is that of "new identity" in `identity-secrets.json`.
+One relay gets all of them, in this order. Its address is `https://relay.example`, its clock stays at 1,800,000,000, it has given out `setup_code`, and it can send pushes. `value` is the header called `header`. `answer` is `ok` or the word for the refusal. The recovery key is that of "new identity" in `identity-secrets.json`.
 
 ## Changing them
 

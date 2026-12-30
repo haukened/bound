@@ -5,6 +5,9 @@
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../bound-relay-core/tests/common/mod.rs"]
 mod common;
+#[cfg(debug_assertions)]
+#[path = "http/push.rs"]
+mod push;
 
 use std::{
     net::SocketAddr,
@@ -103,7 +106,12 @@ fn nonce() -> u8 {
 }
 
 async fn start(folder: &Path) -> Server {
+    start_with(folder, |_| None).await
+}
+
+async fn start_with(folder: &Path, more: impl Fn(&str) -> Option<String>) -> Server {
     let settings = |name: &str| match name {
+        _ if more(name).is_some() => more(name),
         "BOUND_PUBLIC_URL" => Some(ADDRESS.into()),
         "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
         "BOUND_MIN_FREE_DISK" => Some("1MB".into()),
@@ -526,6 +534,41 @@ async fn a_backup_works_at_another_place() {
     // An invite from before can't be used again.
     let other = common::started(9);
     assert_eq!(server.signed(&other, 9, "POST", "/v1/identities", &encode_registration(&[2; 16], &encode_log(other.entries()))).await.status, 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_of_the_first_version_keeps_everything() {
+    let folder = Folder::new("upgrade");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 7, 1000);
+    for number in [0, 1] {
+        server.put(&file, number, file.body(number)).await;
+    }
+    server.app.stop();
+    // What the second version added. A test in `store.rs` watches that the first stays as it was.
+    let path = folder.0.join("relay.sqlite");
+    let records = rusqlite::Connection::open(&path).unwrap();
+    records.execute_batch("DROP TABLE push; DROP TABLE push_token; PRAGMA user_version = 1;").unwrap();
+    let rows = |records: &rusqlite::Connection| {
+        let count = |table: &str| records.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u32>(0)).unwrap();
+        ["identity", "transfer", "part", "prekeys", "invite"].map(count)
+    };
+    let before = rows(&records);
+    assert_eq!(before[..3], [1, 1, 2]);
+    let mut backup = Vec::new();
+    records.execute("VACUUM INTO ?1", [folder.0.join("old").to_str().unwrap()]).unwrap();
+    std::io::Read::read_to_end(&mut std::fs::File::open(folder.0.join("old")).unwrap(), &mut backup).unwrap();
+
+    let server = start(&folder.0).await;
+    assert_eq!(rows(&records), before);
+    assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting, [file.upload.id()]);
+    assert_eq!(server.signed(&log, 2, "GET", &format!("{}/offer", file.path()), b"").await.body, file.upload.offer);
+    let copy = rusqlite::Connection::open(folder.0.join("before-upgrade.sqlite")).unwrap();
+    assert_eq!((rows(&copy), copy.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()), (before, 1));
+
+    // So does a backup from then.
+    let other = Folder::new("upgrade-backup");
+    assert_eq!(care::restore(&other.0, &mut backup.as_slice()), Ok(1));
 }
 
 #[tokio::test(flavor = "multi_thread")]

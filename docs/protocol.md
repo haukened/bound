@@ -431,7 +431,7 @@ signed      = "bound/v1/relay/fetch" || [relay address, identity ID, device ID, 
 
 ### Push
 
-From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v1/devices/{id}/push` is `[1, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. A relay without push answers `404`. The app sends the token whenever Apple changes it, and at least every 30 days.
+From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v1/devices/{id}/push` is `[1, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. `DELETE` has no body. A relay without push answers `404`, and the app takes that as a normal answer. The app sends the token whenever Apple changes it, and at least every 30 days.
 
 The push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it asks the relay about that transfer, and checks the answer like any other.
 

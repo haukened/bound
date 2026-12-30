@@ -104,7 +104,7 @@ The relay uses the endpoint names that [Kubernetes](https://kubernetes.io/docs/r
 | `GET /readyz` | Internal | Can it serve requests? | `200` or `503`, with the state |
 | `GET /metrics` | Internal | What is stored, and how is it doing? | Prometheus text format |
 
-`/livez`, `/healthz` and `/readyz` answer in plain text. On the internal port, adding `?verbose` lists each check: database, data volume, free disk, storage limit and cleanup job.
+`/livez`, `/healthz` and `/readyz` answer in plain text. On the internal port, adding `?verbose` lists each check: database, data volume, free disk, storage limit, cleanup job and, if the relay has one, the [push](#push) key.
 
 The internal port is `BOUND_INTERNAL_LISTEN`, default `0.0.0.0:9090`. It has no authentication, so it must **not** be published or routed by the proxy.
 
@@ -131,6 +131,7 @@ The internal port is `BOUND_INTERNAL_LISTEN`, default `0.0.0.0:9090`. It has no 
 | `bound_identities`, `bound_devices` | Gauge | - |
 | `bound_transfers_finished_total` | Counter | `result`: delivered, declined, expired, cancelled, failed |
 | `bound_parts_received_total`, `bound_received_bytes_total`, `bound_sent_bytes_total` | Counter | - |
+| `bound_pushes_total` | Counter | `result`: sent, refused, failed |
 | `bound_requests_total`, `bound_request_duration_seconds` | Counter, histogram | `route`, `status` |
 | `bound_security_events_total` | Counter | `event` |
 | `bound_state` | Gauge | `state` |
@@ -140,7 +141,7 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 
 ## Maintenance
 
-- **Backup:** `bound-relay backup > relay-backup.sqlite` writes the identity logs, also while the relay runs. Waiting files, prekeys and unused invites are left out. Settings are in the container's environment, so keep those too.
+- **Backup:** `bound-relay backup > relay-backup.sqlite` writes the identity logs, also while the relay runs. Waiting files, prekeys, push tokens and unused invites are left out. The apps send new push tokens within 30 days. Settings are in the container's environment, so keep those too.
 - **Restore:** `bound-relay restore < relay-backup.sqlite` checks a backup and puts it into an empty data folder. Start the relay afterwards, at the same address. Devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
 - **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation.
 - **Remove an identity:** `bound-relay identities` lists who may use the relay. `bound-relay remove <ID>` deletes an identity's log, transfers and status records, and the copy from before the last upgrade. It works at once, also while the relay runs. Your own backups still have the log.
@@ -150,17 +151,17 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 
 From v0.2. Push tells an iPhone about a file while Bound is closed. **It's optional, and most relays won't have it.** Apple accepts pushes only with a key that belongs to the app's publisher, so an operator needs a developer account and an app of their own ([decision 0005](decisions/0005-push-in-the-relay.md)).
 
-**Settings.** All four `BOUND_APNS_` settings turn it on: the path of the key file that Apple provides, its ID, the team ID, and the app's bundle ID as the topic. With none, the relay makes no outgoing connections. With only some, or a key that can't be read, it doesn't start.
+**Settings.** All four `BOUND_APNS_` settings turn it on: the path of the key file that Apple provides, its ID, the team ID, and the app's bundle ID as the topic. With none, the relay makes no outgoing connections. With only some, or a key that can't be used, it doesn't start and says why. An empty setting counts as missing.
 
 **What causes a push.** A transfer became **Stored**, and the device it's for saved a push token. Nothing else does, and no request asks for one.
 
 - There's one push for each transfer. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
 - A device gets at most 60 in an hour. Beyond that, files wait without one.
-- The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends. Uploads never wait for it.
+- The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends: from 30 seconds up to an hour, and at least 15 minutes after an error on Apple's side, as Apple asks. Uploads never wait for it.
 - If Apple says that the token isn't valid, the relay deletes it. It also deletes the token of a removed device, and one that the app hasn't renewed for 90 days.
 
 **What Apple gets.** The device's token, "A file is waiting", the transfer's random ID, and when to give up. No name, size, sender or relay address.
 
 **How Apple knows the relay.** Each request has a token signed with the key (ES256), which the relay renews every 40 minutes. The relay connects only to `api.push.apple.com` on port 443, checks Apple's certificate, and follows no redirects.
 
-**Logs and metrics.** `push_failed` has Apple's reason. `bound_pushes_total` counts by `result`: sent, refused, failed. Neither has tokens, the key or transfer IDs. If Apple refuses the key itself, `/readyz?verbose` says so, and the relay goes on without push.
+**Logs and metrics.** `push_failed` has Apple's reason. `bound_pushes_total` counts by `result`: sent, refused, failed. Neither has tokens, the key or transfer IDs. If Apple refuses the key itself, `/readyz?verbose` has `[-] push key`, and the relay goes on without push. It tries again after an hour, and at the next start. The state stays `ready`.

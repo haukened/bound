@@ -23,7 +23,7 @@ A new crate, `bound-lan`, runs the greeting and TLS with [rustls](https://github
 - iPhone, Mac, Android and Windows behave the same, and tests run both sides without a network.
 - The apps carry their own TLS library, so its security fixes must be shipped as app updates.
 - `aws-lc-rs` contains C and assembly, so builds need a C compiler for each target.
-- Only the `bound-lan` crate may use `rustls`. It could be replaced without changing the client.
+- Of the crates in the apps, only `bound-lan` may use `rustls`. The relay also uses it, [to reach Apple](0005-push-in-the-relay.md). It could be replaced without changing the client.
 
 ## Alternatives
 

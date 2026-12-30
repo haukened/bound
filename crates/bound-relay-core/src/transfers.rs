@@ -191,6 +191,8 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         transfer.parts.sort_unstable_by_key(|part| part.number);
         if transfer.parts.len() as u64 == transfer.preamble.parts() + 1 {
             transfer.stored = Some(self.store.next_number()?);
+            // Before it's stored, so that a crash in between can't lose them.
+            self.queue_pushes(&transfer, now)?;
         }
         self.store.save_transfer(&transfer)?;
         Ok(if transfer.stored.is_some() { Saved::Stored } else { Saved::Partly })
@@ -221,10 +223,14 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     }
 
     /// `GET /v1/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.
-    pub fn offer(&self, session: &Session, id: TransferId, now: u64) -> Result<Part, Refusal> {
+    pub fn offer(&mut self, session: &Session, id: TransferId, now: u64) -> Result<Part, Refusal> {
         let transfer = self.waiting_for(session, id)?;
         if is_over(&transfer, now) {
             return Err(Refusal::Gone);
+        }
+        // It knows now.
+        if self.store.push(id, session.device)?.is_some_and(|push| push.sent_at.is_none()) {
+            self.store.remove_push(id, session.device)?;
         }
         transfer.part(0).copied().ok_or(Refusal::Broken)
     }
@@ -368,6 +374,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             }
         }
         self.store.forget(now.saturating_sub(REMEMBER_SECONDS), now)?;
+        self.forget_pushes(now)?;
         Ok(expired)
     }
 
@@ -441,7 +448,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 }
 
 /// Whether its time is up. A device that's getting it may finish until its claim lapses.
-fn is_over(transfer: &Transfer, now: u64) -> bool {
+pub(crate) fn is_over(transfer: &Transfer, now: u64) -> bool {
     transfer.end.is_some() || transfer.expires_at <= now && transfer.claimed_at(now).is_none()
 }
 
@@ -454,6 +461,6 @@ fn may_send(policy: Policy) -> bool {
     policy.may_send && policy.may_use_relay
 }
 
-fn may_receive(log: &IdentityLog, device: &DeviceId) -> bool {
+pub(crate) fn may_receive(log: &IdentityLog, device: &DeviceId) -> bool {
     log.active(device).is_some_and(|record| record.policy.may_receive && record.policy.may_use_relay)
 }

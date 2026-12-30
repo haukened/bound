@@ -27,6 +27,21 @@ pub struct Config {
     pub logs_requests: bool,
     /// What may be kept.
     pub limits: Limits,
+    /// How to reach phones through Apple, if the operator has a key for that.
+    pub push: Option<PushConfig>,
+}
+
+/// What Apple needs to know about the operator's app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushConfig {
+    /// The file with the key from Apple.
+    pub key_file: PathBuf,
+    /// The key's ID.
+    pub key_id: String,
+    /// The team that the key belongs to.
+    pub team_id: String,
+    /// The app's bundle ID.
+    pub topic: String,
 }
 
 const GB: u64 = 1_000_000_000;
@@ -67,6 +82,7 @@ impl Config {
                 lifetime: number("BOUND_MAX_LIFETIME_DAYS", 30)?.min(30) * DAY,
                 unfinished: usize::try_from(number("BOUND_MAX_UNFINISHED", 20)?).unwrap_or(usize::MAX),
             },
+            push: read_push(&get)?,
         })
     }
 }
@@ -74,6 +90,29 @@ impl Config {
 /// Where all data is. Commands other than the server need it too.
 pub fn data_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
     get("BOUND_DATA_DIR").unwrap_or_else(|| "/data".into()).into()
+}
+
+/// Reads the settings for Apple: all of them or none. An empty one counts as missing, as Compose
+/// passes on variables that aren't set.
+fn read_push(get: impl Fn(&str) -> Option<String>) -> Result<Option<PushConfig>, String> {
+    const NAMES: [&str; 4] = ["BOUND_APNS_KEY_FILE", "BOUND_APNS_KEY_ID", "BOUND_APNS_TEAM_ID", "BOUND_APNS_TOPIC"];
+    let values = NAMES.map(|name| get(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()));
+    if values.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let [Some(key_file), Some(key_id), Some(team_id), Some(topic)] = values else {
+        let missing: Vec<_> = NAMES.into_iter().zip(&values).filter(|(_, value)| value.is_none()).map(|(name, _)| name).collect();
+        return Err(format!("push needs all four BOUND_APNS_ settings, and there's no {}", missing.join(" or ")));
+    };
+    for (name, id) in [("BOUND_APNS_KEY_ID", &key_id), ("BOUND_APNS_TEAM_ID", &team_id)] {
+        if id.len() != 10 || !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!("{name} must be the 10 letters and digits from Apple"));
+        }
+    }
+    if !topic.bytes().all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c)) {
+        return Err("BOUND_APNS_TOPIC must be the app's bundle ID, such as com.example.app".into());
+    }
+    Ok(Some(PushConfig { key_file: key_file.into(), key_id, team_id, topic }))
 }
 
 /// Reads `5GB`, `512 MB` or a number of bytes.
@@ -137,6 +176,28 @@ mod tests {
         assert_eq!((config.limits.file_bytes, config.limits.total_bytes, config.limits.lifetime), (5 * GB, None, 30 * DAY));
         assert!(load(&[PROXY]).unwrap_err().contains("BOUND_PUBLIC_URL"));
         assert!(load(&[URL]).unwrap_err().contains("BOUND_TRUSTED_PROXIES"));
+    }
+
+    #[test]
+    fn push_needs_all_four_settings() {
+        const ALL: [(&str, &str); 4] = [
+            ("BOUND_APNS_KEY_FILE", "/run/secrets/apns"),
+            ("BOUND_APNS_KEY_ID", "ABC123DEFG"),
+            ("BOUND_APNS_TEAM_ID", "DEF123GHIJ"),
+            ("BOUND_APNS_TOPIC", "com.example.app"),
+        ];
+        let with = |push: &[(&str, &str)]| load(&[&[URL, PROXY], push].concat()).map(|config| config.push);
+        assert_eq!(with(&[]).unwrap(), None);
+        assert_eq!(with(&ALL.map(|(name, _)| (name, " "))).unwrap(), None);
+        assert_eq!(with(&ALL).unwrap().unwrap().topic, "com.example.app");
+        for (name, _) in ALL {
+            let others: Vec<_> = ALL.into_iter().filter(|(other, _)| *other != name).collect();
+            let problem = with(&others).unwrap_err();
+            assert!(problem.ends_with(&format!("there's no {name}")), "{problem}");
+        }
+        for (name, bad) in [("BOUND_APNS_KEY_ID", "ABC"), ("BOUND_APNS_TEAM_ID", "DEF123GHI\""), ("BOUND_APNS_TOPIC", "com example")] {
+            assert!(with(&[&ALL[..], &[(name, bad)]].concat()).unwrap_err().starts_with(name));
+        }
     }
 
     #[test]

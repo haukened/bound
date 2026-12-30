@@ -27,7 +27,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncSeekExt as _},
-    sync::{Semaphore, watch},
+    sync::{Notify, Semaphore, watch},
 };
 
 use crate::{
@@ -37,6 +37,7 @@ use crate::{
     hex, log,
     metrics::Counters,
     parts::{DiskParts, NotSaved},
+    push::Listening,
     store::SqliteStore,
     turns::Turns,
     unhex,
@@ -97,6 +98,10 @@ pub struct App {
     /// Changes whenever a device could find something new.
     news: watch::Sender<u64>,
     stopping: watch::Sender<bool>,
+    /// Tells the task that sends pushes that there may be more.
+    pub(crate) has_pushes: Notify,
+    /// Whether Apple refused the operator's key.
+    pub(crate) has_bad_key: AtomicBool,
     pub(crate) is_broken: AtomicBool,
     warned_of_proxy: AtomicBool,
     pub(crate) last_state: Mutex<&'static str>,
@@ -113,6 +118,9 @@ impl App {
     /// Starts with what's stored.
     pub fn new(config: Config, store: SqliteStore, parts: DiskParts) -> Result<Arc<Self>, String> {
         let mut relay = Relay::new(store, parts.clone(), config.public_url.clone(), config.limits.clone());
+        if config.push.is_some() {
+            relay.turn_on_push();
+        }
         let lost = relay.remove_leftovers().map_err(|_| "leftover files can't be deleted")?;
         if lost > 0 {
             log::warn("transfers_lost", json!({ "count": lost, "reason": "their files are missing" }));
@@ -134,6 +142,8 @@ impl App {
             counters: Counters::default(),
             news: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
+            has_pushes: Notify::new(),
+            has_bad_key: AtomicBool::new(false),
             is_broken: AtomicBool::new(false),
             warned_of_proxy: AtomicBool::new(false),
             last_state: Mutex::new("starting"),
@@ -182,6 +192,7 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v1/identities/{id}/log", get(read_log).post(add_entries))
         .route("/v1/recovery/{hash}", get(recover))
         .route("/v1/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
+        .route("/v1/devices/{id}/push", put(save_push_token).delete(remove_push_token))
         .route("/v1/usage", get(usage))
         .route("/v1/inbox", get(inbox))
         .route("/v1/transfers/{id}/parts/{number}", put(upload).get(fetch))
@@ -437,6 +448,20 @@ async fn publish_prekeys(State(app): Shared, Path(device): Path<String>, request
     Ok(by(session, StatusCode::NO_CONTENT))
 }
 
+/// Without push, both say that there's no such thing, and the app takes that for an answer.
+async fn save_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    let device = DeviceId(id(&device)?);
+    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, now());
+    let (session, ()) = signed(&app, request, MAX_BODY, save).await?;
+    Ok(by(session, StatusCode::NO_CONTENT))
+}
+
+async fn remove_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    let device = DeviceId(id(&device)?);
+    let (session, ()) = signed(&app, request, 0, |relay, session, _| relay.remove_push_token(session, device)).await?;
+    Ok(by(session, StatusCode::NO_CONTENT))
+}
+
 async fn fetch_prekeys(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
     let device = DeviceId(id(&device)?);
     let (session, batches) = signed(&app, request, 0, |relay, session, _| relay.fetch_prekeys(session, device)).await?;
@@ -466,6 +491,7 @@ async fn inbox(State(app): Shared, Query(Waiting { after, wait }): Query<Waiting
     tokio::pin!(end);
     let mut found = first.clone();
     let mut is_over = false;
+    let _listening = Listening::new(&app, session);
     while !is_over && found.newest <= after && found == first {
         is_over = tokio::select! {
             () = &mut end => true,
@@ -558,6 +584,7 @@ async fn save(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> Answ
     if saved == Saved::Partly {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
+    app.has_pushes.notify_one();
     app.tell();
     Ok(StatusCode::CREATED.into_response())
 }

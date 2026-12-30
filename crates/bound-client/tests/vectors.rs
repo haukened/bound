@@ -356,6 +356,17 @@ fn relay_requests_match() {
     cases.push(case("prekeys signed by another device", ask(RELAY, MAC, MAC, "PUT", &path, &bad, NOW), "PUT", &path, &bad, "unauthorized"));
     cases.push(case("another body", ask(RELAY, MAC, MAC, "PUT", &path, &bad, NOW), "PUT", &path, &good, "unauthorized"));
 
+    let path = push_path(id(MAC));
+    let mut push = |name: &str, by, method, token: &[u8], answer: &str| {
+        let body = if method == "PUT" { encode_push_token(token) } else { vec![] };
+        cases.push(case(name, ask(RELAY, by, by, method, &path, &body, NOW), method, &path, &body, answer));
+    };
+    push("push token", MAC, "PUT", &[7; 32], "ok");
+    push("push token of 201 bytes", MAC, "PUT", &[7; 201], "malformed");
+    push("push token for another device", PHONE, "PUT", &[7; 32], "forbidden");
+    push("no more pushes, from another device", PHONE, "DELETE", &[], "forbidden");
+    push("no more pushes", MAC, "DELETE", &[], "ok");
+
     let encoded = encode_offer(&sent.offer);
     let upload = |number, body: &[u8], by| {
         let part = PartToUpload::new(&sent.offer, number, body.len() as u64, sha256(body)).unwrap();

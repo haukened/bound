@@ -14,15 +14,20 @@ bound-wire = { path = "../bound-wire" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "matched-path", "query", "tokio"] }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
+h2 = "0.4"
 ipnet = "2.12.3"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 qrcode = { version = "0.14", default-features = false }
+ring = "0.17"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustix = { version = "1.1.7", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
 tokio = { version = "1.55.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+webpki-roots = "1"
 
 [dev-dependencies]
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

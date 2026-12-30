@@ -7,6 +7,7 @@ use std::{
 };
 
 use bound_relay::{
+    apns::Apple,
     care,
     config::{Config, data_dir, read_url},
     hex,
@@ -64,6 +65,7 @@ fn open_store(folder: &Path) -> Result<SqliteStore, String> {
 
 async fn serve() -> Result<(), String> {
     let config = Config::load(setting)?;
+    let apple = config.push.as_ref().map(Apple::new).transpose()?;
     let store = open_store(&config.data_dir)?;
     let parts = DiskParts::open(&config.data_dir.join("transfers"));
     let parts = parts.map_err(|error| format!("the data folder can't be used: {}", error.kind()))?;
@@ -72,7 +74,8 @@ async fn serve() -> Result<(), String> {
         listener.map_err(|error| format!("can't listen on {address}: {}", error.kind()))
     };
     let (outside, inside) = (bind(config.listen).await?, bind(config.internal_listen).await?);
-    let about = json!({"listen": config.listen.to_string(), "internal": config.internal_listen.to_string(), "version": env!("CARGO_PKG_VERSION")});
+    let about = json!({"listen": config.listen.to_string(), "internal": config.internal_listen.to_string(), "push": config.push.is_some(),
+        "version": env!("CARGO_PKG_VERSION")});
     let app = App::new(config, store, parts)?;
     let [mut term, mut int] = [unix::SignalKind::terminate(), unix::SignalKind::interrupt()].map(unix::signal);
     let (term, int) = (term.as_mut().map_err(|error| error.to_string())?, int.as_mut().map_err(|error| error.to_string())?);
@@ -86,6 +89,9 @@ async fn serve() -> Result<(), String> {
             cleaner.clean_up();
         }
     });
+    if let Some(apple) = apple {
+        tokio::spawn(app.clone().send_pushes(apple));
+    }
     // It stays up until the end, so that it can say that the relay is stopping.
     tokio::spawn(axum::serve(inside, internal(app.clone())).into_future());
 

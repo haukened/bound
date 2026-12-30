@@ -98,6 +98,29 @@ Proxies usually log addresses and paths. Bound puts no names or secrets in paths
 
 All settings are in [relay.md](relay.md#deployment).
 
+## Push
+
+Without this, your iPhone gets files when you open Bound. That's normal, and most relays stay that way. Apple accepts pushes only from the publisher of an app, so you need a developer account and your own build of Bound.
+
+1. In your developer account, make a key for the Apple Push Notification service, for production and only for your app. Download it as `apns-key.p8` into `bound/deploy`. Apple lets you do that once.
+2. Let only the relay read it: `sudo chown 10001 apns-key.p8 && sudo chmod 400 apns-key.p8`
+3. Make a file `compose.override.yaml` next to `compose.yaml`, with your own values:
+
+   ```yaml
+   services:
+     relay:
+       environment:
+         BOUND_APNS_KEY_FILE: /run/apns-key.p8
+         BOUND_APNS_KEY_ID: ABC123DEFG
+         BOUND_APNS_TEAM_ID: DEF123GHIJ
+         BOUND_APNS_TOPIC: com.example.app
+       volumes: ["./apns-key.p8:/run/apns-key.p8:ro"]
+   ```
+
+4. Run `docker compose up -d`. The log then has `"push":true` in the line `started`.
+
+The relay must be able to reach `api.push.apple.com` on port 443. It connects to nothing else. Whoever has the key can send notifications in your app's name, so keep it out of backups that others can read. If it gets out, revoke it in your developer account.
+
 ## Ban attackers
 
 The relay slows down an address that keeps failing. If you use [CrowdSec](https://docs.crowdsec.net) on the server, it can ban such addresses completely. In `bound/deploy/crowdsec`:
@@ -121,4 +144,5 @@ sudo systemctl restart crowdsec
 | "Not added, relay offline" | Open the `/healthz` address on the phone. If that fails too, check the domain, ports 80 and 443, and `docker compose logs caddy` |
 | "Not added, clock is wrong" | Set the date and time automatically on both the phone and the server |
 | "Not sent, relay full" | Free some disk space, or raise `BOUND_IDENTITY_QUOTA` in `.env` and run `docker compose up -d` |
+| No notifications | Look for `push_failed` in `docker compose logs relay`. `InvalidProviderToken` means that the key, its ID or the team ID is wrong, and `BadDeviceToken` or `DeviceTokenNotForTopic` that the app is another one or a development build |
 | The log says that a proxy isn't trusted | `BOUND_TRUSTED_PROXIES` doesn't have your proxy's address |

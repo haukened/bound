@@ -223,6 +223,23 @@ pub fn decode_batches(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Malformed> {
     if encode_batches(&batches) == bytes { Ok(batches) } else { Err(Malformed::NotCanonical) }
 }
 
+/// The longest token that Apple may give an app. Today they have 32 bytes.
+pub const MAX_PUSH_TOKEN_BYTES: usize = 200;
+
+/// Encodes the token that a device wants to be woken with.
+pub fn encode_push_token(token: &[u8]) -> Vec<u8> {
+    encode(|e| e.array(2)?.u8(VERSION)?.bytes(token)?.ok())
+}
+
+/// Decodes what [`encode_push_token`] made.
+pub fn decode_push_token(bytes: &[u8]) -> Result<Vec<u8>, Malformed> {
+    let token: Vec<u8> = start(bytes, MAX_PROOF_BYTES, 2)?.bytes()?.into();
+    if token.is_empty() || token.len() > MAX_PUSH_TOKEN_BYTES {
+        return Err(Malformed::Invalid);
+    }
+    if encode_push_token(&token) == bytes { Ok(token) } else { Err(Malformed::NotCanonical) }
+}
+
 /// Encodes an invite.
 pub fn encode_invite(invite: &Invite) -> Vec<u8> {
     encode(|e| e.array(3)?.u8(VERSION)?.str(&invite.relay)?.bytes(&invite.code)?.ok())

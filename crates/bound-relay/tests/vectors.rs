@@ -52,6 +52,12 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
     let session = relay.check(&header, method, path, &body, NOW)?;
     match path.rsplit('/').next().unwrap() {
         "prekeys" => relay.publish_prekeys(&session, &body),
+        "push" => {
+            let device = path.split('/').nth(3).unwrap();
+            let device = [&device[..32], &device[32..]].map(|half| u128::from_str_radix(half, 16).unwrap().to_be_bytes()).concat();
+            let device = DeviceId(device.try_into().unwrap());
+            if method == "PUT" { relay.save_push_token(&session, device, &body, NOW) } else { relay.remove_push_token(&session, device) }
+        }
         "claim?for=background" => relay.claim(&session, transfer.unwrap(), true, NOW).map(|until| assert_eq!(until, NOW + 86400)),
         "receipt" => relay.answer(&session, transfer.unwrap(), &body, NOW).map(|outcome| assert_eq!(outcome, Some(Outcome::Delivered))),
         _ => Ok(()),
@@ -61,6 +67,7 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
 #[test]
 fn a_relay_answers_requests_as_the_vectors_say() {
     let mut relay = relay_with(limits()).0;
+    relay.turn_on_push();
     let cases = cases("relay");
     let invite = read_relay_code(text(&cases[0], "setup_code")).unwrap();
     assert_eq!(invite.relay, ADDRESS);
@@ -71,6 +78,7 @@ fn a_relay_answers_requests_as_the_vectors_say() {
             "malformed" => Err(Refusal::Malformed),
             "unauthorized" => Err(Refusal::Unauthorized),
             "wrong_time" => Err(Refusal::WrongTime),
+            "forbidden" => Err(Refusal::Forbidden),
             "not_found" => Err(Refusal::NotFound),
             "conflict" => Err(Refusal::Conflict),
             "gone" => Err(Refusal::Gone),
