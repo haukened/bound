@@ -108,6 +108,14 @@ final class Nearby {
     @ObservationIgnored private var source: UInt64?
     /// How often in a row a connection to a device broke before anything of a file went over it.
     @ObservationIgnored private var failures: [Data: Int] = [:]
+    /// When a connection with files last ended.
+    @ObservationIgnored private(set) var lastMoved: ContinuousClock.Instant?
+    /// How many files are being put in their place.
+    @ObservationIgnored private var placing = 0
+
+    /// Files that go over a connection now, are about to, or did before.
+    var carried: Set<Data> { sessions.values.reduce(into: []) { $0.formUnion($1.files) } }
+    var isPlacing: Bool { placing > 0 }
 
     init(
         storage: any NearbyStorage, changed: @escaping () async -> Void,
@@ -137,7 +145,10 @@ final class Nearby {
         // Tells everyone what changed, except the device that it came from.
         let kept = sessions.filter { $0.key == source }
         link?.closeAll(except: source)
-        for (number, session) in sessions where number != source { letGo(of: session) }
+        for (number, session) in sessions where number != source {
+            if !session.files.isEmpty { lastMoved = .now }
+            letGo(of: session)
+        }
         sessions = kept
         tried = tried.filter { name, _ in kept.values.contains { $0.name == name } }
         advertise()
@@ -248,6 +259,7 @@ final class Nearby {
         update()
         if let device = session.device, !session.files.isEmpty {
             // It may have broken off in the middle of a file, or just before.
+            lastMoved = .now
             letGo(of: session) { [weak self] in self?.updateTransfers(with: device) }
             let tries = session.hasMoved ? 0 : failures[device, default: 0]
             failures[device] = session.hasMoved ? 0 : tries + 1
@@ -352,17 +364,26 @@ final class Nearby {
                 moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
             case .placeFile(let transfer, let path, let name):
                 let file = ArrivedFile(transfer: transfer, path: path, name: name)
+                placing += 1
                 add(on: number) { [weak self, storage] in
-                    let steps = try await storage.place(file, on: session.connection)
-                    await self?.placed()
-                    return steps
+                    do {
+                        let steps = try await storage.place(file, on: session.connection)
+                        await self?.placed()
+                        return steps
+                    } catch {
+                        await self?.placed()
+                        throw error
+                    }
                 }
             }
         }
     }
 
     /// The connection can end while a file is put in its place, and then says nothing about it.
-    private func placed() { moved(nil) }
+    private func placed() {
+        placing -= 1
+        moved(nil)
+    }
 
     private func save(_ secrets: [SealedOwnerSecret], _ connection: NearbyConnection, _ number: UInt64) {
         Task {

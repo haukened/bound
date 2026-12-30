@@ -46,7 +46,16 @@ final class FilesModel {
 
     /// What needs an answer from the owner.
     var waiting: [TransferInfo] { all.filter(\.asksOwner) }
-    var isMoving: Bool { isPreparing || isActing || all.contains { !$0.status.isOver && moved[$0.id] != nil && !bySystem.contains($0.id) } }
+    /// Whether bytes of a file go or arrive, or did a moment ago. One that broke off may go on by itself soon.
+    var isMoving: Bool {
+        if isPreparing || isActing || relay?.isMoving == true || nearby?.isPlacing == true { return true }
+        let carried = nearby?.carried ?? []
+        if carried.contains(where: { id in !all.contains { $0.id == id && $0.status.isOver } }) { return true }
+        let isPause = [nearby?.lastMoved, relay?.lastMoved].contains { $0.map { .now - $0 < Self.longestPause } ?? false }
+        return isPause && all.contains { !$0.status.isOver && moved[$0.id] != nil && !bySystem.contains($0.id) }
+    }
+    /// Longer than it takes to connect again.
+    private static let longestPause = Duration.seconds(15)
     /// Whether the relay has a file that the owner wants. iOS can get it while Bound is closed, but only
     /// once the relay was asked.
     var isWaitingForRelay: Bool { all.contains { $0.isWanted && $0.relayCopy == .something } }
