@@ -376,6 +376,11 @@ actor Vault: NearbyStorage, RelayStorage {
         return steps
     }
 
+    @MainActor func farewells() -> [String: Date] { Lifetime.settings?.dictionary(forKey: Self.farewellsKey) as? [String: Date] ?? [:] }
+    @MainActor func keepFarewells(_ farewells: [String: Date]) { Lifetime.settings?.set(farewells, forKey: Self.farewellsKey) }
+    /// The share sheet can say them too.
+    private static let farewellsKey = "farewells" + (profile.map { "-\($0)" } ?? "")
+
     private func current() throws -> (keys: OwnKeys, identity: Identity) {
         guard let keys = try savedKeys(), let identity = try open()?.identity else { throw BoundError.Unavailable }
         return (keys, identity)
