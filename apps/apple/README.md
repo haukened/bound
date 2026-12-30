@@ -28,19 +28,29 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - The iPhone app and its share sheet share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements`.
 - With `BOUND_PROFILE`, the Mac saves files in its own temporary folder instead of Downloads.
 - An unsigned Mac debug build uses the login keychain, because the device-only one needs a signing team. Release builds have the entitlement for it in `Config/Mac-Release.entitlements`. Otherwise that file is the same as `Config/Mac.entitlements`, so change both.
+- `Config/Mac-Info.plist` is `Config/Info.plist` plus what only the Mac app has, such as the settings for updates. Change both.
+- Only the Mac app contains [Sparkle](https://sparkle-project.org), which Xcode downloads at the version in `Package.resolved`. `Mac/UpdateRules.swift` decides when an update may be installed. Debug builds never look for updates.
 - Each `PrivacyInfo.xcprivacy` tells Apple which [sensitive system functions](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api) the code uses, and why. Update it when that changes.
 
 ## Release
 
-[Set up Apple's side](../../docs/licensing-and-release.md#before-the-first-app-release) first. Then change `MARKETING_VERSION` in the project (it's there twice) and run these on that commit in `main`:
+[Set up Apple's side](../../docs/licensing-and-release.md#before-the-first-app-release) and [the key for updates](../../docs/licensing-and-release.md#the-key-for-updates) first. Then change `MARKETING_VERSION` in the project (it's there twice) and run these on that commit in `main`:
 
 ```sh
 ./release.sh                                 # explains the settings it needs
 ./release.sh build-iphone
+export BOUND_TAG=apple-v0.2.0                # or apple-v0.2.0-beta.1 for a test version
 ./release.sh build-mac
-git tag apple-v0.1.0                         # or apple-v0.1.0-beta.1 for a test
+git tag $BOUND_TAG
 ./release.sh upload-iphone                   # to TestFlight
-./release.sh notarize-mac                    # makes Release/mac/Bound-0.1.0-mac.zip
+./release.sh notarize-mac                    # makes Release/mac/Bound-0.2.0-mac.zip
+./release.sh list-mac                        # signs it, and adds it to the list of versions
+git push origin $BOUND_TAG
+BOUND_NOTES=notes.md ./release.sh publish-mac
 ```
 
-The build commands upload no app. Publishing the Mac download, and pushing the tag, are up to you. The build number is the number of commits, so it goes up by itself. Apple refuses one it already has.
+The build commands upload no app. **`publish-mac` can't be taken back:** Macs with Bound install that version by themselves within a day. If it's broken, publish a higher one. It needs `gh` with write access to this repository. If it stops halfway, run it again.
+
+The build number is the number of commits, so it goes up by itself. Apple refuses one it already has, and so does `list-mac`. A public version therefore needs at least one commit more than its last test version. The very first version needs `BOUND_NEW_LIST=yes` for `list-mac`, because there's no list yet.
+
+A test version is built as one, so `build-mac` has to know the tag. Building again is the only way to turn a test version into a public one.

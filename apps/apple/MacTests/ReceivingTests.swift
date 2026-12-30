@@ -162,7 +162,7 @@ final class ReceivingTests: XCTestCase {
         XCTAssertFalse(DebugLog.isOn)
         log.notice("After")
         let first = try self.log().split(separator: "\n")
-        XCTAssertTrue(first[0].hasPrefix("Bound 0.1.0, macOS "))
+        XCTAssertTrue(first[0].hasPrefix("Bound 0.2.0, macOS "))
         XCTAssertEqual(first.count, 2)
         XCTAssertNotNil(first[1].firstMatch(of: /test During file-[0-9a-f]{6} 7$/))
 
@@ -222,7 +222,7 @@ final class ReceivingTests: XCTestCase {
                 window.titlebarAppearsTransparent = true
                 window.titleVisibility = .hidden
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                window.contentView = NSHostingView(rootView: view.environment(model).tint(.boundLink).background(Color.boundBackground))
+                window.contentView = NSHostingView(rootView: view.environment(model).environment(Updates { .init() }).tint(.boundLink).background(Color.boundBackground))
                 window.orderFront(nil)
                 try await Task.sleep(for: .milliseconds(700))
                 let frame = window.contentView!.superview!

@@ -66,6 +66,7 @@ Status: draft, not independently reviewed
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
 - With push, the relay knows each phone's push token, and Apple knows when Bound gets a notification.
 - Whoever controls the place where Mac updates are published can hold them back, but not change them.
+- Whoever has the key that signs Mac updates, and that place, can replace Bound on every Mac that updates itself.
 - Bound's encryption isn't resistant to future quantum computers. The format reserves a hybrid option.
 
 ## Before a public release

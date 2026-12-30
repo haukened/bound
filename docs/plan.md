@@ -142,6 +142,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | 2026-12-29 | The relay sends pushes itself, if its operator has a key ([0005](decisions/0005-push-in-the-relay.md)). Replaces the push gateway |
 | 2026-12-29 | On the iPhone, photos and videos are saved in Photos, and other files in Files |
 | 2026-12-29 | The Mac app updates itself unless that's turned off. Updates are on GitHub |
+| 2026-12-29 | If the key that signs updates is lost, everyone downloads the next version by hand. The alternative would let whoever takes over the GitHub account offer an unsigned list after 20 days |
 
 ## Risks
 

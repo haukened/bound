@@ -32,6 +32,7 @@ struct SettingsView: View {
                 OpenAtLoginRow()
                 NotificationsRow(setting: Notices.setting, store: FolderInbox.settings)
             }
+            UpdatesCard()
             RecoveryKeyCard()
             RelayCard()
             HelpCard()

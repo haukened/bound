@@ -114,6 +114,18 @@ From v0.2.
 | Devices | This Mac, then the others with their last contact. **Add a device** |
 | Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
 
+**Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
+
+| Situation | Text | Button |
+|---|---|---|
+| Nothing yet | Bound 0.2.0 | **Check for updates** |
+| Asking, then nothing new | Checking, then Up to date | None, then **Check for updates** |
+| New version, and it doesn't install by itself | Bound 0.2.1, New version | **Update** |
+| Downloading | Bound 0.2.1, "Downloading, 45%" | |
+| Ready, with a window open | Bound 0.2.1, "Installs when you close this window" | **Update**, to not wait |
+| **Update** was chosen while a file is moving | Bound 0.2.1, "Installs when your files are done" | |
+| Failed | "Not checked, offline", "Not checked, try again later" or "Not checked, file damaged". The same with "Not updated", which can also say "macOS too old" or "move Bound to Applications" | **Check for updates** |
+
 ## Adding a relay
 
 The row says "Add a relay" while there's none. Until the recovery key is saved, it's off and says "Save your recovery key first".

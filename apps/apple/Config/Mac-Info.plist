@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Info.plist, plus what only the Mac app has: updates. Change both. -->
+<dict>
+	<!-- True, because Bound brings its own encryption besides Apple's. See docs/licensing-and-release.md. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_bound-pair._tcp</string>
+		<string>_bound._tcp</string>
+	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Adds devices without shared Wi-Fi.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scans the codes of your devices and your relay.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Finds your devices nearby.</string>
+	<!-- "YES" in a test version, which may be offered others. release.sh sets it from the tag. -->
+	<key>BoundIsTestVersion</key>
+	<string>$(BOUND_TEST_VERSION)</string>
+	<!-- Updates, see docs/licensing-and-release.md. The keys are Sparkle's. -->
+	<key>SUFeedURL</key>
+	<string>$(BOUND_UPDATE_LIST)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(BOUND_UPDATE_KEY)</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SUEnableSystemProfiling</key>
+	<false/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SURequireFeedBundleIdentifier</key>
+	<true/>
+	<!-- Otherwise Sparkle would take a list without a valid signature after 20 days. -->
+	<key>SUSignedFeedFailureExpirationInterval</key>
+	<integer>0</integer>
+	<key>SUAllowsPackageUpdates</key>
+	<false/>
+</dict>
+</plist>

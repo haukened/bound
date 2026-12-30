@@ -5,6 +5,7 @@ struct BoundApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model: AppModel
     private let notices: Notices
+    private let updates: Updates
     @AppStorage(FolderInbox.Setting.isChosen, store: FolderInbox.settings) private var hasInbox = false
 
     init() {
@@ -16,6 +17,14 @@ struct BoundApp: App {
             guard case .ready(let identity) = model?.stage else { return }
             notices?.update { identity.name(of: $0) }
         }
+        let start = Date.now
+        updates = Updates { [weak model] in
+            UpdateRules.Activity(
+                // Right after Bound was opened, its window is still on the way.
+                hasWindow: NSApp.hasWindow() || start.timeIntervalSinceNow > -10, isMoving: model?.files.isMoving == true,
+                isWaitingForOwner: model?.files.waiting.isEmpty == false, isAddingDevice: model?.pairing != nil
+            )
+        }
         // Files arrive without a window too.
         Task { await model.loadOnce() }
     }
@@ -25,6 +34,7 @@ struct BoundApp: App {
             RootView(model: model) { identity in
                 if hasInbox { DeviceNavigation { FilesView(identity: identity) } } else { InboxSetupView() }
             }
+            .environment(updates)
             .frame(minWidth: 480, minHeight: 480)
         }
         .windowStyle(.hiddenTitleBar)
@@ -46,7 +56,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(windowsChanged), name: NSWindow.didBecomeMainNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(windowsChanged), name: NSWindow.willCloseNotification, object: nil)
         let event = NSAppleEventManager.shared().currentAppleEvent
-        guard event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem else { return }
+        let isLogin = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        guard Updates.isBack() || isLogin else { return }
         // Nobody asked for the window.
         for window in NSApp.windows where window.canBecomeMain { window.close() }
     }
@@ -58,7 +69,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func windowsChanged(_ notification: Notification) {
         let closing = notification.name == NSWindow.willCloseNotification ? notification.object as? NSWindow : nil
-        let hasWindow = NSApp.windows.contains { $0.canBecomeMain && $0.isVisible && $0 != closing }
-        NSApp.setActivationPolicy(hasWindow ? .regular : .accessory)
+        NSApp.setActivationPolicy(NSApp.hasWindow(besides: closing) ? .regular : .accessory)
+    }
+}
+
+private extension NSApplication {
+    /// A minimized window is in the Dock, so it counts too.
+    func hasWindow(besides closing: NSWindow? = nil) -> Bool {
+        windows.contains { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) && $0 != closing }
     }
 }
