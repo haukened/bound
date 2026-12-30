@@ -246,8 +246,15 @@ case "$1" in
     ditto -x -k "$out/iphone/export/Bound.ipa" "$work/ipa"
     app=$work/ipa/Payload/Bound.app
     check_bundle "$app" "$app/Info.plist" "$app" "$bundle"
-    share=$app/PlugIns/BoundShare.appex
-    check_bundle "$share" "$share/Info.plist" "$share" "$bundle.share"
+    # Relays send pushes for apps from TestFlight and the App Store, never for development builds.
+    [ "$(plist "$work/entitlements.plist" aps-environment 2>/dev/null)" = production ] || fail "$app can't get notifications from a relay. Turn on Push Notifications for $bundle, see docs/licensing-and-release.md"
+    for extension in share notice; do
+      case $extension in share) place=$app/PlugIns/BoundShare.appex ;; notice) place=$app/PlugIns/BoundNotice.appex ;; esac
+      check_bundle "$place" "$place/Info.plist" "$place" "$bundle.$extension"
+      # Without the group it can't reach the app's data.
+      [ "$(plist "$work/entitlements.plist" 'com\.apple\.security\.application-groups.0' 2>/dev/null)" = "group.$bundle" ] || fail "$place lacks the app group"
+      ! grep -q aps-environment "$work/entitlements.plist" || fail "$place may do more than it should"
+    done
     ! plist "$app/Info.plist" SUFeedURL >/dev/null 2>&1 && [ ! -e "$app/Frameworks/Sparkle.framework" ] || fail "The iPhone app must not update itself"
     remember iphone export/Bound.ipa
     ;;
