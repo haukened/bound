@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use bound_client::{Failed, LogSync, NewPrekeys, PrekeyBatch, PrekeysLeft, SyncStep, Synced, top_up};
 use bound_domain::{DeviceId, EntryHash, IdentityLog, OwnerSecret, TransferId};
 use bound_wire::{
-    Offer, decode_accept, decode_cancel, decode_offer, decode_prekeys_left, decode_receipt, decode_signed_prekeys, decode_signed_receipt,
-    encode_accept, encode_cancel, encode_offer, encode_prekeys_left, encode_signed_prekeys,
+    Offer, PeopleRun, decode_accept, decode_cancel, decode_offer, decode_people_run, decode_prekeys_left, decode_receipt, decode_signed_prekeys,
+    decode_signed_receipt, encode_accept, encode_cancel, encode_offer, encode_people_run, encode_prekeys_left, encode_signed_prekeys,
 };
 use rand_core::CryptoRng;
 
@@ -19,8 +19,13 @@ const RECEIPT: u8 = 8;
 const CANCEL: u8 = 9;
 const PREKEYS_LEFT: u8 = 10;
 const PREKEYS: u8 = 11;
+/// Only since version 2 of the protocol.
+const PEOPLE: u8 = 14;
 
-/// The most bytes of offers that wait while this side saves the log.
+/// The most bytes of the list of people in one message.
+const PEOPLE_RUN_BYTES: usize = 1024 * 1024;
+
+/// The most bytes of offers and of the list of people that wait while this side saves the log.
 const MAX_EARLY: usize = 8 * 1024 * 1024;
 
 /// How long a stranger can hold a connection open.
@@ -75,6 +80,8 @@ pub enum Step {
     },
     /// The other device won't send this after all.
     Cancelled(TransferId),
+    /// The other device's list of people, encrypted. Nothing in it is checked yet.
+    People(Vec<u8>),
 }
 
 /// What this device brings to a connection.
@@ -111,8 +118,10 @@ pub struct Session {
     named: BTreeSet<TransferId>,
     /// What arrives now, and the number of its next chunk.
     receiving: Option<(TransferId, u64)>,
-    /// What the other device said about files while this one was still saving the log.
+    /// What the other device said about files and people while this one was still saving the log.
     early: Vec<(u8, Vec<u8>)>,
+    /// What has arrived of the other device's list of people.
+    people: Vec<u8>,
 }
 
 impl Session {
@@ -136,6 +145,7 @@ impl Session {
             named: BTreeSet::new(),
             receiving: None,
             early: Vec::new(),
+            people: Vec::new(),
         };
         let steps = session.handle(events);
         (session, steps)
@@ -224,6 +234,26 @@ impl Session {
         self.send_if_ready(ACCEPT, &encode_accept(transfer, first))
     }
 
+    /// Whether the other device takes part in sharing the list of people. An older version doesn't.
+    pub fn shares_people(&self) -> bool {
+        self.is_ready() && self.connection.version() >= 2
+    }
+
+    /// Sends the encrypted list of people. Does nothing if the other device has an older version.
+    pub fn send_people(&mut self, sealed: &[u8]) -> Vec<Step> {
+        if !self.shares_people() {
+            return Vec::new();
+        }
+        let (count, mut position) = (sealed.len().div_ceil(PEOPLE_RUN_BYTES), 0);
+        let mut steps = Vec::new();
+        for (number, bytes) in sealed.chunks(PEOPLE_RUN_BYTES).enumerate() {
+            let run = PeopleRun { position, is_last: number + 1 == count, bytes: bytes.into() };
+            position += bytes.len() as u64;
+            steps.extend(self.send(PEOPLE, &encode_people_run(&run)));
+        }
+        steps
+    }
+
     /// What arrives now, if anything.
     pub fn receiving(&self) -> Option<TransferId> {
         self.receiving.map(|(transfer, _)| transfer)
@@ -307,8 +337,8 @@ impl Session {
                 let batch = PrekeyBatch::read(batch, &signature, &other.device.signing_key, self.id).map_err(|_| Failed)?;
                 Ok(vec![Step::KeepPrekeys(batch)])
             }
-            (kind, Some(_)) if self.ready => self.transfer_message(kind, body),
-            (OFFER | CANCEL, Some(_)) if self.early.iter().map(|(_, body)| body.len()).sum::<usize>() + body.len() <= MAX_EARLY => {
+            (kind, Some(_)) if self.ready => self.ready_message(kind, body),
+            (OFFER | CANCEL | PEOPLE, Some(_)) if self.early.iter().map(|(_, body)| body.len()).sum::<usize>() + body.len() <= MAX_EARLY => {
                 self.early.push((kind, body.into()));
                 Ok(Vec::new())
             }
@@ -316,8 +346,19 @@ impl Session {
         }
     }
 
-    fn transfer_message(&mut self, kind: u8, body: &[u8]) -> Result<Vec<Step>, Failed> {
+    fn ready_message(&mut self, kind: u8, body: &[u8]) -> Result<Vec<Step>, Failed> {
         let step = match kind {
+            PEOPLE if self.connection.version() >= 2 => {
+                let run = decode_people_run(body).map_err(|_| Failed)?;
+                if run.position != self.people.len() as u64 {
+                    return Err(Failed);
+                }
+                self.people.extend(run.bytes);
+                if !run.is_last {
+                    return Ok(Vec::new());
+                }
+                Step::People(core::mem::take(&mut self.people))
+            }
             OFFER => Step::Offered(Box::new(decode_offer(body).map_err(|_| Failed)?)),
             ACCEPT => {
                 let (transfer, first) = decode_accept(body).map_err(|_| Failed)?;
@@ -366,7 +407,7 @@ impl Session {
                         self.ready = true;
                         steps.extend(self.left.map(|_| Step::TopUp));
                         for (kind, body) in core::mem::take(&mut self.early) {
-                            steps.extend(self.transfer_message(kind, &body).unwrap_or_else(|_| self.close()));
+                            steps.extend(self.ready_message(kind, &body).unwrap_or_else(|_| self.close()));
                         }
                     } else {
                         steps.extend(self.close());
@@ -386,5 +427,114 @@ impl Session {
             return Vec::new();
         }
         self.connection.send(kind, body).map_or_else(|_| self.close(), |bytes| vec![Step::Send(bytes)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use bound_client::NewIdentity;
+    use bound_domain::{Change, DeviceName, EntryContent, KeyProtection, NewDevice, Policy, PublicKey, Signature, Signed, Signer};
+    use p256::ecdsa::signature::Signer as _;
+
+    use super::*;
+
+    struct TestKey(p256::ecdsa::SigningKey);
+    impl SigningKey for TestKey {
+        fn public(&self) -> PublicKey {
+            PublicKey::from_compressed(self.0.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+        }
+        fn sign(&self, message: &[u8]) -> Option<Signature> {
+            let signature: p256::ecdsa::Signature = self.0.sign(message);
+            Some(Signature(signature.to_bytes().into()))
+        }
+    }
+    fn key(n: u8) -> TestKey {
+        TestKey(p256::ecdsa::SigningKey::from_slice(&[n; 32]).unwrap())
+    }
+    fn device(first: u8) -> NewDevice {
+        let [signing_key, agreement_key, admin_key] = [0, 1, 2].map(|n| key(first + n).public());
+        NewDevice { signing_key, agreement_key, admin_key, protection: KeyProtection::Hardware }
+    }
+    fn rng() -> impl CryptoRng {
+        rand_core::UnwrapErr(getrandom::SysRng)
+    }
+    /// A connection between two devices of one owner, with what each was told when it opened.
+    fn connected(is_old: [bool; 2]) -> ([Session; 2], [Vec<Step>; 2]) {
+        let new = NewIdentity::new(&device(1), &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+        let signature = key(3).sign(new.pending.to_sign()).unwrap();
+        let mut log = new.pending.finish(signature).unwrap();
+        let change = Change::Enroll { device: device(4).with_sealed_name(vec![4; 40]), policy: Policy::UNRESTRICTED };
+        let content = EntryContent { sequence: 1, previous: log.head(), claimed_time: 200, change };
+        let entry = bound_wire::UnsignedEntry::new(content);
+        let signed = |n: u8| Signed { by: Signer::Device(DeviceId::of(&key(n).public())), signature: key(n + 2).sign(entry.signed_bytes()).unwrap() };
+        let signatures = vec![signed(1), signed(4)];
+        log.append(entry.with_signatures(signatures)).unwrap();
+        let start = |role, n: u8, is_old| {
+            let me = Me { id: DeviceId::of(&key(n).public()), log: log.clone(), secrets: vec![new.secret.clone()], key: Arc::new(key(n)) };
+            let (mut session, steps) = Session::new(role, me, &mut rng(), Duration::ZERO);
+            if is_old {
+                session.connection.be_old();
+            }
+            (session, steps)
+        };
+        let ((phone, hello), (mac, answer)) = (start(Role::Connecting(0), 1, is_old[0]), start(Role::Listening, 4, is_old[1]));
+        let mut sides = [phone, mac];
+        let told = talk(&mut sides, [hello, answer]);
+        (sides, told)
+    }
+    fn talk(sides: &mut [Session; 2], mut waiting: [Vec<Step>; 2]) -> [Vec<Step>; 2] {
+        let mut told = [vec![], vec![]];
+        while let Some(from) = waiting.iter().position(|steps| !steps.is_empty()) {
+            match waiting[from].remove(0) {
+                Step::Send(bytes) => {
+                    let more = sides[1 - from].received(&bytes, Duration::ZERO);
+                    waiting[1 - from].extend(more);
+                }
+                step => told[from].push(step),
+            }
+        }
+        told
+    }
+
+    #[test]
+    fn the_list_of_people_goes_both_ways_in_one_piece_or_several() {
+        for size in [1, PEOPLE_RUN_BYTES, PEOPLE_RUN_BYTES + 1, 4 * PEOPLE_RUN_BYTES] {
+            let (mut sides, _) = connected([false, false]);
+            let list: Vec<u8> = (0..size).map(|n| n as u8).collect();
+            let sent = sides.each_mut().map(|side| side.send_people(&list));
+            assert_eq!(sent[0].len(), size.div_ceil(PEOPLE_RUN_BYTES));
+            assert_eq!(talk(&mut sides, sent), [vec![Step::People(list.clone())], vec![Step::People(list)]]);
+        }
+    }
+
+    /// Version 1 closes the connection when it gets a type that it doesn't know.
+    #[test]
+    fn an_older_version_never_hears_of_people() {
+        for is_old in [[true, false], [false, true], [true, true]] {
+            let (mut sides, told) = connected(is_old);
+            assert!(told.iter().all(|told| *told == [Step::Synced(Synced::Ready), Step::OtherIsCurrent]), "{told:?}");
+            assert!(sides.iter().all(|side| side.is_ready() && !side.shares_people()));
+            assert!(sides.iter_mut().all(|side| side.send_people(&[1; 100]).is_empty()));
+            // Everything else goes on.
+            let asked = sides[0].say_prekeys_left(PrekeysLeft { one_time: 0, fallback: None });
+            assert_eq!(talk(&mut sides, [asked, vec![]])[1], [Step::TopUp]);
+            let cancelled = sides[1].cancel(TransferId([1; 16]));
+            assert_eq!(talk(&mut sides, [vec![], cancelled])[0], [Step::Cancelled(TransferId([1; 16]))]);
+            // Someone who sends it anyway is cut off, as before.
+            let run = encode_people_run(&PeopleRun { position: 0, is_last: true, bytes: vec![1] });
+            let sent = sides[0].send(PEOPLE, &run);
+            assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Close]);
+        }
+    }
+
+    #[test]
+    fn runs_out_of_order_end_it() {
+        let run = |position, is_last| encode_people_run(&PeopleRun { position, is_last, bytes: vec![1; 10] });
+        for runs in [vec![run(5, true)], vec![run(0, false), run(0, false)], vec![run(0, false), run(20, true)]] {
+            let (mut sides, _) = connected([false, false]);
+            let sent = runs.iter().flat_map(|run| sides[0].send(PEOPLE, run)).collect();
+            assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Close]);
+        }
     }
 }

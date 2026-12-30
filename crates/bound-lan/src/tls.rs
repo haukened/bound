@@ -26,7 +26,8 @@ use crate::Broken;
 
 const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
 /// Both sides must name Bound's protocol, so its connections can't be confused with another's.
-const PROTOCOL: &[u8] = b"bound/1";
+/// The best comes first. Version 2 has more types of message, which version 1 would refuse.
+pub(crate) const PROTOCOLS: &[&[u8]] = &[b"bound/2", b"bound/1"];
 /// What comes before a P-256 public key in its standard encoding (SubjectPublicKeyInfo).
 const KEY_PREFIX: [u8; 26] = [
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
@@ -41,7 +42,7 @@ pub trait SigningKey: Send + Sync {
     fn sign(&self, message: &[u8]) -> Option<Signature>;
 }
 
-pub(crate) fn connect(key: Arc<dyn SigningKey>) -> Result<(rustls::Connection, Peer), Broken> {
+pub(crate) fn connect(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(rustls::Connection, Peer), Broken> {
     let (peer, provider) = (Peer::default(), Arc::new(aws_lc_rs::default_provider()));
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])
@@ -49,7 +50,7 @@ pub(crate) fn connect(key: Arc<dyn SigningKey>) -> Result<(rustls::Connection, P
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(peer.clone()))
         .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(certified(key))));
-    config.alpn_protocols = vec![PROTOCOL.into()];
+    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
     // Every connection proves both keys again.
     config.resumption = Resumption::disabled();
     config.enable_sni = false;
@@ -58,22 +59,27 @@ pub(crate) fn connect(key: Arc<dyn SigningKey>) -> Result<(rustls::Connection, P
     Ok((connection.into(), peer))
 }
 
-pub(crate) fn listen(key: Arc<dyn SigningKey>) -> Result<(rustls::Connection, Peer), Broken> {
+pub(crate) fn listen(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(rustls::Connection, Peer), Broken> {
     let (peer, provider) = (Peer::default(), Arc::new(aws_lc_rs::default_provider()));
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])
         .map_err(|_| Broken)?
         .with_client_cert_verifier(Arc::new(peer.clone()))
         .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(certified(key))));
-    config.alpn_protocols = vec![PROTOCOL.into()];
+    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
     let connection = ServerConnection::new(Arc::new(config)).map_err(|_| Broken)?;
     Ok((connection.into(), peer))
 }
 
-pub(crate) fn speaks_bound(tls: &rustls::Connection) -> bool {
-    tls.alpn_protocol() == Some(PROTOCOL)
+/// The version of Bound's protocol that both sides agreed on, if any.
+pub(crate) fn version(tls: &rustls::Connection) -> Option<u8> {
+    match tls.alpn_protocol()? {
+        b"bound/2" => Some(2),
+        b"bound/1" => Some(1),
+        _ => None,
+    }
 }
 
 fn certified(key: Arc<dyn SigningKey>) -> Arc<CertifiedKey> {

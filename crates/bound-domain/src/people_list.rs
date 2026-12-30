@@ -229,6 +229,11 @@ impl UncheckedPeople {
         Self(people)
     }
 
+    /// The list as it is, for a copy that this device had checked when it saved it.
+    pub fn as_kept(self) -> People {
+        self.0
+    }
+
     /// Leaves out what wasn't signed by a device that may change the list, going by the owner's log.
     /// Adding somebody takes the admin key, so that it needs the owner's presence.
     pub fn check(self, log: &IdentityLog) -> People {

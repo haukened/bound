@@ -6,11 +6,11 @@ mod files;
 use std::{path::Path, time::Duration};
 
 use bound_client::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, SavedLog, StoreError,
-    Transfer, TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LogHead, PeopleStore, PersonChange, Prekey, PrekeyBatch,
+    PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore,
 };
-use bound_domain::{DeviceId, EntryHash, Problem, PublicKey, TransferId, TransferState};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use bound_domain::{DeviceId, DeviceName, EntryHash, Number, PrekeyId, Problem, PublicKey, TransferId, TransferState};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use files::{FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file};
 
@@ -60,6 +60,45 @@ const UPGRADES: &[&str] = &[
         first_key BLOB NOT NULL CHECK (length(first_key) = 33),
         PRIMARY KEY (device, first_key)
     ) STRICT;",
+    "ALTER TABLE transfer ADD COLUMN with_person INTEGER NOT NULL DEFAULT 0 CHECK (with_person IN (0, 1));
+    CREATE TABLE people_list (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        version INTEGER NOT NULL,
+        secret INTEGER NOT NULL,
+        sealed BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE person (
+        id BLOB PRIMARY KEY CHECK (length(id) = 32),
+        notes_sent INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE person_note (
+        person BLOB NOT NULL CHECK (length(person) = 32),
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        number INTEGER NOT NULL,
+        time INTEGER NOT NULL,
+        read_at INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        seen_sequence INTEGER NOT NULL,
+        seen_head BLOB NOT NULL CHECK (length(seen_head) = 32),
+        seen_nearby INTEGER,
+        PRIMARY KEY (person, device)
+    ) STRICT;
+    CREATE TABLE person_prekey (
+        person BLOB NOT NULL CHECK (length(person) = 32),
+        id BLOB NOT NULL CHECK (length(id) = 16),
+        sender BLOB CHECK (length(sender) = 32),
+        time INTEGER NOT NULL,
+        secret INTEGER NOT NULL,
+        sealed BLOB NOT NULL,
+        PRIMARY KEY (person, id)
+    ) STRICT;
+    CREATE TABLE known_removal (
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        person BLOB NOT NULL CHECK (length(person) = 32),
+        number INTEGER NOT NULL,
+        PRIMARY KEY (device, person)
+    ) STRICT;
+    CREATE TABLE knows_people (device BLOB PRIMARY KEY CHECK (length(device) = 32)) STRICT;",
 ];
 
 /// A client's data in a SQLite file.
@@ -75,17 +114,19 @@ impl SqliteStore {
         // Saved means saved, even if the power goes out. On Apple systems that needs the second line.
         db.pragma_update(None, "synchronous", "full").map_err(failed)?;
         db.pragma_update(None, "fullfsync", true).map_err(failed)?;
-        upgrade(&mut db)?;
+        // A destroyed key must be gone from the file too.
+        db.pragma_update_and_check(None, "secure_delete", true, |_| Ok(())).map_err(failed)?;
+        upgrade(&mut db, UPGRADES)?;
         Ok(Self(db))
     }
 }
 
-fn upgrade(db: &mut Connection) -> Result<(), StoreError> {
+fn upgrade(db: &mut Connection, upgrades: &[&str]) -> Result<(), StoreError> {
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
     let version: u32 = change.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(failed)?;
     let application: i32 = change.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(failed)?;
     // A version above ours was made by a newer Bound, and must not be touched.
-    let steps = usize::try_from(version).ok().and_then(|v| UPGRADES.get(v..)).ok_or(StoreError::Damaged)?;
+    let steps = usize::try_from(version).ok().and_then(|v| upgrades.get(v..)).ok_or(StoreError::Damaged)?;
     if version > 0 && application != APPLICATION_ID {
         return Err(StoreError::Damaged);
     }
@@ -94,7 +135,7 @@ fn upgrade(db: &mut Connection) -> Result<(), StoreError> {
             change.execute_batch(step).map_err(failed)?;
         }
         change.pragma_update(None, "application_id", APPLICATION_ID).map_err(failed)?;
-        change.pragma_update(None, "user_version", UPGRADES.len() as u32).map_err(failed)?;
+        change.pragma_update(None, "user_version", upgrades.len() as u32).map_err(failed)?;
     }
     change.commit().map_err(failed)
 }
@@ -160,20 +201,7 @@ impl PrekeyStore for SqliteStore {
 
     fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
         let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
-        let time = i64::try_from(batch.time).unwrap_or(i64::MAX);
-        // Not by its time, since the other device's clock can be set back.
-        let Some(first) = batch.prekeys.first() else { return Ok(()) };
-        let note = "INSERT INTO prekey_batch (device, first_key) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
-        if change.execute(note, params![device.0, first.0.as_bytes()]).map_err(failed)? == 0 {
-            return Ok(());
-        }
-        if batch.is_fallback {
-            change.execute("DELETE FROM prekey WHERE device = ?1 AND is_fallback", params![device.0]).map_err(failed)?;
-        }
-        for prekey in &batch.prekeys {
-            let sql = "INSERT INTO prekey (device, key, time, is_fallback) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING";
-            change.execute(sql, params![device.0, prekey.0.as_bytes(), time, batch.is_fallback]).map_err(failed)?;
-        }
+        keep_batch(&change, device, batch).map_err(failed)?;
         change.commit().map_err(failed)
     }
 
@@ -190,6 +218,154 @@ impl PrekeyStore for SqliteStore {
         }
         key.map(|key| PublicKey::from_compressed(key).map(Prekey).map_err(|_| StoreError::Damaged)).transpose()
     }
+}
+
+fn keep_batch(change: &Transaction, device: DeviceId, batch: &PrekeyBatch) -> rusqlite::Result<()> {
+    let time = i64::try_from(batch.time).unwrap_or(i64::MAX);
+    // Not by its time, since the other device's clock can be set back.
+    let Some(first) = batch.prekeys.first() else { return Ok(()) };
+    let note = "INSERT INTO prekey_batch (device, first_key) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+    if change.execute(note, params![device.0, first.0.as_bytes()])? == 0 {
+        return Ok(());
+    }
+    if batch.is_fallback {
+        change.execute("DELETE FROM prekey WHERE device = ?1 AND is_fallback", params![device.0])?;
+    }
+    for prekey in &batch.prekeys {
+        let sql = "INSERT INTO prekey (device, key, time, is_fallback) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING";
+        change.execute(sql, params![device.0, prekey.0.as_bytes(), time, batch.is_fallback])?;
+    }
+    Ok(())
+}
+
+impl PeopleStore for SqliteStore {
+    fn people(&self) -> Result<Option<(u64, SavedPeople)>, StoreError> {
+        let read = |row: &rusqlite::Row| Ok((unsigned(row, 0)?, SavedPeople { secret: position(row, 1)?, sealed: row.get(2)? }));
+        self.0.query_row("SELECT version, secret, sealed FROM people_list", [], read).optional().map_err(failed)
+    }
+
+    fn save_people(
+        &mut self,
+        expected: Option<u64>,
+        people: &SavedPeople,
+        removed: &[EntryHash],
+        changes: Option<&PersonChange>,
+    ) -> Result<u64, StoreError> {
+        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let version = expected.unwrap_or_default() + 1;
+        let values = params![version as i64, people.secret as i64, people.sealed, version as i64 - 1];
+        let sql = if expected.is_some() {
+            "UPDATE people_list SET version = ?1, secret = ?2, sealed = ?3 WHERE version = ?4"
+        } else {
+            "INSERT INTO people_list (only_row, version, secret, sealed) VALUES (?4 + 1, ?1, ?2, ?3) ON CONFLICT DO NOTHING"
+        };
+        if change.execute(sql, values).map_err(failed)? == 0 {
+            return Err(StoreError::Changed);
+        }
+        if let Some(new) = changes {
+            keep_person(&change, new).map_err(failed)?;
+        }
+        for person in removed {
+            forget_person(&change, person).map_err(failed)?;
+        }
+        change.commit().map_err(failed)?;
+        Ok(version)
+    }
+
+    fn last_notes(&self, person: EntryHash) -> Result<Vec<LastNote>, StoreError> {
+        let sql = "SELECT device, number, time, read_at, name, seen_sequence, seen_head, seen_nearby FROM person_note
+            WHERE person = ?1 ORDER BY device";
+        let mut query = self.0.prepare(sql).map_err(failed)?;
+        let read = |row: &rusqlite::Row| {
+            let name: String = row.get(4)?;
+            Ok(LastNote {
+                device: DeviceId(row.get(0)?),
+                number: unsigned(row, 1)?,
+                time: unsigned(row, 2)?,
+                read_at: unsigned(row, 3)?,
+                name: DeviceName::new(&name).ok_or(rusqlite::Error::InvalidQuery)?,
+                seen_log: LogHead { sequence: unsigned(row, 5)?, hash: EntryHash(row.get(6)?) },
+                seen_nearby: row.get::<_, Option<i64>>(7)?.and_then(|number| Number::new(number as u64)),
+            })
+        };
+        query.query_map(params![person.0], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn notes_sent(&self) -> Result<Vec<(EntryHash, u64)>, StoreError> {
+        let mut query = self.0.prepare("SELECT id, notes_sent FROM person ORDER BY id").map_err(failed)?;
+        let read = |row: &rusqlite::Row| Ok((EntryHash(row.get(0)?), unsigned(row, 1)?));
+        query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn person_prekey(&self, person: EntryHash, id: PrekeyId) -> Result<Option<SealedPrekey>, StoreError> {
+        let sql = "SELECT sender, time, secret, sealed FROM person_prekey WHERE person = ?1 AND id = ?2";
+        let read = |row: &rusqlite::Row| {
+            let sender: Option<[u8; 32]> = row.get(0)?;
+            Ok(SealedPrekey { id, sender: sender.map(DeviceId), time: unsigned(row, 1)?, secret: position(row, 2)?, sealed: row.get(3)? })
+        };
+        self.0.query_row(sql, params![person.0, id.0], read).optional().map_err(failed)
+    }
+
+    fn known_removals(&self) -> Result<Vec<(DeviceId, Removals)>, StoreError> {
+        let mut query = self.0.prepare("SELECT device FROM knows_people ORDER BY device").map_err(failed)?;
+        let devices: Vec<_> = query.query_map([], |row| row.get(0).map(DeviceId)).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)?;
+        let mut query = self.0.prepare("SELECT person, number FROM known_removal WHERE device = ?1 ORDER BY person").map_err(failed)?;
+        let read = |row: &rusqlite::Row| Ok((EntryHash(row.get(0)?), Number::new(unsigned(row, 1)?).ok_or(rusqlite::Error::InvalidQuery)?));
+        let mut removals = |device: DeviceId| Ok((device, query.query_map(params![device.0], read)?.collect::<Result<_, _>>()?));
+        devices.into_iter().map(&mut removals).collect::<rusqlite::Result<_>>().map_err(failed)
+    }
+
+    fn note_known_removals(&mut self, device: DeviceId, removals: &Removals) -> Result<(), StoreError> {
+        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        change.execute("INSERT INTO knows_people (device) VALUES (?1) ON CONFLICT DO NOTHING", params![device.0]).map_err(failed)?;
+        change.execute("DELETE FROM known_removal WHERE device = ?1", params![device.0]).map_err(failed)?;
+        for (person, number) in removals {
+            let sql = "INSERT INTO known_removal (device, person, number) VALUES (?1, ?2, ?3)";
+            change.execute(sql, params![device.0, person.0, number.get() as i64]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
+    }
+}
+
+fn keep_person(change: &Transaction, new: &PersonChange) -> rusqlite::Result<()> {
+    let PersonChange { person, note, prekeys, sent, own_prekeys } = new;
+    let sql = "INSERT INTO person (id, notes_sent) VALUES (?1, ?2) ON CONFLICT DO UPDATE SET notes_sent = max(notes_sent, excluded.notes_sent)";
+    change.execute(sql, params![person.0, *sent as i64])?;
+    let sql = "INSERT OR REPLACE INTO person_note (person, device, number, time, read_at, name, seen_sequence, seen_head, seen_nearby)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+    let [number, time, read_at, sequence] = [note.number, note.time, note.read_at, note.seen_log.sequence].map(|number| number as i64);
+    let seen_nearby = note.seen_nearby.map(|number| number.get() as i64);
+    change.execute(sql, params![person.0, note.device.0, number, time, read_at, note.name.as_str(), sequence, note.seen_log.hash.0, seen_nearby])?;
+    if let Some(batch) = prekeys {
+        keep_batch(change, note.device, batch)?;
+    }
+    for SealedPrekey { id, sender, time, secret, sealed } in own_prekeys {
+        let sql = "INSERT INTO person_prekey (person, id, sender, time, secret, sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+        change.execute(sql, params![person.0, id.0, sender.map(|sender| sender.0), *time as i64, *secret as i64, sealed])?;
+    }
+    Ok(())
+}
+
+fn forget_person(change: &Transaction, person: &EntryHash) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM prekey WHERE device IN (SELECT device FROM person_note WHERE person = ?1)",
+        "DELETE FROM prekey_batch WHERE device IN (SELECT device FROM person_note WHERE person = ?1)",
+        "DELETE FROM person_note WHERE person = ?1",
+        "DELETE FROM person_prekey WHERE person = ?1",
+    ] {
+        change.execute(sql, params![person.0])?;
+    }
+    Ok(())
+}
+
+/// SQLite's numbers have a sign. Every bit is kept, because some of these come from other people.
+fn unsigned(row: &rusqlite::Row, column: usize) -> rusqlite::Result<u64> {
+    row.get::<_, i64>(column).map(|number| number as u64)
+}
+
+fn position(row: &rusqlite::Row, column: usize) -> rusqlite::Result<usize> {
+    let number: i64 = row.get(column)?;
+    usize::try_from(number).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, number))
 }
 
 impl TransferStore for SqliteStore {
@@ -334,5 +510,63 @@ fn failed(error: rusqlite::Error) -> StoreError {
             | ErrorCode::SystemIoFailure,
         ) => StoreError::Unavailable,
         _ => StoreError::Damaged,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use bound_client::store_tests::sample;
+
+    use super::*;
+
+    /// How many steps v0.2 has.
+    const V0_2: usize = 6;
+
+    #[test]
+    fn data_from_v0_2_stays_and_v0_2_refuses_the_new_file() {
+        let path = std::env::temp_dir().join(format!("bound-store-upgrade-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = Connection::open(&path).unwrap();
+        upgrade(&mut db, &UPGRADES[..V0_2]).unwrap();
+        let mut old = SqliteStore(db);
+        let (device, contact) = (DeviceId([1; 32]), Contact { time: 7, head: Some(EntryHash([2; 32])) });
+        old.save(None, sample(1)).unwrap();
+        old.note_contact(device, contact).unwrap();
+        old.note_conflicting(vec![3; 9]).unwrap();
+        old.0
+            .execute_batch(
+                "INSERT INTO prekey VALUES (zeroblob(32), zeroblob(33), 5, 0);
+                INSERT INTO prekey_batch VALUES (zeroblob(32), zeroblob(33));
+                INSERT INTO transfer VALUES (zeroblob(16), 1, zeroblob(32), 'Photo.heic', 'image/heic', 9, 10, 11, 1, x'01', NULL, 0);",
+            )
+            .unwrap();
+        let rows = |store: &SqliteStore| {
+            let read = |table: &str| {
+                let sql = format!("SELECT * FROM {table}");
+                let mut query = store.0.prepare(&sql).unwrap();
+                let columns = query.column_count();
+                let read = |row: &rusqlite::Row| (0..columns).map(|n| row.get::<_, rusqlite::types::Value>(n)).collect::<Result<Vec<_>, _>>();
+                query.query_map([], read).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+            };
+            ["identity", "contact", "conflict", "prekey", "prekey_batch", "transfer"].map(read)
+        };
+        let mut before = rows(&old);
+        assert!(before.iter().all(|rows| rows.len() == 1));
+        drop(old);
+
+        let new = SqliteStore::open(&path).unwrap();
+        // No transfer was with a person.
+        before[5][0].push(rusqlite::types::Value::Integer(0));
+        assert_eq!(rows(&new), before);
+        assert_eq!((new.load(), new.contacts()), (Ok(Some(sample(1))), Ok(vec![(device, contact)])));
+        assert_eq!((new.people(), new.notes_sent(), new.known_removals()), (Ok(None), Ok(vec![]), Ok(vec![])));
+        drop(new);
+
+        assert_eq!(upgrade(&mut Connection::open(&path).unwrap(), &UPGRADES[..V0_2]), Err(StoreError::Damaged));
+        assert!(SqliteStore::open(&path).unwrap().load().unwrap().is_some(), "and leaves it alone");
+        for ending in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+        }
     }
 }

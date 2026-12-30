@@ -693,7 +693,7 @@ pub(crate) fn problem(status: u16, body: &[u8]) -> RelayProblem {
     }
 }
 
-fn shown(relay: &str) -> String {
+pub(crate) fn shown(relay: &str) -> String {
     relay.strip_prefix("https://").unwrap_or(relay).into()
 }
 

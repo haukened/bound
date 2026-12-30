@@ -1,14 +1,16 @@
-//! Adding a device. The app moves bytes and shows screens; [`Pairing`] says when.
+//! Adding a device or a person. The app moves bytes and shows screens; [`Pairing`] says when.
 use std::{
     net::IpAddr,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-use bound_client::{Ending, PairingSession, Party, Step, UnreadableCode, read_device_code};
-use bound_domain::{Address, DeviceCode, DeviceName, IdentityLog, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
+use bound_client::{
+    Adding, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code, read_relay_code,
+};
+use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
 
-use crate::{BoundError, BoundStore, DeviceKeys, Identity, NewSecret, number, rng};
+use crate::{BoundError, BoundStore, DeviceKeys, DeviceSigner, Identity, NewSecret, nearby::unix_now, number, people::change, rng};
 
 /// Why a scanned code can't be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -17,8 +19,10 @@ pub enum CodeError {
     NotBound,
     /// It needs a newer version of Bound.
     NewerVersion,
-    /// It's for adding a person, not a device.
+    /// It's for adding a person, not a device. Show the full-screen warning.
     ForPerson,
+    /// It's for adding a device, not a person. Show the full-screen warning.
+    ForDevice,
     /// It can't be read, or not all eight digits are there.
     Damaged,
     /// Both devices are already set up, so neither can join the other.
@@ -64,7 +68,14 @@ pub enum PairingStep {
         /// What it calls itself.
         name: String,
     },
-    /// Show that this device must approve.
+    /// Ask whether to add this person. Then call `accept` or `cancel`.
+    AskToAddPerson {
+        /// What they call themselves.
+        name: String,
+        /// Whether they're there already. Adding them again only renews the keys.
+        is_known: bool,
+    },
+    /// Show that this device, or the person with this name, must approve.
     WaitFor {
         /// What it calls itself.
         name: String,
@@ -79,7 +90,8 @@ pub enum PairingStep {
         /// Empty if there are no new ones.
         secrets: Vec<NewSecret>,
     },
-    /// The device is added. On the new device, keep the session until the connection closes.
+    /// The device or person is added. Keep the session for a few seconds or until the connection
+    /// closes, so that the other device hears it too.
     Finished,
     /// The session is over without success.
     Ended {
@@ -103,8 +115,15 @@ pub enum PairingEnding {
     Expired,
     /// The other device stopped, or broke the rules.
     Failed,
-    /// The new device is listed, but never said that it finished.
+    /// The new device is listed, but never said that it finished. With a person: they're listed here,
+    /// but may not have this owner. Adding them again repairs it.
     Unfinished,
+    /// The person's code belongs to this owner.
+    Yourself,
+    /// There are 100 people already.
+    TooManyPeople,
+    /// The person's device list has two histories, which only they can settle.
+    TwoHistories,
 }
 
 /// An address to connect to.
@@ -133,6 +152,18 @@ pub struct PairingParty(PartyData);
 enum PartyData {
     Existing { identity: Arc<Identity>, name: DeviceName },
     New { me: NewDevice, name: DeviceName },
+    Person(Box<Adding>, Keeper),
+}
+
+/// Somebody who was just added.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AddedPerson {
+    /// Their identity's ID.
+    pub id: Vec<u8>,
+    /// What they call themselves.
+    pub name: String,
+    /// The IDs of others who are shown with the same name: "Did they replace one of these?"
+    pub same_name: Vec<Vec<u8>>,
 }
 
 #[uniffi::export]
@@ -151,6 +182,19 @@ impl PairingParty {
         let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
         Ok(Arc::new(Self(PartyData::New { me: keys.to_device()?, name })))
     }
+
+    /// The owner adds a person. Make a new one for every attempt. `NotAllowed` if this device has a
+    /// limit or was removed, or if the owner's devices are in conflict. `Invalid` if the owner has no
+    /// name yet: see `set_own_name`.
+    #[uniffi::constructor]
+    pub fn person(identity: Arc<Identity>, store: &BoundStore, signer: Arc<dyn DeviceSigner>) -> Result<Arc<Self>, BoundError> {
+        if !identity.can_change_devices() || identity.conflicting.is_some() {
+            return Err(BoundError::NotAllowed);
+        }
+        let keeper = identity.keeper(signer);
+        let people = change(store, keeper.clone(), |_| Ok(()))?;
+        Ok(Arc::new(Self(PartyData::Person(Box::new(Adding::new(people)?), keeper))))
+    }
 }
 
 impl PairingParty {
@@ -160,30 +204,40 @@ impl PairingParty {
                 Party::Existing { me: identity.me, name, log: identity.log.clone(), secrets: identity.secrets.clone() }
             }
             PartyData::New { me, name } => Party::New { me, name },
+            PartyData::Person(adding, _) => Party::Person(adding),
         }
     }
 
-    fn start(&self, session: PairingSession, code: Option<DeviceCode>, started: Instant) -> Arc<Pairing> {
-        let before = match &self.0 {
-            PartyData::Existing { identity, .. } => Some(identity.log.clone()),
-            PartyData::New { .. } => None,
+    fn start(&self, session: PairingSession, code: Option<Invitation>, started: Instant) -> Arc<Pairing> {
+        let (before, keeper) = match &self.0 {
+            PartyData::Existing { identity, .. } => (Some(identity.log.clone()), None),
+            PartyData::New { .. } => (None, None),
+            PartyData::Person(_, keeper) => (None, Some(keeper.clone())),
         };
-        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, to_save: None })))
+        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, keeper, to_save: None, added: None })))
     }
 }
 
-/// One attempt to add a device.
+/// One attempt to add a device or a person.
 #[derive(uniffi::Object)]
 pub struct Pairing(Mutex<Running>);
 
 struct Running {
     session: PairingSession,
     /// The scanned code.
-    code: Option<DeviceCode>,
+    code: Option<Invitation>,
     started: Instant,
     /// The log this device had saved when the session started.
     before: Option<IdentityLog>,
-    to_save: Option<IdentityLog>,
+    /// Only for adding a person.
+    keeper: Option<Keeper>,
+    to_save: Option<ToSave>,
+    added: Option<AddedPerson>,
+}
+
+enum ToSave {
+    Log(IdentityLog),
+    Person(Box<NewPerson>),
 }
 
 #[uniffi::export]
@@ -205,17 +259,26 @@ impl Pairing {
     /// Uses the text of a scanned QR code.
     #[uniffi::constructor]
     pub fn scanned(party: &PairingParty, text: &str) -> Result<Arc<Self>, CodeError> {
-        let code = read_device_code(text).map_err(|error| match error {
+        let unreadable = |error| match error {
             UnreadableCode::NotBound => CodeError::NotBound,
             UnreadableCode::NewerVersion => CodeError::NewerVersion,
+            // It adds nobody.
+            UnreadableCode::OtherPurpose if read_relay_code(text) != Err(UnreadableCode::OtherPurpose) => CodeError::NotBound,
+            UnreadableCode::OtherPurpose if matches!(party.0, PartyData::Person(..)) => CodeError::ForDevice,
             UnreadableCode::OtherPurpose => CodeError::ForPerson,
             UnreadableCode::Damaged => CodeError::Damaged,
-        })?;
+        };
+        if let PartyData::Person(adding, _) = &party.0 {
+            let code = read_person_code(text).map_err(unreadable)?;
+            let session = PairingSession::scanned_person((**adding).clone(), &code, &mut rng(), Duration::ZERO).map_err(|_| CodeError::Damaged)?;
+            return Ok(party.start(session, Some(code.invitation), Instant::now()));
+        }
+        let code = read_device_code(text).map_err(unreadable)?;
         let session = PairingSession::scanned(party.party(), &code, &mut rng(), Duration::ZERO).map_err(|same| match same.0 {
             Role::Existing => CodeError::BothSetUp,
             Role::New => CodeError::NeitherSetUp,
         })?;
-        Ok(party.start(session, Some(code), Instant::now()))
+        Ok(party.start(session, Some(code.invitation), Instant::now()))
     }
 
     /// Uses eight digits someone typed.
@@ -260,7 +323,7 @@ impl Pairing {
     pub fn nearby_addresses(&self, networks: Vec<AttachedNetwork>) -> Vec<PairingAddress> {
         let networks: Vec<_> = networks.iter().filter_map(|n| Network::new(n.ip.parse().ok()?, n.prefix).ok()).collect();
         let running = self.lock();
-        let nearby = running.code.iter().flat_map(|code| code.invitation.nearby(&networks));
+        let nearby = running.code.iter().flat_map(|invitation| invitation.nearby(&networks));
         nearby.map(|address| PairingAddress { ip: address.ip().to_string(), port: address.port() }).collect()
     }
 
@@ -292,25 +355,51 @@ impl Pairing {
     /// The bytes are signed, using ECDSA and SHA-256. Takes Apple's 64-byte `rawRepresentation`.
     pub fn signed(&self, signature: Vec<u8>) -> Vec<PairingStep> {
         self.with(|session, _| match signature.try_into() {
-            Ok(signature) => session.signed(Signature(signature)),
+            Ok(signature) => session.signed(Signature(signature), &mut rng()),
             Err(_) => session.cancel(),
         })
     }
 
-    /// The keychain has everything from `Save`. Saves the log, which makes the change final here.
+    /// The keychain has everything from `Save`. Saves the log or the person, which makes the change final
+    /// here.
     pub fn save(&self, store: &BoundStore) -> Result<Vec<PairingStep>, BoundError> {
         let mut running = self.lock();
-        let log = running.to_save.take().ok_or(BoundError::Finished)?;
-        bound_client::save_identity(&mut *store.lock(), running.before.as_ref(), &log)?;
-        running.before = Some(log);
+        match (running.to_save.take().ok_or(BoundError::Finished)?, &running.keeper) {
+            (ToSave::Person(new), Some(keeper)) => running.added = Some(save_person(store, keeper, &new)?),
+            (ToSave::Log(log), _) => {
+                bound_client::save_identity(&mut *store.lock(), running.before.as_ref(), &log)?;
+                running.before = Some(log);
+            }
+            _ => return Err(BoundError::Finished),
+        }
         let steps = running.session.saved();
         Ok(running.translate(steps))
+    }
+
+    /// The person who was added, once `save` has returned.
+    pub fn added_person(&self) -> Option<AddedPerson> {
+        self.lock().added.clone()
     }
 
     /// The user said no, left, or didn't confirm that it's them, or saving failed.
     pub fn cancel(&self) -> Vec<PairingStep> {
         self.with(|session, _| session.cancel())
     }
+}
+
+fn save_person(store: &BoundStore, keeper: &Keeper, new: &NewPerson) -> Result<AddedPerson, BoundError> {
+    let mut store = store.lock();
+    let mut people = OwnPeople::load(&*store, keeper.clone())?;
+    people.renew(unix_now(), &mut rng())?;
+    people.add(new);
+    people.save(&mut *store, Some(new), &mut rng())?;
+    let shown = |id: &EntryHash| {
+        let details = people.everybody().get(id)?.details.as_ref()?.details.content();
+        Some(details.own_name_for_them.as_ref().unwrap_or(&details.name).as_str())
+    };
+    let others = people.everybody().iter().map(|(id, _)| id).filter(|id| **id != new.person);
+    let same_name = others.filter(|id| shown(id) == Some(new.name.as_str())).map(|id| id.0.into()).collect();
+    Ok(AddedPerson { id: new.person.0.into(), name: new.name.as_str().into(), same_name })
 }
 
 impl Pairing {
@@ -344,14 +433,19 @@ impl Running {
                 PairingStep::AskToAdd { name: name.as_str().into(), in_hardware: protection == KeyProtection::Hardware }
             }
             Step::AskToJoin(name) => PairingStep::AskToJoin { name: name.as_str().into() },
+            Step::AskToAddPerson { name, is_known } => PairingStep::AskToAddPerson { name: name.as_str().into(), is_known },
             Step::WaitFor(name) => PairingStep::WaitFor { name: name.as_str().into() },
             Step::Sign(bytes) => PairingStep::Sign { bytes },
             Step::SaveLog(log) => {
-                self.to_save = Some(log);
+                self.to_save = Some(ToSave::Log(log));
+                PairingStep::Save { secrets: Vec::new() }
+            }
+            Step::SavePerson(new) => {
+                self.to_save = Some(ToSave::Person(new));
                 PairingStep::Save { secrets: Vec::new() }
             }
             Step::SaveIdentity { log, secrets } => {
-                self.to_save = Some(log);
+                self.to_save = Some(ToSave::Log(log));
                 let numbered = secrets.iter().enumerate();
                 PairingStep::Save { secrets: numbered.map(|(n, s)| NewSecret { number: number(n), bytes: s.0.to_vec() }).collect() }
             }
@@ -365,6 +459,9 @@ impl Running {
                     Ending::Expired => PairingEnding::Expired,
                     Ending::Failed => PairingEnding::Failed,
                     Ending::Unfinished => PairingEnding::Unfinished,
+                    Ending::Yourself => PairingEnding::Yourself,
+                    Ending::TooManyPeople => PairingEnding::TooManyPeople,
+                    Ending::TwoHistories => PairingEnding::TwoHistories,
                 },
             },
         }

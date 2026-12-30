@@ -77,14 +77,19 @@ impl Number {
         let before = previous.map_or(0, |number| number.0 as u32);
         // The count goes on after a removal, so that who knew more then still does. Half of the
         // range is far more than anybody needs.
-        let is_same = previous.is_some_and(|number| number.0 >> 32 == removals);
+        let is_same = previous.is_some_and(|number| number.removals() == removals);
         let count = if is_same { before.checked_add(1)? } else { before.min(1 << 31) + 1 };
         Some(Self(removals << 32 | u64::from(count)))
     }
 
+    /// How many devices the owner had removed by then.
+    pub fn removals(self) -> u64 {
+        self.0 >> 32
+    }
+
     /// Whether a device with this log could have used it.
     pub fn fits(self, log: &IdentityLog) -> bool {
-        self.0 >> 32 <= removals(log)
+        self.removals() <= removals(log)
     }
 }
 

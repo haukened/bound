@@ -1,6 +1,8 @@
 //! Shared by the tests.
 // Each test file uses only some of these.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, dead_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic, dead_code)]
+
+pub mod owners;
 
 use core::time::Duration;
 

@@ -68,7 +68,7 @@ final class OtherDevice {
             }
             switch forThem.removeFirst() {
             case .send(_, let bytes): forMe += mine.received(connection: 1, bytes: bytes)
-            case .askToAdd, .askToJoin: forThem += theirs.accept(now: UInt64(Date.now.timeIntervalSince1970))
+            case .askToAdd, .askToJoin, .askToAddPerson: forThem += theirs.accept(now: UInt64(Date.now.timeIntervalSince1970))
             case .sign(let bytes): forThem += theirs.signed(signature: try await sign(bytes))
             case .save(let secrets): forThem += try await save(theirs, secrets)
             case .ended(let ending): self.ending = ending
@@ -205,7 +205,7 @@ final class OtherDevice {
         switch step {
         case .send(let connection, let bytes): link?.send(bytes, on: connection)
         case .close(let connection): link?.close(connection)
-        case .askToAdd(let name, _), .askToJoin(let name):
+        case .askToAdd(let name, _), .askToJoin(let name), .askToAddPerson(let name, _):
             askedAbout = name
             return pairing.accept(now: UInt64(Date.now.timeIntervalSince1970))
         case .sign(let bytes): return pairing.signed(signature: try! sign(bytes))

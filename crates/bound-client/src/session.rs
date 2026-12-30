@@ -1,20 +1,24 @@
-//! Adding a device, from showing or scanning a code until both devices are done.
+//! Adding a device or a person, from showing or scanning a code until both sides are done.
 //!
 //! The platform opens connections, moves bytes, shows screens and signs. A [`PairingSession`]
 //! decides everything else, and answers each event with the [`Step`]s to carry out, in order.
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::time::Duration;
 
 use bound_domain::{
-    Address, DeviceCode, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, Role, SessionId, Signature, TypedCode,
+    Address, DeviceCode, DeviceId, DeviceName, IdentityLog, KeyProtection, NewDevice, OwnerSecret, PersonCode, Policy, Role, SessionId, Signature,
+    TypedCode,
 };
-use bound_wire::{EnrollmentMessage, Frame, FrameReader, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment, write_frame};
+use bound_wire::{
+    EnrollmentMessage, Frame, FrameReader, MAX_ENROLLMENT_BYTES, PersonMessage, decode_enrollment, decode_person_message, encode_enrollment,
+    encode_person_message, write_frame,
+};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AfterProof, AfterShare, Approval, ApprovalStep, Channel, Connected, Failed, Joining, JoiningStep, Purpose, Refused, ShownCode, ShownDigits,
-    TypedAttempt, join_device, pairing::SESSION_LASTS,
+    Adding, AddingStep, AfterProof, AfterShare, Approval, ApprovalStep, CannotAdd, Channel, Connected, Failed, Joining, JoiningStep, NewPerson,
+    Purpose, Refused, ShownCode, ShownDigits, TypedAttempt, join_device, join_person, pairing::SESSION_LASTS,
 };
 
 /// The platform's number for a connection. Never use one twice in a session.
@@ -63,14 +67,17 @@ pub enum Party {
         /// Its name.
         name: DeviceName,
     },
+    /// It adds a person, whose device does the same.
+    Person(Box<Adding>),
 }
 
 impl Party {
-    /// Its part in adding a device.
-    pub fn role(&self) -> Role {
-        match self {
-            Self::Existing { .. } => Role::Existing,
-            Self::New { .. } => Role::New,
+    /// What the code is for if this device shows it, or otherwise if the other does.
+    fn purpose(&self, showing: bool) -> Purpose {
+        match (self, showing) {
+            (Self::Person(_), _) => Purpose::AddPerson,
+            (Self::Existing { .. }, true) | (Self::New { .. }, false) => Purpose::AddDevice(Role::Existing),
+            (Self::Existing { .. }, false) | (Self::New { .. }, true) => Purpose::AddDevice(Role::New),
         }
     }
 }
@@ -93,7 +100,14 @@ pub enum Step {
     },
     /// Ask whether to join this device. Then call [`PairingSession::accept`] or [`PairingSession::cancel`].
     AskToJoin(DeviceName),
-    /// Show that this device must approve.
+    /// Ask whether to add this person. Then call [`PairingSession::accept`] or [`PairingSession::cancel`].
+    AskToAddPerson {
+        /// What they call themselves.
+        name: DeviceName,
+        /// Whether they're one of the owner's people already. Then both get new keys.
+        is_known: bool,
+    },
+    /// Show that this device, or the person with this name, must approve.
     WaitFor(DeviceName),
     /// Sign these bytes with the admin key. Then call [`PairingSession::signed`].
     Sign(Vec<u8>),
@@ -106,8 +120,10 @@ pub enum Step {
         /// The owner's secrets, oldest first.
         secrets: Vec<OwnerSecret>,
     },
-    /// Both devices have saved. On the new device, keep the session until the other closes the
-    /// connection, so that it hears this too.
+    /// Add this person to the list and save it. Then call [`PairingSession::saved`].
+    SavePerson(Box<NewPerson>),
+    /// Both devices have saved. On the new device, and on the one that scanned or typed a person's
+    /// code, keep the session until the other closes the connection, so that it hears this too.
     Finished,
     /// The session is over without success. Connections are already being closed.
     Ended(Ending),
@@ -128,19 +144,25 @@ pub enum Ending {
     Expired,
     /// The other device stopped, or broke the rules.
     Failed,
-    /// The new device is in the log, but never said that it finished.
+    /// The new device is in the log, but never said that it finished. Or the person is saved here,
+    /// but maybe not the reverse, and adding them again repairs it.
     Unfinished,
+    /// The person at the other end is this owner.
+    Yourself,
+    /// There are as many people as there can be.
+    TooManyPeople,
+    /// The person's log has two histories, which only they can settle.
+    TwoHistories,
 }
 
 /// The code can't work between these two devices, because both are in an identity or neither is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SameRole(pub Role);
 
-/// One attempt to add a device.
+/// One attempt to add a device or a person.
 pub struct PairingSession {
     code: Code,
     enrollment: Enrollment,
-    name: DeviceName,
     /// The other device's name.
     other: Option<DeviceName>,
     channel: Option<Channel>,
@@ -179,26 +201,27 @@ enum Typed {
 }
 
 enum Enrollment {
-    Existing { approval: Approval, log: IdentityLog, secrets: Vec<OwnerSecret>, added: bool },
-    New { joining: Joining, joined: bool },
+    Existing { approval: Approval, log: IdentityLog, secrets: Vec<OwnerSecret>, added: bool, name: DeviceName },
+    New { joining: Joining, joined: bool, name: DeviceName },
+    Person(Box<Adding>),
 }
 
 impl PairingSession {
     /// Shows a QR code.
     pub fn show_code(party: Party, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
-        let shown = ShownCode::new(Purpose::AddDevice(party.role()), rng, now)?;
+        let shown = ShownCode::new(party.purpose(true), rng, now)?;
         Ok(Self::new(Code::Shown(shown), party, true, now))
     }
 
     /// Shows eight digits.
     pub fn show_digits(party: Party, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
-        let shown = ShownDigits::new(Purpose::AddDevice(party.role()), rng, now)?;
+        let shown = ShownDigits::new(party.purpose(true), rng, now)?;
         Ok(Self::new(Code::ShownDigits { shown, guesser: None }, party, true, now))
     }
 
-    /// Uses a scanned QR code.
+    /// Uses a scanned QR code that adds a device.
     pub fn scanned(party: Party, code: &DeviceCode, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, SameRole> {
-        if code.role == party.role() {
+        if party.purpose(false) != Purpose::AddDevice(code.role) {
             return Err(SameRole(code.role));
         }
         let mut session = Self::new(Code::Scanned { session: code.invitation.session, first: Vec::new() }, party, false, now);
@@ -209,27 +232,31 @@ impl PairingSession {
         Ok(session)
     }
 
+    /// Uses a scanned QR code that adds a person.
+    pub fn scanned_person(adding: Adding, code: &PersonCode, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
+        let (channel, first) = join_person(code, &adding.hello(), rng)?;
+        let mut session = Self::new(Code::Scanned { session: code.invitation.session, first }, Party::Person(Box::new(adding)), false, now);
+        session.channel = Some(channel);
+        Ok(session)
+    }
+
     /// Uses typed digits.
     pub fn typed(party: Party, code: TypedCode, now: Duration) -> Self {
-        // Digits don't say who showed them. If it's a device with the same role, they won't match.
-        let shown_by = match party.role() {
-            Role::Existing => Role::New,
-            Role::New => Role::Existing,
-        };
+        // Digits don't say who showed them, or what for. If it's anything else, they won't match.
         let public = code.public().into();
-        let state = Typed::Waiting { purpose: Purpose::AddDevice(shown_by), code };
+        let state = Typed::Waiting { purpose: party.purpose(false), code };
         Self::new(Code::Typed { public, state }, party, false, now)
     }
 
     fn new(code: Code, party: Party, showed_code: bool, now: Duration) -> Self {
-        let (enrollment, name) = match party {
-            Party::Existing { me, name, log, secrets } => (Enrollment::Existing { approval: Approval::new(me), log, secrets, added: false }, name),
-            Party::New { me, name } => (Enrollment::New { joining: Joining::new(me, showed_code), joined: false }, name),
+        let enrollment = match party {
+            Party::Existing { me, name, log, secrets } => Enrollment::Existing { approval: Approval::new(me), log, secrets, added: false, name },
+            Party::New { me, name } => Enrollment::New { joining: Joining::new(me, showed_code), joined: false, name },
+            Party::Person(adding) => Enrollment::Person(adding),
         };
         Self {
             code,
             enrollment,
-            name,
             other: None,
             channel: None,
             live: None,
@@ -291,7 +318,7 @@ impl PairingSession {
 
     /// Call at least every few seconds, so the session ends on time.
     pub fn tick(&mut self, now: Duration) -> Vec<Step> {
-        if self.over || self.joined() || now < self.ends { Vec::new() } else { self.end(Ending::Expired) }
+        if self.over || self.is_final() || now < self.ends { Vec::new() } else { self.end(Ending::Expired) }
     }
 
     /// A connection opened, in either direction.
@@ -347,7 +374,7 @@ impl PairingSession {
         steps
     }
 
-    /// The user agreed to what [`Step::AskToAdd`] or [`Step::AskToJoin`] asked.
+    /// The user agreed to what [`Step::AskToAdd`], [`Step::AskToJoin`] or [`Step::AskToAddPerson`] asked.
     pub fn accept(&mut self, claimed_time: u64, rng: &mut impl CryptoRng) -> Vec<Step> {
         let steps = match &mut self.enrollment {
             Enrollment::Existing { approval, log, secrets, .. } => secrets
@@ -360,13 +387,18 @@ impl PairingSession {
                 Ok(_) => Ok(self.other.clone().map(Step::WaitFor).into_iter().collect()),
                 Err(failed) => Err(failed),
             },
+            Enrollment::Person(adding) => adding.approve(claimed_time).map(|to_sign| vec![Step::Sign(to_sign)]).map_err(|_| Failed),
         };
         self.or_fail(steps)
     }
 
     /// The bytes from [`Step::Sign`] are signed.
-    pub fn signed(&mut self, signature: Signature) -> Vec<Step> {
+    pub fn signed(&mut self, signature: Signature, rng: &mut impl CryptoRng) -> Vec<Step> {
         let message = match &mut self.enrollment {
+            Enrollment::Person(adding) => {
+                let steps = adding.signed(signature, rng);
+                return self.add_person(steps);
+            }
             Enrollment::Existing { approval, log, .. } => approval.signed(log, signature),
             Enrollment::New { joining, .. } => joining.signed(signature),
         };
@@ -374,20 +406,25 @@ impl PairingSession {
         self.or_fail(steps)
     }
 
-    /// What [`Step::SaveLog`] or [`Step::SaveIdentity`] asked for is saved.
+    /// What [`Step::SaveLog`], [`Step::SaveIdentity`] or [`Step::SavePerson`] asked for is saved.
     pub fn saved(&mut self) -> Vec<Step> {
+        let showing = self.showing();
         let message = match &mut self.enrollment {
+            Enrollment::Person(adding) => {
+                let steps = adding.saved(showing);
+                return self.add_person(steps);
+            }
             Enrollment::Existing { approval, secrets, added, .. } => {
                 *added = true;
                 approval.welcome(secrets.clone())
             }
-            Enrollment::New { joining, joined } => {
+            Enrollment::New { joining, joined, .. } => {
                 *joined = true;
                 joining.done()
             }
         };
         let mut steps = message.and_then(|message| self.seal(&message));
-        if let (true, Ok(steps)) = (self.joined(), &mut steps) {
+        if let (true, Ok(steps)) = (self.is_final(), &mut steps) {
             steps.push(Step::Finished);
         }
         self.or_fail(steps)
@@ -395,12 +432,13 @@ impl PairingSession {
 
     /// The user said no, left, or didn't confirm that it's them, or saving failed.
     pub fn cancel(&mut self) -> Vec<Step> {
-        if self.over || self.joined() {
+        if self.over || self.is_final() {
             return Vec::new();
         }
         let declined = match &mut self.enrollment {
             Enrollment::Existing { approval, .. } => approval.decline(),
             Enrollment::New { joining, .. } => joining.decline(),
+            Enrollment::Person(adding) => adding.decline().ok_or(Failed),
         };
         // If it's too late to decline, just closing is all that's left.
         let mut steps = declined.and_then(|message| self.seal(&message)).unwrap_or_default();
@@ -413,21 +451,24 @@ impl PairingSession {
         match (&mut self.code, frame.kind) {
             (_, kind::SEALED) if is_live => {
                 let Some(message) = self.channel.as_mut().ok_or(Refused)?.open(&frame.body)? else { return Ok(Vec::new()) };
-                Ok(self.enroll(&message))
+                Ok(self.enroll(&message, rng))
             }
-            // The new device doesn't need the other once it has saved.
-            (_, kind::OVER) if is_live => Ok(if self.joined() { Vec::new() } else { self.end(Ending::Failed) }),
+            // Whoever has finished doesn't need the other any more.
+            (_, kind::OVER) if is_live => Ok(if self.is_final() { Vec::new() } else { self.end(Ending::Failed) }),
             (Code::Shown(shown), kind::FIRST) => match shown.receive_first(&frame.body, now)? {
                 Connected::Joined { channel, hello } => {
                     self.channel = Some(channel);
                     let mut steps = self.start(id);
-                    steps.extend(self.enroll(&hello));
+                    steps.extend(self.enroll(&hello, rng));
                     Ok(steps)
                 }
                 Connected::Again => Ok(self.take(id, Vec::new())),
                 Connected::CodeUsedTwice(mut second) => {
                     // Either could be the owner's, so both hear it. It's encrypted, so nobody else can cause the warning.
-                    let warning = encode_enrollment(&EnrollmentMessage::CodeUsedTwice);
+                    let warning = match self.enrollment {
+                        Enrollment::Person(_) => encode_person_message(&PersonMessage::CodeUsedTwice),
+                        _ => encode_enrollment(&EnrollmentMessage::CodeUsedTwice),
+                    };
                     let mut steps = self.seal(&warning).unwrap_or_default();
                     steps.extend(second.seal(&warning).map(|frame| send(id, kind::SEALED, &frame)));
                     steps.extend(self.end(Ending::CodeUsedTwice));
@@ -500,8 +541,13 @@ impl PairingSession {
     }
 
     /// Handles a message from inside the channel.
-    fn enroll(&mut self, message: &[u8]) -> Vec<Step> {
-        if !self.showing() && decode_enrollment(message) == Ok(EnrollmentMessage::CodeUsedTwice) {
+    fn enroll(&mut self, message: &[u8], rng: &mut impl CryptoRng) -> Vec<Step> {
+        let showing = self.showing();
+        let is_warning = match self.enrollment {
+            Enrollment::Person(_) => decode_person_message(message) == Ok(PersonMessage::CodeUsedTwice),
+            _ => decode_enrollment(message) == Ok(EnrollmentMessage::CodeUsedTwice),
+        };
+        if !showing && is_warning {
             return self.end(Ending::CodeUsedTwice);
         }
         let (step, other) = match &mut self.enrollment {
@@ -524,6 +570,11 @@ impl PairingSession {
                 Ok(JoiningStep::Declined) => return self.end(Ending::Declined),
                 Err(failed) => return self.or_fail(Err(failed)),
             },
+            Enrollment::Person(adding) => {
+                let Some(channel) = &self.channel else { return Vec::new() };
+                let steps = adding.receive(message, channel, showing, rng);
+                return self.add_person(steps);
+            }
         };
         if other.is_some() {
             self.other = other;
@@ -531,10 +582,44 @@ impl PairingSession {
         vec![step]
     }
 
+    /// Carries out what adding a person needs.
+    fn add_person(&mut self, steps: Result<Vec<AddingStep>, CannotAdd>) -> Vec<Step> {
+        let steps = match steps {
+            Ok(steps) => steps,
+            Err(_) if self.over || self.is_final() => return Vec::new(),
+            Err(reason) => {
+                return self.end(match reason {
+                    CannotAdd::Yourself => Ending::Yourself,
+                    CannotAdd::TooMany => Ending::TooManyPeople,
+                    CannotAdd::TwoHistories => Ending::TwoHistories,
+                    CannotAdd::Failed => Ending::Failed,
+                });
+            }
+        };
+        let mut done = Vec::new();
+        for step in steps {
+            match step {
+                AddingStep::Say(message) => {
+                    let sent = self.seal(&message);
+                    done.extend(self.or_fail(sent));
+                }
+                AddingStep::Ask { name, is_known } => done.push(Step::AskToAddPerson { name, is_known }),
+                AddingStep::Wait(name) => done.push(Step::WaitFor(name)),
+                AddingStep::Save(new) => done.push(Step::SavePerson(new)),
+                // The other side only says that it's done once it has heard the same from this one.
+                AddingStep::Finished if self.showing() => done.extend(self.close(vec![Step::Finished])),
+                AddingStep::Finished => done.push(Step::Finished),
+                AddingStep::Declined => done.extend(self.end(Ending::Declined)),
+            }
+        }
+        done
+    }
+
     fn hello(&self) -> Vec<u8> {
         match &self.enrollment {
-            Enrollment::Existing { .. } => Approval::hello(self.name.clone()),
-            Enrollment::New { joining, .. } => joining.hello(self.name.clone()),
+            Enrollment::Existing { name, .. } => Approval::hello(name.clone()),
+            Enrollment::New { joining, name, .. } => joining.hello(name.clone()),
+            Enrollment::Person(adding) => adding.hello(),
         }
     }
 
@@ -542,17 +627,26 @@ impl PairingSession {
         matches!(self.code, Code::Shown(_) | Code::ShownDigits { .. })
     }
 
-    /// Whether this device is new and has saved its identity. Nothing can undo that.
-    fn joined(&self) -> bool {
-        matches!(self.enrollment, Enrollment::New { joined: true, .. })
+    /// Whether this device is new and has saved its identity, or both people have saved each other.
+    /// Nothing can undo that.
+    fn is_final(&self) -> bool {
+        match &self.enrollment {
+            Enrollment::Existing { .. } => false,
+            Enrollment::New { joined, .. } => *joined,
+            Enrollment::Person(adding) => adding.is_finished(),
+        }
     }
 
     fn or_fail(&mut self, steps: Result<Vec<Step>, Failed>) -> Vec<Step> {
-        steps.unwrap_or_else(|Failed| if self.over || self.joined() { Vec::new() } else { self.end(Ending::Failed) })
+        steps.unwrap_or_else(|Failed| if self.over || self.is_final() { Vec::new() } else { self.end(Ending::Failed) })
     }
 
     fn end(&mut self, ending: Ending) -> Vec<Step> {
-        let added = matches!(self.enrollment, Enrollment::Existing { added: true, .. });
+        let added = match &self.enrollment {
+            Enrollment::Existing { added, .. } => *added,
+            Enrollment::New { .. } => false,
+            Enrollment::Person(adding) => adding.is_saved(),
+        };
         let told = self.live.map(|id| send(id, kind::OVER, &[])).into_iter().collect();
         self.close(told).into_iter().chain([Step::Ended(if added { Ending::Unfinished } else { ending })]).collect()
     }

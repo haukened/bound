@@ -182,7 +182,7 @@ Each device creates three P-256 keys in Secure Enclave:
 
 "After first unlock" is [Apple's recommendation](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly) for items used in the background. Consequence: after a restart, a device cannot send or receive until it has been unlocked once.
 
-One-time and fallback prekeys are software keys stored in the keychain with the same access level.
+One-time and fallback prekeys are software keys stored in the keychain with the same access level. From v0.3, those for people are in the app's database instead, encrypted under an owner secret, which is in the keychain.
 
 ## iOS behaviour
 
