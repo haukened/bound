@@ -225,6 +225,26 @@ The simulator has no Bluetooth, and a virtual Mac may have none, so there the ap
 
 Hardware keys can't move to another device, so Bound's data is excluded from backups. A phone restored from backup starts as new and joins through **Add this phone** or recovery. If Bound finds its database without matching keys, it starts as new too. Adding a device while you have others asks whether it replaced one of them, and offers to remove that one.
 
+## People
+
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
+
+Everything new goes where the same kind of thing is now. No crate or port changes its place, and no new library is needed.
+
+| Part | New |
+|---|---|
+| `bound-domain` | People and how two versions of the list merge. A transfer's sender is a device or a drop |
+| `bound-wire` | Notes, the list, version 2 of the preamble and manifest, the new messages and requests |
+| `bound-client` | Adding a person, sealing notes, recognizing people, choosing which devices to encrypt for. Port `PeopleStore` |
+| `bound-lan` | A session with somebody else's device, next to the one with an own device |
+| `bound-store` | Tables for people, notes and what's next to send. Contract tests |
+| `bound-relay-core`, `bound-relay` | Drops, notes, lists and limits, and who a request is from |
+| Apps | People, the changed "Send to", and requests to more than one relay |
+
+- The core now talks to several relays: the owner's, and those of people it sends to. For each other relay there's only the outbox and the notes, no inbox.
+- The share extension and the notification extension read the same list from the shared database. They don't change it.
+- Uploads to another person's relay use the same background sessions as now.
+
 ## Local data
 
 | Data | Location | Protection |

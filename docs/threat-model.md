@@ -52,6 +52,33 @@ Status: draft, not independently reviewed
 | False updates of the Mac app | The app and the list of versions are both signed, with a key that isn't on GitHub | E13-03 |
 | Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |
 
+### People (v0.3)
+
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
+
+| Threat | Control | Stories |
+|---|---|---|
+| Stranger recognizes or follows somebody by Bound's advertisement | Tags that only the right person can compute, new every 15 minutes, with a fixed number | E15-01 |
+| Removed person looks for the owner nearby | A key for each person. The removed one's tag is left out at once | E14-07, E15-01 |
+| Contact passes off a file as somebody else's | The signature covers the sender's identity, and the drop belongs to one person | E16-02 |
+| Contact takes over another contact's name | The approved name stays until the owner accepts a new one | E18-02 |
+| Contact presents a log that isn't theirs | Proof with a device key, bound to the channel | E14-01 |
+| Contact fills the relay or sends too much | A share for each person, fixed numbers of files and pushes, removal | E17-05, E19-02 |
+| Unwanted or harmful pictures | The preview isn't opened until it's tapped, and nothing is saved unasked | E17-01 |
+| Relay's database shows who knows whom | It has only drops | E19-04 |
+| A restricted or stolen device adds people | Admin key and a presence check. Devices with a limit can't | E14-01, E14-05 |
+| Code for the wrong purpose | Separate codes, bound to the channel, and a full-screen warning | E14-02 |
+
+What stays possible, and joins the known limits if this is approved:
+
+- The operator of the recipient's relay sees the sender's network address. If both use one relay, its operator can work out who knows whom.
+- A person can tell when the owner is near, as long as both have Bound open and neither turned that off. Somebody who shouldn't know has to be removed.
+- After removing a person, the owner's other devices go on showing up for them until they've heard of it.
+- A recorded advertisement, played back within about 45 minutes, shows whether somebody who knows its sender is there.
+- A thief with one of a person's devices can send in that person's name until the owner's app hears of the removal.
+- A person can keep and pass on everything they received, including the owner's name and device list.
+- Two devices of a person can both save the same file, if they accept it over different routes while the sender is offline.
+
 ## Known limits
 
 - "Zero knowledge" is not an accurate description of the relay. Say **end-to-end encrypted: the relay can't read your files**.

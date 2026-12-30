@@ -97,8 +97,56 @@ Every limit is configurable. These are the defaults:
 - Policy is checked before a route is chosen. A blocked transfer is blocked on every route.
 - Bound uses LAN and relay only. Offline radio paths are prototyped alongside it.
 
+## Sending to people
+
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
+
+**The way of a file**, from Ana to Sam:
+
+1. Ana picks Sam, not a device. Her app encrypts the file once, with the key wrapped for each of Sam's devices.
+2. If one of Sam's devices is near, it's offered there directly. That device gets only what the approval shows.
+3. Otherwise it goes to **Sam's** relay, where it counts against Sam's storage ([decision 0006](decisions/0006-files-wait-at-the-recipients-relay.md)). Ana needs no relay. After "Sent", her phone can be off.
+4. All of Sam's devices ask. He accepts on one, and that one gets it ([decision 0011](decisions/0011-one-device-takes-a-persons-file.md)). The others say which device has it.
+5. The relay deletes its copy, and Ana sees "Delivered". She doesn't see which device it was. Her app could tell, because the receipt is signed by that device, but it has no name for it.
+
+| Who has a relay | Ana sends to Sam | Sam sends to Ana |
+|---|---|---|
+| Both | Direct, or Sam's relay | Direct, or Ana's relay |
+| Only Sam | Direct, or Sam's relay | Direct only |
+| Neither | Direct only | Direct only |
+
+**Approval.** A file from a person always asks. "Save automatically" stays for the owner's own devices, and its setting says so. Offering it for people would take one switch for each person, but then somebody else decides what lands on the disk.
+
+**The preview** of a file from a person isn't opened until it's tapped. So nobody can put a picture on somebody's screen unasked, and a harmful one can't attack the program that shows it.
+
+**Two devices accept at once.** At one relay, or from one sending device, the first gets the file. If one device takes it from the relay while another takes it directly from a sender without internet, both save it. Nothing is lost or damaged by that.
+
+**A device added after a file was sent** can't open it, as before. The others can.
+
+### Limits for people
+
+| Limit | Default | Set by |
+|---|---|---|
+| Room at the relay for one person | 5 GB, and always enough for one file of the largest size | Relay operator |
+| Room for all people together | 10 GB of the owner's 20 GB | Relay operator |
+| Files waiting from one person | 50 | Fixed |
+| Unfinished uploads by one person | 5 | Fixed |
+| Notifications because of one person | 10 an hour | Fixed |
+| Largest file, expiry, cellular use | As for own devices | As before |
+
+If Sam's share for Ana is full, her app says "Not sent, Sam's relay is full" and tries again later. Sam's own files aren't affected. There's no setting for each person in the app. Whoever is a nuisance can be removed.
+
+**What somebody can do with a code or key they shouldn't have:**
+
+| They have | They can | They can't |
+|---|---|---|
+| A photo of a code for a person, over 10 seconds old | Nothing. If they try while the session lasts, it stops with a warning | Connect |
+| A code within those 10 seconds, and are near | Show up as a person to add, under any name. If the real one connects as well, both stop with a warning | Be added without approval on the owner's device, become a device, or see a file or another person |
+| A place on the list, because the owner approved them | Send files that ask, up to their share. See when the owner is near | Save anything unasked, or see the owner's devices' names or other people |
+| A drop's key, from one of the person's devices | Fill that person's share at the relay with rubbish that's never shown | Send a file in the person's name, or read one |
+
 ## Open questions
 
-- Quotas per contact.
+- Quotas per contact. [Specified for v0.3](#limits-for-people).
 - Whether to pad the number of wrapped keys and the file size.
-- Whether the relay needs to know which device sent a contact transfer.
+- Whether the relay needs to know which device sent a contact transfer. [No](decisions/0007-the-relay-knows-a-drop-not-a-sender.md).

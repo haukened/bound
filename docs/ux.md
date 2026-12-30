@@ -229,6 +229,105 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 - **Titles:** "Add a device" or "Add a person". Approval names the same thing: "Add My Mac?" with "It joins your devices.", or "Add Sam?" with "You can send each other files."
 - **Wrong kind of code:** "Not added, code is for a person" or "Not added, code is for a device".
 
+## People
+
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
+
+**Where.** On the iPhone, People is a tab between Home and History. On the Mac, a button next to Devices opens it. "Contact" is never used on screen.
+
+**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you."
+
+### Adding
+
+| Step | Text | Buttons |
+|---|---|---|
+| Own name, the first time | "Your name", then "People see it when you add each other." A field | **Continue** |
+| Phone | "Add a person", with the camera | **Show my code**, **Enter code**, **Cancel** |
+| Showing | "Add a person", then "Scan with Bound on their phone", with the moving code | **Scan their code** (iPhone), **Use a code instead**, **Cancel** |
+| Approve, on both devices | "Add Sam?", then "You can send each other files." | **Add**, then Face ID, Touch ID or passcode, and **Cancel** |
+| Waiting for the other | "Sam has to approve" | **Cancel** |
+| Result, on both | "Sam added" | **Done**, **Send a file** |
+| Result, if there are others | "Sam added", then "Did they replace one of these?" Only if the name is the same as somebody's | **Keep both**, and **Remove** on the row |
+
+- One person shows and the other scans. Either can do either, and one scan is enough for both.
+- Two computers use the 8-digit code, as for devices.
+- "Add a person" shows only codes for a person and accepts only those. The title says which one it is, and the code's prefix and channel make sure of it.
+
+| Problem | Text |
+|---|---|
+| Own code, or another own device | "Not added, that's you" |
+| Already there | "Sam is already added". The keys are renewed |
+| Lost at the last step | "Not finished", then "Add Sam again." |
+| 100 people | "Not added, 100 people at most" |
+| Own devices in conflict | "Sending paused, devices changed twice", as elsewhere |
+| Other app too old | "Not added, Bound is out of date on the other device" |
+
+### Codes that are wrong or used twice
+
+From v0.3, all of these fill the screen in `warning`, for devices and people alike. Each ends the attempt, and the only button is **Start again**.
+
+| Situation | Title | Text |
+|---|---|---|
+| Used by a second device | "Someone else used this code" | "Someone may be interfering. Nothing was added." |
+| For a device, scanned to add a person | "This code adds a device" | "It's only for your own devices. Nothing was added." |
+| For a person, scanned to add a device | "This code adds a person" | "Nothing was added." |
+| Wrong 8 digits | "Wrong code" | "Check that you're both adding the same thing. Nothing was added." |
+
+Codes that aren't Bound's are still ignored by the camera, and expired ones still say "Not added, code expired". Until v0.3, only the first of these fills the screen.
+
+### A person's screen
+
+The name, then "Nearby" or the date of the last contact, and **Send**. Below that:
+
+| Row | Contents |
+|---|---|
+| Name | The name, which can be changed for oneself. If theirs changed: "Now called Samuel", with **Use** |
+| Sends through | The address of their relay, or "Only nearby" |
+| Devices | "3 devices". It opens the changes with their dates: "Device added", "Device added with the recovery key", "Device removed", "Recovery key replaced" |
+| Files | The files sent to and received from them, as in History |
+| **Remove** | In red |
+
+**Remove** asks "Remove Sam?", then "You can't send each other files any more. Files already saved stay." If files are waiting: "2 files from Sam are waiting and will be gone." It needs no Face ID, Touch ID or passcode, so that it's quick. While another own device doesn't know yet, that device's row says "Not updated".
+
+| Situation | Text | Button |
+|---|---|---|
+| Their device list has two histories | "Sending to Sam paused", then "Sam's devices changed twice. Sam has to settle it in Bound." | |
+| Both histories confirmed with their recovery key | "Sending to Sam paused", then "Remove Sam, then add each other again." | **Remove**, in red |
+| A device was added | Notification: "Sam added a device" | |
+
+### Sending to a person
+
+"Send to" has two cards, "Devices" and "People". People who are nearby come first, then the rest by when something was last sent. One tap chooses a person or a device, never both and never several. If there are more than 8 people, there's a search field.
+
+| Situation | Text | Action |
+|---|---|---|
+| Uploaded to their relay | "Sent" | **Cancel** |
+| No relay, not near | "Not sent, Sam not nearby", then "Sam has no relay. Open Bound near each other." | |
+| Their relay offline | "Not sent, Sam's relay is offline" | |
+| Their share full | "Not sent, Sam's relay is full" | **Retry** |
+| Too large for their relay | "Not sent, over 5 GB", then "Send it when Sam is nearby." | |
+| Removed there, or the relay changed and nobody heard | "Not sent, no longer available" | |
+| All of their devices have an older Bound, or no keys are here yet | "Not sent, waiting for Sam's devices" | |
+
+Names of people replace names of devices in statuses and notifications: "Sent to Sam", "Delivered to Sam".
+
+### Receiving from a person
+
+The same cards and notifications as from own devices, with "From Sam", **Decline** and **Save**. The differences:
+
+- The picture is covered, with "Show preview". For a file, there's only its type and size.
+- "Save automatically" gets the line "Only from your own devices".
+- On the other devices, the card changes to "Saving on My Mac", then "Saved on My Mac" or "Declined on My Mac", and moves to "Recent". A notification that's still there opens the same.
+- If somebody chooses **Save** a moment too late: "Being saved on My Mac".
+- A file sent before this device was added isn't shown on it.
+
+### Settings
+
+- **Your name:** in You, above the devices. On the Mac, in Settings.
+- **"Show me to people nearby":** starts on. When off: "People can reach you only through your relay." Own devices still see each other.
+- On the relay's screen, if it's too old: "Update your relay to get files from people". If its operator turned people off: "This relay only takes files from your own devices".
+- On an own device with an older version: "Update Bound on My Mac to get files from people".
+
 ## Accessibility
 
 Every status is read by VoiceOver, text follows the person's size and bold settings, and the layout scrolls instead of cutting text off. Color never carries meaning alone. Typing a code is always possible instead of scanning.
