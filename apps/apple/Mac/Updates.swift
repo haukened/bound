@@ -175,9 +175,7 @@ extension Updates: SPUUserDriver {
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
 
     func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        // All test versions of 0.2.0 are called that.
-        let name = item.channel == nil ? item.displayVersionString : "\(item.displayVersionString) (\(item.versionString))"
-        found(name, build: item.versionString, isReady: state.stage == .installing, answer: reply)
+        found("\(item.displayVersionString) (\(item.versionString))", build: item.versionString, isReady: state.stage == .installing, answer: reply)
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}

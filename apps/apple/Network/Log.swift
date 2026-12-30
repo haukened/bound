@@ -97,14 +97,9 @@ enum DebugLog {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try folder.setResourceValues(values)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            #if os(iOS)
-            let system = "iOS"
-            #else
-            let system = "macOS"
-            #endif
-            let number = ProcessInfo.processInfo.operatingSystemVersionString.replacing("Version ", with: "")
-            let first = "Bound \(version), \(system) \(number)\n"
+            // Unlike the screen, with the system's own build.
+            let system = ProcessInfo.processInfo.operatingSystemVersionString.replacing("Version ", with: "")
+            let first = "Bound \(ThisBound.version), \(ThisBound.system) \(system)\n"
             try Data(first.utf8).write(to: file(in: folder))
             let salt = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
             try save(About(salt: salt, end: .now + longest), in: folder)
@@ -142,5 +137,27 @@ enum DebugLog {
 
     private static func save(_ about: About, in folder: URL) throws {
         try PropertyListEncoder().encode(about).write(to: folder.appending(path: "about.plist"), options: .atomic)
+    }
+}
+
+/// Which Bound this is, for the screen and for reports.
+enum ThisBound {
+    /// Such as "0.3.0 (75)". Test versions share the first number, so the second is always there.
+    static var version: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?"))"
+    }
+
+    #if os(iOS)
+    static let system = "iOS"
+    #else
+    static let system = "macOS"
+    #endif
+
+    /// Such as "Bound 0.3.0 (75), macOS 26.2".
+    static var description: String {
+        let number = ProcessInfo.processInfo.operatingSystemVersion
+        let patch = number.patchVersion == 0 ? "" : ".\(number.patchVersion)"
+        return "Bound \(version), \(system) \(number.majorVersion).\(number.minorVersion)\(patch)"
     }
 }

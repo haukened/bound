@@ -38,12 +38,9 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "BoundIsTestVersion") as? String, "NO")
     }
 
-    func testATestVersionShowsItsBuildNumber() {
-        func shown(_ isTest: String) -> String {
-            UpdatesCard.installed(["CFBundleShortVersionString": "0.2.0", "CFBundleVersion": "61", "BoundIsTestVersion": isTest])
-        }
-        XCTAssertEqual(shown("YES"), "0.2.0 (61)")
-        XCTAssertEqual(shown("NO"), "0.2.0")
+    func testTheVersionHasTheBuildAndTheSystem() {
+        XCTAssertNotNil(ThisBound.version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+ \([0-9]+\)/), ThisBound.version)
+        XCTAssertNotNil(ThisBound.description.wholeMatch(of: /Bound .+ \([0-9]+\), macOS [0-9]+\.[0-9.]+/), ThisBound.description)
     }
 
     func testComesBackWithoutAWindowOnce() {

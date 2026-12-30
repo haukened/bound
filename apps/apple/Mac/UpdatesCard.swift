@@ -24,15 +24,8 @@ struct UpdatesCard: View {
     private func version(_ state: Updates.State) -> String {
         switch state {
         case .available(let new), .getting(let new, _), .ready(let new): new
-        case .idle, .checking, .upToDate, .failed: Self.installed(Bundle.main.infoDictionary ?? [:])
+        case .idle, .checking, .upToDate, .failed: ThisBound.version
         }
-    }
-
-    /// With the build number in a test version, as those share a version. New ones have it too.
-    static func installed(_ info: [String: Any]) -> String {
-        let version = info["CFBundleShortVersionString"] as? String ?? ""
-        guard info["BoundIsTestVersion"] as? String == "YES", let build = info["CFBundleVersion"] as? String else { return version }
-        return "\(version) (\(build))"
     }
 
     private func detail(_ state: Updates.State, isAsked: Bool) -> String? {
