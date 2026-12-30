@@ -208,6 +208,10 @@ fn own_devices_of_both_versions_work_together() {
         phone.act("renew");
         Near::new(&mut mac, &mut phone);
         assert_eq!(phone.say("version"), mac.say("version"));
+        for side in [&phone, &mac] {
+            let Side::New(new) = side else { continue };
+            assert!(new.near.as_ref().unwrap().is_other_too_old_for_people());
+        }
 
         let mut relay = Side::relay(at_relay, &folder.0.join("relay"));
         start_using(&mut relay, &mut phone);

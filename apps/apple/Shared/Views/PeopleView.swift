@@ -56,7 +56,7 @@ struct PeopleView: View {
                 Card {
                     ForEach(people, id: \.id) { person in
                         NavigationLink(value: PeopleStep.person(person.id)) {
-                            Row(title: person.name, detail: status(of: person), symbol: "person") { Chevron() }
+                            Row(title: person.name, detail: status(of: person), value: model.whenAdded(person), symbol: "person") { Chevron() }
                         }
                         .buttonStyle(.plain)
                     }
@@ -70,7 +70,7 @@ struct PeopleView: View {
 
     private func status(of person: PersonInfo) -> String? {
         if person.status != .ready { return "Sending paused" }
-        if model.hasNewDevice(person) { return "Added a device" }
+        if model.newDevice(of: person) != nil { return "Added a device" }
         if person.newName != nil { return "New name" }
         return model.nearby.people.contains(person.id) ? "Nearby" : nil
     }
@@ -108,7 +108,7 @@ private struct PersonView: View {
                 }
                 if let name = person.newName {
                     if canChange {
-                        Button { Task { await model.useNewName(of: person) } } label: { Row(title: "Now called \(name)", value: "Use") {} }
+                        Button { Task { await model.useNewName(of: person) } } label: { Row(title: "Now called \(name)", value: "Use", acts: true) {} }
                             .buttonStyle(.plain)
                             .disabled(model.busy)
                     } else {
@@ -138,9 +138,13 @@ private struct PersonView: View {
 
     private func devices<Trailing: View>(@ViewBuilder _ trailing: () -> Trailing) -> some View {
         Row(
-            title: "Devices", detail: model.hasNewDevice(person) ? "Added a device" : nil,
+            title: "Devices", detail: model.newDevice(of: person).map(news),
             value: person.devices == 1 ? "1 device" : "\(person.devices) devices", trailing: trailing
         )
+    }
+
+    private func news(_ change: PersonDeviceChange) -> String {
+        "Added a device\(change.kind == .addedWithRecoveryKey ? " with the recovery key" : ""): \(shownDay(change.time))"
     }
 
     /// Why nothing can be sent to them.

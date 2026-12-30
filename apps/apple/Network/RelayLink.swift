@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Observation
@@ -23,6 +24,9 @@ protocol RelayStorage: Sendable {
     /// Opens what a person's device left, if one of the keys is for this device. Throws if its own key can't
     /// be used now.
     func openNoteKey(_ keys: [SealedNoteKey], context: Data, on connection: RelayConnection) async throws -> [RelayStep]
+    /// When to tell each relay that the owner left, by `Farewell.mark`. Kept across restarts.
+    @MainActor func farewells() -> [String: Date]
+    @MainActor func keepFarewells(_ farewells: [String: Date])
 }
 
 /// Stays in touch with the owner's relay for as long as there is one.
@@ -62,8 +66,11 @@ final class RelayLink: RelayCarrier {
     @ObservationIgnored private var signer: (any DeviceSigner)?
     /// Whether files may go now.
     @ObservationIgnored private var isReady = false
-    /// Whether the connection is the last one to a relay that was removed.
-    @ObservationIgnored private var isLeaving = false
+    /// The owner's identity as it is now, also without a relay.
+    @ObservationIgnored private var owner: (identity: Identity, signer: any DeviceSigner)?
+    /// The last connections to relays that the owner left, by their marks.
+    @ObservationIgnored private var farewells: [String: Farewell] = [:]
+    @ObservationIgnored private var nextFarewell: Task<Void, Never>?
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
@@ -94,14 +101,15 @@ final class RelayLink: RelayCarrier {
         if address != self.address { (usage, people) = (nil, .welcome) }
         if address != self.address || self.identity == nil { status = .connecting }
         self.address = address
-        guard address != nil else { return leave(for: identity, signer: signer) }
         guard identity.devices().first(where: \.isThisDevice)?.rules.usesRelay == true else {
             stop()
             return status = .turnedOff
         }
+        owner = (identity, signer)
+        sayFarewells()
+        guard address != nil else { return rest() }
         // Only people changed, or nothing did.
-        if self.identity?.version() == identity.version(), connection != nil, !isLeaving { return updateTransfers() }
-        isLeaving = false
+        if self.identity?.version() == identity.version(), connection != nil { return updateTransfers() }
         (self.identity, self.signer) = (identity, signer)
         failures = 0
         connect()
@@ -114,27 +122,55 @@ final class RelayLink: RelayCarrier {
         }
     }
 
-    /// Tells the relay that it isn't used any more, so that the owner's other devices hear of it. If
-    /// that fails, they still learn it when they're near.
-    private func leave(for new: Identity, signer: any DeviceSigner) {
-        guard let old = identity, old.relay() != nil else {
-            if !isLeaving { stop() }
-            return
+    /// Tells each relay that the owner left which one is used now, or that there's none, once. The owner's
+    /// other devices and people read it there. If that fails, they can still learn it when they're near.
+    private func sayFarewells() {
+        guard let (identity, signer) = owner else { return }
+        let left = Dictionary(identity.relaysLeft(now: UInt64(Date.now.timeIntervalSince1970)).map { (Farewell.mark($0, identity), $0) }) { $1 }
+        for (mark, farewell) in farewells where left[mark] == nil {
+            farewell.end()
+            farewells[mark] = nil
         }
-        stop()
-        isLeaving = true
-        opening = Task { [weak self] in
-            guard let self, let transfers = try? await storage.transfers(), !Task.isCancelled,
-                  let connection = try? RelayConnection.leave(before: old, identity: new, signer: signer, transfers: transfers)
-            else { return }
-            self.connection = connection
-            run(connection) { connection.start() }
+        // One that's used again, and then left again, has to be told again.
+        let before = storage.farewells()
+        var due = before.filter { left[$0.key] != nil }
+        for (mark, old) in left where farewells[mark] == nil && due[mark, default: .distantPast] <= .now {
+            // Bound may be closed before it's done.
+            due[mark] = .now + Farewell.pause
+            let farewell = Farewell(storage: storage) { [weak self] next, hasChanged in self?.said(mark, next, hasChanged) }
+            farewells[mark] = farewell
+            farewell.open(before: old, identity: identity, signer: signer)
+        }
+        if due != before { storage.keepFarewells(due) }
+        nextFarewell?.cancel()
+        guard let next = due.filter({ farewells[$0.key] == nil }).values.min(), next < .distantFuture else { return nextFarewell = nil }
+        nextFarewell = Task { [weak self] in
+            // Not all devices at the same moment.
+            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow) + .random(in: 1...60)), clock: .continuous)
+            if !Task.isCancelled { self?.sayFarewells() }
         }
     }
 
-    /// Ends the connection. `address` stays, to be shown.
+    private func said(_ mark: String, _ next: Date, _ hasChanged: Bool) {
+        farewells[mark] = nil
+        storage.keepFarewells(storage.farewells().merging([mark: next]) { $1 })
+        // This brings the new identity to `use`.
+        if hasChanged { Task { await changed() } } else { sayFarewells() }
+    }
+
+    /// Also while a relay hears that it was left.
+    override var isBusy: Bool { super.isBusy || !farewells.isEmpty }
+
+    /// Ends every connection. `address` stays, to be shown.
     func stop() {
-        isLeaving = false
+        rest()
+        for farewell in farewells.values { farewell.end() }
+        nextFarewell?.cancel()
+        (farewells, nextFarewell, owner) = ([:], nil, nil)
+    }
+
+    /// Ends the connection to the relay in use.
+    private func rest() {
         end()
         watch?.cancel()
         (watch, identity, signer) = (nil, nil, nil)
@@ -197,7 +233,7 @@ final class RelayLink: RelayCarrier {
     /// Hands over whatever hasn't gone yet, before Bound leaves the screen. It needs no answer from the
     /// relay: iOS keeps trying.
     func handOver() async {
-        guard let identity, let signer, !isLeaving, let transfers = try? await storage.transfers(),
+        guard let identity, let signer, let transfers = try? await storage.transfers(),
               let connection = try? RelayConnection.open(identity: identity, signer: signer, transfers: transfers) else { return }
         connection.useSystemUploads(busyWith: await busyUploads())
         let nearby = Array(nearby())
@@ -254,8 +290,7 @@ final class RelayLink: RelayCarrier {
 
     /// Other devices get a moment to be found first, as files go to them directly.
     private func connected() {
-        log.debug(isLeaving ? "Left" : "Connected")
-        guard !isLeaving else { return stop() }
+        log.debug("Connected")
         #if os(iOS)
         if SystemUploads.shared.takeBackDelayed(from: mark) { return connect() }
         #endif
@@ -368,7 +403,6 @@ final class RelayLink: RelayCarrier {
     }
 
     private func ended(_ problem: RelayProblem) {
-        guard !isLeaving else { return stop() }
         end()
         log.notice("Ended", .state(problem))
         failures += 1
@@ -399,6 +433,81 @@ final class RelayLink: RelayCarrier {
             try? await Task.sleep(for: .seconds(seconds * .random(in: 0.8...1.2)))
             guard !Task.isCancelled else { return }
             self?.connect()
+        }
+    }
+}
+
+/// The last connection to a relay that the owner left.
+@MainActor
+final class Farewell: RelayCarrier {
+    /// How long to leave a relay alone that couldn't be told.
+    static let pause: TimeInterval = 600
+
+    /// Says when to try again, `distantFuture` if it's done, and whether something was saved.
+    private let tell: (_ next: Date, _ hasChanged: Bool) -> Void
+    private var isOver = false
+
+    init(storage: any RelayStorage, tell: @escaping (_ next: Date, _ hasChanged: Bool) -> Void) {
+        self.tell = tell
+        super.init(storage: storage, moved: { _ in }, log: log)
+    }
+
+    /// Stands for the relay that was left and the one that's used instead, without naming them.
+    static func mark(_ old: Identity, _ new: Identity) -> String {
+        let relays = [old, new].map { $0.relay() ?? "" }.joined(separator: "\n")
+        return Data(SHA256.hash(data: new.id() + Data(relays.utf8))).base64EncodedString()
+    }
+
+    func open(before old: Identity, identity: Identity, signer: any DeviceSigner) {
+        whileBusy { [weak self] in
+            guard let self else { return }
+            do {
+                let transfers = try await storage.transfers()
+                guard !isOver else { return }
+                let connection = try RelayConnection.leave(before: old, identity: identity, signer: signer, transfers: transfers)
+                self.connection = connection
+                run(connection) { connection.start() }
+            } catch {
+                log.error("Not left", .error(error))
+                finish(.now + Self.pause)
+            }
+        }
+    }
+
+    override func end() {
+        isOver = true
+        super.end()
+    }
+
+    private func finish(_ next: Date, hasChanged: Bool = false) {
+        guard !isOver else { return }
+        end()
+        tell(next, hasChanged)
+    }
+
+    override func carryOut(_ step: RelayStep, for connection: RelayConnection) {
+        switch step {
+        case .connected:
+            log.debug("Left")
+            finish(.distantFuture)
+        case .ended(let problem):
+            log.notice("Not left", .state(problem))
+            finish(.now + Self.pause)
+        // It knew more about the owner's devices than this one does. It's told once that's loaded.
+        case .save(let secrets):
+            Task { await save(next: .now) { [storage] in try await storage.save(connection, secrets: secrets) } }
+        case .conflict: Task { await save(next: .now + Self.pause) { [storage] in try await storage.noteConflict(on: connection) } }
+        default: super.carryOut(step, for: connection)
+        }
+    }
+
+    private func save(next: Date, _ act: () async throws -> Void) async {
+        do {
+            try await act()
+            finish(next, hasChanged: true)
+        } catch {
+            log.error("Not saved", .error(error))
+            finish(.now + Self.pause)
         }
     }
 }

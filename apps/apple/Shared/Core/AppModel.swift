@@ -41,7 +41,7 @@ final class AppModel {
     private(set) var asksOwnName = false
     /// Somebody who was just added.
     private(set) var addedPerson: AddedPerson?
-    /// How many changes to each person's devices the owner has seen.
+    /// Which changes to each person's devices the owner has seen.
     private var seenChanges = SeenChanges.saved { didSet { if seenChanges != oldValue { SeenChanges.saved = seenChanges } } }
     /// The last step of setting up, after the owner's second device was added.
     private(set) var offersRelay = false
@@ -146,10 +146,12 @@ final class AppModel {
         case .gone: return .gone
         case nil: break
         }
-        guard (file.isSending ? known.relay : relay.address) != nil else { return away }
+        // Some of it may be at the relay that they used before, and stays there.
+        let isSomewhere = file.isSending && file.relayCopy == .something
+        guard isSomewhere || (file.isSending ? known.relay : relay.address) != nil else { return away }
         guard rules.usesRelay else { return .onlyNearby }
         guard file.isSending else { return reachThroughRelay(file) }
-        switch peopleRelays.problems.first(where: { $0.key.person == person && $0.key.relay == known.relay })?.value {
+        switch peopleRelays.problems.first(where: { $0.key.person == person && (isSomewhere || $0.key.relay == known.relay) })?.value {
         case .offline, .damaged: return .relayOffline
         case .wrongTime: return .wrongTime
         case .refused, .codeUsed: return .unknown
@@ -504,13 +506,22 @@ final class AppModel {
 
     func finishAddingPerson() { addedPerson = nil }
 
-    /// Whether a person has a new device that the owner hasn't seen yet.
-    func hasNewDevice(_ person: PersonInfo) -> Bool {
-        person.changes.dropFirst(seenChanges[person.id] ?? .max).contains { $0.kind == .added || $0.kind == .addedWithRecoveryKey }
+    /// The newest of a person's devices that the owner hasn't seen yet, but first one that came with the
+    /// recovery key.
+    func newDevice(of person: PersonInfo) -> PersonDeviceChange? {
+        guard let seen = seenChanges[person.id] else { return nil }
+        let new = person.changes.filter { !seen.contains($0.mark) }
+        return new.last { $0.kind == .addedWithRecoveryKey } ?? new.last { $0.kind == .added }
     }
 
     func sawChanges(of person: PersonInfo) {
-        if seenChanges[person.id] != nil { seenChanges[person.id] = person.changes.count }
+        if seenChanges[person.id] != nil { seenChanges[person.id] = person.changes.map(\.mark) }
+    }
+
+    /// When a person was added, if another one has the same name.
+    func whenAdded(_ person: PersonInfo) -> String? {
+        let hasSameName = people?.people.contains { $0.id != person.id && $0.name.localizedCaseInsensitiveCompare(person.name) == .orderedSame } == true
+        return hasSameName ? "Added \(shownDate(person.added))" : nil
     }
 
     private func changePeople(_ failure: StaticString, _ act: @escaping @Sendable (Identity, BoundStore, OwnSigner) throws -> Void) async -> Bool {
@@ -530,7 +541,7 @@ final class AppModel {
             let people = try await vault.withPeople { try $0.people(store: $1, signer: $2) }
             peopleReads += 1
             // What was there from the start isn't news.
-            seenChanges = Dictionary(uniqueKeysWithValues: people.people.map { ($0.id, seenChanges[$0.id] ?? $0.changes.count) })
+            seenChanges = Dictionary(uniqueKeysWithValues: people.people.map { ($0.id, seenChanges[$0.id] ?? $0.changes.map(\.mark)) })
             self.people = people
         } catch {
             log.error("People not listed", .error(error))
@@ -672,11 +683,17 @@ enum ShownToPeople {
     static var isOn: Bool { Lifetime.settings?.object(forKey: setting) as? Bool ?? true }
 }
 
-private enum SeenChanges {
-    private static let key = "seenChanges" + (profile.map { "-\($0)" } ?? "")
+private extension PersonDeviceChange {
+    /// Tells it apart from the others. Settling two histories can replace some of them, so their number says
+    /// too little.
+    var mark: String { "\(kind) \(time)" }
+}
 
-    static var saved: [Data: Int] {
-        get { (UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]).reduce(into: [:]) { $0[Data(base64Encoded: $1.key) ?? Data()] = $1.value } }
+private enum SeenChanges {
+    private static let key = "seenDevices" + (profile.map { "-\($0)" } ?? "")
+
+    static var saved: [Data: [String]] {
+        get { (UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]).reduce(into: [:]) { $0[Data(base64Encoded: $1.key) ?? Data()] = $1.value } }
         set { UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: newValue.map { ($0.key.base64EncodedString(), $0.value) }), forKey: key) }
     }
 }

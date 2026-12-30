@@ -174,6 +174,21 @@ class AppTestCase: XCTestCase {
         wait(for: "\(name) to finish") { person.finished }
     }
 
+    /// Has the two devices of a person who's shown as `name` change their list apart from each other, and this
+    /// iPhone hear both. Both devices have met it before.
+    func changeTwice(_ one: OtherDevice, _ other: OtherDevice, _ name: String) throws {
+        for device in [one, other] { device.goAway() }
+        XCTAssertTrue(person(name).waitForExistence(timeout: 60))
+        for device in [one, other] { try device.changeApart() }
+        try one.meetOthers()
+        XCTAssertTrue(app.buttons["\(name), Nearby"].waitForExistence(timeout: 60))
+        wait(for: "the first to see the iPhone") { !one.peopleNearby.isEmpty }
+        one.goAway()
+        XCTAssertTrue(person(name).waitForExistence(timeout: 60))
+        try other.meetOthers()
+        XCTAssertTrue(app.buttons["\(name), Sending paused"].waitForExistence(timeout: 60))
+    }
+
     func wait(for what: String, atMost seconds: TimeInterval = 30, _ isDone: @escaping () -> Bool) {
         let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
         done.expectationDescription = what

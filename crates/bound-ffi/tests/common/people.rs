@@ -82,5 +82,6 @@ pub fn share(one: &App, two: &App) -> [usize; 2] {
             _ => {}
         }
     }
+    assert!(sides.iter().all(|side| !side.is_other_too_old_for_people()));
     changed
 }

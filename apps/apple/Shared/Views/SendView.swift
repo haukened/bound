@@ -57,7 +57,7 @@ struct SendView: View {
                 group(people.isEmpty ? nil : "Devices") {
                     Card {
                         ForEach(devices, id: \.id) { device in
-                            choiceRow(device.id, device.shownName, model.nearby.devices.contains(device.id) ? "Nearby" : nil, device.symbol)
+                            choiceRow(device.id, device.shownName, model.nearby.devices.contains(device.id) ? "Nearby" : nil, symbol: device.symbol)
                         }
                     }
                 }
@@ -69,7 +69,8 @@ struct SendView: View {
                     if !shown.isEmpty {
                         Card {
                             ForEach(shown, id: \.id) { person in
-                                choiceRow(person.id, person.name, person.whyPaused ?? (model.nearby.people.contains(person.id) ? "Nearby" : nil), "person")
+                                let detail = person.whyPaused ?? (model.nearby.people.contains(person.id) ? "Nearby" : nil)
+                                choiceRow(person.id, person.name, detail, value: model.whenAdded(person), symbol: "person")
                                     .disabled(person.status != .ready)
                             }
                         }
@@ -92,9 +93,9 @@ struct SendView: View {
         }
     }
 
-    private func choiceRow(_ id: Data, _ name: String, _ detail: String?, _ symbol: String) -> some View {
+    private func choiceRow(_ id: Data, _ name: String, _ detail: String?, value: String? = nil, symbol: String) -> some View {
         let isChosen = chosen == id
-        return Button { chosen = id } label: { Row(title: name, detail: detail, symbol: symbol) { SelectionMark(selected: isChosen) } }
+        return Button { chosen = id } label: { Row(title: name, detail: detail, value: value, symbol: symbol) { SelectionMark(selected: isChosen) } }
             .buttonStyle(.plain)
             .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
