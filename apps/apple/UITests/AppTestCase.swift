@@ -279,6 +279,8 @@ extension AppTestCase {
         app.buttons[button].tap()
         XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
         app.buttons["Photo"].tap()
+        // A tap does nothing if the menu changes at that moment, such as when somebody comes nearby.
+        if !app.buttons["Photo"].waitForNonExistence(timeout: 3) { app.buttons["Photo"].tap() }
         let photos = app.images.matching(identifier: "PXGGridLayout-Info"), photo = photos.firstMatch
         // With large text, what the system says about access fills the screen first.
         for _ in 0..<5 where !(photo.waitForExistence(timeout: 5) && photo.isHittable) { app.swipeUp() }

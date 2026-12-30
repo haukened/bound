@@ -96,7 +96,7 @@ From v0.2.
 - **Settings** gets "Save automatically", which starts off.
 - **Over the cellular limit:** "Waiting for Wi-Fi" with **Receive now**. With cellular use off there's no **Receive now**.
 - **Too little space:** "Not saved, 1.2 GB needed". Nothing is left of it on the phone. The file is below "Waiting" again the next time that Bound connects.
-- **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place.
+- **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place. After **Save**, one that ended meanwhile says "No longer available", and one that can't come now says why, such as "Not received, relay offline". Tapping a notification opens the file.
 - **A relay without push** has "Can't notify this iPhone" on its screen, then "Open Bound to get your files."
 
 ## Receiving (Mac)
@@ -335,6 +335,7 @@ The same cards and notifications as from own devices, with "From Sam", **Decline
 - The picture is covered, with "Show preview" on the file's own screen, on the iPhone, and on its card on the Mac. Lists show a symbol. It's covered again the next time. For a file, there's only its type and size.
 - "Save automatically" gets the line "Only from your own devices".
 - On the other devices, the card changes to "Saving on My Mac", then "Saved on My Mac" or "Declined on My Mac", and moves to "Recent". A notification that's still there opens the same.
+- Notifications from the relay say "From Sam", and always ask, whatever "Save automatically" says. Until this phone knows Sam's device or can open the list of people, they say "A file is waiting". If another own device was faster than **Save**, "Saved on My Mac" takes their place.
 - If somebody chooses **Save** a moment too late: "Being saved on My Mac". Until it's known which device it is: "Saving on another device".
 - A file sent before this device was added isn't shown on it.
 

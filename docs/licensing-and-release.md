@@ -85,6 +85,7 @@ In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/re
 - [ ] App group `group.us.hauken.bound`
 - [ ] App ID `us.hauken.bound`, for the iPhone and Mac apps, with App Groups set to that group
 - [ ] App ID `us.hauken.bound.share`, for the share sheet, with the same App Groups setting
+- [ ] From v0.2: [notifications](#notifications-on-the-iphone)
 - [ ] A **Developer ID Application** certificate, in the keychain of the Mac that builds. Only the Account Holder can [create one](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 - [ ] A **Developer ID** profile for `us.hauken.bound` with that certificate, named `Bound Mac`. Download it on the Mac that builds and put it in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`
 - The Mac's Share menu needs nothing here. Its extension, `us.hauken.bound.share-mac`, has no keychain or app group, so it needs no profile. *Unconfirmed* until a build is signed with Developer ID
@@ -100,6 +101,19 @@ In [App Store Connect](https://appstoreconnect.apple.com):
 - [ ] In TestFlight, a group of testers. A public link needs Apple's beta review first
 
 Tried with a real account on 2026-12-29: with an Admin key, Xcode makes the iPhone app's certificate and profiles by itself. For the Mac app, Apple refuses to sign in the cloud with an API key, so `release.sh` uses the certificate and the profile above.
+
+### Notifications on the iPhone
+
+From v0.2. `release.sh build-iphone` fails until the owner has done this once, in [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources):
+
+1. Under Identifiers, open `us.hauken.bound`, turn on **Push Notifications**, and choose **Save**. Leave its certificates alone: the relay uses a key.
+2. Add an App ID `us.hauken.bound.notice`, for the extension that asks the relay what's waiting. Give it App Groups with `group.us.hauken.bound`, like `us.hauken.bound.share`. It needs no Push Notifications.
+3. Under Profiles, `Bound Mac` is now invalid, because the Mac app has the same App ID. Open it, choose **Edit**, then **Save** or **Generate**, and download it. Replace the old file in `~/Library/Developer/Xcode/UserData/Provisioning Profiles` on the Mac that builds. Macs that already have Bound aren't affected. *Unconfirmed*
+4. Run `./release.sh build-iphone`. Xcode makes the iPhone's profiles by itself, also for the new extension. The script checks that all three parts have what they need.
+
+For the publisher's relay, once: under Keys, make a key for the Apple Push Notifications service, for production and only for `us.hauken.bound`. [Running a relay](running-a-relay.md#push) says what to do with it. Then answer the [privacy questions](#app-privacy) again.
+
+Debug builds never give a relay their token. Apple has other tokens for them, which only its test service takes, and relays don't use that.
 
 ### Mac updates
 

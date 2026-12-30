@@ -4,33 +4,38 @@ import Foundation
 /// "PID" stands for a number that's different each time the app starts.
 let profile: String? = {
     #if DEBUG
-    let environment = ProcessInfo.processInfo.environment["BOUND_PROFILE"]
     let pid = String(ProcessInfo.processInfo.processIdentifier)
-    #if os(iOS)
-    // The share sheet gets no environment, so the app leaves it a note.
-    let shared = UserDefaults(suiteName: appGroup)
-    if isInShareSheet { return shared?.string(forKey: "profile") }
-    shared?.set(environment, forKey: "profile")
-    for name in ["BOUND_TEST_RELAY", "BOUND_TEST_THEIR_RELAY"] { shared?.set(ProcessInfo.processInfo.environment[name], forKey: name) }
-    #endif
-    return environment?.replacingOccurrences(of: "PID", with: pid)
+    return testSettings["BOUND_PROFILE"]?.replacingOccurrences(of: "PID", with: pid)
     #else
     return nil
     #endif
 }()
 
+#if DEBUG
+/// What tests ask for. iOS gives the share sheet and notifications no environment, and none to the app
+/// either if it starts that itself, such as after a tap on a notification. So the app leaves a note, which
+/// counts for 10 minutes.
+let testSettings: [String: String] = {
+    let environment = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("BOUND_") }
+    #if os(iOS)
+    let shared = UserDefaults(suiteName: appGroup)
+    if environment["BOUND_PROFILE"] == nil {
+        guard let note = shared?.dictionary(forKey: "test") as? [String: String], let time = note["time"].flatMap(Double.init),
+              abs(Date.now.timeIntervalSince1970 - time) < 600 else { return environment }
+        return note
+    }
+    shared?.set(environment.merging(["time": "\(Date.now.timeIntervalSince1970)"]) { $1 }, forKey: "test")
+    #endif
+    return environment
+}()
+#endif
+
 #if os(iOS)
-/// What the app and its share sheet have in common.
+/// What the app, its share sheet and its notifications have in common.
 let appGroup = "group.us.hauken.bound"
-private let isInShareSheet = Bundle.main.bundleURL.pathExtension == "appex"
 #endif
 
 #if DEBUG
-/// Where a relay for tests is.
-func testRelay(_ name: String) -> String? {
-    #if os(iOS)
-    if isInShareSheet { return UserDefaults(suiteName: appGroup)?.string(forKey: name) }
-    #endif
-    return ProcessInfo.processInfo.environment[name]
-}
+/// Where a relay for tests is. Some tests change it meanwhile.
+func testRelay(_ name: String) -> String? { ProcessInfo.processInfo.environment[name] ?? testSettings[name] }
 #endif

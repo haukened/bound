@@ -23,7 +23,7 @@ actor Vault: NearbyStorage, RelayStorage {
         self.inbox = inbox
         let name = "Bound" + (profile.map { "-\($0)" } ?? "")
         #if os(iOS)
-        // The share sheet uses the same data.
+        // The share sheet and notifications use the same data.
         let place = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) ?? .applicationSupportDirectory
         #else
         let place = URL.applicationSupportDirectory
@@ -299,9 +299,8 @@ actor Vault: NearbyStorage, RelayStorage {
     /// Destroys the private halves of prekeys that have done their work, so that nobody who gets
     /// into this device later can open those files again.
     func destroySpentPrekeys(alsoFallbacks: Bool) throws {
-        // The share sheet opens no files, so it can't tell which keys are still needed. It could also
-        // undo what the app does to the same keys at that moment.
-        guard inbox.canReceive else { return }
+        // The share sheet opens no files, so it can't tell which keys are still needed.
+        guard inbox.looksAfterKeys else { return }
         let transfers = try transfers()
         for spent in try transfers.spentPrekeys(identity: current().identity) {
             for name in try keychain.names() where name.hasPrefix(Item.prekeys(from: spent.sender)) && !name.contains(Item.fallback) {

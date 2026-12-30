@@ -246,8 +246,15 @@ case "$1" in
     ditto -x -k "$out/iphone/export/Bound.ipa" "$work/ipa"
     app=$work/ipa/Payload/Bound.app
     check_bundle "$app" "$app/Info.plist" "$app" "$bundle"
-    share=$app/PlugIns/BoundShare.appex
-    check_bundle "$share" "$share/Info.plist" "$share" "$bundle.share"
+    # Relays send pushes for apps from TestFlight and the App Store, never for development builds.
+    [ "$(plist "$work/entitlements.plist" aps-environment 2>/dev/null)" = production ] || fail "$app can't get notifications from a relay. Turn on Push Notifications for $bundle, see docs/licensing-and-release.md"
+    for extension in share notice; do
+      case $extension in share) place=$app/PlugIns/BoundShare.appex ;; notice) place=$app/PlugIns/BoundNotice.appex ;; esac
+      check_bundle "$place" "$place/Info.plist" "$place" "$bundle.$extension"
+      # Without the group it can't reach the app's data.
+      [ "$(plist "$work/entitlements.plist" 'com\.apple\.security\.application-groups.0' 2>/dev/null)" = "group.$bundle" ] || fail "$place lacks the app group"
+      ! grep -q aps-environment "$work/entitlements.plist" || fail "$place may do more than it should"
+    done
     ! plist "$app/Info.plist" SUFeedURL >/dev/null 2>&1 && [ ! -e "$app/Frameworks/Sparkle.framework" ] || fail "The iPhone app must not update itself"
     remember iphone export/Bound.ipa
     ;;
@@ -379,7 +386,8 @@ case "$1" in
     new=$(gh api "$uploads/$lists/assets?name=appcast-new.xml" -H 'Content-Type: application/xml' --input "$out/mac/appcast.xml" --jq .id)
     while read -r id name; do [ "$name" != appcast.xml ] || gh api -X DELETE "$api/releases/assets/$id" --silent; done <<< "$assets"
     gh api -X PATCH "$api/releases/assets/$new" -f name=appcast.xml --silent
-    for wait in 0 5 15 30; do
+    # GitHub can go on showing the old one for some minutes.
+    for wait in 0 5 15 30 60 120 120; do
       sleep $wait
       if get_list "$list" "$work/now.xml" && cmp -s "$work/now.xml" "$out/mac/appcast.xml"; then
         echo "Published $version ($BOUND_BUILD). Macs find it within a day"

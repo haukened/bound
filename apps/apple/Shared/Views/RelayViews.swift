@@ -50,6 +50,9 @@ struct RelayView: View {
                     Row(title: "Storage", value: usage.text) {}.accessibilityElement(children: .combine)
                 }
             }
+            if model.relay.hasPush == false {
+                Card { Row(title: "Can't notify this \(deviceKind)", detail: "Open Bound to get your files.") {}.accessibilityElement(children: .combine) }
+            }
             if let help { Text(help) }
             if let people { Text(people) }
         } buttons: {

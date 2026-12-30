@@ -36,6 +36,15 @@ final class PairingLink: PairingCarrier {
     }
 
     private static let service = "_bound-pair._tcp"
+    /// Comes before every name in a simulator. Tests run in several at once on one network, and two typed
+    /// codes can have the same public digits. The device that a test plays runs in the same simulator.
+    private static let mark: String = {
+        #if targetEnvironment(simulator)
+        String((ProcessInfo.processInfo.environment["SIMULATOR_UDID"] ?? "").prefix(8)) + "-"
+        #else
+        ""
+        #endif
+    }()
 
     private let handle: (Event) -> Void
     private var connections: Connections!
@@ -61,7 +70,7 @@ final class PairingLink: PairingCarrier {
 
     func listen(as name: String, bluetooth service: Data?) throws {
         let listener = try NWListener(using: Connections.parameters)
-        listener.service = NWListener.Service(name: name, type: Self.service)
+        listener.service = NWListener.Service(name: Self.mark + name, type: Self.service)
         listener.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
                 guard let self, !self.stopped else { return }
@@ -103,7 +112,8 @@ final class PairingLink: PairingCarrier {
         }
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             MainActor.assumeIsolated {
-                for case .service(let name, let type, let domain, let interface) in results.map(\.endpoint) where isOther(name) {
+                for case .service(let name, let type, let domain, let interface) in results.map(\.endpoint)
+                where name.hasPrefix(Self.mark) && isOther(String(name.dropFirst(Self.mark.count))) {
                     self?.candidates.insert(.network(.service(name: name, type: type, domain: domain, interface: interface)))
                 }
                 self?.connect()

@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import Synchronization
+#if os(iOS)
+import UserNotifications
+#endif
 
 /// For errors only. Never log names, words, keys or secrets.
 private let log = Log("app")
@@ -184,9 +187,15 @@ final class AppModel {
 
     /// A few words about where a file is.
     func status(of file: TransferInfo) -> String {
-        var elsewhere: String?
-        if let device = file.elsewhere?.device, case .ready(let identity) = stage { elsewhere = identity.name(of: device) }
-        return file.shownStatus(with: name(of: file), elsewhere: elsewhere, reach: reach(of: file))
+        file.shownStatus(with: name(of: file), elsewhere: placeElsewhere(of: file), reach: reach(of: file))
+    }
+
+    /// What another of the owner's devices does or did with a person's file.
+    func statusElsewhere(of file: TransferInfo) -> String? { file.shownElsewhere(on: placeElsewhere(of: file)) }
+
+    private func placeElsewhere(of file: TransferInfo) -> String? {
+        guard let device = file.elsewhere?.device, case .ready(let identity) = stage else { return nil }
+        return identity.name(of: device)
     }
 
     /// Everybody that this device could send to: those nearby first, then by when something last went to
@@ -412,10 +421,14 @@ final class AppModel {
     func leave() async {
         await run("Not changed") {
             _ = try await confirmOwner("set up this \(deviceKind) again")
+            #if os(iOS)
+            await self.relay.stopNotifying()
+            #endif
             self.disconnect()
             try await self.vault.leave()
             #if os(iOS)
             SystemUploads.shared.takeBackAll()
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             #endif
             self.files.forgetAll()
             self.stage = .new

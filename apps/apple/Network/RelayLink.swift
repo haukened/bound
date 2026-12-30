@@ -52,6 +52,8 @@ final class RelayLink: RelayCarrier {
     private(set) var usage: Usage?
     /// Whether this device has only a cellular network now.
     private(set) var isCellular = false
+    /// Whether the relay can tell this device about files while Bound is closed, once that's known.
+    private(set) var hasPush: Bool?
     /// Files that the relay doesn't take.
     private(set) var notTaken: [Data: RelayRefusal] = [:]
     private(set) var people = People.welcome
@@ -76,6 +78,11 @@ final class RelayLink: RelayCarrier {
     @ObservationIgnored private var watch: Task<Void, Never>?
     /// When the current connection began to work.
     @ObservationIgnored private var onlineSince: Date?
+    #if os(iOS)
+    /// What Apple gave the app for the relay, or `nil` if the owner wants no notifications. Not set
+    /// before that's known.
+    @ObservationIgnored private var pushToken: Data??
+    #endif
     /// How often in a row it couldn't be reached.
     @ObservationIgnored private var failures = 0
     /// Whether this connection's relay has said that it can't have files from people.
@@ -98,7 +105,7 @@ final class RelayLink: RelayCarrier {
     /// Connects to the identity's relay, if it has one. Call again whenever the identity changed.
     func use(_ identity: Identity, signer: any DeviceSigner) {
         let address = identity.relay()
-        if address != self.address { (usage, people) = (nil, .welcome) }
+        if address != self.address { (usage, hasPush, people) = (nil, nil, .welcome) }
         if address != self.address || self.identity == nil { status = .connecting }
         self.address = address
         guard identity.devices().first(where: \.isThisDevice)?.rules.usesRelay == true else {
@@ -214,6 +221,7 @@ final class RelayLink: RelayCarrier {
             connection.useSystemDownloads(busyWith: await SystemUploads.shared.transfers().downloads)
             guard !Task.isCancelled else { return }
             self.connection = connection
+            if SystemUploads.shared.isLeftToNotice, retry == nil { connectAgain(in: 75) }
             if (try? transfers.list(identity: identity, now: UInt64(Date.now.timeIntervalSince1970)))?.contains(where: { !$0.isSending && $0.status == .accepted }) == true {
                 await putTogether(on: connection)
                 guard !Task.isCancelled else { return }
@@ -230,6 +238,52 @@ final class RelayLink: RelayCarrier {
     }
 
     #if os(iOS)
+    /// Has the relay reach this iPhone through Apple, or with nothing, no longer.
+    func notify(with token: Data?) {
+        guard pushToken != .some(token) else { return }
+        pushToken = .some(token)
+        if token == nil { hasPush = nil }
+        if onlineSince != nil { sayHowToNotify() }
+    }
+
+    private func sayHowToNotify() {
+        guard let connection, let address, let pushToken else { return }
+        if let token = pushToken {
+            if PushRecord.isFresh(token, at: address) { return hasPush = true }
+            // Before it goes, as the relay can have it even if its answer never comes.
+            PushRecord.note(token, at: address, isSaved: false)
+            run(connection) { (try? connection.savePushToken(token: token)) ?? [] }
+        } else if PushRecord.isThere {
+            run(connection) { connection.deletePushToken() }
+        }
+    }
+
+    /// Has the relay forget how to reach this iPhone, if it can be asked now.
+    func stopNotifying() async {
+        guard PushRecord.isThere, onlineSince != nil, let connection else { return }
+        let token = pushToken
+        pushToken = nil
+        defer { pushToken = token }
+        run(connection) { connection.deletePushToken() }
+        for _ in 0..<20 where PushRecord.isThere { try? await Task.sleep(for: .milliseconds(250)) }
+    }
+
+    private func pushAnswered(_ step: RelayStep) {
+        switch step {
+        case .pushTokenSaved:
+            // The owner may have turned notifications off meanwhile.
+            guard let token = pushToken ?? nil, let address else { return sayHowToNotify() }
+            hasPush = true
+            PushRecord.note(token, at: address, isSaved: true)
+        case .noPush:
+            hasPush = pushToken ?? nil == nil ? nil : false
+            PushRecord.forget()
+        default:
+            PushRecord.forget()
+            sayHowToNotify()
+        }
+    }
+
     /// Hands over whatever hasn't gone yet, before Bound leaves the screen. It needs no answer from the
     /// relay: iOS keeps trying.
     func handOver() async {
@@ -295,6 +349,9 @@ final class RelayLink: RelayCarrier {
         if SystemUploads.shared.takeBackDelayed(from: mark) { return connect() }
         #endif
         (status, failures, notTaken, onlineSince) = (.online, 0, [:], .now)
+        #if os(iOS)
+        sayHowToNotify()
+        #endif
         opening = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self else { return }
@@ -324,8 +381,12 @@ final class RelayLink: RelayCarrier {
             #else
             break
             #endif
-        // Nothing asks for these yet.
-        case .pushTokenSaved, .pushTokenDeleted, .noPush: break
+        case .pushTokenSaved, .pushTokenDeleted, .noPush:
+            #if os(iOS)
+            pushAnswered(step)
+            #else
+            break
+            #endif
         case .peopleChanged: Task { await changed() }
         case .relayTooOld: (people, hasRefusedPeople) = (.relayTooOld, true)
         case .peopleOff: (people, hasRefusedPeople) = (.turnedOff, true)
@@ -446,6 +507,7 @@ final class Farewell: RelayCarrier {
     /// Says when to try again, `distantFuture` if it's done, and whether something was saved.
     private let tell: (_ next: Date, _ hasChanged: Bool) -> Void
     private var isOver = false
+    private var relay: String?
 
     init(storage: any RelayStorage, tell: @escaping (_ next: Date, _ hasChanged: Bool) -> Void) {
         self.tell = tell
@@ -459,6 +521,7 @@ final class Farewell: RelayCarrier {
     }
 
     func open(before old: Identity, identity: Identity, signer: any DeviceSigner) {
+        relay = old.relay()
         whileBusy { [weak self] in
             guard let self else { return }
             do {
@@ -489,7 +552,18 @@ final class Farewell: RelayCarrier {
         switch step {
         case .connected:
             log.debug("Left")
+            #if os(iOS)
+            // It may still know how to reach this iPhone.
+            if let relay { PushRecord.doubt(at: relay) }
+            run(connection) { connection.deletePushToken() }
+            #else
             finish(.distantFuture)
+            #endif
+        #if os(iOS)
+        case .pushTokenDeleted:
+            if let relay { PushRecord.forget(at: relay) }
+            finish(.distantFuture)
+        #endif
         case .ended(let problem):
             log.notice("Not left", .state(problem))
             finish(.now + Self.pause)

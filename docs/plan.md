@@ -134,6 +134,13 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | P13 | Can the extension start a download that finishes while the phone is locked? | The download starts after **Save** |
 | P14 | Can Bound save to Photos while the phone is locked? | Keep the checked file, and save it at the next unlock |
 
+Only a real iPhone can answer these, with a build from TestFlight and a relay with push. The simulator doesn't start the extension, enforces no memory limit, and isn't locked. What to try:
+
+- **P12:** Send a file to the locked iPhone: with Bound open before, after it was swiped away, after a restart before the first unlock (then "A file is waiting" is right), and with previews hidden. The memory of `BoundNotice` stays well below 24 MB, also with hundreds of files in the history. **Save** and **Decline** ask to unlock.
+- **P13:** With "Save automatically", send a small file and one of over 1 GB to the locked iPhone, on Wi-Fi and on cellular, and see when iOS starts the download and whether it wakes Bound at the end. Open Bound right after a notification appears: the file comes once, and there's one notification for it.
+- **P14:** Do the same with a photo and a video, with the iPhone locked until the end.
+- **P18 (v0.3):** Do P12's steps with files from another person. Then with 100 people in the list.
+
 ### v0.2 decisions
 
 | Date | Decision |
@@ -146,7 +153,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 
 ## v0.3
 
-> **Built, and not tried on real devices yet**, except push for files from people ([E17-04](stories/e17-receiving-from-people.md)). The owner decided the six questions below on 2026-12-30.
+> **Built, and not tried on real devices yet.** The owner decided the six questions below on 2026-12-30.
 
 **Goal:** two people who know each other can send each other files. They add each other once, in person. From then on it works next to each other without internet, or from anywhere through the recipient's own relay.
 
