@@ -559,14 +559,14 @@ Two v0.3 devices of one owner exchange the encrypted list on every connection. T
 
 ### People nearby
 
-A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random.
+A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random. If there are more than 120 tags, those for confirmed keys come first and the last ones are left out.
 
 ```text
 tag = the first 8 bytes of HMAC-SHA-256(nearby key,
       "bound/v1/person/name" || identity ID of the advertiser || period || the name's 8 random bytes)
 ```
 
-- `period` is as for names, and the periods before and after are accepted too. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
+- `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
 - A device that recognizes a tag connects, and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown.
 - TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.

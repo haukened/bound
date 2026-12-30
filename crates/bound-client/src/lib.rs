@@ -39,7 +39,7 @@ pub use bound_wire::{
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
-pub use discovery::{Advertisement, Greeting, PERIOD_SECONDS, recognize};
+pub use discovery::{Advertisement, Greeting, MAX_TAG_ENTRIES, PERIOD_SECONDS, recognize, recognize_person};
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use file_names::{numbered_file_name, safe_file_name};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};

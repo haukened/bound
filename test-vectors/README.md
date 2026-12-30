@@ -15,6 +15,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
 | `person-note.json` | A drop's ID, fallbacks, notes and sealed notes. See below |
 | `person-list.json` | The list of people. See below |
+| `person-nearby.json` | Whether `txt`, next to the name `name_on_network`, is from the identity `advertiser` at the time `now`, with the `nearby_key` it made. And the proofs over that key before TLS |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
