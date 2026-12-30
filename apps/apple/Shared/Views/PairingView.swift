@@ -75,7 +75,7 @@ struct PairingView: View {
         case .scan:
             #if os(iOS)
             ScanView(
-                title: title, place: isPerson ? "on their phone" : "on your other device", found: pairing.scanned,
+                title: title, place: isPerson ? "on their phone" : "on your other device", note: isPerson ? experimental : nil, found: pairing.scanned,
                 enterCode: { pairing.start(.type) }, showCode: isPerson ? { pairing.start(.showCode) } : nil
             ) { cancel }
             #else
@@ -96,6 +96,7 @@ struct PairingView: View {
                     if let code = pairing.code { MovingCode(text: code.text, since: code.since) } else { Color.clear }
                 }
                 .frame(maxWidth: .infinity, minHeight: 320)
+                if isPerson { Text(experimental) }
                 if textSize.isAccessibilitySize { codeInstead }
             } buttons: {
                 if !textSize.isAccessibilitySize { codeInstead }
@@ -165,6 +166,9 @@ struct PairingView: View {
         default: nil
         }
     }
+
+    /// Until somebody outside the project has reviewed it.
+    private let experimental = "Experimental. Nobody outside the project has checked the encryption for sending to people yet."
 
     private var isPerson: Bool { pairing.purpose == .person }
     private var title: String { isPerson ? "Add a person" : "Add a device" }
