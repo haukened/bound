@@ -111,7 +111,7 @@ struct FileRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.name).font(.body.weight(.semibold)).lineLimit(textSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle)
                 Text(status).font(.subheadline).foregroundStyle(file.hasFailed || isProblem ? Color.boundRed : .boundTextSecondary)
-                if textSize.isAccessibilitySize { name }
+                if textSize.isAccessibilitySize, detail == nil { name }
                 #if os(iOS)
                 if let part { ProgressLine(part: part, label: status, height: 6) }
                 #endif
