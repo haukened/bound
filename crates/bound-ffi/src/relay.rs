@@ -4,7 +4,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use bound_client::{Invite, LogAtRelay, LogFromRelay, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code};
+use bound_client::{
+    Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code,
+};
 use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
 use crate::{
@@ -230,6 +232,13 @@ pub enum RelayStep {
         /// The keys.
         secrets: Vec<NewPrekeySecrets>,
     },
+    /// The relay tells this device about files through Apple from now on.
+    PushTokenSaved,
+    /// The relay has no token of this device any more.
+    PushTokenDeleted,
+    /// This relay can't tell devices about files through Apple. That's normal: files come when Bound
+    /// is opened.
+    NoPush,
     /// This connection is over. Make another later.
     Ended {
         /// Why.
@@ -332,6 +341,8 @@ pub(crate) struct Running {
 pub(crate) enum Purpose {
     Inbox,
     Usage,
+    SavePushToken,
+    DeletePushToken,
     /// More entries of the relay's log.
     ReadLog,
     /// Entries for the relay, and those to send after them.
@@ -365,6 +376,26 @@ impl RelayConnection {
     /// Asks how much of the relay is in use.
     pub fn ask_usage(&self) -> Vec<RelayStep> {
         vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
+    }
+
+    /// Has the relay tell this device about files through Apple. Call on `Connected` with the bytes
+    /// that Apple gave the app, whenever they changed and at least every 30 days. `PushTokenSaved` or
+    /// `NoPush` follows.
+    pub fn save_push_token(&self, token: &[u8]) -> Result<Vec<RelayStep>, BoundError> {
+        if token.is_empty() || token.len() > MAX_PUSH_TOKEN_BYTES {
+            return Err(BoundError::Invalid);
+        }
+        let mut running = self.lock();
+        let what = ("PUT", bound_client::push_path(running.me), bound_client::encode_push_token(token));
+        Ok(vec![running.ask(Purpose::SavePushToken, what, 0)])
+    }
+
+    /// Has the relay forget how to reach this device, such as when the owner turned notifications
+    /// off, or before leaving the relay. `PushTokenDeleted` follows.
+    pub fn delete_push_token(&self) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        let what = ("DELETE", bound_client::push_path(running.me), Vec::new());
+        vec![running.ask(Purpose::DeletePushToken, what, 0)]
     }
 
     /// Uploads and asks for whatever is new in the list of transfers. Call on `Connected`, and after
@@ -592,6 +623,14 @@ impl Running {
             if matches!(purpose, Purpose::Inbox) && (status, body) == (401, b"unauthorized") && !self.has_sent_log {
                 return Ok(vec![self.send_log(bound_client::whole_log(&self.log, None))]);
             }
+            // Also from relays that are older than this.
+            if status == 404 {
+                match purpose {
+                    Purpose::SavePushToken => return Ok(vec![RelayStep::NoPush]),
+                    Purpose::DeletePushToken => return Ok(vec![RelayStep::PushTokenDeleted]),
+                    _ => {}
+                }
+            }
             // The relay's log changed since it was last read. The next connection reads it again.
             let is_behind = matches!(purpose, Purpose::SendLog(_)) && status == 409;
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
@@ -602,6 +641,8 @@ impl Running {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
             }
+            Purpose::SavePushToken => RelayStep::PushTokenSaved,
+            Purpose::DeletePushToken => RelayStep::PushTokenDeleted,
             Purpose::SendLog(rest) => self.send_log(rest),
             Purpose::ReadLog => {
                 if !self.arriving.add(body).map_err(|_| RelayProblem::Damaged)? {

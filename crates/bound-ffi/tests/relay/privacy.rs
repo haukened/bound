@@ -15,6 +15,7 @@ const PLANT: &str = "BOUND_PRIVACY_PLANT";
 const NAME: &str = "Holiday.mov";
 const CONTENT: &[u8] = b"The tangerine ledger is under the third floorboard.\n";
 const MEDIA_TYPE: &str = "video/x-tangerine";
+const PUSH_TOKEN: &[u8] = b"a token that Apple gave the Mac.";
 const THUMBNAIL: &[u8] = b"\xff\xd8 a small tangerine picture \xff\xd9";
 
 fn copy(from: &Path, to: &Path) {
@@ -92,6 +93,12 @@ fn transfers_to_search_for() {
     ];
     secrets.extend((1..=6).map(|n| (format!("private key {n}"), vec![n; 32])));
 
+    // The Mac wants to be told through Apple.
+    let connection = RelayConnection::open(&mac.app.identity(), Arc::new(TestSigner(4)), no_transfers(&mac.app.store)).unwrap();
+    let steps = connection.save_push_token(PUSH_TOKEN).unwrap();
+    let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
+    assert_eq!(relay.ask(request).0, 204);
+
     let delivered = send(&outbox, &phone, &mac.app);
     visit();
     secrets.extend(keys_of(&relay, &mac, &delivered));
@@ -118,7 +125,7 @@ fn transfers_to_search_for() {
     }
     copy(&relay.folder, &folder.join("ended"));
     // The relay is meant to know these, so the search must find them.
-    secrets.extend([("(transfer)".into(), delivered), ("(transfer)".into(), declined)]);
+    secrets.extend([("(transfer)".into(), delivered), ("(transfer)".into(), declined), ("(push token)".into(), PUSH_TOKEN.into())]);
     let list: Vec<_> = secrets.iter().map(|(what, bytes)| format!("{what}={}", hex(bytes))).collect();
     std::fs::write(folder.join("secrets"), list.join("\n")).unwrap();
 }
@@ -208,7 +215,14 @@ fn search(test: &str, plant: bool) -> Vec<String> {
     found
 }
 
-const EXPECTED: [&str; 4] = ["(transfer) in the volume", "(transfer) in the database", "(transfer) in the volume", "(transfer) in the database"];
+const EXPECTED: [&str; 6] = [
+    "(transfer) in the volume",
+    "(transfer) in the database",
+    "(transfer) in the volume",
+    "(transfer) in the database",
+    "(push token) in the volume",
+    "(push token) in the database",
+];
 
 #[test]
 fn a_relay_never_has_what_it_could_read_files_with() {

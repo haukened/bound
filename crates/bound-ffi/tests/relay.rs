@@ -37,11 +37,16 @@ impl TestRelay {
     }
     fn at(folder: PathBuf) -> Self {
         let is_small = folder.to_str().unwrap().contains("small");
+        let has_push = folder.to_str().unwrap().contains("push") || folder.to_str().unwrap().contains("privacy");
         let config = Config::load(|name| match name {
             "BOUND_PUBLIC_URL" => Some("https://relay.example".into()),
             "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
             "BOUND_MAX_FILE_SIZE" if is_small => Some("4MB".into()),
             "BOUND_IDENTITY_QUOTA" if is_small => Some("7MB".into()),
+            // Nothing here sends pushes, so the key isn't read.
+            "BOUND_APNS_KEY_FILE" if has_push => Some("key.p8".into()),
+            "BOUND_APNS_KEY_ID" | "BOUND_APNS_TEAM_ID" if has_push => Some("ABC123DEFG".into()),
+            "BOUND_APNS_TOPIC" if has_push => Some("com.example.app".into()),
             _ => None,
         });
         let store = SqliteStore::open(&folder.join("relay.sqlite")).unwrap();
@@ -287,6 +292,46 @@ fn problems_are_told_apart() {
     assert_eq!(RelayCode::read("https://relay.example").err(), Some(RelayCodeError::NotBound));
     let pairing = Pairing::show_code(&PairingParty::new_device(keys(4), "Mac".into()).unwrap()).unwrap();
     assert_eq!(RelayCode::read(&pairing.code_text(vec![]).unwrap()).err(), Some(RelayCodeError::ForPairing));
+}
+
+#[test]
+fn a_device_says_how_apple_can_reach_it() {
+    let told = |relay: &TestRelay, app: &App, act: &dyn Fn(&RelayConnection) -> Vec<RelayStep>| {
+        let connection = RelayConnection::open(&app.identity(), Arc::new(TestSigner(app.first_key)), no_transfers(&app.store)).unwrap();
+        let steps = act(&connection);
+        let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
+        let (status, body) = relay.ask(request);
+        connection.answered(request.number, status, &body)
+    };
+    let save = |connection: &RelayConnection| connection.save_push_token(&[7; 32]).unwrap();
+    let delete = |connection: &RelayConnection| connection.delete_push_token();
+    let tokens = |relay: &TestRelay| {
+        let records = rusqlite::Connection::open(relay.folder.join("relay.sqlite")).unwrap();
+        records.query_row("SELECT count(*) FROM push_token", [], |row| row.get::<_, u32>(0)).unwrap()
+    };
+
+    let relay = TestRelay::new("push");
+    let (phone, mac, _) = using(&relay, "relay-push");
+    relay.visit(&phone);
+    assert!(told(&relay, &phone, &save) == [RelayStep::PushTokenSaved]);
+    assert!(told(&relay, &mac, &delete) == [RelayStep::PushTokenDeleted]);
+    assert_eq!(tokens(&relay), 1, "the Mac deleted only its own");
+    assert!(told(&relay, &phone, &delete) == [RelayStep::PushTokenDeleted]);
+    assert_eq!(tokens(&relay), 0);
+
+    let relay = TestRelay::new("without");
+    let (phone, ..) = using(&relay, "relay-without");
+    relay.visit(&phone);
+    assert!(told(&relay, &phone, &save) == [RelayStep::NoPush]);
+    assert!(told(&relay, &phone, &delete) == [RelayStep::PushTokenDeleted]);
+    let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1)), no_transfers(&phone.store)).unwrap();
+    for bad in [0, 201] {
+        assert_eq!(connection.save_push_token(&vec![7; bad]).err(), Some(BoundError::Invalid));
+    }
+    // Anything else ends the connection as usual.
+    let steps = save(&connection);
+    let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
+    assert!(connection.answered(request.number, 401, b"removed") == [REFUSED]);
 }
 
 #[test]
