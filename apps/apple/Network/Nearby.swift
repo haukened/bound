@@ -73,9 +73,13 @@ private struct Worker {
 final class Nearby {
     /// The IDs of devices that can be reached directly now.
     private(set) var devices: Set<Data> = [] { didSet { if devices != oldValue { devicesChanged() } } }
+    /// Also for people.
     @ObservationIgnored var devicesChanged: () -> Void = {}
     /// The IDs of people who can be reached directly now.
-    private(set) var people: Set<Data> = []
+    private(set) var people: Set<Data> = [] { didSet { if people != oldValue { devicesChanged() } } }
+    /// Somebody wants a file directly that may also be at their relay. It has 5 seconds to say whether
+    /// another of their devices is getting it.
+    @ObservationIgnored var askTheirRelay: (_ person: Data) -> Void = { _ in }
     /// Whether the user lets Bound use the local network.
     private(set) var isAllowed = true
     /// Whether Wi-Fi is off and there's no other network, so that no device can be near.
@@ -442,8 +446,7 @@ final class Nearby {
                 log.debug("Knows the person", .number(Int(number)), .person(person))
                 knows(.person(person), on: number)
                 add(on: number) { try session.connection.updateTransfers() }
-            // Nothing goes to people through their relays yet.
-            case .askTheirRelay: break
+            case .askTheirRelay(let person): askTheirRelay(person)
             case .transfersChanged: moved(nil)
             case .openFileKey(let key):
                 add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }

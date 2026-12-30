@@ -19,7 +19,7 @@ struct SettingsView: View {
                     Row(title: "Cellular use", detail: cellular == .always ? nil : cellular == .never ? "Files wait for Wi-Fi" : "Larger files wait for Wi-Fi", value: cellular.name) { Chevron() }
                 }
                 .buttonStyle(.plain)
-                .onChange(of: cellular) { model.relay.cellularChanged() }
+                .onChange(of: cellular) { model.cellularChanged() }
                 NotificationsRow(setting: SentNotices.setting, store: SentNotices.settings)
             }
             ShownToPeopleCard()

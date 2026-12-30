@@ -355,13 +355,7 @@ final class ReceivingTests: AppTestCase {
         let relay = slowly ? try SlowRelay(to: address) : nil
         app.launchEnvironment["BOUND_TEST_RELAY"] = relay?.address ?? address
         mac = try pairWithMac()
-        // Not an async test, or the main queue would stand still, and with it the Mac.
-        let added = expectation(description: "the relay")
-        Task {
-            try await mac.useRelay(code)
-            added.fulfill()
-        }
-        wait(for: [added], timeout: 30)
+        add(relay: code, to: mac)
         app.tabBars.buttons["You"].tap()
         XCTAssertTrue(app.buttons["Relay, Online"].waitForExistence(timeout: 30))
         // The Mac can only send through the relay with keys that the iPhone left there.

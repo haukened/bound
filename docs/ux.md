@@ -311,12 +311,17 @@ Somebody who can't be sent to now is still shown, but can't be chosen, and the r
 | Situation | Text | Action |
 |---|---|---|
 | Uploaded to their relay | "Sent" | **Cancel** |
-| No relay, not near | "Not sent, Sam not nearby", then "Sam has no relay. Open Bound near each other." | **Cancel** |
+| No relay, not near. Also said in "Send to" once Sam is chosen, and the file can be sent all the same | "Not sent, Sam not nearby", then "Sam has no relay. Open Bound near each other." | **Cancel** |
 | The same, and this device isn't shown to people nearby | "Not sent, Sam not nearby", then "Turn on "Show me to people nearby" in Settings, then open Bound near each other." | **Cancel** |
 | Paused after it was sent | "Not sent, sending paused", then "Open Sam in People." | **Cancel** |
+| This device may not use relays, and Sam isn't near. Also said in "Send to" | "Not sent, Sam not nearby", then "The relay is off for this iPhone. Open Bound near each other." | **Cancel** |
 | Their relay offline | "Not sent, Sam's relay is offline" | |
+| Their relay doesn't know this side yet, as none of Sam's devices has been there since | "Not sent, waiting for Sam's devices", then "Open Bound near each other." It's tried again by itself | |
+| The clocks of this device and their relay differ | "Not sent, clock is wrong", then "Check the date and time on this iPhone." | |
+| Over the cellular limit | "Waiting for Wi-Fi", as for own devices | **Send now** |
+| Too late to cancel | "Not cancelled, already received" | |
 | Their share full | "Not sent, Sam's relay is full" | **Retry** |
-| Too large for their relay | "Not sent, over 5 GB", then "Send it when Sam is nearby." | |
+| Too large for their relay | "Not sent, too large", then "Send it when Sam is nearby." | |
 | Removed there, or the relay changed and nobody heard | "Not sent, no longer available" | |
 | All of their devices have an older Bound, or no keys are here yet | "Not sent, waiting for Sam's devices", then "Open Bound near each other, with its latest version on both. Leave this open until then." It goes on by itself | **Cancel** |
 

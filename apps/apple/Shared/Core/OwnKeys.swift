@@ -94,6 +94,15 @@ struct OwnKeys: Codable, Sendable {
         try open(key.ciphertext, share: key.encapsulatedKey, info: Data("bound/v1/transfer/device".utf8), context: key.context)
     }
 
+    /// Opens the key of a note that a person's device left. It's sealed for each of the owner's devices, and
+    /// the others can't be told apart from it. Returns nothing if none is for this one.
+    func open(_ keys: [SealedNoteKey], context: Data) throws -> Data? {
+        for key in keys where (try? P256.KeyAgreement.PublicKey(x963Representation: key.encapsulatedKey)) != nil {
+            do { return try open(key.ciphertext, share: key.encapsulatedKey, info: Data("bound/v1/person/note".utf8), context: context) } catch CryptoKitError.authenticationFailure {}
+        }
+        return nil
+    }
+
     private func open(_ sealed: Data, share: Data, info: Data, context: Data = Data()) throws -> Data {
         let suite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
         var recipient = if inHardware {

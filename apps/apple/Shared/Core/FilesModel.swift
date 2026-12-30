@@ -48,10 +48,10 @@ final class FilesModel {
     var waiting: [TransferInfo] { all.filter(\.asksOwner) }
     /// Whether bytes of a file go or arrive, or did a moment ago. One that broke off may go on by itself soon.
     var isMoving: Bool {
-        if isPreparing || isActing || relay?.isMoving == true || nearby?.isPlacing == true { return true }
+        if isPreparing || isActing || relay?.isMoving == true || peopleRelays?.isMoving == true || nearby?.isPlacing == true { return true }
         let carried = nearby?.carried ?? []
         if carried.contains(where: { id in !all.contains { $0.id == id && $0.status.isOver } }) { return true }
-        let isPause = [nearby?.lastMoved, relay?.lastMoved].contains { $0.map { .now - $0 < Self.longestPause } ?? false }
+        let isPause = [nearby?.lastMoved, relay?.lastMoved, peopleRelays?.lastMoved].contains { $0.map { .now - $0 < Self.longestPause } ?? false }
         return isPause && all.contains { !$0.status.isOver && moved[$0.id] != nil && !bySystem.contains($0.id) }
     }
     /// Longer than it takes to connect again.
@@ -67,6 +67,7 @@ final class FilesModel {
     @ObservationIgnored private let vault: Vault
     @ObservationIgnored weak var nearby: Nearby?
     @ObservationIgnored weak var relay: RelayLink?
+    @ObservationIgnored weak var peopleRelays: PeopleRelays?
 
     /// The list was read again.
     @ObservationIgnored var refreshed: () -> Void = {}
@@ -219,6 +220,7 @@ final class FilesModel {
     private func update() {
         nearby?.updateTransfers()
         relay?.updateTransfers()
+        peopleRelays?.updateTransfers()
     }
 }
 
@@ -312,6 +314,12 @@ extension TransferInfo {
         /// Something about the person has to be settled first.
         case paused
         case tooLarge(limit: UInt64?)
+        /// The person's relay takes nothing more for them from here.
+        case gone
+        /// The person's relay doesn't know this side. Their devices may not have been there yet.
+        case unknown
+        /// The clocks of this device and the relay differ.
+        case wrongTime
         /// The device or person it came from was removed.
         case removed
     }
@@ -341,8 +349,11 @@ extension TransferInfo {
         case .waiting where isSent: "Sent"
         case .waiting where isSending: switch reach {
             case .nearby, .relay: "Sending"
-            case .relayOffline: "Not sent, relay offline"
-            case .relayFull: "Not sent, relay full"
+            case .relayOffline: person == nil ? "Not sent, relay offline" : "Not sent, \(name)'s relay is offline"
+            case .relayFull: person == nil ? "Not sent, relay full" : "Not sent, \(name)'s relay is full"
+            case .gone: "Not sent, no longer available"
+            case .unknown: "Not sent, waiting for \(name)'s devices"
+            case .wrongTime: "Not sent, clock is wrong"
             case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
             case .tooLarge(nil): "Not sent, too large"
             case .needsWiFi: "Waiting for Wi-Fi"
@@ -361,7 +372,7 @@ extension TransferInfo {
             case .paused: "Not received, sending paused"
             case .noWiFi: "Not received, Wi-Fi off"
             case .needsWiFi: "Waiting for Wi-Fi"
-            case .away, .onlyNearby, .relayFull, .tooLarge, .removed: "Not received, \(name) not nearby"
+            case .away, .onlyNearby, .relayFull, .tooLarge, .removed, .gone, .unknown, .wrongTime: "Not received, \(name) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"

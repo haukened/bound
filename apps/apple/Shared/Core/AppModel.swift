@@ -35,6 +35,8 @@ final class AppModel {
     private(set) var pairing: PairingModel?
     /// The people the owner added, and what they call the owner.
     private(set) var people: People?
+    /// How often it was read. Something about them may have changed that it doesn't show, such as their keys.
+    private(set) var peopleReads = 0
     /// Asks what people should call the owner, before the first one is added.
     private(set) var asksOwnName = false
     /// Somebody who was just added.
@@ -50,6 +52,8 @@ final class AppModel {
     let nearby: Nearby
     /// The owner's relay, if there is one.
     let relay: RelayLink
+    /// The relays of the people that files go to.
+    let peopleRelays: PeopleRelays
     /// Files on their way.
     let files: FilesModel
 
@@ -76,11 +80,23 @@ final class AppModel {
         relay = RelayLink(
             storage: vault, changed: { await model?.load() },
             moved: { progress in if let progress { files.note(progress) } else { Task { await files.refresh() } } },
-            nearby: { nearby.devices }
+            nearby: { nearby.devices.union(nearby.people) }
         )
-        (files.nearby, files.relay) = (nearby, relay)
-        nearby.devicesChanged = { model?.relay.updateTransfers() }
-        relay.systemMoved = { files.noteLeft($2, of: $0, isSending: $1) }
+        peopleRelays = PeopleRelays(
+            storage: vault, changed: { await model?.load() },
+            moved: { progress in if let progress { files.note(progress) } else { Task { await files.refresh() } } },
+            nearby: { nearby.people }
+        )
+        (files.nearby, files.relay, files.peopleRelays) = (nearby, relay, peopleRelays)
+        nearby.devicesChanged = {
+            model?.relay.updateTransfers()
+            model?.peopleRelays.updateTransfers()
+        }
+        nearby.askTheirRelay = { model?.peopleRelays.hurry($0) }
+        peopleRelays.tooLate = { files.problem = Problem(title: "Not cancelled, already received", detail: nil) }
+        #if os(iOS)
+        SystemUploads.shared.moved = { files.noteLeft($2, of: $0, isSending: $1) }
+        #endif
         model = self
     }
 
@@ -90,11 +106,16 @@ final class AppModel {
 
     /// Whether a file's device can be reached now, and how.
     func reach(of file: TransferInfo) -> TransferInfo.Reach {
-        if let person = file.person { return reach(of: person, isSending: file.isSending) }
+        if let person = file.person { return reach(of: person, for: file) }
         guard case .ready(let identity) = stage, let (sender, receiver) = identity.ends(of: file) else { return file.isSending ? .away : .removed }
         guard sender.rules.sends, receiver.rules.receives else { return .turnedOff }
         if nearby.devices.contains(file.device) { return .nearby }
         if relay.address != nil, !sender.rules.usesRelay || !receiver.rules.usesRelay { return .onlyNearby }
+        return reachThroughRelay(file)
+    }
+
+    /// Through the owner's own relay.
+    private func reachThroughRelay(_ file: TransferInfo) -> TransferInfo.Reach {
         // What this device receives has to be on the relay already.
         let canUseRelay = file.isSending ? file.relayCopy != .over : file.relayCopy == .something
         guard relay.address != nil, canUseRelay else { return away }
@@ -102,7 +123,7 @@ final class AppModel {
         case (.full, _): return .relayFull
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
         // Only other people's relays say so.
-        case (.gone, _): return away
+        case (.gone, _): return .gone
         case (nil, .online), (nil, .connecting):
             #if os(iOS)
             if relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
@@ -113,12 +134,44 @@ final class AppModel {
         }
     }
 
-    /// Only directly, as nothing goes through people's relays yet.
-    private func reach(of person: Data, isSending: Bool) -> TransferInfo.Reach {
+    /// What a person sends comes through the owner's relay, and what they get goes through theirs.
+    private func reach(of person: Data, for file: TransferInfo) -> TransferInfo.Reach {
         guard case .ready(let identity) = stage, let known = people?.people.first(where: { $0.id == person }) else { return .removed }
         guard known.status == .ready else { return .paused }
-        guard let rules = identity.devices().first(where: \.isThisDevice)?.rules, isSending ? rules.sends : rules.receives else { return .turnedOff }
-        return nearby.people.contains(person) ? .nearby : away
+        guard let rules = identity.devices().first(where: \.isThisDevice)?.rules, file.isSending ? rules.sends : rules.receives else { return .turnedOff }
+        if nearby.people.contains(person) { return .nearby }
+        switch file.refusal {
+        case .full: return .relayFull
+        case .tooLarge: return .tooLarge(limit: nil)
+        case .gone: return .gone
+        case nil: break
+        }
+        guard (file.isSending ? known.relay : relay.address) != nil else { return away }
+        guard rules.usesRelay else { return .onlyNearby }
+        guard file.isSending else { return reachThroughRelay(file) }
+        switch peopleRelays.problems.first(where: { $0.key.person == person && $0.key.relay == known.relay })?.value {
+        case .offline, .damaged: return .relayOffline
+        case .wrongTime: return .wrongTime
+        case .refused, .codeUsed: return .unknown
+        case nil: break
+        }
+        #if os(iOS)
+        if peopleRelays.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
+        #endif
+        return .relay
+    }
+
+    /// Why nothing can go to somebody now, for before it's sent.
+    func warning(about person: PersonInfo) -> String? {
+        guard case .ready(let identity) = stage, person.status == .ready, !nearby.people.contains(person.id) else { return nil }
+        if person.relay == nil { return nearAdvice("\(person.name) has no relay.") }
+        return identity.devices().first(where: \.isThisDevice)?.rules.usesRelay == false ? nearAdvice("The relay is off for this \(deviceKind).") : nil
+    }
+
+    /// How two people get near each other. `reason` says why they have to.
+    func nearAdvice(_ reason: String) -> String {
+        ShownToPeople.isOn
+            ? "\(reason) Open Bound near each other." : "Turn on \"Show me to people nearby\" in Settings, then open Bound near each other."
     }
 
     /// What to call whoever sent a file or gets it: a person, or one of the owner's devices.
@@ -187,6 +240,7 @@ final class AppModel {
         if toBackground {
             #if os(iOS)
             await relay.handOver()
+            peopleRelays.hurry()
             await finishMoving()
             guard inBackground else { return }
             #endif
@@ -205,12 +259,45 @@ final class AppModel {
         await load()
         for _ in 0..<40 {
             try? await Task.sleep(for: .milliseconds(500))
-            if relay.hasSettled, !relay.isBusy { break }
+            if relay.hasSettled, !relay.isBusy, peopleRelays.hasSettled, !peopleRelays.isBusy { break }
         }
     }
 
     /// Whether something would stand still if Bound was closed now.
-    private var needsTime: Bool { files.isMoving || relay.isBusy || files.isWaitingForRelay && !relay.hasSettled }
+    private var needsTime: Bool {
+        files.isMoving || relay.isBusy || files.isWaitingForRelay && !relay.hasSettled || peopleRelays.isBusy || waitsForTheirRelay
+    }
+
+    /// Whether iOS doesn't have a file yet that could go to somebody's relay. That has to answer first.
+    private var waitsForTheirRelay: Bool {
+        guard case .ready(let identity) = stage, identity.devices().first(where: \.isThisDevice)?.rules.usesRelay == true else { return false }
+        return files.all.contains { file in
+            guard file.isSending, file.status == .waiting, file.relayCopy != .everything, file.refusal == nil, let person = file.person,
+                  let relay = people?.people.first(where: { $0.id == person && $0.status == .ready })?.relay else { return false }
+            return !SystemUploads.shared.isUploading(file.id) && !peopleRelays.problems.keys.contains { $0.person == person && $0.relay == relay }
+        }
+    }
+
+    /// Before the share sheet goes: iOS carries on with whatever it has by then.
+    func handOver() async {
+        await relay.handOver()
+        peopleRelays.hurry()
+        for _ in 0..<50 where waitsForTheirRelay { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    /// Sends or gets a file that waited for Wi-Fi.
+    func goOnNow(_ file: TransferInfo) {
+        CellularRule.makeException(for: file.id)
+        SystemUploads.shared.takeBack(file.id)
+        if file.isSending, let person = file.person { peopleRelays.retry(person) } else { relay.goOnNow() }
+    }
+
+    /// The owner changed how much may go over a cellular network.
+    func cellularChanged() {
+        SystemUploads.shared.takeBackAll()
+        relay.goOnNow()
+        peopleRelays.retryAll()
+    }
 
     /// Lets a file that's on its way go on for as long as iOS allows, usually about 30 seconds.
     private func finishMoving() async {
@@ -441,6 +528,7 @@ final class AppModel {
     private func loadPeople() async {
         do {
             let people = try await vault.withPeople { try $0.people(store: $1, signer: $2) }
+            peopleReads += 1
             // What was there from the start isn't news.
             seenChanges = Dictionary(uniqueKeysWithValues: people.people.map { ($0.id, seenChanges[$0.id] ?? $0.changes.count) })
             self.people = people
@@ -516,6 +604,7 @@ final class AppModel {
     private func disconnect() {
         nearby.stop()
         relay.stop()
+        peopleRelays.stop()
     }
 
     private func show(_ opened: Vault.Opened) async {
@@ -528,7 +617,10 @@ final class AppModel {
         await loadPeople()
         stage = .ready(opened.identity)
         await files.refresh()
-        if let signer = try? await vault.signer(), !inBackground { relay.use(opened.identity, signer: signer) }
+        if let signer = try? await vault.signer(), !inBackground {
+            relay.use(opened.identity, signer: signer)
+            peopleRelays.use(opened.identity, signer: signer, people: Set(people?.people.map(\.id) ?? []))
+        }
         // With no other device ever, and no people, there's nobody to look for, and no reason to ask for
         // Local Network. A removed device still has to hear about it.
         let hasOthers = opened.identity.hadOthers() || people?.people.isEmpty == false

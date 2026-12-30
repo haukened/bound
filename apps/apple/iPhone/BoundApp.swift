@@ -8,8 +8,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // iOS doesn't wake Bound for this while it's still running for a moment after it was left.
         BoundApp.model.relay.broughtWhileClosed = { [weak self] in self?.wake(application) }
+        SystemUploads.shared.failedWhileClosed = { [weak self] in self?.wake(application) }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { BoundApp.model.relay.opened() }
+            MainActor.assumeIsolated {
+                BoundApp.model.relay.opened()
+                BoundApp.model.peopleRelays.opened()
+            }
         }
         return true
     }

@@ -24,6 +24,7 @@ final class OtherDevice {
     private var secrets: [NewSecret] = []
     private var nearby: Nearby?
     private var relay: RelayLink?
+    private var peopleRelays: PeopleRelays?
     private lazy var storage = Storage(store: store, folder: folder, agreement: agreement)
     private let folder: URL
     private var pairing: Pairing?
@@ -100,7 +101,21 @@ final class OtherDevice {
 
     private func tellOthers() {
         guard let identity else { return }
-        nearby?.use(identity, signer: Signer(key: keys[0]), transfers: storage.kept, people: isShown ? nearbyPeople : nil)
+        let signer = Signer(key: keys[0]), people = people
+        nearby?.use(identity, signer: signer, transfers: storage.kept, people: isShown ? nearbyPeople : nil)
+        relay?.use(identity, signer: signer)
+        peopleRelays?.use(identity, signer: signer, people: Set(people?.people.map(\.id) ?? []))
+    }
+
+    private func updateTransfers() {
+        nearby?.updateTransfers()
+        relay?.updateTransfers()
+        peopleRelays?.updateTransfers()
+    }
+
+    /// Loads what was saved, and goes on with that.
+    private func reload() {
+        if (try? load()) != nil { tellOthers() }
     }
 
     /// Whether people nearby can see this device.
@@ -192,8 +207,7 @@ final class OtherDevice {
         let sent = try storage.kept.send(
             identity: identity!, device: other.id, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
         )
-        nearby?.updateTransfers()
-        relay?.updateTransfers()
+        updateTransfers()
         return sent
     }
 
@@ -204,24 +218,22 @@ final class OtherDevice {
         let sent = try storage.kept.sendToPerson(
             identity: identity!, person: person, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
         )
-        nearby?.updateTransfers()
+        updateTransfers()
         return sent
     }
 
     /// Goes on the network as one of the owner's devices, once paired. People find it too.
     func meetOthers(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) throws {
         let nearby = Nearby(
-            storage: storage,
-            changed: { [weak self] in
-                guard let self, (try? load()) != nil else { return }
-                tellOthers()
-            },
+            storage: storage, changed: { [weak self] in self?.reload() },
             hasWork: { [weak self] other in
                 self?.files.contains { $0.otherSide == other && $0.status == ($0.isSending ? .waiting : .accepted) } == true
             },
             makeLink: makeLink
         )
         self.nearby = nearby
+        nearby.devicesChanged = { [weak self] in self?.updateTransfers() }
+        nearby.askTheirRelay = { [weak self] in self?.peopleRelays?.hurry($0) }
         try load()
         tellOthers()
     }
@@ -239,16 +251,27 @@ final class OtherDevice {
 
     /// Leaves the local network, and reaches the others only through the relay.
     func useOnlyRelay() throws {
-        nearby?.stop()
-        nearby = nil
-        let signer = Signer(key: keys[0])
-        let relay = RelayLink(storage: storage) { [weak self] in
-            guard let self, (try? load()) != nil, let identity else { return }
-            self.relay?.use(identity, signer: signer)
-        }
-        self.relay = relay
+        goAway()
+        try useRelays()
+    }
+
+    /// Goes to the owner's relay, if there's one, and to those of other people.
+    func useRelays() throws {
+        relay = RelayLink(storage: storage, changed: { [weak self] in self?.reload() }, nearby: { [weak self] in
+            self?.nearby.map { $0.devices.union($0.people) } ?? []
+        })
+        peopleRelays = PeopleRelays(
+            storage: storage, changed: { [weak self] in self?.reload() }, nearby: { [weak self] in self?.nearby?.people ?? [] }
+        )
         try load()
-        relay.use(identity!, signer: signer)
+        tellOthers()
+    }
+
+    /// Turns its connection to every relay off. Files stay where they are.
+    func leaveRelays() {
+        relay?.stop()
+        peopleRelays?.stop()
+        (relay, peopleRelays) = (nil, nil)
     }
 
     var relayAddress: String? { identity?.relay() }
@@ -272,11 +295,15 @@ final class OtherDevice {
     func content(of name: String) -> Data? { try? Data(contentsOf: storage.inbox.appending(path: name)) }
     func accept(_ file: TransferInfo) throws {
         try storage.kept.accept(id: file.id)
-        nearby?.updateTransfers()
+        updateTransfers()
     }
     func decline(_ file: TransferInfo) throws {
         try storage.kept.decline(identity: identity!, signer: Signer(key: keys[0]), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
-        nearby?.updateTransfers()
+        updateTransfers()
+    }
+    func cancel(_ file: TransferInfo) throws {
+        try storage.kept.cancel(id: file.id)
+        updateTransfers()
     }
     var isNearAnother: Bool { nearby?.devices.isEmpty == false }
 
@@ -310,7 +337,7 @@ final class OtherDevice {
 
     func stop() {
         nearby?.stop()
-        relay?.stop()
+        leaveRelays()
         clock?.cancel()
         link?.stop()
     }
@@ -412,6 +439,15 @@ private final class Storage: NearbyStorage, RelayStorage {
         let found = prekeys.lazy.compactMap { batch in findPrekey(keys: batch, prekey: key.prekey).map { (batch, Int($0) * 32) } }.first
         let (batch, start) = found!
         return OpenedFileKey(inner: inner, prekey: Data(batch[start..<start + 32]))
+    }
+    func openNoteKey(_ keys: [SealedNoteKey], context: Data, on connection: RelayConnection) -> [RelayStep] {
+        let opened = keys.lazy.compactMap { [agreement] key -> Data? in
+            var recipient = try? HPKE.Recipient(
+                privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/person/note".utf8), encapsulatedKey: key.encapsulatedKey
+            )
+            return try? recipient?.open(key.ciphertext, authenticating: context)
+        }.first
+        return connection.noteKeyOpened(key: opened)
     }
     private func open(_ sealed: [SealedOwnerSecret]) throws {
         for secret in sealed {

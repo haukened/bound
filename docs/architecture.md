@@ -189,7 +189,7 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 - The share extension and app share an app group container and keychain group.
 - The extension encrypts, writes each upload part as its own file, hands all parts to a background `URLSession`, and exits. The app does the same. A part's proof stays valid, so nothing has to run in between. **This isn't proven on a real iPhone yet** (P1 to P3).
 - Only one process may use a background session at a time, so each launch makes its own. The app takes over those of earlier launches and of the extension.
-- When a session is done, iOS wakes the app. It asks the relay what arrived and hands over what's missing. Uploads handed over then start at least 10 minutes later, so that one which keeps failing can't use up the battery.
+- When a session is done, iOS wakes the app. It asks the relay what arrived and hands over what's missing. Uploads handed over then start at least 10 minutes later, so that one which keeps failing can't use up the battery. They start at once when the owner opens Bound and the relay answers.
 - Apple's guide confirms a transfer [continues after the extension ends](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionScenarios.html).
 - Background sessions support [HTTP and HTTPS only](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background(withidentifier:)).
 - **Force-quitting the app cancels its background transfers**, and iOS won't relaunch it to recover. The outbox must detect this at next launch and requeue. The file then shows **Resume**.

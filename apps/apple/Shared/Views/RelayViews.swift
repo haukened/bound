@@ -51,6 +51,7 @@ struct RelayView: View {
                 }
             }
             if let help { Text(help) }
+            if let people { Text(people) }
         } buttons: {
             if canChange { Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy) }
         }
@@ -67,10 +68,18 @@ struct RelayView: View {
 
     /// What this device knows to be still at the relay. Those files stay here, and go directly later.
     private var waiting: String? {
-        switch model.files.all.count(where: \.isSent) {
+        switch model.files.all.count(where: { $0.isSent && $0.person == nil }) {
         case 0: nil
         case 1: "A file you sent hasn't arrived yet."
         case let count: "\(count) files you sent haven't arrived yet."
+        }
+    }
+
+    private var people: String? {
+        switch model.relay.people {
+        case .welcome: nil
+        case .relayTooOld: "Update your relay to get files from people"
+        case .turnedOff: "This relay only takes files from your own devices"
         }
     }
 

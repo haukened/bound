@@ -28,6 +28,58 @@ final class AccessibilityTests: AppTestCase {
         try visitPeopleNearby()
     }
 
+    func testPeopleFarAway() throws { try visitPeopleFarAway(relay: 3) }
+
+    func testPeopleFarAwayWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitPeopleFarAway(relay: 4)
+    }
+
+    /// Sends something to a person through their relay, and to one who has none.
+    private func visitPeopleFarAway(relay number: Int) throws {
+        let code = try relayCode(number, isTheirs: true)
+        let relay = try SlowRelay(to: ProcessInfo.processInfo.environment["BOUND_TEST_THEIR_RELAY"]!)
+        app.launchEnvironment["BOUND_TEST_THEIR_RELAY"] = relay.address
+        let sam = try OtherDevice(person: "Sam"), kim = try OtherDevice(person: "Kim")
+        defer { sam.stop(); kim.stop(); relay.stop() }
+        createIdentity()
+        app.buttons["Later"].tap()
+        add(relay: code, to: sam)
+        openPeople()
+        try add(person: sam, "Sam")
+        app.buttons["Done"].tap()
+        try sam.useRelays()
+        wait(for: "Sam's relay") { sam.isOnline }
+        app.buttons["Add a person"].tap()
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        try add(person: kim, "Kim")
+        app.buttons["Done"].tap()
+
+        app.tabBars.buttons["Home"].tap()
+        pickPhoto()
+        reach(app.buttons["Kim"]).tap()
+        let warning = app.staticTexts["Kim has no relay. Open Bound near each other."]
+        XCTAssertTrue(warning.waitForExistence(timeout: 30))
+        _ = reach(warning)
+        audit("send-to-nobody-near")
+        reach(app.buttons["Sam"]).tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 30))
+        send()
+        XCTAssertTrue(app.staticTexts["Sent"].waitForExistence(timeout: 60))
+        audit("sent-far")
+        reach(app.buttons["Done"]).tap()
+
+        relay.turn(off: true)
+        pickPhoto()
+        reach(app.buttons["Sam"]).tap()
+        send()
+        XCTAssertTrue(app.staticTexts["Not sent, Sam's relay is offline"].waitForExistence(timeout: 60))
+        audit("their-relay-offline")
+        relay.turn(off: false)
+        XCTAssertTrue(app.staticTexts["Sent"].waitForExistence(timeout: 90))
+        XCTAssertEqual(problems, [])
+    }
+
     /// Sends something to a person who's near, and gets something from them.
     private func visitPeopleNearby() throws {
         createIdentity()
