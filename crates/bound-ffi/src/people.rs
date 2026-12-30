@@ -241,7 +241,7 @@ fn describe(id: &EntryHash, standing: &Standing, known: &KnownPerson, needs_appr
         },
         added: standing.time,
         last_contact: notes.iter().map(|note| note.read_at).max(),
-        relay: details.their_drop.relay.as_deref().map(shown),
+        relay: details.their_drop.relay.as_deref().filter(|relay| bound_client::is_relay_address(relay)).map(shown),
         devices: log.map_or(0, |log| crate::number(log.devices().filter(|(_, record)| record.active).count())),
         changes: changes.collect(),
     }

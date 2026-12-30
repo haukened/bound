@@ -3,9 +3,9 @@ use alloc::{format, string::String, vec::Vec};
 
 use bound_domain::{DeviceId, Entry, IdentityLog, MergeOutcome, OwnerSecret, Signature, TransferId};
 use bound_wire::{
-    Caller, Fetch, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, MAX_RELAY_ADDRESS_BYTES, Offer, Request, UploadPart, decode_log_entries,
-    encode_caller, encode_fetch, encode_log, encode_log_entries, encode_recovery, encode_registration, encode_upload_part, fetch_to_sign,
-    part_to_sign, recovery_to_sign, request_to_sign, write_header,
+    Caller, Fetch, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, Offer, Request, UploadPart, decode_log_entries, encode_caller, encode_fetch,
+    encode_log, encode_log_entries, encode_recovery, encode_registration, encode_upload_part, fetch_to_sign, is_relay_address, part_to_sign,
+    recovery_to_sign, request_to_sign, write_header,
 };
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -169,9 +169,7 @@ pub fn recovery_request(recovery: &RecoveryKey, relay: &str, from: u64, time: u6
 pub fn read_relay_address(typed: &str) -> Option<String> {
     let typed = typed.trim().to_ascii_lowercase();
     let host = typed.strip_prefix("https://").unwrap_or(&typed).trim_end_matches('/');
-    let is_plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b".-:[]".contains(&c);
-    let address = format!("https://{host}");
-    (!host.is_empty() && host.bytes().all(is_plain) && address.len() <= MAX_RELAY_ADDRESS_BYTES).then_some(address)
+    Some(format!("https://{host}")).filter(|address| is_relay_address(address))
 }
 
 /// The address of the relay in use, or `None` if there's none or this device can't read it.

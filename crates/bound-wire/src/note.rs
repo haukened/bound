@@ -11,7 +11,7 @@ use crate::{
     decode_log, encode_log,
     padding::{pad, unpad},
     prekeys::{UnsignedPrekeys, decode_prekeys, encode_prekeys},
-    relay::MAX_RELAY_ADDRESS_BYTES,
+    relay::{MAX_RELAY_ADDRESS_BYTES, is_relay_address},
     sync::{LogHead, decode_log_head, encode_log_head},
 };
 
@@ -114,6 +114,10 @@ pub fn decode_note_contents(bytes: &[u8]) -> Result<NoteContents, Malformed> {
         log => log.map(decode_log).transpose()?,
     };
     let (drop, nearby) = (read_drop(d)?, read_numbered(d)?);
+    // Not in `read_drop`: a list from before this rule must stay readable.
+    if drop.relay.as_ref().is_some_and(|relay| !is_relay_address(relay)) {
+        return Err(Malformed::Invalid);
+    }
     let prekeys = read_up_to(d, MAX_READERS, |d| {
         expect_array(d, 2)?;
         Ok(SignedPrekeys { batch: decode_prekeys(d.bytes()?)?, signature: Signature(exact(d.bytes()?)?) })
