@@ -1,6 +1,6 @@
 # E15: People nearby
 
-For v0.3, not built yet.
+For v0.3. [Where it stands](README.md#where-v03-stands)
 
 ## E15-01 See people who are near
 **As an** owner **I want** to see people I've added when they're near **so that** I can send to them directly.

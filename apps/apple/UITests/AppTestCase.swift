@@ -279,11 +279,19 @@ extension AppTestCase {
         app.buttons[button].tap()
         XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
         app.buttons["Photo"].tap()
-        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        let photos = app.images.matching(identifier: "PXGGridLayout-Info"), photo = photos.firstMatch
         // With large text, what the system says about access fills the screen first.
         for _ in 0..<5 where !(photo.waitForExistence(timeout: 5) && photo.isHittable) { app.swipeUp() }
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
-        photo.tap()
+        // While they still move from a swipe, a tap only stops them.
+        wait(for: "the photos to stand still") {
+            let before = photo.frame
+            Thread.sleep(forTimeInterval: 0.3)
+            return photo.frame == before
+        }
+        // A swipe can have put the first one below the button that closes Photos.
+        let isClear = { (photo: XCUIElement) in photo.frame.midY > 160 }
+        (isClear(photo) ? photo : photos.allElementsBoundByIndex.first { isClear($0) && $0.isHittable }!).tap()
         XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
     }
 }

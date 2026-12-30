@@ -47,16 +47,10 @@ struct HelpCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            Row(title: "Version", value: version) {}
+            Row(title: "Version", value: ThisBound.description) {}
                 .accessibilityElement(children: .combine)
         }
         .onAppear(perform: look)
-    }
-
-    /// With the build number, as test builds share a version.
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        return "\(info?["CFBundleShortVersionString"] ?? "") (\(info?["CFBundleVersion"] ?? ""))"
     }
 
     private func turn(on: Bool) {

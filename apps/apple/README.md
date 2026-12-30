@@ -44,11 +44,11 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 ```sh
 ./release.sh                                 # explains the settings it needs
 ./release.sh build-iphone
-export BOUND_TAG=apple-v0.2.0                # or apple-v0.2.0-beta.1 for a test version
+export BOUND_TAG=apple-v0.3.0                # or apple-v0.3.0-beta.1 for a test version
 ./release.sh build-mac
 git tag $BOUND_TAG
 ./release.sh upload-iphone                   # to TestFlight
-./release.sh notarize-mac                    # makes Release/mac/Bound-0.2.0-mac.zip
+./release.sh notarize-mac                    # makes Release/mac/Bound-0.3.0-mac.zip
 ./release.sh list-mac                        # signs it, and adds it to the list of versions
 git push origin $BOUND_TAG
 BOUND_NOTES=notes.md ./release.sh publish-mac

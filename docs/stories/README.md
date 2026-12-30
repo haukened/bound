@@ -40,6 +40,22 @@ Still to check:
 
 Nobody outside the project has reviewed its security, so v0.1 is labelled experimental ([E9-06](e9-release.md)).
 
+## Where v0.3 stands
+
+The code for the stories of [v0.3](#v03) is written, except push for files from people ([E17-04](e17-receiving-from-people.md), and the part of [E19-04](e19-relay-for-people.md) about it), which waits for the notifications of v0.2, and the outside review ([E20-04](e20-people-release.md)), which the release doesn't wait for. Automated tests run two owners, each with several devices, and two relays.
+
+Nothing of it has been tried on real devices yet. That takes a second iPhone with its own Bound identity:
+
+| Check | Stories |
+|---|---|
+| Two iPhones add each other by QR and by digits, over Wi-Fi, and over Bluetooth with Wi-Fi off ([P17](../plan.md#v03-prototypes)) | E14-01, E14-02 |
+| Face ID is asked for once when several people are approved again | E14-05, E14-07 |
+| People see each other within 2 seconds, 19 of 20, also next to a device with v0.2, and a network capture shows nothing that lasts ([P15](../plan.md#v03-prototypes)) | E15-01 |
+| Two iPhones without shared Wi-Fi exchange a file ([P16](../plan.md#v03-prototypes)) | E15-03 |
+| Ana sends from a walk and turns her phone off. Sam, with another relay, accepts on one of his two devices, and only that one gets the file | E16-02, E17-02, E17-03 |
+| An upload to a person with the phone locked, from the share sheet, and over cellular | E16-02, E16-04 |
+| Adding somebody, sending and receiving with VoiceOver | E14-02, E16-01, E17-01 |
+
 ## M1 (12 stories)
 
 | ID | Story | Size | Depends on |

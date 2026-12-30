@@ -51,7 +51,7 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
-- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, "Debug logging" and the version.
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2".
 - **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)
@@ -117,16 +117,16 @@ From v0.2.
 | Devices | This Mac, then the others with their last contact. **Add a device** |
 | Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
 
-**Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
+**Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. A version always has its build number: "Bound 0.3.0 (75)". Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
 
 | Situation | Text | Button |
 |---|---|---|
-| Nothing yet | Bound 0.2.0 | **Check for updates** |
+| Nothing yet | Bound 0.2.0 (61) | **Check for updates** |
 | Asking, then nothing new | Checking, then Up to date | None, then **Check for updates** |
-| New version, and it doesn't install by itself | Bound 0.2.1, New version | **Update** |
-| Downloading | Bound 0.2.1, "Downloading, 45%" | |
-| Ready, with a window open | Bound 0.2.1, "Installs when you close this window" | **Update**, to not wait |
-| **Update** was chosen while a file is moving or "Send to" is open | Bound 0.2.1, "Installs when your files are done" | |
+| New version, and it doesn't install by itself | Bound 0.2.1 (63), New version | **Update** |
+| Downloading | Bound 0.2.1 (63), "Downloading, 45%" | |
+| Ready, with a window open | Bound 0.2.1 (63), "Installs when you close this window" | **Update**, to not wait |
+| **Update** was chosen while a file is moving or "Send to" is open | Bound 0.2.1 (63), "Installs when your files are done" | |
 | Failed | "Not checked, offline", "Not checked, try again later" or "Not checked, file damaged". The same with "Not updated", which can also say "macOS too old" or "move Bound to Applications" | **Check for updates** |
 
 ## Adding a relay
@@ -233,7 +233,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 
 ## People
 
-> **For v0.3, being built.** It changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
+> **From v0.3.** It changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
 
 **Where.** On the iPhone, People is a tab between Home and History. On the Mac, a button next to Devices opens it. "Contact" is never used on screen.
 

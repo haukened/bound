@@ -99,7 +99,7 @@ Every limit is configurable. These are the defaults:
 
 ## Sending to people
 
-> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
+> **From v0.3.** It changes nothing for v0.1 and v0.2.
 
 **The way of a file**, from Ana to Sam:
 

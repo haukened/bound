@@ -122,7 +122,8 @@ check_bundle() {
   [ "$(plist "$2" CFBundleVersion)" = "$BOUND_BUILD" ] || fail "$1 has the wrong build number"
   [ -f "$3/PrivacyInfo.xcprivacy" ] || fail "$1 has no privacy manifest"
   local entitlements=$work/entitlements.plist
-  codesign --display --entitlements "$entitlements" --xml "$1" 2>/dev/null
+  # Given a file name, codesign would add to the file, and this would read the previous app's rights.
+  codesign --display --entitlements - --xml "$1" > "$entitlements" 2>/dev/null
   # Without this group the app can't save its keys. A profile must allow it.
   [ "$(plist "$entitlements" keychain-access-groups.0)" = "$BOUND_TEAM_ID.$bundle" ] || fail "$1 lacks its keychain group"
   # Only builds for testing on a developer's device let a debugger in.

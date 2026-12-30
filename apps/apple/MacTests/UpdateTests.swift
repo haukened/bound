@@ -38,6 +38,11 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "BoundIsTestVersion") as? String, "NO")
     }
 
+    func testTheVersionHasTheBuildAndTheSystem() {
+        XCTAssertNotNil(ThisBound.version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+ \([0-9]+\)/), ThisBound.version)
+        XCTAssertNotNil(ThisBound.description.wholeMatch(of: /Bound .+ \([0-9]+\), macOS [0-9]+\.[0-9.]+/), ThisBound.description)
+    }
+
     func testComesBackWithoutAWindowOnce() {
         let now = Date.now
         XCTAssertTrue(UpdateRules.isBack(from: now - 10, now: now))

@@ -137,10 +137,25 @@ class TwoDevicesTestCase: XCTestCase {
                 let frame = window.contentView!.superview!
                 let picture = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
                 frame.cacheDisplay(in: frame.bounds, to: picture)
+                // The window's own picture leaves out what scrolls.
+                for scroll in scrolling(in: frame) {
+                    guard let content = scroll.documentView, let part = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { continue }
+                    content.cacheDisplay(in: content.bounds, to: part)
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: picture)
+                    NSBezierPath(rect: scroll.convert(scroll.bounds, to: nil)).addClip()
+                    part.draw(in: content.convert(content.bounds, to: nil), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
                 try picture.representation(using: .png, properties: [:])!.write(to: out.appending(path: "\(name)-\(screen)-\(dark ? "dark" : "light").png"))
                 window.close()
             }
         }
         print("Screenshots in \(out.path)")
+    }
+
+    private func scrolling(in view: NSView) -> [NSScrollView] {
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap(scrolling)
     }
 }

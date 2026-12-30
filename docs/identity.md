@@ -87,7 +87,7 @@ v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([prot
 
 ## People in v0.3
 
-> **For v0.3, not built yet.** It doesn't change v0.1 or v0.2.
+> **From v0.3.** It doesn't change v0.1 or v0.2.
 
 "Contact" and "person" mean the same. Apps say "person".
 

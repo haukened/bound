@@ -1,6 +1,6 @@
 # E14: People
 
-For v0.3, not built yet.
+For v0.3. [Where it stands](README.md#where-v03-stands)
 
 ## E14-01 Add a person with a code
 **As an** owner **I want** to add a friend by scanning a code **so that** we can send each other files.

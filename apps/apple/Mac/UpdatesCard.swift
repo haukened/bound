@@ -24,7 +24,7 @@ struct UpdatesCard: View {
     private func version(_ state: Updates.State) -> String {
         switch state {
         case .available(let new), .getting(let new, _), .ready(let new): new
-        case .idle, .checking, .upToDate, .failed: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        case .idle, .checking, .upToDate, .failed: ThisBound.version
         }
     }
 
