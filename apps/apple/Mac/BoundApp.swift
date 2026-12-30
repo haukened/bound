@@ -20,8 +20,8 @@ struct BoundApp: App {
         self.notices = notices
         PickedFile.discardLeftovers()
         model.files.refreshed = { [weak notices, weak model] in
-            guard case .ready(let identity) = model?.stage else { return }
-            notices?.update { identity.name(of: $0) }
+            guard let model, case .ready = model.stage else { return }
+            notices?.update(name: model.name)
         }
         let start = Date.now
         updates = Updates { [toSend] in

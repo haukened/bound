@@ -45,8 +45,8 @@ final class Notices: NSObject {
         ])
     }
 
-    /// The list of files changed. `name` says what a device is called.
-    func update(name: (Data) -> String) {
+    /// The list of files changed. `name` says who's on the other side.
+    func update(name: (TransferInfo) -> String) {
         updateSent(name: name)
         let received = files.all.filter { !$0.isSending }
         let now = Dictionary(received.map { ($0.id, State(status: $0.status, asksOwner: $0.asksOwner)) }) { first, _ in first }
@@ -55,24 +55,24 @@ final class Notices: NSObject {
         for file in received where known[file.id] != now[file.id] {
             let id = file.id.base64EncodedString()
             if file.asksOwner {
-                show(.waiting, id, title: "From \(name(file.device))", body: "\(file.name), \(file.kind.lowercasedUnlessShort), \(file.shownSize)")
+                show(.waiting, id, title: "From \(name(file))", body: "\(file.name), \(file.kind.lowercasedUnlessShort), \(file.shownSize)")
             } else {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
             }
-            // If the owner chose Save, they know.
-            if file.status == .delivered, known[file.id]?.status != .delivered, deviceInbox.savesAutomatically { show(.saved, id, title: "Received from \(name(file.device))", body: file.name) }
+            // If the owner chose Save, they know. They always do for a person's file.
+            if file.status == .delivered, known[file.id]?.status != .delivered, deviceInbox.savesAutomatically, file.person == nil { show(.saved, id, title: "Received from \(name(file))", body: file.name) }
         }
     }
 
     /// How files fared that this Mac sent. The open window shows it already.
-    private func updateSent(name: (Data) -> String) {
+    private func updateSent(name: (TransferInfo) -> String) {
         let sending = files.all.filter(\.isSending)
         let now = Dictionary(sending.map { ($0.id, SentState($0)) }) { first, _ in first }
         defer { knownSent = now }
         guard let knownSent, !isWindowOpen() else { return }
         for file in sending {
             let state = SentState(file)
-            guard let before = knownSent[file.id], let title = state.news(since: before, device: name(file.device)) else { continue }
+            guard let before = knownSent[file.id], let title = state.news(since: before, name: name(file)) else { continue }
             show(.sent, file.key.base64EncodedString(), title: title, body: file.name, hasSound: state.isWorthASound)
         }
     }

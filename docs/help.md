@@ -36,6 +36,16 @@ You have to be together. One shows a code, the other scans or types it, and both
 
 The name you choose for yourself is what they see. You can call them something else, and only your devices show that. If their name changes, Bound keeps the old one until you choose **Use**.
 
+## Sending to a person nearby
+
+Bound has to be open on both devices, on the same network or close together. People who can be reached now say **Nearby**. Whatever you send always asks them first, and only one of their devices saves it.
+
+If somebody next to you isn't **Nearby**, check that **Show me to people nearby** is on in **Settings** on both devices. It's a setting for each device. While it's off, people neither see this one nor are seen by it. Your own devices still see each other.
+
+**Not sent, waiting for Sam's devices** means that Bound has no keys from them yet. Open Bound near each other once, with its latest version on both.
+
+A picture from a person stays covered until you choose **Show preview**. **Save automatically** is only for your own devices.
+
 ## Removing a person
 
 You can't send each other files any more, and they aren't told. Files already saved stay. **Not updated** on one of your devices means that it hasn't heard yet. To undo it, add each other again.

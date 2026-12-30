@@ -16,14 +16,13 @@ struct FileView: View {
     }
 
     private func screen(of file: TransferInfo) -> some View {
-        let device = identity.name(of: file.device)
+        let name = model.name(of: file)
         let reach = model.reach(of: file)
-        let status = file.shownStatus(deviceName: device, reach: reach)
-        return Screen(status) {
+        return Screen(model.status(of: file)) {
             FilePicture(path: file.thumbnail, kind: file.kind, size: 160)
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.name).font(.body.weight(.semibold))
-                Text("\(file.isSending ? "To" : "From") \(device)").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+                Text("\(file.isSending ? "To" : "From") \(name)").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
             }
             .accessibilityElement(children: .combine)
             if let part = model.files.part(of: file) {
@@ -33,7 +32,7 @@ struct FileView: View {
                         .font(.subheadline).monospacedDigit().foregroundStyle(Color.boundTextSecondary)
                 }
             }
-            if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, device) { Text(advice) }
+            if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, name, file.person) { Text(advice) }
             if receiver(of: file) != nil { Text("Choose the file again. Bound didn't keep a copy.") }
         } buttons: {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
@@ -48,28 +47,36 @@ struct FileView: View {
             if file.isSending, file.canRetry {
                 Button("Retry") { Task { await model.files.retry(file) } }.buttonStyle(close == nil ? .boundMain : .boundSoft)
             }
-            if let receiver = receiver(of: file) { SendButton(identity: identity, device: receiver, title: "Send again") }
+            if let receiver = receiver(of: file) { SendButton(identity: identity, receiver: receiver, title: "Send again") }
         }
         .filesProblem(model.files)
     }
 
     /// Whom it can be sent to again, if this one is of no use any more.
-    private func receiver(of file: TransferInfo) -> DeviceInfo? {
+    private func receiver(of file: TransferInfo) -> Receiver? {
         guard close == nil, file.isSending, file.needsAnother else { return nil }
-        return identity.receivers.first { $0.id == file.device }
+        if let person = file.person { return model.receivingPeople.first { $0.id == person && $0.status == .ready }.map(Receiver.person) }
+        return identity.receivers.first { $0.id == file.device }.map(Receiver.device)
     }
 
     /// Only where there's something to do.
-    private func advice(_ reach: TransferInfo.Reach, _ device: String) -> String? {
+    private func advice(_ reach: TransferInfo.Reach, _ name: String, _ person: Data?) -> String? {
         switch reach {
-        case .away: "Open Bound on \(device) near this \(deviceKind). It will be sent then."
-        case .noWiFi: "Turn on Wi-Fi. It will be sent when \(device) is nearby."
-        case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(device) near this \(deviceKind)."
-        case .turnedOff: "Change it in \(device), under Devices."
-        case .tooLarge: "Send it when \(device) is nearby."
+        case .away where person != nil && !ShownToPeople.isOn: "Turn on \"Show me to people nearby\" in Settings, then open Bound near each other."
+        case .away where person != nil: hasRelay(person) ? "Open Bound near each other." : "\(name) has no relay. Open Bound near each other."
+        case .away: "Open Bound on \(name) near this \(deviceKind). It will be sent then."
+        case .noWiFi: "Turn on Wi-Fi. It will be sent when \(name) is nearby."
+        case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(name) near this \(deviceKind)."
+        case .turnedOff: person == nil ? "Change it in \(name), under Devices." : "Change it on another of your devices."
+        case .paused: "Open \(name) in People."
+        case .tooLarge: "Send it when \(name) is nearby."
         case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull, .removed: nil
         }
     }
+}
+
+private extension FileView {
+    func hasRelay(_ person: Data?) -> Bool { model.people?.people.first { $0.id == person }?.relay != nil }
 }
 
 private extension TransferInfo {

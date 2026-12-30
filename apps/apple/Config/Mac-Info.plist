@@ -34,7 +34,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scans the codes of your devices and your relay.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Finds your devices nearby.</string>
+	<string>Finds your devices and people nearby.</string>
 	<!-- "YES" in a test version, which may be offered others. release.sh sets it from the tag. -->
 	<key>BoundIsTestVersion</key>
 	<string>$(BOUND_TEST_VERSION)</string>

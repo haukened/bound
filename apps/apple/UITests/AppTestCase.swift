@@ -229,6 +229,8 @@ extension AppTestCase {
         XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
         app.buttons["Photo"].tap()
         let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        // With large text, what the system says about access fills the screen first.
+        for _ in 0..<5 where !(photo.waitForExistence(timeout: 5) && photo.isHittable) { app.swipeUp() }
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         photo.tap()
         XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))

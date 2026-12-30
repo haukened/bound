@@ -4,7 +4,6 @@ import SwiftUI
 struct FileList: View {
     let title: String
     let files: [TransferInfo]
-    let identity: Identity
     /// Offers a broom next to the title, which clears the list.
     var clear: (() -> Void)?
     @ScaledMetric(relativeTo: .title3) private var icon = 22.0
@@ -29,25 +28,29 @@ struct FileList: View {
             }
             Card {
                 ForEach(files, id: \.key) { file in
-                    NavigationLink(value: FileLink(id: file.key)) { FileRow(file: file, deviceName: identity.name(of: file.device)) {} }
-                        .buttonStyle(.plain)
+                    #if os(iOS)
+                    link(to: file)
+                    #else
+                    // One that was received opens in Finder.
+                    if file.isSending { link(to: file) } else { ListedFile(file: file) }
+                    #endif
                 }
             }
         }
     }
+
+    private func link(to file: TransferInfo) -> some View {
+        NavigationLink(value: FileLink(id: file.key)) { FileRow(file: file) {} }.buttonStyle(.plain)
+    }
 }
 
-struct HistoryView: View {
-    let identity: Identity
-    @Environment(AppModel.self) private var model
+/// Files grouped by day, the latest first.
+struct FilesByDay: View {
+    let files: [TransferInfo]
 
     var body: some View {
-        let days = Dictionary(grouping: model.files.all) { Calendar.current.startOfDay(for: $0.date) }
-        Screen(days.isEmpty ? "No files" : "History") {
-            ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                FileList(title: name(of: day), files: days[day] ?? [], identity: identity)
-            }
-        } buttons: {}
+        let days = Dictionary(grouping: files) { Calendar.current.startOfDay(for: $0.date) }
+        ForEach(days.keys.sorted(by: >), id: \.self) { day in FileList(title: name(of: day), files: days[day] ?? []) }
     }
 
     private func name(of day: Date) -> String {

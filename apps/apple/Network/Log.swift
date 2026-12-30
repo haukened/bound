@@ -37,6 +37,7 @@ enum LogDetail: Sendable {
 
     static func error(_ error: any Error) -> Self { .error(kind: error.kind) }
     static func device(_ id: Data) -> Self { .labelled("device", id) }
+    static func person(_ id: Data) -> Self { .labelled("person", id) }
     static func file(_ id: Data) -> Self { .labelled("file", id) }
     // Each of these is a fixed set of cases, without any text from elsewhere.
     static func state(_ problem: RelayProblem) -> Self { .state(String(describing: problem)) }

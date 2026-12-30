@@ -18,8 +18,8 @@ final class SentNotices {
         ])
     }
 
-    /// The list of files changed. `name` says what a device is called.
-    func update(_ files: [TransferInfo], name: (Data) -> String) {
+    /// The list of files changed. `name` says who's on the other side.
+    func update(_ files: [TransferInfo], name: (TransferInfo) -> String) {
         let sending = files.filter(\.isSending)
         let now = Dictionary(sending.map { ($0.id, SentState($0)) }) { first, _ in first }
         defer { known = now }
@@ -31,7 +31,7 @@ final class SentNotices {
         guard let known, Self.settings?.object(forKey: Self.setting) as? Bool ?? true else { return }
         for file in sending {
             let state = SentState(file)
-            guard let before = known[file.id], let title = state.news(since: before, device: name(file.device)) else { continue }
+            guard let before = known[file.id], let title = state.news(since: before, name: name(file)) else { continue }
             let content = UNMutableNotificationContent()
             (content.title, content.body, content.categoryIdentifier) = (title, file.name, Self.kind)
             if state.isWorthASound { content.sound = .default }

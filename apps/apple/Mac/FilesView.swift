@@ -13,11 +13,11 @@ struct FilesView: View {
         Screen(files.isEmpty ? "No files" : "Files") {
             ConflictCard(identity: identity)
             if !files.isEmpty {
-                Card { ForEach(files, id: \.key) { ListedFile(file: $0, identity: identity) } }
+                Card { ForEach(files, id: \.key) { ListedFile(file: $0) } }
             }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {
-            if !hasOthers { AddDeviceButton() } else if !identity.receivers.isEmpty { SendButton(identity: identity) }
+            if model.canSend { SendButton(identity: identity) } else if !hasOthers { AddDeviceButton() }
         }
         .toolbar {
             ToolbarSpacer(.flexible)
@@ -41,35 +41,36 @@ struct FilesView: View {
 /// A file, and what can be done with it. One that was sent opens its own screen.
 struct ListedFile: View {
     let file: TransferInfo
-    let identity: Identity
     /// Brings up the window, if this isn't in it.
     var showWindow: () -> Void = {}
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let device = identity.name(of: file.device)
         if file.isSending {
             Button {
                 model.files.toShow = file.key
                 showWindow()
-            } label: { FileRow(file: file, deviceName: device) {} }
+            } label: { FileRow(file: file) {} }
                 .buttonStyle(.plain)
         } else if file.asksOwner {
-            FileRow(file: file, deviceName: device, detail: "\(device), \(file.kind.lowercasedUnlessShort), \(file.shownSize)") {
+            FileRow(file: file, detail: "\(model.name(of: file)), \(file.kind.lowercasedUnlessShort), \(file.shownSize)") {
                 Button("Decline") { Task { await model.files.decline(file) } }.buttonStyle(.boundSoft)
                 Button("Save") { Task { await model.files.accept(file) } }.buttonStyle(.boundSoft)
             }
+            if let preview = file.coveredPreview {
+                CoveredPreview(file: file, path: preview, hasCover: false).padding([.horizontal, .bottom], Space.medium)
+            }
         } else if file.status == .accepted, deviceInbox.folder == nil {
-            FileRow(file: file, deviceName: device, detail: "Not saved, folder missing", isProblem: true) {
+            FileRow(file: file, detail: "Not saved, folder missing", isProblem: true) {
                 ChooseFolderButton(label: "Choose folder")
             }
         } else if FolderInbox.place(of: file) != nil {
-            Button { FolderInbox.showInFinder(file) } label: { FileRow(file: file, deviceName: device) {} }
+            Button { FolderInbox.showInFinder(file) } label: { FileRow(file: file) {} }
                 .buttonStyle(.plain)
                 .help("Show in Finder")
                 .accessibilityHint("Shows it in Finder")
         } else {
-            FileRow(file: file, deviceName: device) {}
+            FileRow(file: file) {}
         }
     }
 }
@@ -89,8 +90,8 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.medium) {
-            if case .ready(let identity) = model.stage {
-                if let file = model.files.waiting.last { question(about: file, from: identity.name(of: file.device)) } else { recent(identity) }
+            if case .ready = model.stage {
+                if let file = model.files.waiting.last { question(about: file) } else { recent }
             } else {
                 Text("Not set up").font(.headline)
                 buttons
@@ -103,9 +104,14 @@ struct MenuView: View {
         .environment(model)
     }
 
-    @ViewBuilder private func question(about file: TransferInfo, from device: String) -> some View {
-        Text("From \(device)").font(.headline).accessibilityAddTraits(.isHeader)
-        Card { FileRow(file: file, deviceName: "") {} }
+    @ViewBuilder private func question(about file: TransferInfo) -> some View {
+        Text("From \(model.name(of: file))").font(.headline).accessibilityAddTraits(.isHeader)
+        Card {
+            FileRow(file: file, showsName: false) {}
+            if let preview = file.coveredPreview {
+                CoveredPreview(file: file, path: preview, hasCover: false).padding([.horizontal, .bottom], Space.medium)
+            }
+        }
         HStack(spacing: Space.small) {
             Spacer(minLength: 0)
             Button("Decline") { Task { await model.files.decline(file) } }.buttonStyle(.boundSoft)
@@ -113,10 +119,10 @@ struct MenuView: View {
         }
     }
 
-    @ViewBuilder private func recent(_ identity: Identity) -> some View {
+    @ViewBuilder private var recent: some View {
         let files = model.files.inOrder.prefix(3)
         Text(files.isEmpty ? "No files" : "Recent").font(.headline).accessibilityAddTraits(.isHeader)
-        if !files.isEmpty { Card { ForEach(files, id: \.key) { ListedFile(file: $0, identity: identity, showWindow: showWindow) } } }
+        if !files.isEmpty { Card { ForEach(files, id: \.key) { ListedFile(file: $0, showWindow: showWindow) } } }
         buttons
     }
 

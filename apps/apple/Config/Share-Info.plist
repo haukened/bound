@@ -7,7 +7,7 @@
 		<string>_bound._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Finds your devices nearby.</string>
+	<string>Finds your devices and people nearby.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>

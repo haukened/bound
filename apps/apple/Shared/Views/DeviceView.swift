@@ -44,7 +44,7 @@ struct DeviceView: View {
             .disabled(!canChange || model.busy)
             if !canChange { Text("This \(deviceKind) has limits, so it can't change your devices. Use another one.") }
         } buttons: {
-            if let identity, identity.receivers.contains(where: { $0.id == device.id }) { SendButton(identity: identity, device: device) }
+            if let identity, identity.receivers.contains(where: { $0.id == device.id }) { SendButton(identity: identity, receiver: .device(device)) }
             if canChange { Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy) }
         }
         .alert("Remove \(device.shownName)?", isPresented: $asking) {
@@ -74,7 +74,7 @@ struct DeviceNavigation<Content: View>: View {
                     if case .ready(let identity) = model.stage {
                         #if os(iOS)
                         if let file = model.files.all.first(where: { $0.key == link.id && !$0.isSending }) {
-                            ReceivedView(file: file, identity: identity)
+                            ReceivedView(file: file)
                         } else {
                             FileView(id: link.id, identity: identity)
                         }

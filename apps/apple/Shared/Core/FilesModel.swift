@@ -119,22 +119,30 @@ final class FilesModel {
         note(FileProgress(isBySystem: true, transfer: transfer, isSending: isSending, bytes: file.size - min(left, file.size)))
     }
 
-    func hasWork(with device: Data) -> Bool {
-        all.contains { $0.device == device && ($0.isSending ? $0.status == .waiting : $0.status == .accepted) }
+    func hasWork(with other: OtherSide) -> Bool {
+        all.contains { $0.otherSide == other && ($0.isSending ? $0.status == .waiting : $0.status == .accepted) }
     }
 
-    /// Encrypts a file and puts it in the outbox. Lets go of the original in any case.
-    func send(_ file: PickedFile, to device: DeviceInfo, for lifetime: TimeInterval) async -> TransferInfo? {
-        guard !isPreparing else { return nil }
+    /// What became of a file that should be sent.
+    enum Sending {
+        case sent(TransferInfo), failed
+        /// None of the person's devices has left a key here yet. The original is still needed.
+        case waitsForKeys
+    }
+
+    /// Encrypts a file and puts it in the outbox. Lets go of the original, unless that has to wait.
+    func send(_ file: PickedFile, to receiver: Receiver, for lifetime: TimeInterval) async -> Sending {
+        guard !isPreparing else { return .failed }
         isPreparing = true
+        var isDone = true
         defer {
             isPreparing = false
-            file.discard()
+            if isDone { file.discard() }
         }
         do {
             if let needed = missingSpace(for: file.size) {
                 problem = .init(title: "Not sent, \(needed) needed", detail: nil)
-                return nil
+                return .failed
             }
             let (transfers, identity, signer) = try await (vault.transfers(), vault.identity(), vault.signer())
             let toSend = FileToSend(
@@ -143,22 +151,34 @@ final class FilesModel {
             )
             // Off the main thread, and not in the vault, which others need meanwhile.
             let sent = try await Task.detached(priority: .userInitiated) {
-                try transfers.send(identity: identity, device: device.id, file: toSend, now: now(), signer: signer, progress: Patient())
+                switch receiver {
+                case .device(let device):
+                    try transfers.send(identity: identity, device: device.id, file: toSend, now: now(), signer: signer, progress: Patient())
+                case .person(let person):
+                    try transfers.sendToPerson(identity: identity, person: person.id, file: toSend, now: now(), signer: signer, progress: Patient())
+                }
             }.value
             await refresh()
             update()
-            return sent
+            return .sent(sent)
         } catch BoundError.NoPrekeys {
+            if case .person = receiver {
+                isDone = false
+                return .waitsForKeys
+            }
             problem = .init(
-                title: "Not sent, \(device.shownName) not nearby",
-                detail: "Open Bound on \(device.shownName) near this \(deviceKind), then try again."
+                title: "Not sent, \(receiver.name) not nearby",
+                detail: "Open Bound on \(receiver.name) near this \(deviceKind), then try again."
             )
+        } catch BoundError.NotAllowed where receiver.isPerson {
+            // Something changed since they were chosen.
+            problem = .init(title: "Not sent, sending to \(receiver.name) paused", detail: nil)
         } catch BoundError.Changed {
             problem = .init(title: "Not sent, file changed", detail: nil)
         } catch {
             problem = AppModel.problem("Not sent", error, log)
         }
-        return nil
+        return .failed
     }
 
     func cancel(_ file: TransferInfo) async {
@@ -200,6 +220,25 @@ final class FilesModel {
         nearby?.updateTransfers()
         relay?.updateTransfers()
     }
+}
+
+/// Whom a file can go to: one of the owner's devices, or a person, whichever device they use.
+enum Receiver: Sendable {
+    case device(DeviceInfo), person(PersonInfo)
+
+    var id: Data {
+        switch self {
+        case .device(let device): device.id
+        case .person(let person): person.id
+        }
+    }
+    var name: String {
+        switch self {
+        case .device(let device): device.shownName
+        case .person(let person): person.name
+        }
+    }
+    var isPerson: Bool { if case .person = self { true } else { false } }
 }
 
 /// How much more space a file needs on this device, if there isn't enough.
@@ -270,21 +309,34 @@ extension TransferInfo {
         case needsWiFi
         /// The owner turned this direction off.
         case turnedOff
+        /// Something about the person has to be settled first.
+        case paused
         case tooLarge(limit: UInt64?)
-        /// The device it came from was removed.
+        /// The device or person it came from was removed.
         case removed
     }
 
     /// The relay has all of it, so this device can go offline.
     var isSent: Bool { isSending && status == .waiting && relayCopy == .everything }
     /// It waits for the owner's answer, and can still be had.
-    var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over }
+    var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over && !isTaken && elsewhere?.state != .saving }
     /// The relay hasn't heard yet that it was cancelled.
     var isCancelling: Bool { isSending && status == .cancelled && (relayCopy == .something || relayCopy == .everything) }
 
-    /// A few words about where it is.
-    func shownStatus(deviceName: String, reach: Reach) -> String {
+    /// A few words about where it is. `name` is whoever is on the other side, and `elsewhere` the owner's
+    /// device that did something with it.
+    func shownStatus(with name: String, elsewhere: String?, reach: Reach) -> String {
         let isNearby = reach == .nearby
+        // Another of the owner's devices has it, or had.
+        let place = elsewhere ?? "another device"
+        switch (status, self.elsewhere?.state) {
+        case (.cancelled, .saved): return "Saved on \(place)"
+        case (.cancelled, .declined): return "Declined on \(place)"
+        case (.waiting, let state) where !isSending && (isTaken || state == .saving): return "Saving on \(place)"
+        // The owner chose to save it here a moment later.
+        case (.accepted, let state) where isTaken || state == .saving: return "Being saved on \(place)"
+        default: break
+        }
         return switch status {
         case .waiting where isSent: "Sent"
         case .waiting where isSending: switch reach {
@@ -294,9 +346,10 @@ extension TransferInfo {
             case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
             case .tooLarge(nil): "Not sent, too large"
             case .needsWiFi: "Waiting for Wi-Fi"
-            case .turnedOff: "Not sent, turned off for \(deviceName)"
+            case .turnedOff: "Not sent, turned off for \(name)"
+            case .paused: "Not sent, sending paused"
             case .noWiFi: "Not sent, Wi-Fi off"
-            case .away, .onlyNearby, .removed: "Not sent, \(deviceName) not nearby"
+            case .away, .onlyNearby, .removed: "Not sent, \(name) not nearby"
             }
         case .waiting where reach == .removed || relayCopy == .over && !isNearby: "No longer available"
         case .waiting: "\(kind), \(shownSize)"
@@ -304,10 +357,11 @@ extension TransferInfo {
         case .accepted: switch reach {
             case .nearby, .relay: "Receiving"
             case .relayOffline: "Not received, relay offline"
-            case .turnedOff: "Not received, turned off for \(deviceName)"
+            case .turnedOff: "Not received, turned off for \(name)"
+            case .paused: "Not received, sending paused"
             case .noWiFi: "Not received, Wi-Fi off"
             case .needsWiFi: "Waiting for Wi-Fi"
-            case .away, .onlyNearby, .relayFull, .tooLarge, .removed: "Not received, \(deviceName) not nearby"
+            case .away, .onlyNearby, .relayFull, .tooLarge, .removed: "Not received, \(name) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"

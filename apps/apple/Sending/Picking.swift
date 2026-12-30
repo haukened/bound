@@ -21,8 +21,11 @@ private struct LibraryFile: Transferable {
 struct SendButton: View {
     let identity: Identity
     /// Already chosen in "Send to", if the owner started from it.
-    var device: DeviceInfo?
+    var receiver: Receiver?
     var title = "Send"
+    var isMain = true
+    /// "Send to" was closed.
+    var closed: () -> Void = {}
     @Environment(AppModel.self) private var model
     @State private var picksPhoto = false
     @State private var picksFile = false
@@ -40,7 +43,7 @@ struct SendButton: View {
             Text(title)
         }
         .menuStyle(.button)
-        .buttonStyle(.boundMain)
+        .buttonStyle(isMain ? .boundMain : .boundSoft)
         .disabled(isLoading || model.isInConflict)
         // "Current" is the original, not a copy that's easier to open elsewhere.
         .photosPicker(isPresented: $picksPhoto, selection: $photo, preferredItemEncoding: .current)
@@ -52,8 +55,11 @@ struct SendButton: View {
             photo = nil
             Task { await open { try await load(item) } }
         }
-        .sheet(item: $picked, onDismiss: { last?.discard() }) { file in
-            SendView(files: [file], identity: identity, first: device) { picked = nil }
+        .sheet(item: $picked, onDismiss: {
+            last?.discard()
+            closed()
+        }) { file in
+            SendView(files: [file], identity: identity, first: receiver) { picked = nil }
         }
     }
 

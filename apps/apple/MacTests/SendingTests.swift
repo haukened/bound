@@ -29,8 +29,7 @@ final class SendingTests: TwoDevicesTestCase {
         try await capture("60", [("send-to", screen(picked.files), sheet), ("drop", AnyView(DropHint()), sheet)])
 
         for file in picked.files {
-            let sent = await model.files.send(file, to: receiver, for: 3600)
-            XCTAssertNotNil(sent)
+            guard case .sent = await model.files.send(file, to: .device(receiver), for: 3600) else { return XCTFail("Not sent") }
         }
         toSend.finish(picked.id)
         XCTAssertTrue(toSend.picked.isEmpty)
@@ -57,7 +56,7 @@ final class SendingTests: TwoDevicesTestCase {
         let picked = try XCTUnwrap(toSend.picked.first)
         XCTAssertEqual(update, .wait, "Send to is open")
 
-        let encrypting = Task { await model.files.send(picked.files[0], to: receiver, for: 3600) }
+        let encrypting = Task { await model.files.send(picked.files[0], to: .device(receiver), for: 3600) }
         try await wait(for: "the encryption") { self.model.files.isPreparing }
         toSend.finish(picked.id)
         XCTAssertEqual(update, .wait, "It's being encrypted")
@@ -204,7 +203,7 @@ final class SendingTests: TwoDevicesTestCase {
         var isOpen = true, opened = 0
         var posted: [UNNotificationRequest] = []
         let notices = Notices(files: model.files, open: { opened += 1 }, isWindowOpen: { isOpen }, post: { posted.append($0) })
-        model.files.refreshed = { notices.update { _ in "My iPhone" } }
+        model.files.refreshed = { notices.update(name: self.model.name) }
         await model.files.refresh()
 
         try await send(try write(10, as: "Seen.pdf"))
@@ -324,8 +323,9 @@ final class SendingTests: TwoDevicesTestCase {
     private func sent(_ name: String) -> TransferInfo? { model.files.all.first { $0.isSending && $0.name == name } }
 
     private func send(_ file: URL) async throws {
-        let sent = await model.files.send(try await PickedFile.chosen(file), to: receiver, for: 3600)
-        XCTAssertNotNil(sent, model.files.problem?.title ?? "")
+        guard case .sent = await model.files.send(try await PickedFile.chosen(file), to: .device(receiver), for: 3600) else {
+            return XCTFail(model.files.problem?.title ?? "")
+        }
     }
 
     private func answer(_ name: String, _ status: TransferStatus) async throws {
