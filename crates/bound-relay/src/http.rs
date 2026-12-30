@@ -1,6 +1,8 @@
 //! The relay's API over HTTP.
 use std::{
+    collections::BTreeMap,
     fmt::Display,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     io::SeekFrom,
     net::{IpAddr, SocketAddr},
     sync::{
@@ -104,6 +106,8 @@ pub struct App {
     pub(crate) counters: Counters,
     /// Changes whenever a device could find something new.
     news: watch::Sender<u64>,
+    /// A hash of the inbox that each device was told last. What changed since is news too.
+    told: Mutex<BTreeMap<DeviceId, u64>>,
     stopping: watch::Sender<bool>,
     /// Tells the task that sends pushes that there may be more.
     pub(crate) has_pushes: Notify,
@@ -150,6 +154,7 @@ impl App {
             gate: Gate::default(),
             counters: Counters::default(),
             news: watch::Sender::new(0),
+            told: Mutex::default(),
             stopping: watch::Sender::new(false),
             has_pushes: Notify::new(),
             has_bad_key: AtomicBool::new(false),
@@ -505,6 +510,12 @@ pub(crate) struct Changes {
     stop: watch::Receiver<bool>,
 }
 
+fn hash(answer: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    answer.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl Changes {
     pub(crate) fn new(app: &App) -> Self {
         Self { news: app.news.subscribe(), stop: app.stopping.subscribe() }
@@ -537,12 +548,16 @@ async fn inbox(State(app): Shared, Query(Waiting { after, wait, people }): Query
     };
     let changes = Changes::new(&app);
     let (session, mut found) = signed(&app, request, 0, |relay, session, _| look(relay, session)).await?;
-    if found.0.newest <= after {
+    let encode = |(inbox, people): &(_, Option<_>)| people.as_ref().map_or_else(|| encode_inbox(inbox), |people| encode_people_inbox(inbox, people));
+    // Something may have ended since the last answer, which doesn't make `newest` go up.
+    let told = app.told.lock().unwrap_or_else(PoisonError::into_inner).get(&session.device).copied();
+    if found.0.newest <= after && told.is_none_or(|told| told == hash(&encode(&found))) {
         let _listening = Listening::new(&app, session);
         found = changes.wait(wait, found, || app.relay(|relay| look(relay, &session))).await?;
     }
-    let (inbox, people) = found;
-    Ok(by(&session, people.map_or_else(|| encode_inbox(&inbox), |people| encode_people_inbox(&inbox, &people))))
+    let answer = encode(&found);
+    app.told.lock().unwrap_or_else(PoisonError::into_inner).insert(session.device, hash(&answer));
+    Ok(by(&session, answer))
 }
 
 /// Everything is decided from the headers before the body is saved.
