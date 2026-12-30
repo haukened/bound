@@ -4,7 +4,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use bound_client::{Invite, LogAtRelay, LogFromRelay, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code};
+use bound_client::{
+    Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code,
+};
 use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
 use crate::{
@@ -71,6 +73,23 @@ pub struct RelayUpload {
     /// The value of the header `Bound-Part`.
     pub proof: String,
     /// Where the part is.
+    pub path: String,
+}
+
+/// A part of a file to get from the relay, with `GET`. It can be asked for more than once. Don't
+/// follow redirects.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RelayDownload {
+    /// Which part it is.
+    pub part: u64,
+    /// How long it is.
+    pub bytes: u64,
+    /// The whole address.
+    pub url: String,
+    /// The value of the header `Bound-Fetch`.
+    pub proof: String,
+    /// Where to move the part once all of it is here and the status is 200, replacing what's there.
+    /// Move it in one go, as whatever is there counts as finished. Its folder exists.
     pub path: String,
 }
 
@@ -151,7 +170,20 @@ pub enum RelayStep {
         /// When it's of no use any more.
         expires_at: u64,
     },
-    /// Have the system stop with all parts of this file.
+    /// Have the system download these, in this order, even while the app is closed. Call
+    /// `system_downloaded` for each. If there's less than `space` free on the disk, call
+    /// `no_space_for` instead.
+    HandOverDownloads {
+        /// The transfer.
+        transfer: Vec<u8>,
+        /// The parts that aren't here yet.
+        downloads: Vec<RelayDownload>,
+        /// The relay refuses them after this, in seconds since 1970. They're prepared again then.
+        valid_until: u64,
+        /// How much room they need until the file is put together, in bytes.
+        space: u64,
+    },
+    /// Have the system stop with all parts of this file, whether they're uploads or downloads.
     TakeBack {
         /// The transfer.
         transfer: Vec<u8>,
@@ -200,6 +232,13 @@ pub enum RelayStep {
         /// The keys.
         secrets: Vec<NewPrekeySecrets>,
     },
+    /// The relay tells this device about files through Apple from now on.
+    PushTokenSaved,
+    /// The relay has no token of this device any more.
+    PushTokenDeleted,
+    /// This relay can't tell devices about files through Apple. That's normal: files come when Bound
+    /// is opened.
+    NoPush,
     /// This connection is over. Make another later.
     Ended {
         /// Why.
@@ -302,6 +341,8 @@ pub(crate) struct Running {
 pub(crate) enum Purpose {
     Inbox,
     Usage,
+    SavePushToken,
+    DeletePushToken,
     /// More entries of the relay's log.
     ReadLog,
     /// Entries for the relay, and those to send after them.
@@ -337,6 +378,26 @@ impl RelayConnection {
         vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
     }
 
+    /// Has the relay tell this device about files through Apple. Call on `Connected` with the bytes
+    /// that Apple gave the app, whenever they changed and at least every 30 days. `PushTokenSaved` or
+    /// `NoPush` follows.
+    pub fn save_push_token(&self, token: &[u8]) -> Result<Vec<RelayStep>, BoundError> {
+        if token.is_empty() || token.len() > MAX_PUSH_TOKEN_BYTES {
+            return Err(BoundError::Invalid);
+        }
+        let mut running = self.lock();
+        let what = ("PUT", bound_client::push_path(running.me), bound_client::encode_push_token(token));
+        Ok(vec![running.ask(Purpose::SavePushToken, what, 0)])
+    }
+
+    /// Has the relay forget how to reach this device, such as when the owner turned notifications
+    /// off, or before leaving the relay. `PushTokenDeleted` follows.
+    pub fn delete_push_token(&self) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        let what = ("DELETE", bound_client::push_path(running.me), Vec::new());
+        vec![running.ask(Purpose::DeletePushToken, what, 0)]
+    }
+
     /// Uploads and asks for whatever is new in the list of transfers. Call on `Connected`, and after
     /// the owner did something or another device came near or went. `nearby` are the devices that
     /// files can go to directly. They get a head start of two minutes.
@@ -359,6 +420,52 @@ impl RelayConnection {
         let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
         let mut running = self.lock();
         running.system_finished(id, part, status, body, left).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// Leaves downloads to the system, which is busy with these transfers already. Call before
+    /// anything else, and only where the system can go on while the app is closed.
+    ///
+    /// - A file that the owner wants comes as one `HandOverDownloads`, never as `Download`. For each
+    ///   part that ends, move it to its `path` first, then call `system_downloaded`.
+    /// - The app can be closed in between. Moving the part is enough then. The next connection finds
+    ///   it in `update_transfers`, even without an answer from the relay, and asks for whatever is
+    ///   missing.
+    /// - Parts are decrypted in order as they come, and deleted. Then `PlaceFile` follows as usual.
+    ///   If the file can't be put in its place now, it's kept, and comes again on the next connection.
+    /// - There's no `Progress`, as only the system knows how far it is.
+    pub fn use_system_downloads(&self, busy_with: Vec<Vec<u8>>) {
+        let ids = busy_with.into_iter().filter_map(|id| Some(TransferId(id.try_into().ok()?)));
+        self.lock().incoming.by_system = Some(ids.collect());
+    }
+
+    /// The system is done with a part. `status` is missing if there was no answer. `left` is how many
+    /// parts of the same file it still has.
+    pub fn system_downloaded(&self, transfer: Vec<u8>, part: u64, status: Option<u16>, left: u32) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        let mut running = self.lock();
+        running.system_downloaded(id, part, status, left).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// There's too little room for a file. Deletes what's here of it, and leaves it at the relay. It
+    /// counts as failed, and is offered again after an hour or on the next connection.
+    pub fn no_space_for(&self, transfer: Vec<u8>) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        let mut running = self.lock();
+        running.no_space_for(id).unwrap_or_else(|problem| running.end(problem))
+    }
+
+    /// What to do first if only one transfer matters, instead of `start`. For a process that has
+    /// little memory or time, such as the one that shows notifications, or one that the owner's
+    /// answer to a notification has woken.
+    ///
+    /// Call `use_system_downloads` before this. It asks for the offer, then come `OpenFileKey` and
+    /// `TransfersChanged`, and `Transfers::received` has the name, size and type. If the owner wants
+    /// the file, by `file_key_opened` or by `Transfers::accept` and then `update_transfers`,
+    /// `HandOverDownloads` follows. If it was declined, the relay hears of that. Nothing of the file
+    /// itself is read here. It's done when no request is open.
+    pub fn start_with(&self, transfer: Vec<u8>) -> Vec<RelayStep> {
+        let Ok(id) = transfer.try_into().map(TransferId) else { return Vec::new() };
+        vec![self.lock().ask_about(id)]
     }
 
     /// This much of a part has gone.
@@ -516,6 +623,14 @@ impl Running {
             if matches!(purpose, Purpose::Inbox) && (status, body) == (401, b"unauthorized") && !self.has_sent_log {
                 return Ok(vec![self.send_log(bound_client::whole_log(&self.log, None))]);
             }
+            // Also from relays that are older than this.
+            if status == 404 {
+                match purpose {
+                    Purpose::SavePushToken => return Ok(vec![RelayStep::NoPush]),
+                    Purpose::DeletePushToken => return Ok(vec![RelayStep::PushTokenDeleted]),
+                    _ => {}
+                }
+            }
             // The relay's log changed since it was last read. The next connection reads it again.
             let is_behind = matches!(purpose, Purpose::SendLog(_)) && status == 409;
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
@@ -526,6 +641,8 @@ impl Running {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
             }
+            Purpose::SavePushToken => RelayStep::PushTokenSaved,
+            Purpose::DeletePushToken => RelayStep::PushTokenDeleted,
             Purpose::SendLog(rest) => self.send_log(rest),
             Purpose::ReadLog => {
                 if !self.arriving.add(body).map_err(|_| RelayProblem::Damaged)? {

@@ -17,6 +17,8 @@ pub struct Memory {
     invites: BTreeMap<[u8; 32], u64>,
     transfers: BTreeMap<TransferId, Transfer>,
     prekeys: BTreeMap<PrekeysOf, Prekeys>,
+    tokens: BTreeMap<(EntryHash, DeviceId), PushToken>,
+    pushes: BTreeMap<(TransferId, DeviceId), Push>,
     number: u64,
 }
 
@@ -81,6 +83,40 @@ impl RelayStore for Memory {
     }
     fn remove_prekeys(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError> {
         self.prekeys.retain(|whose, _| whose.identity != identity || whose.from != device && whose.sender != device);
+        Ok(())
+    }
+    fn save_push_token(&mut self, identity: EntryHash, device: DeviceId, token: &PushToken) -> Result<(), StoreError> {
+        self.tokens.insert((identity, device), token.clone());
+        Ok(())
+    }
+    fn push_token(&self, identity: EntryHash, device: DeviceId) -> Result<Option<PushToken>, StoreError> {
+        Ok(self.tokens.get(&(identity, device)).cloned())
+    }
+    fn remove_push_token(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError> {
+        self.tokens.remove(&(identity, device));
+        Ok(())
+    }
+    fn save_push(&mut self, push: &Push) -> Result<(), StoreError> {
+        self.pushes.insert((push.transfer, push.device), *push);
+        Ok(())
+    }
+    fn push(&self, transfer: TransferId, device: DeviceId) -> Result<Option<Push>, StoreError> {
+        Ok(self.pushes.get(&(transfer, device)).copied())
+    }
+    fn next_push(&self) -> Result<Option<Push>, StoreError> {
+        Ok(self.pushes.values().filter(|push| push.sent_at.is_none()).min_by_key(|push| push.due).copied())
+    }
+    fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError> {
+        let is_recent = |push: &&Push| (push.identity, push.device) == (identity, device) && push.sent_at.is_some_and(|at| at > after);
+        Ok(self.pushes.values().filter(is_recent).count() as u64)
+    }
+    fn remove_push(&mut self, transfer: TransferId, device: DeviceId) -> Result<(), StoreError> {
+        self.pushes.remove(&(transfer, device));
+        Ok(())
+    }
+    fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError> {
+        self.tokens.retain(|_, token| token.saved_at >= saved);
+        self.pushes.retain(|_, push| push.sent_at.is_none_or(|at| at >= sent));
         Ok(())
     }
 }

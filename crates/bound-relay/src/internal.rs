@@ -27,7 +27,7 @@ struct Now {
 struct Health {
     state: &'static str,
     reason: &'static str,
-    checks: [(&'static str, bool); 5],
+    checks: Vec<(&'static str, bool)>,
     now: Option<Now>,
 }
 
@@ -41,8 +41,17 @@ impl App {
         let has_disk = free.as_ref().is_ok_and(|free| *free > limits.free_bytes);
         let has_room = totals.as_ref().is_ok_and(|totals| limits.total_bytes.is_none_or(|most| totals.reserved_bytes < most));
         let cleans_up = !self.is_broken.load(Relaxed);
-        let checks =
-            [("database", has_database), ("data volume", free.is_ok()), ("free disk", has_disk), ("storage limit", has_room), ("cleanup", cleans_up)];
+        let mut checks = vec![
+            ("database", has_database),
+            ("data volume", free.is_ok()),
+            ("free disk", has_disk),
+            ("storage limit", has_room),
+            ("cleanup", cleans_up),
+        ];
+        // Everything else works without it, so it doesn't change the state.
+        if self.config.push.is_some() {
+            checks.push(("push key", !self.has_bad_key.load(Relaxed)));
+        }
         let (state, reason) = if self.is_stopping() {
             ("draining", "shutting down")
         } else if !has_database {
@@ -124,7 +133,7 @@ async fn ready(State(app): State<Arc<App>>, RawQuery(query): RawQuery) -> (Statu
     let status = if matches!(state, "ready" | "degraded") { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     let mut text = format!("{state}: {reason}\n");
     if query.is_some_and(|query| query == "verbose") {
-        text.extend(checks.map(|(name, is_good)| format!("[{}] {name}\n", if is_good { "+" } else { "-" })));
+        text.extend(checks.into_iter().map(|(name, is_good)| format!("[{}] {name}\n", if is_good { "+" } else { "-" })));
     }
     (status, text)
 }

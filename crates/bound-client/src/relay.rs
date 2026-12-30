@@ -3,9 +3,9 @@ use alloc::{format, string::String, vec::Vec};
 
 use bound_domain::{DeviceId, Entry, IdentityLog, MergeOutcome, OwnerSecret, Signature, TransferId};
 use bound_wire::{
-    Caller, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, MAX_RELAY_ADDRESS_BYTES, Offer, Request, UploadPart, decode_log_entries, encode_caller,
-    encode_log, encode_log_entries, encode_recovery, encode_registration, encode_upload_part, part_to_sign, recovery_to_sign, request_to_sign,
-    write_header,
+    Caller, Fetch, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, MAX_RELAY_ADDRESS_BYTES, Offer, Request, UploadPart, decode_log_entries,
+    encode_caller, encode_fetch, encode_log, encode_log_entries, encode_recovery, encode_registration, encode_upload_part, fetch_to_sign,
+    part_to_sign, recovery_to_sign, request_to_sign, write_header,
 };
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -77,7 +77,7 @@ impl PartToUpload {
 
     /// The path to put it at.
     pub fn path(&self) -> String {
-        format!("{}/parts/{}", transfer_path(self.0.preamble.transfer), self.0.number)
+        part_path(self.0.preamble.transfer, self.0.number)
     }
 
     /// What this device's signing key must sign.
@@ -91,6 +91,41 @@ impl PartToUpload {
     }
 }
 
+/// The path of one part of a transfer at a relay.
+fn part_path(id: TransferId, number: u64) -> String {
+    format!("{}/parts/{number}", transfer_path(id))
+}
+
+/// One part of a transfer to download, before this device has signed it. It names the time until
+/// which it's good, so it can be prepared long before.
+pub struct PartToFetch {
+    relay: String,
+    fetch: Fetch,
+}
+
+impl PartToFetch {
+    /// Parts of the encrypted file count from 1. `until` is when the claim lapses, in seconds since
+    /// 1970.
+    pub fn new(relay: &str, log: &IdentityLog, me: DeviceId, transfer: TransferId, part: u64, until: u64) -> Self {
+        Self { relay: relay.into(), fetch: Fetch { identity: log.id(), device: me, transfer, part, until } }
+    }
+
+    /// The path to get it from.
+    pub fn path(&self) -> String {
+        part_path(self.fetch.transfer, self.fetch.part)
+    }
+
+    /// What this device's signing key must sign.
+    pub fn to_sign(&self) -> Vec<u8> {
+        fetch_to_sign(&self.relay, &self.fetch)
+    }
+
+    /// The value of the header `Bound-Fetch`.
+    pub fn header(&self, signature: &Signature) -> String {
+        write_header(&encode_fetch(&self.fetch, signature))
+    }
+}
+
 /// The path of a transfer at a relay.
 pub fn transfer_path(id: TransferId) -> String {
     format!("/v1/transfers/{}", hex(&id.0))
@@ -99,6 +134,11 @@ pub fn transfer_path(id: TransferId) -> String {
 /// The path of the prekeys that a device made.
 pub fn prekeys_path(device: DeviceId) -> String {
     format!("/v1/devices/{}/prekeys", hex(&device.0))
+}
+
+/// The path where a device leaves word how Apple can reach it.
+pub fn push_path(device: DeviceId) -> String {
+    format!("/v1/devices/{}/push", hex(&device.0))
 }
 
 /// Whether this device may send to that one through the relay.

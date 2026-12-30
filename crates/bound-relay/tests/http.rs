@@ -5,6 +5,9 @@
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../bound-relay-core/tests/common/mod.rs"]
 mod common;
+#[cfg(debug_assertions)]
+#[path = "http/push.rs"]
+mod push;
 
 use std::{
     net::SocketAddr,
@@ -103,7 +106,12 @@ fn nonce() -> u8 {
 }
 
 async fn start(folder: &Path) -> Server {
+    start_with(folder, |_| None).await
+}
+
+async fn start_with(folder: &Path, more: impl Fn(&str) -> Option<String>) -> Server {
     let settings = |name: &str| match name {
+        _ if more(name).is_some() => more(name),
         "BOUND_PUBLIC_URL" => Some(ADDRESS.into()),
         "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
         "BOUND_MIN_FREE_DISK" => Some("1MB".into()),
@@ -141,6 +149,13 @@ impl Server {
         let header = write_header(&encode_upload_part(&part, &sign_with(3, &part_to_sign(&part))));
         let path = format!("{}/parts/{number}", file.path());
         ask(self.outside, "PUT", &path, &[("Bound-Part", header)], body).await
+    }
+
+    /// Asks for a part with a header that was signed ahead.
+    async fn fetch(&self, log: &IdentityLog, by: u8, file: &File, part: u64) -> Reply {
+        let fetch = Fetch { identity: log.id(), device: common::id(by), transfer: file.upload.id(), part, until: now() + 3600 };
+        let header = write_header(&encode_fetch(&fetch, &sign_with(3 * by, &fetch_to_sign(ADDRESS, &fetch))));
+        ask(self.outside, "GET", &format!("{}/parts/{part}", file.path()), &[("Bound-Fetch", header)], b"").await
     }
 
     async fn inbox(&self, log: &IdentityLog, by: u8, after: u64, wait: u64) -> Inbox {
@@ -261,6 +276,37 @@ async fn a_download_goes_on_from_any_byte() {
         let reply = server.signed_with(&log, 2, "GET", &format!("{}/payload", file.path()), b"", vec![("Range", range)]).await;
         assert_eq!(reply.status, status);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parts_download_without_the_app() {
+    let folder = Folder::new("fetch");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 8, PART_BYTES.get() as usize + 1000);
+    for number in 0..=2 {
+        assert!(server.put(&file, number, file.body(number)).await.status < 300);
+    }
+    server.fetch(&log, 2, &file, 1).await.is(409, "conflict");
+    let claim = format!("{}/claim", file.path());
+    server.signed(&log, 2, "POST", &format!("{claim}?for=ever"), b"").await.is(400, "malformed");
+    let lasts: u64 = server.signed(&log, 2, "POST", &format!("{claim}?for=background"), b"").await.text().parse().unwrap();
+    assert!((4190..=4200).contains(&lasts), "an hour until it expires, and ten minutes: {lasts}");
+    for number in [2, 1, 1] {
+        let reply = server.fetch(&log, 2, &file, number).await;
+        assert_eq!(reply.status, 200);
+        assert!(reply.head.contains(&format!("content-length: {}", file.body(number).len())), "{}", reply.head);
+        assert!(reply.body == file.body(number));
+    }
+    let path = format!("{}/parts/1", file.path());
+    ask(server.outside, "GET", &path, &[], b"").await.is(401, "unauthorized");
+    server.signed(&log, 2, "GET", &path, b"").await.is(401, "unauthorized");
+    server.fetch(&log, 1, &file, 1).await.is(404, "not_found");
+    server.fetch(&log, 5, &file, 1).await.is(401, "unauthorized");
+    server.fetch(&log, 2, &file, 3).await.is(404, "not_found");
+
+    let entries = common::entries(&common::revoke(&log, 2, Some(1)), 2);
+    ask(server.outside, "POST", &format!("/v1/identities/{}/log", hex(&log.id().0)), &[], &entries).await;
+    server.fetch(&log, 2, &file, 1).await.is(401, "removed");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -488,6 +534,41 @@ async fn a_backup_works_at_another_place() {
     // An invite from before can't be used again.
     let other = common::started(9);
     assert_eq!(server.signed(&other, 9, "POST", "/v1/identities", &encode_registration(&[2; 16], &encode_log(other.entries()))).await.status, 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_of_the_first_version_keeps_everything() {
+    let folder = Folder::new("upgrade");
+    let (server, log) = with_identity(&folder.0).await;
+    let file = File::new(&log, 7, 1000);
+    for number in [0, 1] {
+        server.put(&file, number, file.body(number)).await;
+    }
+    server.app.stop();
+    // What the second version added. A test in `store.rs` watches that the first stays as it was.
+    let path = folder.0.join("relay.sqlite");
+    let records = rusqlite::Connection::open(&path).unwrap();
+    records.execute_batch("DROP TABLE push; DROP TABLE push_token; PRAGMA user_version = 1;").unwrap();
+    let rows = |records: &rusqlite::Connection| {
+        let count = |table: &str| records.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u32>(0)).unwrap();
+        ["identity", "transfer", "part", "prekeys", "invite"].map(count)
+    };
+    let before = rows(&records);
+    assert_eq!(before[..3], [1, 1, 2]);
+    let mut backup = Vec::new();
+    records.execute("VACUUM INTO ?1", [folder.0.join("old").to_str().unwrap()]).unwrap();
+    std::io::Read::read_to_end(&mut std::fs::File::open(folder.0.join("old")).unwrap(), &mut backup).unwrap();
+
+    let server = start(&folder.0).await;
+    assert_eq!(rows(&records), before);
+    assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting, [file.upload.id()]);
+    assert_eq!(server.signed(&log, 2, "GET", &format!("{}/offer", file.path()), b"").await.body, file.upload.offer);
+    let copy = rusqlite::Connection::open(folder.0.join("before-upgrade.sqlite")).unwrap();
+    assert_eq!((rows(&copy), copy.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()), (before, 1));
+
+    // So does a backup from then.
+    let other = Folder::new("upgrade-backup");
+    assert_eq!(care::restore(&other.0, &mut backup.as_slice()), Ok(1));
 }
 
 #[tokio::test(flavor = "multi_thread")]

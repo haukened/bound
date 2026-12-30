@@ -134,7 +134,7 @@ crates/
   bound-store/       The client's data in SQLite, and its files on disk
   bound-ffi/         Swift and Kotlin bindings; chooses the client's adapters
   bound-relay-core/  relay rules and ports
-  bound-relay/       HTTP, SQLite and disk adapters, start-up, container file
+  bound-relay/       HTTP, SQLite, disk and push adapters, start-up, container file
 apps/
   apple/           iOS app, share extension, macOS app, shared Swift package
   android/         added when work starts

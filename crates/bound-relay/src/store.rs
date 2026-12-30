@@ -9,7 +9,7 @@ use std::{
 };
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, TransferId};
-use bound_relay_core::{Claim, End, How, Part, PrekeyKind, Prekeys, PrekeysOf, RelayStore, StoreError, Transfer};
+use bound_relay_core::{Claim, End, How, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 use bound_wire::{decode_log, decode_preamble, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -19,7 +19,8 @@ use crate::log;
 const APPLICATION_ID: i32 = 0x426e_6452;
 
 /// Each step brings the file from the version before it. Never change one that has shipped.
-const UPGRADES: &[&str] = &["
+const UPGRADES: &[&str] = &[
+    "
     CREATE TABLE identity (
         id BLOB PRIMARY KEY CHECK (length(id) = 32),
         recovery BLOB NOT NULL CHECK (length(recovery) = 32),
@@ -70,7 +71,28 @@ const UPGRADES: &[&str] = &["
         last INTEGER NOT NULL
     ) STRICT;
     INSERT INTO counter VALUES (1, 0);
-"];
+",
+    "
+    CREATE TABLE push_token (
+        identity BLOB NOT NULL REFERENCES identity (id) ON DELETE CASCADE,
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        token BLOB NOT NULL,
+        saved_at INTEGER NOT NULL,
+        PRIMARY KEY (identity, device)
+    ) STRICT;
+    CREATE TABLE push (
+        transfer BLOB NOT NULL REFERENCES transfer (id) ON DELETE CASCADE,
+        identity BLOB NOT NULL CHECK (length(identity) = 32),
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        due INTEGER NOT NULL,
+        tries INTEGER NOT NULL,
+        sent_at INTEGER,
+        PRIMARY KEY (transfer, device)
+    ) STRICT;
+    CREATE INDEX waiting_push ON push (due) WHERE sent_at IS NULL;
+    CREATE INDEX sent_push ON push (sent_at) WHERE sent_at IS NOT NULL;
+",
+];
 
 /// How many checked logs to keep in memory.
 const MAX_KNOWN_LOGS: usize = 100;
@@ -120,12 +142,12 @@ impl SqliteStore {
     }
 
     /// Writes a copy to a new file, without anything that waits or that's of no use later: transfers,
-    /// prekeys and invites. The relay can go on meanwhile.
+    /// prekeys, push tokens and invites. The relay can go on meanwhile.
     pub fn back_up(&self, to: &Path) -> Result<(), String> {
         self.db.execute("VACUUM INTO ?1", [to.to_string_lossy()]).map_err(reason)?;
         let copy = Connection::open(to).map_err(reason)?;
         copy.pragma_update(None, "foreign_keys", true).map_err(reason)?;
-        copy.execute_batch("DELETE FROM transfer; DELETE FROM prekeys; DELETE FROM invite; VACUUM;").map_err(reason)?;
+        copy.execute_batch("DELETE FROM transfer; DELETE FROM prekeys; DELETE FROM push_token; DELETE FROM invite; VACUUM;").map_err(reason)?;
         copy.close().map_err(|(_, error)| reason(error))
     }
 
@@ -206,6 +228,21 @@ impl SqliteStore {
             transfer.parts = parts.collect::<Result<_, _>>().map_err(failed)?;
         }
         Ok(transfers)
+    }
+
+    fn read_push(&self, condition: &str, values: impl rusqlite::Params) -> Result<Option<Push>, StoreError> {
+        let sql = format!("SELECT transfer, identity, device, due, tries, sent_at FROM push WHERE {condition}");
+        let read = |row: &Row| {
+            Ok(Push {
+                transfer: TransferId(row.get(0)?),
+                identity: EntryHash(row.get(1)?),
+                device: DeviceId(row.get(2)?),
+                due: unsigned(row, 3)?,
+                tries: unsigned(row, 4)?,
+                sent_at: row.get::<_, Option<i64>>(5)?.map(i64::unsigned_abs),
+            })
+        };
+        self.db.query_row(&sql, values, read).optional().map_err(failed)
     }
 }
 
@@ -391,6 +428,55 @@ impl RelayStore for SqliteStore {
         self.db.execute(sql, [identity.0, device.0]).map_err(failed)?;
         Ok(())
     }
+
+    fn save_push_token(&mut self, identity: EntryHash, device: DeviceId, token: &PushToken) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO push_token (identity, device, token, saved_at) VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![identity.0, device.0, token.token, signed(token.saved_at)]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn push_token(&self, identity: EntryHash, device: DeviceId) -> Result<Option<PushToken>, StoreError> {
+        let sql = "SELECT token, saved_at FROM push_token WHERE identity = ?1 AND device = ?2";
+        let read = |row: &Row| Ok(PushToken { token: row.get(0)?, saved_at: unsigned(row, 1)? });
+        self.db.query_row(sql, [identity.0, device.0], read).optional().map_err(failed)
+    }
+
+    fn remove_push_token(&mut self, identity: EntryHash, device: DeviceId) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM push_token WHERE identity = ?1 AND device = ?2", [identity.0, device.0]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn save_push(&mut self, push: &Push) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO push (transfer, identity, device, due, tries, sent_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+        let Push { transfer, identity, device, due, tries, sent_at } = push;
+        let values = params![transfer.0, identity.0, device.0, signed(*due), signed(*tries), sent_at.map(signed)];
+        self.db.execute(sql, values).map_err(failed)?;
+        Ok(())
+    }
+
+    fn push(&self, transfer: TransferId, device: DeviceId) -> Result<Option<Push>, StoreError> {
+        self.read_push("transfer = ?1 AND device = ?2", params![transfer.0, device.0])
+    }
+
+    fn next_push(&self) -> Result<Option<Push>, StoreError> {
+        self.read_push("sent_at IS NULL ORDER BY due LIMIT 1", [])
+    }
+
+    fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError> {
+        let sql = "SELECT count(*) FROM push WHERE sent_at > ?1 AND identity = ?2 AND device = ?3";
+        self.db.query_row(sql, params![signed(after), identity.0, device.0], |row| unsigned(row, 0)).map_err(failed)
+    }
+
+    fn remove_push(&mut self, transfer: TransferId, device: DeviceId) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM push WHERE transfer = ?1 AND device = ?2", params![transfer.0, device.0]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM push_token WHERE saved_at < ?1", [signed(saved)]).map_err(failed)?;
+        self.db.execute("DELETE FROM push WHERE sent_at < ?1", [signed(sent)]).map_err(failed)?;
+        Ok(())
+    }
 }
 
 fn active(log: &IdentityLog) -> u64 {
@@ -469,6 +555,15 @@ fn damaged(what: &str) -> StoreError {
 mod tests {
     use super::*;
 
+    /// Databases out there were made with these. Add a step instead of changing one. The second can
+    /// still change until it's released.
+    #[test]
+    fn shipped_steps_never_change() {
+        use sha2::Digest as _;
+        let hash: [u8; 32] = sha2::Sha256::digest(UPGRADES.first().unwrap()).into();
+        assert_eq!(crate::hex(&hash), "13a8d973b9ba360891c0e75763e23f844a19d9fc8047d260657ff77500e48ea9");
+    }
+
     #[test]
     fn an_upgrade_keeps_a_copy_and_can_fail() {
         let folder = std::env::temp_dir().join(format!("bound-relay-upgrade-{}", std::process::id()));
@@ -481,12 +576,11 @@ mod tests {
         assert!(!copy_before_upgrade(&path).exists(), "nothing to upgrade");
         let has_invite = |path: &Path| SqliteStore::open(path).unwrap().has_invite([1; 32], 50).unwrap();
 
-        let first = UPGRADES.first().copied().unwrap();
-        let bad = [first, "DELETE FROM invite; CREATE TABLE invite (x);"];
+        let bad = [UPGRADES, &["DELETE FROM invite; CREATE TABLE invite (x);"]].concat();
         assert!(SqliteStore::open_with(&path, &bad).is_err());
         assert!(has_invite(&path) && has_invite(&copy_before_upgrade(&path)), "both are as before");
 
-        let good = [first, "DELETE FROM invite;"];
+        let good = [UPGRADES, &["DELETE FROM invite;"]].concat();
         drop(SqliteStore::open_with(&path, &good).unwrap());
         assert!(has_invite(&copy_before_upgrade(&path)));
         assert_eq!(SqliteStore::open(&path).err().unwrap(), "the database was made by a newer version of the relay");

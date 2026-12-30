@@ -26,6 +26,7 @@ pub struct Counters {
     requests: Mutex<BTreeMap<(String, u16), Times>>,
     security: Mutex<BTreeMap<&'static str, u64>>,
     finished: Mutex<BTreeMap<&'static str, u64>>,
+    pushes: Mutex<BTreeMap<&'static str, u64>>,
     parts: AtomicU64,
     received: AtomicU64,
     sent: AtomicU64,
@@ -58,6 +59,11 @@ impl Counters {
         add(&self.finished, result, count);
     }
 
+    /// A push was sent, refused by Apple, or didn't get through.
+    pub fn push(&self, result: &'static str) {
+        add(&self.pushes, result, 1);
+    }
+
     /// A part was stored.
     pub fn part(&self) {
         self.parts.fetch_add(1, Relaxed);
@@ -80,9 +86,11 @@ impl Counters {
         {
             metric(out, name, "counter", &[("", value.load(Relaxed))]);
         }
-        for (name, label, counts) in
-            [("bound_transfers_finished_total", "result", &self.finished), ("bound_security_events_total", "event", &self.security)]
-        {
+        for (name, label, counts) in [
+            ("bound_transfers_finished_total", "result", &self.finished),
+            ("bound_pushes_total", "result", &self.pushes),
+            ("bound_security_events_total", "event", &self.security),
+        ] {
             let _ = writeln!(out, "# TYPE {name} counter");
             for (value, count) in &*counts.lock().unwrap_or_else(PoisonError::into_inner) {
                 let _ = writeln!(out, "{name}{{{label}=\"{value}\"}} {count}");

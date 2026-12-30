@@ -65,6 +65,34 @@ fn each_field_of_a_request_changes_what_is_signed() {
 }
 
 #[test]
+fn each_field_of_a_fetch_counts() {
+    let fetch = Fetch { identity: EntryHash([1; 32]), device: DeviceId([2; 32]), transfer: TransferId([3; 16]), part: 4, until: 5 };
+    let fetches = [
+        fetch,
+        Fetch { identity: EntryHash([9; 32]), ..fetch },
+        Fetch { device: DeviceId([9; 32]), ..fetch },
+        Fetch { transfer: TransferId([9; 16]), ..fetch },
+        Fetch { part: 5, ..fetch },
+        Fetch { until: 6, ..fetch },
+    ];
+    let mut signed: Vec<_> = fetches.iter().map(|fetch| fetch_to_sign("https://a.example", fetch)).collect();
+    signed.push(fetch_to_sign("https://b.example", &fetch));
+    for (i, a) in signed.iter().enumerate() {
+        assert!(signed[i + 1..].iter().all(|b| a != b), "variant {i}");
+    }
+
+    let signature = Signature([5; 64]);
+    let bytes = encode_fetch(&fetch, &signature);
+    assert_eq!(decode_fetch(&bytes), Ok((fetch, signature)));
+    assert_eq!(decode_fetch(&[bytes.clone(), vec![0]].concat()), Err(Malformed::NotCanonical));
+    assert_eq!(decode_fetch(&bytes[..bytes.len() - 1]), Err(Malformed::Invalid));
+    assert_eq!(decode_fetch(&encode_fetch(&Fetch { part: 0, ..fetch }, &signature)), Err(Malformed::Invalid), "the offer");
+    let mut newer = bytes;
+    newer[1] = 2;
+    assert_eq!(decode_fetch(&newer), Err(Malformed::UnknownVersion));
+}
+
+#[test]
 fn everything_reads_back_and_has_one_encoding() {
     let signature = Signature([5; 64]);
     let caller = Caller { identity: EntryHash([1; 32]), device: DeviceId([2; 32]), time: 7, nonce: [3; 16] };
@@ -83,6 +111,15 @@ fn everything_reads_back_and_has_one_encoding() {
 
     let registration = encode_registration(&[6; 16], b"log");
     assert_eq!(decode_registration(&registration), Ok(([6; 16], b"log".as_slice())));
+
+    assert_eq!(encode_push_token(&[7; 3]), [0x82, 1, 0x43, 7, 7, 7]);
+    for length in [1, 32, MAX_PUSH_TOKEN_BYTES] {
+        assert_eq!(decode_push_token(&encode_push_token(&vec![7; length])), Ok(vec![7; length]));
+    }
+    for length in [0, MAX_PUSH_TOKEN_BYTES + 1] {
+        assert_eq!(decode_push_token(&encode_push_token(&vec![7; length])), Err(Malformed::Invalid));
+    }
+    assert_eq!(decode_push_token(&[0x82, 1, 0x58, 3, 7, 7, 7]), Err(Malformed::NotCanonical));
 
     let left = PrekeysLeft { one_time: 100, fallback: None };
     let log = LogHead { sequence: 3, hash: EntryHash([7; 32]) };

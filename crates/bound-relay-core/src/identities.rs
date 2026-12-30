@@ -123,6 +123,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         self.store.save_log(&log, recovery_hash(&log))?;
         for (id, _) in log.devices().filter(|(_, record)| !record.active) {
             self.store.remove_prekeys(identity, *id)?;
+            self.store.remove_push_token(identity, *id)?;
         }
         Ok(true)
     }

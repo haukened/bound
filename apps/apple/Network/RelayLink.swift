@@ -269,6 +269,8 @@ final class RelayLink {
                 #if os(iOS)
                 carryOutBySystem(step)
                 #endif
+            // Nothing asks for these yet.
+            case .handOverDownloads, .pushTokenSaved, .pushTokenDeleted, .noPush: break
             case .stop(let number): requests.removeValue(forKey: number)?.cancel()
             case .progress(let transfer, let isSending, let bytes):
                 moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))

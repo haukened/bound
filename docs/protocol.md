@@ -333,7 +333,7 @@ There are two exceptions:
 | `GET /v1/usage` | Storage used and allowed, and the largest file accepted: `[1, used, allowed, largest file]`, in bytes |
 | `GET /v1/inbox?after=&wait=60` | What waits for this device; long-poll |
 | `GET /v1/transfers/{id}/offer` | Read part 0, before the owner decides |
-| `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease |
+| `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease, or a [longer one](#downloading-in-parts) with `?for=background` |
 | `GET /v1/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
 | `GET /v1/transfers/{id}/parts/{n}` | Download one part in the background (from v0.2) |
 | `PUT`, `DELETE /v1/devices/{id}/push` | Save or delete this device's push token (from v0.2) |
@@ -416,7 +416,7 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 
 From v0.2. iOS can download while the app isn't running, but only requests that were prepared before. An ordinary request is valid for 5 minutes, and a claim for 10. So for background downloads:
 
-- **The claim** is made with `POST /v1/transfers/{id}/claim?for=background`. It lasts 24 hours, but not longer than 10 minutes past the transfer's expiry. The receipt ends it, and a device that gives up releases it.
+- **The claim** is made with `POST /v1/transfers/{id}/claim?for=background`. It lasts 24 hours, but not longer than 10 minutes past the transfer's expiry. Renewing never makes it shorter. The receipt ends it, and a device that gives up releases it.
 - **Each part** is its own request, with a header that stays valid as long:
 
 ```text
@@ -424,13 +424,14 @@ Bound-Fetch = base64url([1, identity ID, device ID, transfer ID, part number, va
 signed      = "bound/v1/relay/fetch" || [relay address, identity ID, device ID, transfer ID, part number, valid until]
 ```
 
-- The relay refuses one that's valid for more than 24 hours and 5 minutes from now. It allows only `GET` of that part, only for the device that holds the claim, and may come more than once. Policy and the device's status are checked each time.
+- The relay refuses one that's valid for more than 24 hours and 5 minutes from now. It allows only `GET` of that part, only for the device that holds the claim, and may come more than once. Policy and the device's status are checked each time. One whose time is up gets `409`, like one without a claim, since the phone may just have been without a network.
 - The answer is the part exactly as it was uploaded. Part 0 is the offer, which is read with an ordinary request.
 - The app decrypts the parts in order and deletes each one afterwards. A part that fails its check is fetched once more.
+- When the transfer's time runs out, parts that are here are kept for another day, and a file that's complete and checked for 30 more, until it can be put in its place. A receipt still counts then.
 
 ### Push
 
-From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v1/devices/{id}/push` is `[1, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. A relay without push answers `404`. The app sends the token whenever Apple changes it, and at least every 30 days.
+From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v1/devices/{id}/push` is `[1, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. `DELETE` has no body. A relay without push answers `404`, and the app takes that as a normal answer. The app sends the token whenever Apple changes it, and at least every 30 days.
 
 The push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it asks the relay about that transfer, and checks the answer like any other.
 

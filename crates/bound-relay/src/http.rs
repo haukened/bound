@@ -27,7 +27,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncSeekExt as _},
-    sync::{Semaphore, watch},
+    sync::{Notify, Semaphore, watch},
 };
 
 use crate::{
@@ -37,6 +37,7 @@ use crate::{
     hex, log,
     metrics::Counters,
     parts::{DiskParts, NotSaved},
+    push::Listening,
     store::SqliteStore,
     turns::Turns,
     unhex,
@@ -48,6 +49,9 @@ pub use crate::internal::internal;
 pub const REQUEST: HeaderName = HeaderName::from_static("bound-request");
 /// What an uploaded part is, and the sender's signature.
 pub const PART: HeaderName = HeaderName::from_static("bound-part");
+
+/// Permission to download a part, signed ahead by the receiving device.
+pub const FETCH: HeaderName = HeaderName::from_static("bound-fetch");
 
 /// How long a part may stand still, and how fast it must be on the whole, in bytes per second.
 const IDLE_PART: Duration = Duration::from_secs(120);
@@ -94,6 +98,10 @@ pub struct App {
     /// Changes whenever a device could find something new.
     news: watch::Sender<u64>,
     stopping: watch::Sender<bool>,
+    /// Tells the task that sends pushes that there may be more.
+    pub(crate) has_pushes: Notify,
+    /// Whether Apple refused the operator's key.
+    pub(crate) has_bad_key: AtomicBool,
     pub(crate) is_broken: AtomicBool,
     warned_of_proxy: AtomicBool,
     pub(crate) last_state: Mutex<&'static str>,
@@ -110,6 +118,9 @@ impl App {
     /// Starts with what's stored.
     pub fn new(config: Config, store: SqliteStore, parts: DiskParts) -> Result<Arc<Self>, String> {
         let mut relay = Relay::new(store, parts.clone(), config.public_url.clone(), config.limits.clone());
+        if config.push.is_some() {
+            relay.turn_on_push();
+        }
         let lost = relay.remove_leftovers().map_err(|_| "leftover files can't be deleted")?;
         if lost > 0 {
             log::warn("transfers_lost", json!({ "count": lost, "reason": "their files are missing" }));
@@ -131,6 +142,8 @@ impl App {
             counters: Counters::default(),
             news: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
+            has_pushes: Notify::new(),
+            has_bad_key: AtomicBool::new(false),
             is_broken: AtomicBool::new(false),
             warned_of_proxy: AtomicBool::new(false),
             last_state: Mutex::new("starting"),
@@ -179,9 +192,10 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v1/identities/{id}/log", get(read_log).post(add_entries))
         .route("/v1/recovery/{hash}", get(recover))
         .route("/v1/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
+        .route("/v1/devices/{id}/push", put(save_push_token).delete(remove_push_token))
         .route("/v1/usage", get(usage))
         .route("/v1/inbox", get(inbox))
-        .route("/v1/transfers/{id}/parts/{number}", put(upload))
+        .route("/v1/transfers/{id}/parts/{number}", put(upload).get(fetch))
         .route("/v1/transfers/{id}/offer", get(offer))
         .route("/v1/transfers/{id}/payload", get(payload))
         .route("/v1/transfers/{id}/claim", post(claim).delete(release))
@@ -434,6 +448,20 @@ async fn publish_prekeys(State(app): Shared, Path(device): Path<String>, request
     Ok(by(session, StatusCode::NO_CONTENT))
 }
 
+/// Without push, both say that there's no such thing, and the app takes that for an answer.
+async fn save_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    let device = DeviceId(id(&device)?);
+    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, now());
+    let (session, ()) = signed(&app, request, MAX_BODY, save).await?;
+    Ok(by(session, StatusCode::NO_CONTENT))
+}
+
+async fn remove_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    let device = DeviceId(id(&device)?);
+    let (session, ()) = signed(&app, request, 0, |relay, session, _| relay.remove_push_token(session, device)).await?;
+    Ok(by(session, StatusCode::NO_CONTENT))
+}
+
 async fn fetch_prekeys(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
     let device = DeviceId(id(&device)?);
     let (session, batches) = signed(&app, request, 0, |relay, session, _| relay.fetch_prekeys(session, device)).await?;
@@ -463,6 +491,7 @@ async fn inbox(State(app): Shared, Query(Waiting { after, wait }): Query<Waiting
     tokio::pin!(end);
     let mut found = first.clone();
     let mut is_over = false;
+    let _listening = Listening::new(&app, session);
     while !is_over && found.newest <= after && found == first {
         is_over = tokio::select! {
             () = &mut end => true,
@@ -555,6 +584,7 @@ async fn save(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> Answ
     if saved == Saved::Partly {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
+    app.has_pushes.notify_one();
     app.tell();
     Ok(StatusCode::CREATED.into_response())
 }
@@ -622,10 +652,7 @@ async fn payload(State(app): Shared, Path(transfer): Path<String>, request: Requ
         }
         before = end;
     }
-    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now() };
-    let body = Body::from_stream(stream::try_unfold(reading, |mut reading| async {
-        Ok::<_, std::io::Error>(reading.next().await?.map(|bytes| (bytes, reading)))
-    }));
+    let body = send(&app, session, transfer, needed);
     let about = |value: &dyn Display| value.to_string();
     let length = (header::CONTENT_LENGTH, about(&(size - start)));
     Ok(match range {
@@ -635,6 +662,23 @@ async fn payload(State(app): Shared, Path(transfer): Path<String>, request: Requ
             by(session, (StatusCode::PARTIAL_CONTENT, [length, range], body))
         }
     })
+}
+
+/// One part, for a device whose system downloads by itself.
+async fn fetch(State(app): Shared, Path((transfer, number)): Path<(String, u64)>, request: Request) -> Answer {
+    let transfer = TransferId(id(&transfer)?);
+    let header = proof(request.headers(), FETCH)?;
+    let (session, part) = app.relay(|relay| relay.fetch(transfer, number, &header, now())).map_err(refuse)?;
+    let length = [(header::CONTENT_LENGTH, part.bytes.to_string())];
+    Ok(by(session, (length, send(&app, session, transfer, vec![(part, 0)]))))
+}
+
+/// These parts as a body, each from some byte on.
+fn send(app: &Arc<App>, session: Session, transfer: TransferId, needed: Vec<(Part, u64)>) -> Body {
+    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now() };
+    Body::from_stream(stream::try_unfold(reading, |mut reading| async {
+        Ok::<_, std::io::Error>(reading.next().await?.map(|bytes| (bytes, reading)))
+    }))
 }
 
 /// A download that's going on.
@@ -673,11 +717,21 @@ impl Reading {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Claiming {
+    r#for: Option<String>,
+}
+
 /// Answers with how many seconds the claim lasts, as clocks can differ.
-async fn claim(State(app): Shared, Path(transfer): Path<String>, request: Request) -> Answer {
+async fn claim(State(app): Shared, Path(transfer): Path<String>, Query(claiming): Query<Claiming>, request: Request) -> Answer {
     let transfer = TransferId(id(&transfer)?);
+    let in_background = match claiming.r#for.as_deref() {
+        None => false,
+        Some("background") => true,
+        Some(_) => return Err(refuse(Refusal::Malformed)),
+    };
     let start = now();
-    let (session, until) = signed(&app, request, 0, |relay, session, _| relay.claim(session, transfer, start)).await?;
+    let (session, until) = signed(&app, request, 0, |relay, session, _| relay.claim(session, transfer, in_background, start)).await?;
     Ok(by(session, until.saturating_sub(start).to_string()))
 }
 

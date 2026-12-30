@@ -3,16 +3,20 @@ use alloc::{vec, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
 use bound_wire::{
-    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_offer, decode_receipt, decode_signed_receipt, decode_upload_part,
-    part_to_sign, receipt_to_sign,
+    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer, decode_receipt, decode_signed_receipt,
+    decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
 };
 
 use crate::{
-    Claim, End, How, Part, PartStore, Refusal, Relay, RelayStore, Session, StoreError, Transfer, access::signed_by_active, identities::head,
+    Claim, End, How, Part, PartStore, Refusal, Relay, RelayStore, Session, StoreError, Transfer,
+    access::{CLOCK_SECONDS, signed_by_active},
+    identities::head,
 };
 
 /// How long a device may take to get a transfer before it has to ask again.
 const LEASE_SECONDS: u64 = 10 * 60;
+/// The same for a phone that downloads while its app is closed.
+const BACKGROUND_SECONDS: u64 = 24 * 60 * 60;
 /// How long the end of a transfer is remembered.
 const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// How far ahead a sender may set the end: 30 days, and one for clocks that differ. The end is
@@ -187,6 +191,8 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         transfer.parts.sort_unstable_by_key(|part| part.number);
         if transfer.parts.len() as u64 == transfer.preamble.parts() + 1 {
             transfer.stored = Some(self.store.next_number()?);
+            // Before it's stored, so that a crash in between can't lose them.
+            self.queue_pushes(&transfer, now)?;
         }
         self.store.save_transfer(&transfer)?;
         Ok(if transfer.stored.is_some() { Saved::Stored } else { Saved::Partly })
@@ -217,17 +223,22 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     }
 
     /// `GET /v1/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.
-    pub fn offer(&self, session: &Session, id: TransferId, now: u64) -> Result<Part, Refusal> {
+    pub fn offer(&mut self, session: &Session, id: TransferId, now: u64) -> Result<Part, Refusal> {
         let transfer = self.waiting_for(session, id)?;
         if is_over(&transfer, now) {
             return Err(Refusal::Gone);
         }
+        // It knows now.
+        if self.store.push(id, session.device)?.is_some_and(|push| push.sent_at.is_none()) {
+            self.store.remove_push(id, session.device)?;
+        }
         transfer.part(0).copied().ok_or(Refusal::Broken)
     }
 
-    /// `POST /v1/transfers/{id}/claim`. Returns when the claim lapses. Ask again before that to
-    /// keep it, unless the transfer's time is up.
-    pub fn claim(&mut self, session: &Session, id: TransferId, now: u64) -> Result<u64, Refusal> {
+    /// `POST /v1/transfers/{id}/claim`, with `?for=background` if the device gets the parts while its
+    /// app is closed. Returns when the claim lapses. Ask again before that to keep it, unless the
+    /// transfer's time is up.
+    pub fn claim(&mut self, session: &Session, id: TransferId, in_background: bool, now: u64) -> Result<u64, Refusal> {
         let mut transfer = self.waiting_for(session, id)?;
         if transfer.expires_at <= now {
             return Err(Refusal::Gone);
@@ -235,7 +246,12 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if transfer.claimed_at(now).is_some_and(|device| device != session.device) {
             return Err(Refusal::Conflict);
         }
-        let until = now.saturating_add(LEASE_SECONDS);
+        let mut until = now.saturating_add(LEASE_SECONDS);
+        if in_background {
+            until = now.saturating_add(BACKGROUND_SECONDS).min(transfer.expires_at.saturating_add(LEASE_SECONDS));
+        }
+        // Parts may already be on their way for a longer one.
+        until = until.max(transfer.claim.map_or(0, |claim| claim.until));
         transfer.claim = Some(Claim { device: session.device, until });
         self.store.save_transfer(&transfer)?;
         Ok(until)
@@ -260,6 +276,28 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             _ if is_over(&transfer, now) => Err(Refusal::Gone),
             _ => Err(Refusal::Conflict),
         }
+    }
+
+    /// `GET /v1/transfers/{id}/parts/{n}`. Takes the decoded `Bound-Fetch` header, which was signed
+    /// ahead and may come more than once. Everything but the signature is checked as of now.
+    pub fn fetch(&self, id: TransferId, number: u64, header: &[u8], now: u64) -> Result<(Session, Part), Refusal> {
+        let (fetch, signature) = decode_fetch(header).map_err(|_| Refusal::Malformed)?;
+        if (fetch.transfer, fetch.part) != (id, number) {
+            return Err(Refusal::Malformed);
+        }
+        let log = self.store.log(fetch.identity)?.ok_or(Refusal::Unauthorized)?;
+        signed_by_active(&log, fetch.device, &fetch_to_sign(&self.address, &fetch), &signature)?;
+        if fetch.until > now.saturating_add(BACKGROUND_SECONDS + CLOCK_SECONDS) {
+            return Err(Refusal::WrongTime);
+        }
+        let session = Session { identity: fetch.identity, device: fetch.device };
+        let parts = self.payload(&session, id, now)?;
+        // Its claim has lapsed, as far as the device knew. That's nobody's mistake.
+        if fetch.until < now {
+            return Err(Refusal::Conflict);
+        }
+        let part = parts.into_iter().find(|part| part.number == number).ok_or(Refusal::NotFound)?;
+        Ok((session, part))
     }
 
     /// `POST /v1/transfers/{id}/receipt`. Returns the outcome if this ended the transfer, and
@@ -336,6 +374,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             }
         }
         self.store.forget(now.saturating_sub(REMEMBER_SECONDS), now)?;
+        self.forget_pushes(now)?;
         Ok(expired)
     }
 
@@ -409,7 +448,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 }
 
 /// Whether its time is up. A device that's getting it may finish until its claim lapses.
-fn is_over(transfer: &Transfer, now: u64) -> bool {
+pub(crate) fn is_over(transfer: &Transfer, now: u64) -> bool {
     transfer.end.is_some() || transfer.expires_at <= now && transfer.claimed_at(now).is_none()
 }
 
@@ -422,6 +461,6 @@ fn may_send(policy: Policy) -> bool {
     policy.may_send && policy.may_use_relay
 }
 
-fn may_receive(log: &IdentityLog, device: &DeviceId) -> bool {
+pub(crate) fn may_receive(log: &IdentityLog, device: &DeviceId) -> bool {
     log.active(device).is_some_and(|record| record.policy.may_receive && record.policy.may_use_relay)
 }

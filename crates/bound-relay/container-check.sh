@@ -6,17 +6,25 @@ image=$1 name=bound-relay-check port=18083 fail=0
 ok() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fail=1; fi; }
 status() { curl -s -o /dev/null -w '%{http_code}' "127.0.0.1:$port$1"; }
 healthy() { for _ in $(seq 45); do health=$(docker inspect --format '{{.State.Health.Status}}' $name); [ "$health" = healthy ] && return; sleep 1; done; }
-trap 'docker rm -f $name >/dev/null 2>&1; docker volume rm $name >/dev/null 2>&1' EXIT
+trap 'docker rm -f $name >/dev/null 2>&1; docker volume rm $name >/dev/null 2>&1; rm -rf "${key:-}"' EXIT
 
 ok "runs as" "$(docker inspect --format '{{.Config.User}}' "$image")" 10001:10001
 docker run --rm "$image" >/dev/null 2>&1
 ok "doesn't start without settings" $? 1
+only_some=$(docker run --rm -e BOUND_PUBLIC_URL=https://relay.example -e BOUND_TRUSTED_PROXIES=192.0.2.1 -e BOUND_APNS_KEY_ID=ABC123DEFG "$image" 2>&1)
+ok "doesn't start with only some of the push settings" "$(grep -c 'BOUND_APNS_KEY_FILE' <<< "$only_some")" 1
+# Any key of the right kind will do, as nothing is sent.
+key=$(mktemp -d)
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$key/key.p8" 2>/dev/null && chmod -R a+rX "$key"
 docker run -d --name $name --read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m \
   -v $name:/data -p 127.0.0.1:$port:8080 \
-  -e BOUND_PUBLIC_URL=https://relay.example -e BOUND_TRUSTED_PROXIES=192.0.2.1 -e BOUND_MIN_FREE_DISK=100MB "$image" >/dev/null || exit 1
+  -e BOUND_PUBLIC_URL=https://relay.example -e BOUND_TRUSTED_PROXIES=192.0.2.1 -e BOUND_MIN_FREE_DISK=100MB \
+  -v "$key:/key:ro" -e BOUND_APNS_KEY_FILE=/key/key.p8 -e BOUND_APNS_KEY_ID=ABC123DEFG -e BOUND_APNS_TEAM_ID=DEF123GHIJ \
+  -e BOUND_APNS_TOPIC=com.example.app "$image" >/dev/null || exit 1
 healthy
 ok "health" "$health" healthy
 ok "healthz" "$(status /healthz)" 200
+ok "takes a push key" "$(docker logs $name 2>&1 | grep -c '"push":true')" 1
 ok "strangers get nothing" "$(status /v1/inbox)" 401
 ok "metrics aren't on the public port" "$(status /metrics)" 404
 ok "makes an invite while running" "$(docker exec $name /bound-relay invite | grep -c '^BOUND1R:')" 1

@@ -17,6 +17,8 @@ services:
       BOUND_TRUSTED_PROXIES: 172.30.30.2,fd30:30::2
       BOUND_IDENTITY_QUOTA: ${BOUND_IDENTITY_QUOTA:-20GB}
       BOUND_MIN_FREE_DISK: ${BOUND_MIN_FREE_DISK:-5GB}
+      # Push needs four more settings and a key from Apple. They go into compose.override.yaml, as
+      # docs/running-a-relay.md says. Without them the relay connects to nothing.
     volumes: ["relay:/data"]
     networks:
       inside: { ipv4_address: 172.30.30.3, ipv6_address: "fd30:30::3" }

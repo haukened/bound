@@ -21,6 +21,7 @@ The first plan was a small service run by the publisher, which every relay could
 - There's no second service and no second public address.
 - The key is on a server that the internet can reach. It can't decrypt files or act as a device. Someone who stole it could send notifications to phones whose tokens they also had, until it's revoked at Apple.
 - The relay learns each phone's push token. Apple learns when Bound gets a notification.
+- The relay needs an HTTP/2 client and TLS, with the root certificates built in, because its image has nothing else. It uses `h2` and `rustls` with `ring`, which builds with only a C compiler. That has no post-quantum key exchange, but a push has nothing that must stay secret for years. If Apple moves to a new root, the relay needs an update.
 - People who run their own relay get files on their iPhone when they open Bound. The app says so.
 
 ## Alternatives

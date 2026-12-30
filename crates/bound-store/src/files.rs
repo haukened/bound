@@ -130,6 +130,29 @@ pub fn measure_part(folder: &Path, number: u64) -> Result<(u64, [u8; 32]), FileE
     }
 }
 
+/// Where the encrypted parts of an arriving file are collected, if a system downloads them by itself.
+/// They're named like those of a file that's sent.
+pub fn parts_folder(arriving: &Path) -> PathBuf {
+    arriving.with_added_extension("parts")
+}
+
+/// The parts of an encrypted file of this length, and how long each one is.
+pub fn parts_in(sealed_bytes: u64) -> impl Iterator<Item = (u64, u64)> {
+    (1..=sealed_bytes.div_ceil(PART_BYTES.get())).map(move |number| (number, (sealed_bytes - (number - 1) * PART_BYTES.get()).min(PART_BYTES.get())))
+}
+
+/// Whether an arriving file has a downloaded part, and all of it.
+pub fn has_part(arriving: &Path, sealed_bytes: u64, number: u64) -> bool {
+    let there = fs::metadata(part_of(&parts_folder(arriving), number)).map(|about| about.len());
+    parts_in(sealed_bytes).find(|part| part.0 == number).is_some_and(|(_, length)| there.is_ok_and(|there| there == length))
+}
+
+/// Whether every chunk of an arriving file with this length has been checked and saved.
+pub fn is_here(arriving: &Path, size: u64) -> bool {
+    let has = |path: &Path, bytes| fs::metadata(path).is_ok_and(|about| about.len() == bytes);
+    has(arriving, size) && has(&hashes_of(arriving), size.div_ceil(CHUNK_BYTES).max(1) * 32)
+}
+
 /// A file that's arriving. Next to it is a list of its chunks' hashes, so that after a break only
 /// what's really there counts.
 pub struct PartialFile {
@@ -189,6 +212,44 @@ impl PartialFile {
         Ok(self.hashes.write_all(&Sha256::digest(&plain))?)
     }
 
+    /// Goes on with the downloaded parts, as far as they're there without a gap, and deletes each one
+    /// that's done. The parts with a damaged chunk are deleted too, and this can go on once they've
+    /// been downloaded again.
+    pub fn take_parts(&mut self, sealed_bytes: u64) -> Result<(), FileError> {
+        let folder = parts_folder(&self.path);
+        while !self.is_complete() {
+            let (start, end) = self.next_sealed(sealed_bytes);
+            let (first, last) = (start / PART_BYTES + 1, (end - 1) / PART_BYTES + 1);
+            // Whatever was before this chunk was saved, perhaps from somewhere else.
+            for (done, _) in parts_in(sealed_bytes).take_while(|part| part.0 < first) {
+                let _ = fs::remove_file(part_of(&folder, done));
+            }
+            if !(first..=last).all(|number| has_part(&self.path, sealed_bytes, number)) {
+                return Ok(());
+            }
+            let result = self.append(&read_sealed_chunk(&folder, self.next_chunk())?);
+            if result == Err(FileError::Damaged) {
+                (first..=last).for_each(|number| drop(fs::remove_file(part_of(&folder, number))));
+            }
+            result?;
+        }
+        let _ = fs::remove_dir_all(folder);
+        Ok(())
+    }
+
+    /// The parts that are still needed and aren't there, and how long each one is.
+    pub fn missing_parts(&self, sealed_bytes: u64) -> Vec<(u64, u64)> {
+        let first = self.next_sealed(sealed_bytes).0 / PART_BYTES + 1;
+        parts_in(sealed_bytes).filter(|(number, _)| *number >= first && !has_part(&self.path, sealed_bytes, *number)).collect()
+    }
+
+    /// Where the next chunk begins and ends in the encrypted file.
+    fn next_sealed(&self, sealed_bytes: u64) -> (u64, u64) {
+        let length = CHUNK_BYTES + CHUNK_OVERHEAD;
+        let start = self.next_chunk().saturating_mul(length).min(sealed_bytes);
+        (start, start.saturating_add(length).min(sealed_bytes))
+    }
+
     /// Checks the whole file and makes sure that it's on disk. If it's the wrong one, it's deleted.
     /// Call [`PartialFile::delete`] once it's where it belongs.
     pub fn finish(self) -> Result<(), FileError> {
@@ -205,6 +266,7 @@ impl PartialFile {
         for path in [path, &hashes_of(path)] {
             let _ = fs::remove_file(path);
         }
+        let _ = fs::remove_dir_all(parts_folder(path));
     }
 }
 

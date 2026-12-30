@@ -28,8 +28,9 @@ mod transfer;
 mod typed_code;
 
 pub use bound_wire::{
-    Inbox, Invite, Offer, PrekeysLeft, RelayStatus, RelayUse, UnreadableCode, decode_batches, decode_inbox, decode_offer, decode_relay_status,
-    decode_relay_use, decode_signed_prekeys, encode_offer, encode_signed_prekeys, encode_signed_receipt, read_device_code, read_relay_code,
+    Inbox, Invite, MAX_PUSH_TOKEN_BYTES, Offer, PrekeysLeft, RelayStatus, RelayUse, UnreadableCode, decode_batches, decode_inbox, decode_offer,
+    decode_relay_status, decode_relay_use, decode_signed_prekeys, encode_offer, encode_push_token, encode_signed_prekeys, encode_signed_receipt,
+    read_device_code, read_relay_code,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -46,8 +47,8 @@ pub use receiving::{
 };
 pub use recovery::{RecoveryKey, WrongWords};
 pub use relay::{
-    LogAtRelay, LogFromRelay, MergedLog, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay, prekeys_path, read_relay_address,
-    recovery_request, relay_address, transfer_path, whole_log,
+    LogAtRelay, LogFromRelay, MergedLog, PartToFetch, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay, prekeys_path,
+    push_path, read_relay_address, recovery_request, relay_address, transfer_path, whole_log,
 };
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use sending::{CannotSend, FileInfo, Sealing};
