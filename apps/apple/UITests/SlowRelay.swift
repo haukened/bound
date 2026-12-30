@@ -86,9 +86,11 @@ final class SlowRelay: Sendable {
                     return (nil, 0)
                 }
                 var data = data
-                if bytes > 1_000_000, let (wrong, times) = state.damages, times > 0, path.hasSuffix(wrong) {
+                // Always the same byte, as the app counts how often each piece of a file was damaged.
+                let spot = 1_500_000 - (bytes - data.count)
+                if data.indices.contains(data.startIndex + spot), let (wrong, times) = state.damages, times > 0, path.hasSuffix(wrong) {
                     state.damages?.times -= 1
-                    data[data.startIndex] ^= 1
+                    data[data.startIndex + spot] ^= 1
                 }
                 return (data, Double(data.count) / state.bytesPerSecond)
             }

@@ -26,7 +26,7 @@ for id in "${simulators[@]}"; do xcrun simctl boot "$id" 2>/dev/null || xcrun si
 
 build=${DERIVED_DATA:-$(mktemp -d)}
 work=$(mktemp -d)
-# Even an idle simulator keeps more than half a core busy.
+# They take memory while they run.
 finish() {
   for id in "${simulators[@]}"; do xcrun simctl shutdown "$id" 2>/dev/null || true; done
   rm -rf "$work"
@@ -37,7 +37,12 @@ run() { xcodebuild -project Bound.xcodeproj -scheme Bound -derivedDataPath "$bui
 shown='error:|^Stack dump|^[0-9]+\.\s|Test Case .* (passed|failed)|\*\* TEST'
 
 run -quiet -destination "id=${simulators[0]}" build-for-testing
-for id in "${simulators[@]}"; do xcrun simctl bootstatus "$id" >/dev/null; done
+for id in "${simulators[@]}"; do
+  xcrun simctl bootstatus "$id" >/dev/null
+  # Apple's push service can't connect from here. It tries many times a second, which keeps a core busy.
+  # A simulator remembers that it's off. Remove this if a test ever needs push.
+  for action in disable bootout; do xcrun simctl spawn "$id" launchctl $action user/foreground/com.apple.apsd 2>/dev/null || true; done
+done
 
 test_on() { run -destination "id=${simulators[$1]}" -resultBundlePath "$work/$1" "${@:2}" test-without-building 2>&1 | grep --line-buffered -E "$shown"; }
 status=0 others=() running=()
