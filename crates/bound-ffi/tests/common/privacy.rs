@@ -44,6 +44,10 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+pub fn unhex(digits: &str) -> Vec<u8> {
+    (0..digits.len()).step_by(2).map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap()).collect()
+}
+
 pub fn contains(all: &[u8], part: &[u8]) -> bool {
     all.windows(part.len()).any(|some| some[0] == part[0] && some == part)
 }
@@ -63,7 +67,7 @@ pub fn finds(all: &[u8], lowercase: &[u8], secret: &[u8]) -> bool {
 }
 
 /// Every value in the relay's database, because SQLite can split one between pages of its file.
-pub fn values(path: &Path) -> Vec<u8> {
+pub fn values(path: &Path) -> Vec<Vec<u8>> {
     let records = rusqlite::Connection::open(path).unwrap();
     let mut tables = records.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
     let tables: Vec<String> = tables.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
@@ -75,7 +79,7 @@ pub fn values(path: &Path) -> Vec<u8> {
         while let Some(row) = rows.next().unwrap() {
             for column in 0..columns {
                 if let rusqlite::types::ValueRef::Blob(bytes) | rusqlite::types::ValueRef::Text(bytes) = row.get_ref(column).unwrap() {
-                    all.extend([bytes, b"\n"].concat());
+                    all.push(bytes.to_vec());
                 }
             }
         }
@@ -101,21 +105,25 @@ pub fn search(test: &str, plant: bool, bytes: usize, logged: &[&str]) -> Vec<Str
         assert!(contains(&log, expected.as_bytes()), "the relay didn't log {expected}");
     }
 
-    let (mut volume, mut database) = (vec![], vec![]);
-    for copy in ["stored", "asked", "ended"].map(|name| folder.join(name)) {
+    let (mut volume, mut database, mut metrics) = (vec![], vec![], vec![]);
+    let copies = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path());
+    for copy in copies.filter(|path| path.is_dir()) {
+        metrics.extend(std::fs::read(copy.with_extension("metrics")).unwrap());
         for path in files(&copy) {
             volume.extend([path.strip_prefix(&copy).unwrap().to_str().unwrap().as_bytes(), b"\n", &std::fs::read(&path).unwrap(), b"\n"].concat());
         }
-        database.extend(values(&copy.join("relay.sqlite")));
+        database.extend(values(&copy.join("relay.sqlite")).join(&b'\n'));
+        database.push(b'\n');
     }
+    assert!(contains(&metrics, b"bound_transfers{"));
     assert!(volume.len() > bytes, "the files were at the relay");
-    let places = [("volume", volume), ("database", database), ("log", log)];
+    let places = [("volume", volume), ("database", database), ("log", log), ("metrics", metrics)];
     let places = places.map(|(place, bytes)| (place, bytes.to_ascii_lowercase(), bytes));
 
     let mut found = vec![];
     for line in std::fs::read_to_string(folder.join("secrets")).unwrap().lines() {
         let (what, digits) = line.split_once('=').unwrap();
-        let secret: Vec<u8> = (0..digits.len()).step_by(2).map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap()).collect();
+        let secret = unhex(digits);
         for (place, lowercase, bytes) in &places {
             if finds(bytes, lowercase, &secret) {
                 found.push(format!("{what} in the {place}"));
