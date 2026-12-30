@@ -117,7 +117,7 @@ From v0.2.
 | Devices | This Mac, then the others with their last contact. **Add a device** |
 | Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
 
-**Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
+**Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. In a test version, the version has its build number: "Bound 0.3.0 (75)". Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
 
 | Situation | Text | Button |
 |---|---|---|

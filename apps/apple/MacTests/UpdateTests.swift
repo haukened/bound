@@ -38,6 +38,14 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "BoundIsTestVersion") as? String, "NO")
     }
 
+    func testATestVersionShowsItsBuildNumber() {
+        func shown(_ isTest: String) -> String {
+            UpdatesCard.installed(["CFBundleShortVersionString": "0.2.0", "CFBundleVersion": "61", "BoundIsTestVersion": isTest])
+        }
+        XCTAssertEqual(shown("YES"), "0.2.0 (61)")
+        XCTAssertEqual(shown("NO"), "0.2.0")
+    }
+
     func testComesBackWithoutAWindowOnce() {
         let now = Date.now
         XCTAssertTrue(UpdateRules.isBack(from: now - 10, now: now))
