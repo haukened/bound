@@ -13,9 +13,10 @@ use crate::{BoundError, Identity, RelayRefusal, Transfers, people::read_id, rela
 pub(crate) const LOOK_AGAIN: u64 = 24 * 60 * 60;
 /// How long to leave a relay alone that couldn't be reached, while no file needs it.
 const TRY_AGAIN: u64 = 60 * 60;
-/// How long to leave one alone that doesn't know the drop. The person's own devices may not have been
-/// there yet.
+/// How long at most to leave one alone that doesn't know the drop. The person's own devices may not have
+/// been there yet. Just after adding each other, that takes them a moment, so the first tries follow sooner.
 const REFUSED_AGAIN: u64 = 10 * 60;
+const FIRST_REFUSED_AGAIN: u64 = 10;
 
 /// A relay of another person to connect to now, with `RelayConnection::to_person`.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -42,8 +43,8 @@ pub(crate) struct Visits {
     /// Files that a device accepted directly, and whether another is getting them from the relay.
     asked: BTreeMap<TransferId, Option<bool>>,
     refusals: BTreeMap<TransferId, RelayRefusal>,
-    /// When each drop was tried last, and whether the relay refused it.
-    tried: BTreeMap<DropId, (u64, bool)>,
+    /// When each drop was tried last, whether the relay refused it, and how often it ever did.
+    tried: BTreeMap<DropId, (u64, bool, u32)>,
     /// When a note was last written for a drop at a relay, and what it says.
     pub written: BTreeMap<([u8; 32], DropId), (u64, [u8; 32])>,
 }
@@ -81,13 +82,19 @@ impl Visits {
     }
 
     pub fn note_tried(&mut self, drop: DropId, now: u64, was_refused: bool) {
-        self.tried.insert(drop, (now, was_refused));
+        let tried = self.tried.entry(drop).or_default();
+        *tried = (now, was_refused, tried.2.saturating_add(u32::from(was_refused)));
     }
 
     /// Whether a file could only go if the relay's rules changed.
     fn is_too_large(&self, id: TransferId) -> bool {
         self.refusals.get(&id) == Some(&RelayRefusal::TooLarge)
     }
+}
+
+/// How long to wait after so many refusals: 10 seconds, 40, 160, and then 10 minutes.
+fn pause_after(refusals: u32) -> u64 {
+    FIRST_REFUSED_AGAIN.saturating_mul(4_u64.saturating_pow(refusals.saturating_sub(1))).min(REFUSED_AGAIN)
 }
 
 #[uniffi::export]
@@ -119,11 +126,11 @@ impl Transfers {
                 continue;
             }
             let tried = self.visits().tried.get(&drop).copied();
-            let is_soon = |seconds| tried.is_some_and(|(tried, _)| is_soon_after(tried, now, seconds));
-            let was_refused = tried.is_some_and(|(_, was_refused)| was_refused);
+            let is_soon = |seconds| tried.is_some_and(|(tried, ..)| is_soon_after(tried, now, seconds));
+            let refused_again = tried.filter(|(_, was_refused, _)| *was_refused).map(|(.., times)| pause_after(times));
             let is_needed = files.iter().any(|file| self.is_open_there(file, now));
             let is_due = if is_needed {
-                !(was_refused && is_soon(REFUSED_AGAIN))
+                !refused_again.is_some_and(is_soon)
             } else {
                 !known.is_some_and(|known| is_soon_after(known.time, now, LOOK_AGAIN)) && !is_soon(TRY_AGAIN)
             };

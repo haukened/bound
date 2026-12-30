@@ -545,6 +545,28 @@ fn without_a_relay_on_the_other_side_a_file_waits_here() {
     assert_eq!(sam.inbox().len(), 1);
 }
 
+/// Ana sends right after adding Sam, whose phone hasn't told his relay about her yet.
+#[test]
+fn a_relay_that_has_not_heard_of_somebody_is_asked_again_soon() {
+    let relay = TestRelay::named("far-new", "sams");
+    let [ana, sam] = friends_at("new", None, Some(&relay));
+    ana.send(&sam, "One.txt", b"one").unwrap();
+    let mut later = now();
+    for pause in [10, 40, 160, 600, 600] {
+        let place = ana.transfers.relays_to_ask(&ana.app.identity(), later).unwrap().remove(0);
+        assert!(Visit::at(&ana, &relay, place).run() == [RelayStep::Ended { problem: RelayProblem::Refused }]);
+        later = now() + pause;
+        assert!(Visit::due(&ana, &relay, later - 3).is_none());
+        // The clock goes on while this runs.
+        later += 1;
+    }
+    sync(&sam, &relay);
+    let place = ana.transfers.relays_to_ask(&ana.app.identity(), later).unwrap().remove(0);
+    Visit::at(&ana, &relay, place).run();
+    sync(&sam, &relay);
+    assert_eq!(sam.statuses(), WAITING);
+}
+
 #[test]
 fn a_relay_is_only_asked_when_there_is_a_reason() {
     let (relay, [ana, sam]) = sam_at_home("reason");
