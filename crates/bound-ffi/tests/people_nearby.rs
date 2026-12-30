@@ -4,6 +4,10 @@
 // Some of it is only for the owner's own devices.
 #[allow(dead_code)]
 mod common;
+#[path = "people_nearby/far.rs"]
+mod far;
+#[path = "people_nearby/privacy.rs"]
+mod privacy;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -103,10 +107,19 @@ impl Device {
             }
             NearbyStep::Close
             | NearbyStep::PeopleChanged
+            | NearbyStep::AskTheirRelay { .. }
             | NearbyStep::TransfersChanged
             | NearbyStep::Started { .. }
             | NearbyStep::Progress { .. } => vec![],
             step => panic!("only for the owner's devices: {step:?}"),
+        }
+    }
+}
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+        for ending in ["sqlite", "sqlite-wal", "sqlite-shm"] {
+            let _ = std::fs::remove_file(self.folder.with_added_extension(ending));
         }
     }
 }

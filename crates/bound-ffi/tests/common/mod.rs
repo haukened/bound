@@ -2,6 +2,10 @@
 // Each test file uses only some of these.
 #[allow(dead_code)]
 pub mod people;
+#[allow(dead_code)]
+pub mod privacy;
+#[allow(dead_code)]
+pub mod relay;
 
 use std::sync::Arc;
 
@@ -165,9 +169,19 @@ pub fn open_file_key(first_key: u8, prekeys: &[NewPrekeySecrets], key: &SealedFi
 
 /// What only this device's agreement key can open.
 pub fn open_inner(first_key: u8, key: &SealedFileKey) -> Vec<u8> {
+    open_sealed(first_key, (&key.encapsulated_key, &key.ciphertext), b"bound/v1/transfer/device", &key.context).unwrap()
+}
+
+/// A note's key, if one of these is for this device.
+#[allow(dead_code)]
+pub fn open_note_key(first_key: u8, keys: &[SealedNoteKey], context: &[u8]) -> Option<Vec<u8>> {
+    keys.iter().find_map(|key| open_sealed(first_key, (&key.encapsulated_key, &key.ciphertext), b"bound/v1/person/note", context))
+}
+
+fn open_sealed(first_key: u8, (share, ciphertext): (&[u8], &[u8]), info: &[u8], context: &[u8]) -> Option<Vec<u8>> {
     type Kem = DhP256HkdfSha256;
     let own = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first_key + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&key.encapsulated_key).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, b"bound/v1/transfer/device").unwrap();
-    receiver.open(&key.ciphertext, &key.context).unwrap()
+    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(share).unwrap();
+    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, info).unwrap();
+    receiver.open(ciphertext, context).ok()
 }

@@ -65,7 +65,7 @@ impl Recovery {
         let from = self.arriving.lock().unwrap_or_else(PoisonError::into_inner).next();
         let (path, proof) = bound_client::recovery_request(&self.key, &self.relay, from as u64, now).map_err(|_| RecoveryError::WrongWords)?;
         let url = format!("{}{path}", self.relay);
-        Ok(RelayRequest { number: 0, method: "GET".into(), url, proof, body: Vec::new(), waits: 0 })
+        Ok(RelayRequest { number: 0, method: "GET".into(), url, proof, body: Vec::new(), waits: 0, header: "Bound-Request".into() })
     }
 
     /// Takes the relay's answer. Returns `None` if there's more to ask for.

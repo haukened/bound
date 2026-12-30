@@ -42,6 +42,11 @@ impl DropRequest {
     }
 }
 
+/// The SHA-256 of a relay's address or of an encrypted list, to compare it with one seen before.
+pub fn hash_of(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 /// The path of a drop at a relay.
 pub fn drop_path(drop: DropId) -> String {
     format!("/v1/drops/{}", hex(&drop.0))

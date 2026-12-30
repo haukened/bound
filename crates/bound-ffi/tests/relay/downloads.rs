@@ -162,7 +162,7 @@ fn the_system_downloads_while_the_app_is_closed() {
     assert_eq!(phone.asked, [2], "only what's missing");
     phone.get_one();
     assert!(phone.placed == [vec![7; 65 * MIB]]);
-    assert_eq!((phone.app.status(), parts_at(&relay), phone.arriving()), (vec![TransferStatus::Delivered], 0, 0));
+    assert_eq!((phone.app.status(), relay.parts(), phone.arriving()), (vec![TransferStatus::Delivered], 0, 0));
     sync(&relay, (&from, &outbox));
     assert_eq!(sent(&outbox, &id), TransferStatus::Delivered);
     phone.reopen();
@@ -187,7 +187,7 @@ fn everything_can_come_while_the_app_is_closed() {
     let mut sizes: Vec<_> = phone.placed.iter().map(Vec::len).collect();
     sizes.sort_unstable();
     assert_eq!(sizes, [0, 5, 65 * MIB], "before the relay answered anything but the receipts");
-    assert_eq!((phone.arriving(), parts_at(&relay)), (0, 0));
+    assert_eq!((phone.arriving(), relay.parts()), (0, 0));
     sync(&relay, (&from, &outbox));
     assert!(ids.iter().all(|id| sent(&outbox, id) == TransferStatus::Delivered));
 }
@@ -237,7 +237,7 @@ fn the_system_doesnt_try_forever() {
     sync(&relay, (&from, &outbox));
     outbox.transfers.cancel(id).unwrap();
     sync(&relay, (&from, &outbox));
-    assert_eq!(parts_at(&relay), 0, "the claim was given back");
+    assert_eq!(relay.parts(), 0, "the claim was given back");
 
     // The claim lapsed while there was no network. It's made again, and what's here stays.
     let id = send(&relay, (&from, &outbox), &phone.app.app, 65 * MIB);
@@ -338,7 +338,7 @@ fn too_little_space_leaves_nothing_behind() {
     phone.get_one();
     phone.carry_out(phone.connection.no_space_for(id.clone()));
     assert_eq!((phone.app.status(), phone.arriving(), phone.parts()), (vec![NO_SPACE], 0, vec![]));
-    assert_eq!(parts_at(&relay), 3, "the relay keeps it");
+    assert_eq!(relay.parts(), 3, "the relay keeps it");
     phone.reconnect();
     phone.start();
     assert_eq!(phone.parts(), [1, 2], "from the start");

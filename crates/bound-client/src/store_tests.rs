@@ -3,11 +3,12 @@
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-use bound_domain::{DeviceId, DeviceName, EntryHash, Number, PrekeyId, Problem, TransferId, TransferState};
+use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, TransferId, TransferState};
 
 use crate::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LogHead, Other, PeopleStore, PersonChange, Prekey,
-    PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, Fate, IdentityStore, LastNote, ListAtRelay, LogHead, NoteSlot, Other,
+    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, Settled,
+    StoreError, Transfer, TransferStore,
 };
 
 /// Keeps data only as long as the program runs.
@@ -19,6 +20,7 @@ pub struct MemoryStore(
     BTreeMap<DeviceId, KeptPrekeys>,
     Vec<KeptTransfer>,
     KeptPeople,
+    KeptAtRelay,
 );
 
 #[derive(Clone, Default)]
@@ -28,6 +30,15 @@ struct KeptPeople {
     sent: BTreeMap<EntryHash, u64>,
     prekeys: Vec<(EntryHash, SealedPrekey)>,
     known_removals: BTreeMap<DeviceId, Removals>,
+}
+
+#[derive(Clone, Default)]
+struct KeptAtRelay {
+    drops: BTreeMap<DropId, DropAtRelay>,
+    list: Option<ListAtRelay>,
+    read_at: Option<u64>,
+    sent_to: BTreeMap<TransferId, SentTo>,
+    settled: BTreeMap<TransferId, Settled>,
 }
 
 /// A transfer, its offer and its receipt.
@@ -129,6 +140,7 @@ impl PeopleStore for MemoryStore {
         self.3.retain(|device, _| !removed.iter().any(|person| self.5.notes.contains_key(&(*person, *device))));
         self.5.notes.retain(|(person, _), _| !removed.contains(person));
         self.5.prekeys.retain(|(person, _)| !removed.contains(person));
+        self.6.drops.retain(|_, drop| drop.is_own || !removed.contains(&drop.person));
         let version = expected.unwrap_or_default() + 1;
         self.5.list = Some((version, people.clone()));
         Ok(version)
@@ -161,6 +173,38 @@ impl PeopleStore for MemoryStore {
             all.iter().any(|(other, new)| other == person && new.sender.is_none() && new.time > old.time && new.time < replaced)
         };
         self.5.prekeys.retain(|(person, prekey)| if prekey.sender.is_some() { prekey.time >= one_time } else { !is_replaced(person, prekey) });
+        Ok(())
+    }
+
+    fn drops_at_relays(&self) -> Result<Vec<DropAtRelay>, StoreError> {
+        Ok(self.6.drops.values().cloned().collect())
+    }
+
+    fn note_drop(&mut self, drop: &DropAtRelay) -> Result<(), StoreError> {
+        self.6.drops.insert(drop.drop, drop.clone());
+        Ok(())
+    }
+
+    fn forget_drop(&mut self, drop: DropId) -> Result<(), StoreError> {
+        self.6.drops.remove(&drop);
+        Ok(())
+    }
+
+    fn list_at_relay(&self) -> Result<Option<ListAtRelay>, StoreError> {
+        Ok(self.6.list)
+    }
+
+    fn note_list_at_relay(&mut self, list: &ListAtRelay) -> Result<(), StoreError> {
+        self.6.list = Some(*list);
+        Ok(())
+    }
+
+    fn people_read_at(&self) -> Result<Option<u64>, StoreError> {
+        Ok(self.6.read_at)
+    }
+
+    fn note_people_read(&mut self, time: u64) -> Result<(), StoreError> {
+        self.6.read_at = Some(time);
         Ok(())
     }
 
@@ -237,11 +281,39 @@ pub fn check_people(store: &mut (impl PeopleStore + PrekeyStore), prekey: Prekey
     assert_eq!(left(store), [4, 5]);
     assert_eq!(store.person_prekeys(kim).unwrap().len(), 1, "nothing replaced it");
 
-    // Whoever is removed leaves nothing but the number of the last note.
+    let at_relay = |n: u8, person, is_own| DropAtRelay {
+        drop: DropId([n; 32]),
+        person,
+        is_own,
+        relay: [8; 32],
+        slot: NoteSlot([n; 16]),
+        said: is_own.then_some([9; 32]),
+        read: u64::MAX,
+        time: 700,
+        is_gone: false,
+    };
+    assert_eq!((store.drops_at_relays(), store.list_at_relay(), store.people_read_at()), (Ok(vec![]), Ok(None), Ok(None)));
+    let gone = DropAtRelay { is_gone: true, said: None, read: 0, time: 800, ..at_relay(3, kim, false) };
+    for drop in [&at_relay(3, kim, false), &at_relay(2, sam, true), &at_relay(1, sam, false), &gone] {
+        store.note_drop(drop).unwrap();
+    }
+    assert_eq!(store.drops_at_relays(), Ok(vec![at_relay(1, sam, false), at_relay(2, sam, true), gone.clone()]));
+    for (hash, time) in [(1, 900), (2, 901)] {
+        let list = ListAtRelay { hash: [hash; 32], digest: [3; 32] };
+        store.note_list_at_relay(&list).unwrap();
+        assert_eq!(store.people_read_at(), Ok((hash > 1).then_some(900)), "one says nothing about the other");
+        store.note_people_read(time).unwrap();
+        assert_eq!((store.list_at_relay(), store.people_read_at()), (Ok(Some(list)), Ok(Some(time))));
+    }
+
+    // Whoever is removed leaves nothing but the number of the last note, and what's to be deleted at the relay.
     let fifth = store.save_people(Some(fourth), &list(5), &[sam], None).unwrap();
     assert_eq!((store.last_notes(sam), store.person_prekeys(sam)), (Ok(vec![]), Ok(vec![])));
     assert_eq!(store.prekeys_left(mac).unwrap().one_time, 0);
     assert_eq!(store.last_notes(kim).unwrap().len(), 1);
+    assert_eq!(store.drops_at_relays(), Ok(vec![at_relay(2, sam, true), gone.clone()]));
+    store.forget_drop(DropId([2; 32])).unwrap();
+    assert_eq!(store.drops_at_relays(), Ok(vec![gone]));
     assert_eq!(store.notes_sent(), Ok(vec![(sam, 3), (kim, 7)]));
     assert_eq!(store.people(), Ok(Some((fifth, list(5)))));
 
@@ -351,6 +423,20 @@ impl TransferStore for MemoryStore {
         }
         Ok(())
     }
+    fn note_sent_to(&mut self, id: TransferId, to: &SentTo) -> Result<(), StoreError> {
+        self.6.sent_to.insert(id, to.clone());
+        Ok(())
+    }
+    fn sent_to(&self, id: TransferId) -> Result<Option<SentTo>, StoreError> {
+        Ok(self.6.sent_to.get(&id).cloned())
+    }
+    fn note_settled(&mut self, settled: &Settled) -> Result<(), StoreError> {
+        self.6.settled.insert(settled.transfer, *settled);
+        Ok(())
+    }
+    fn settled(&self) -> Result<Vec<Settled>, StoreError> {
+        Ok(self.6.settled.values().copied().collect())
+    }
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         for (transfer, offer, _) in &mut self.4 {
             if (transfer.direction, transfer.id) == (direction, id) && transfer.state.is_over() {
@@ -361,6 +447,12 @@ impl TransferStore for MemoryStore {
     }
     fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         self.4.retain(|(transfer, ..)| (transfer.direction, transfer.id) != (direction, id) || !transfer.state.is_over());
+        if self.find(direction, id).is_none() {
+            match direction {
+                Direction::Sending => drop(self.6.sent_to.remove(&id)),
+                Direction::Receiving => drop(self.6.settled.remove(&id)),
+            }
+        }
         Ok(())
     }
 }
@@ -424,6 +516,17 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     }
     assert!(!store.transfer(Sending, one.id).unwrap().unwrap().is_taken);
 
+    let sent_to = |n: u8| SentTo { secret: 2, sealed: vec![n; 90] };
+    assert_eq!((store.sent_to(one.id), store.settled()), (Ok(None), Ok(vec![])));
+    for (id, n) in [(one.id, 1), (one.id, 2), (three.id, 3)] {
+        store.note_sent_to(id, &sent_to(n)).unwrap();
+    }
+    let settled = |fate| Settled { transfer: two.id, device: DeviceId([5; 32]), fate };
+    for fate in [Fate::Declined, Fate::Delivered] {
+        store.note_settled(&settled(fate)).unwrap();
+        assert_eq!(store.settled(), Ok(vec![settled(fate)]));
+    }
+
     // A receipt can come after the end.
     store.move_transfer(Sending, one.id, Waiting, Expired, None).unwrap();
     assert_eq!((store.offer(Sending, one.id), store.receipt(Sending, one.id)), (Ok(Some(vec![7, 8])), Ok(None)));
@@ -432,6 +535,10 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     store.forget_transfer(Sending, one.id).unwrap();
     store.forget_transfer(Sending, three.id).unwrap();
     assert_eq!(store.transfer(Sending, one.id), Ok(None));
+    assert_eq!((store.sent_to(one.id), store.sent_to(three.id)), (Ok(None), Ok(Some(sent_to(3)))));
+    assert_eq!(store.settled().unwrap().len(), 1, "it's about the other direction");
+    store.forget_transfer(Receiving, two.id).unwrap();
+    assert_eq!(store.settled(), Ok(vec![]));
     assert_eq!(store.transfer(Sending, three.id), Ok(Some(three.clone())), "it isn't over");
     store.move_transfer(Sending, three.id, Waiting, Declined, None).unwrap();
     store.move_transfer(Sending, three.id, Declined, Delivered, None).unwrap();

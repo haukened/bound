@@ -6,10 +6,11 @@ mod files;
 use std::{path::Path, time::Duration};
 
 use bound_client::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LogHead, Other, PeopleStore, PersonChange, Prekey,
-    PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, Fate, IdentityStore, LastNote, ListAtRelay, LogHead, NoteSlot, Other,
+    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, Settled,
+    StoreError, Transfer, TransferStore,
 };
-use bound_domain::{DeviceId, DeviceName, EntryHash, Number, PrekeyId, Problem, PublicKey, TransferId, TransferState};
+use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use files::{FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file};
@@ -102,6 +103,36 @@ const UPGRADES: &[&str] = &[
     // `other` is a person's identity if `with_person` is set.
     "ALTER TABLE transfer ADD COLUMN person_device BLOB CHECK (length(person_device) = 32);
     ALTER TABLE transfer ADD COLUMN is_taken INTEGER NOT NULL DEFAULT 0 CHECK (is_taken IN (0, 1));",
+    "CREATE TABLE drop_at_relay (
+        id BLOB PRIMARY KEY CHECK (length(id) = 32),
+        person BLOB NOT NULL CHECK (length(person) = 32),
+        is_own INTEGER NOT NULL CHECK (is_own IN (0, 1)),
+        relay BLOB NOT NULL CHECK (length(relay) = 32),
+        slot BLOB NOT NULL CHECK (length(slot) = 16),
+        said BLOB CHECK (length(said) = 32),
+        read INTEGER NOT NULL,
+        time INTEGER NOT NULL,
+        is_gone INTEGER NOT NULL CHECK (is_gone IN (0, 1))
+    ) STRICT;
+    CREATE TABLE list_at_relay (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        hash BLOB NOT NULL CHECK (length(hash) = 32),
+        digest BLOB NOT NULL CHECK (length(digest) = 32)
+    ) STRICT;
+    CREATE TABLE people_read (
+        only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+        time INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE sent_to (
+        transfer BLOB PRIMARY KEY CHECK (length(transfer) = 16),
+        secret INTEGER NOT NULL,
+        sealed BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE settled (
+        transfer BLOB PRIMARY KEY CHECK (length(transfer) = 16),
+        device BLOB NOT NULL CHECK (length(device) = 32),
+        fate INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// A client's data in a SQLite file.
@@ -339,6 +370,55 @@ impl PeopleStore for SqliteStore {
         self.0.execute(sql, params![one_time, replaced]).map(drop).map_err(failed)
     }
 
+    fn drops_at_relays(&self) -> Result<Vec<DropAtRelay>, StoreError> {
+        let sql = "SELECT id, person, is_own, relay, slot, said, read, time, is_gone FROM drop_at_relay ORDER BY id";
+        let mut query = self.0.prepare(sql).map_err(failed)?;
+        let read = |row: &rusqlite::Row| {
+            Ok(DropAtRelay {
+                drop: DropId(row.get(0)?),
+                person: EntryHash(row.get(1)?),
+                is_own: row.get(2)?,
+                relay: row.get(3)?,
+                slot: NoteSlot(row.get(4)?),
+                said: row.get(5)?,
+                read: unsigned(row, 6)?,
+                time: unsigned(row, 7)?,
+                is_gone: row.get(8)?,
+            })
+        };
+        query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn note_drop(&mut self, known: &DropAtRelay) -> Result<(), StoreError> {
+        let DropAtRelay { drop: id, person, is_own, relay, slot, said, read, time, is_gone } = known;
+        let sql = "INSERT OR REPLACE INTO drop_at_relay (id, person, is_own, relay, slot, said, read, time, is_gone)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
+        let values = params![id.0, person.0, is_own, relay, slot.0, said, *read as i64, *time as i64, is_gone];
+        self.0.execute(sql, values).map(drop).map_err(failed)
+    }
+
+    fn forget_drop(&mut self, id: DropId) -> Result<(), StoreError> {
+        self.0.execute("DELETE FROM drop_at_relay WHERE id = ?1", params![id.0]).map(drop).map_err(failed)
+    }
+
+    fn list_at_relay(&self) -> Result<Option<ListAtRelay>, StoreError> {
+        let read = |row: &rusqlite::Row| Ok(ListAtRelay { hash: row.get(0)?, digest: row.get(1)? });
+        self.0.query_row("SELECT hash, digest FROM list_at_relay", [], read).optional().map_err(failed)
+    }
+
+    fn note_list_at_relay(&mut self, list: &ListAtRelay) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO list_at_relay (only_row, hash, digest) VALUES (1, ?1, ?2)";
+        self.0.execute(sql, params![list.hash, list.digest]).map(drop).map_err(failed)
+    }
+
+    fn people_read_at(&self) -> Result<Option<u64>, StoreError> {
+        self.0.query_row("SELECT time FROM people_read", [], |row| unsigned(row, 0)).optional().map_err(failed)
+    }
+
+    fn note_people_read(&mut self, time: u64) -> Result<(), StoreError> {
+        self.0.execute("INSERT OR REPLACE INTO people_read (only_row, time) VALUES (1, ?1)", params![time as i64]).map(drop).map_err(failed)
+    }
+
     fn known_removals(&self) -> Result<Vec<(DeviceId, Removals)>, StoreError> {
         let mut query = self.0.prepare("SELECT device FROM knows_people ORDER BY device").map_err(failed)?;
         let devices: Vec<_> = query.query_map([], |row| row.get(0).map(DeviceId)).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)?;
@@ -388,6 +468,8 @@ fn forget_person(change: &Transaction, person: &EntryHash) -> rusqlite::Result<(
         "DELETE FROM prekey_batch WHERE device IN (SELECT device FROM person_note WHERE person = ?1)",
         "DELETE FROM person_note WHERE person = ?1",
         "DELETE FROM person_prekey WHERE person = ?1",
+        // The owner's own are still to be deleted at the relay.
+        "DELETE FROM drop_at_relay WHERE person = ?1 AND NOT is_own",
     ] {
         change.execute(sql, params![person.0])?;
     }
@@ -470,6 +552,32 @@ impl TransferStore for SqliteStore {
         self.0.execute("UPDATE transfer SET is_taken = ?1 WHERE id = ?2 AND NOT is_sending", params![is_taken, id.0]).map(drop).map_err(failed)
     }
 
+    fn note_sent_to(&mut self, id: TransferId, to: &SentTo) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO sent_to (transfer, secret, sealed) VALUES (?1, ?2, ?3)";
+        self.0.execute(sql, params![id.0, to.secret as i64, to.sealed]).map(drop).map_err(failed)
+    }
+
+    fn sent_to(&self, id: TransferId) -> Result<Option<SentTo>, StoreError> {
+        let read = |row: &rusqlite::Row| Ok(SentTo { secret: position(row, 0)?, sealed: row.get(1)? });
+        self.0.query_row("SELECT secret, sealed FROM sent_to WHERE transfer = ?1", params![id.0], read).optional().map_err(failed)
+    }
+
+    fn note_settled(&mut self, settled: &Settled) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO settled (transfer, device, fate) VALUES (?1, ?2, ?3)";
+        let fate = FATES.iter().position(|fate| *fate == settled.fate).map(|fate| fate as i64);
+        self.0.execute(sql, params![settled.transfer.0, settled.device.0, fate]).map(drop).map_err(failed)
+    }
+
+    fn settled(&self) -> Result<Vec<Settled>, StoreError> {
+        let mut query = self.0.prepare("SELECT transfer, device, fate FROM settled ORDER BY transfer").map_err(failed)?;
+        let read = |row: &rusqlite::Row| {
+            let fate = position(row, 2)?;
+            let fate = *FATES.get(fate).ok_or(rusqlite::Error::IntegralValueOutOfRange(2, fate as i64))?;
+            Ok(Settled { transfer: TransferId(row.get(0)?), device: DeviceId(row.get(1)?), fate })
+        };
+        query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         let Some(transfer) = self.transfer(direction, id)?.filter(|transfer| transfer.state.is_over()) else { return Ok(()) };
         let sql = "UPDATE transfer SET offer = NULL WHERE id = ?1 AND is_sending = ?2 AND state = ?3";
@@ -479,14 +587,24 @@ impl TransferStore for SqliteStore {
 
     fn forget_transfer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         let Some(transfer) = self.transfer(direction, id)?.filter(|transfer| transfer.state.is_over()) else { return Ok(()) };
+        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let sql = "DELETE FROM transfer WHERE id = ?1 AND is_sending = ?2 AND state = ?3";
-        self.0.execute(sql, params![id.0, is_sending(direction), number(transfer.state)]).map_err(failed)?;
-        Ok(())
+        if change.execute(sql, params![id.0, is_sending(direction), number(transfer.state)]).map_err(failed)? == 1 {
+            let sql = match direction {
+                Direction::Sending => "DELETE FROM sent_to WHERE transfer = ?1",
+                Direction::Receiving => "DELETE FROM settled WHERE transfer = ?1",
+            };
+            change.execute(sql, params![id.0]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
     }
 }
 
 const TRANSFER: &str = "id, is_sending, other, name, media_type, size, created_at, expires_at, state, at_relay,
     with_person, person_device, is_taken";
+
+/// Every fate, in the order of its number in the file. Never change one that has shipped.
+const FATES: &[Fate] = &[Fate::Claimed, Fate::Delivered, Fate::Declined];
 
 /// Every state and its number in the file. Never change one that has shipped.
 const STATES: &[(i64, TransferState)] = &[
@@ -614,6 +732,7 @@ mod tests {
         assert_eq!(rows(&new), before);
         assert_eq!((new.load(), new.contacts()), (Ok(Some(sample(1))), Ok(vec![(device, contact)])));
         assert_eq!((new.people(), new.notes_sent(), new.known_removals()), (Ok(None), Ok(vec![]), Ok(vec![])));
+        assert_eq!((new.drops_at_relays(), new.list_at_relay(), new.settled()), (Ok(vec![]), Ok(None), Ok(vec![])));
         drop(new);
 
         assert_eq!(upgrade(&mut Connection::open(&path).unwrap(), &UPGRADES[..V0_2]), Err(StoreError::Damaged));

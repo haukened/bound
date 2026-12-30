@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bound_client::{AtRelay, Direction, Keeper, Offer, OnOffer, Opened, Other, PeopleStore, PrekeySecret, Transfer, TransferStore};
+use bound_client::{AtRelay, Direction, Keeper, Offer, OnOffer, Opened, Other, PrekeySecret, Settled, Transfer, TransferStore};
 use bound_domain::{CHUNK_BYTES, DeviceId, DropId, EntryHash, IdentityLog, Outcome, Problem, TransferId, TransferState, chunks};
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};
@@ -20,13 +20,16 @@ use crate::{
 
 /// The most offers that one connection keeps.
 const MAX_OFFERS: usize = 1000;
+/// How long a person's relay has to say whether another of their devices is getting a file.
+const ASK_FIRST: Duration = Duration::from_secs(5);
 
 /// The part of an offer that this device's agreement key opens.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SealedFileKey {
     /// The transfer.
     pub transfer: Vec<u8>,
-    /// The device that sends it. Only its prekeys can fit.
+    /// The device that sends it. Only its prekeys can fit. Empty if it came through a relay from a person,
+    /// as the relay doesn't know.
     pub sender: Vec<u8>,
     /// The ID of the prekey that's needed too, for `find_prekey`. Not if it's from a person.
     pub prekey: Vec<u8>,
@@ -64,8 +67,8 @@ pub(crate) struct Friend {
     pub keeper: Keeper,
 }
 
-/// Tells connections apart, for [`crate::given::Given`].
-static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+/// Tells connections apart, for [`crate::given::Given`] and [`crate::settled`].
+static CONNECTIONS: AtomicU64 = AtomicU64::new(crate::settled::RELAY + 1);
 
 /// What a connection knows about files.
 pub(crate) struct Exchange {
@@ -74,6 +77,11 @@ pub(crate) struct Exchange {
     number: u64,
     /// The news that this connection has passed on.
     heard: Option<(u64, u64)>,
+    /// What this device last said about files from people.
+    said: Vec<Settled>,
+    /// Files that the other device accepted while the person's relay has them too: which chunk is first,
+    /// and when it asked.
+    asking: BTreeMap<TransferId, (u64, Instant)>,
     transfers: Arc<Transfers>,
     signer: Arc<dyn DeviceSigner>,
     me: DeviceId,
@@ -111,6 +119,8 @@ impl Exchange {
             friend: None,
             number: CONNECTIONS.fetch_add(1, Ordering::Relaxed),
             heard: None,
+            said: Vec::new(),
+            asking: BTreeMap::new(),
             transfers,
             signer,
             me,
@@ -131,15 +141,66 @@ impl Exchange {
         self.sending = None;
         self.arriving = None;
         self.queue.clear();
+        self.asking.clear();
         self.transfers.given().lost(self.number, Instant::now());
+        self.transfers.forget_claims(self.number);
     }
 
-    /// Tells a person's device what happened to files on other connections.
+    /// Tells the other device what happened to files on other connections.
     pub fn pass_on(&mut self, session: &mut Session, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
-        if self.friend.is_none() || !session.is_ready() || self.heard == Some(self.transfers.news()) {
+        if !session.is_ready() {
             return Ok(Vec::new());
         }
-        self.update(session, now)
+        let mut steps = self.go_by_their_relay(session)?;
+        if self.heard != Some(self.transfers.news()) {
+            steps.extend(if self.friend.is_some() { self.update(session, now)? } else { self.say_settled(session)? });
+        }
+        Ok(steps)
+    }
+
+    /// Tells another of the owner's devices what became of files from people.
+    fn say_settled(&mut self, session: &mut Session) -> Result<Vec<NearbyStep>, BoundError> {
+        self.heard = Some(self.transfers.news());
+        let settled = self.transfers.settled(self.me)?;
+        if settled == self.said {
+            return Ok(Vec::new());
+        }
+        let steps = session.send_settled(&settled).into_iter().filter_map(plain).collect();
+        self.said = settled;
+        Ok(steps)
+    }
+
+    /// Gives away files that no other device is getting from the person's relay, or whose relay doesn't
+    /// answer in time.
+    fn go_by_their_relay(&mut self, session: &mut Session) -> Result<Vec<NearbyStep>, BoundError> {
+        let (Some(other), mut steps) = (session.other(), Vec::new()) else { return Ok(Vec::new()) };
+        for (id, (first, since)) in self.asking.clone() {
+            let answer = self.transfers.visits().is_claimed(id);
+            if answer.is_none() && since.elapsed() < ASK_FIRST {
+                continue;
+            }
+            self.asking.remove(&id);
+            self.transfers.visits().forget_asked(id);
+            if answer == Some(true) {
+                self.transfers.given().hold(id, Instant::now());
+                self.offered.remove(&id);
+                steps.extend(session.taken(id).into_iter().filter_map(plain));
+            } else if let Some(known) = self.known(Direction::Sending, id, other)?.filter(|known| known.state == TransferState::Waiting) {
+                steps.extend(self.give(session, &known, first, other));
+            }
+        }
+        Ok(steps)
+    }
+
+    /// Starts sending a file that the other device accepted, unless another of the person's has it.
+    fn give(&mut self, session: &mut Session, known: &Transfer, first: u64, other: DeviceId) -> Vec<NearbyStep> {
+        let id = known.id;
+        if self.friend.is_some() && !self.transfers.given().give(id, other, self.number, Instant::now()) {
+            self.offered.remove(&id);
+            return session.taken(id).into_iter().filter_map(plain).collect();
+        }
+        self.sending = Some(Outgoing { id, size: known.size, next: first });
+        vec![NearbyStep::Started { transfer: id.0.into() }, NearbyStep::SendMore]
     }
 
     /// Says and asks for whatever is new since last time.
@@ -151,9 +212,9 @@ impl Exchange {
         if self.friend.is_some() {
             self.heard = Some(self.transfers.news());
         }
+        let mut steps = if self.friend.is_none() { self.say_settled(session)? } else { Vec::new() };
         let mut all = self.transfers.store.lock().transfers()?;
         all.retain(|transfer| self.is_with(transfer, other));
-        let mut steps = Vec::new();
         // Oldest first.
         for transfer in all.iter().rev() {
             let id = transfer.id;
@@ -226,12 +287,20 @@ impl Exchange {
             Step::Accepted { transfer, first } => {
                 let known = self.known(Direction::Sending, transfer, other)?;
                 let Some(known) = known.filter(|known| known.state == TransferState::Waiting) else { return Ok(Vec::new()) };
-                if self.friend.is_some() && !self.transfers.given().give(transfer, other, self.number, Instant::now()) {
-                    self.offered.remove(&transfer);
-                    return Ok(session.taken(transfer).into_iter().filter_map(plain).collect());
+                // Another of the person's devices may be getting it from their relay.
+                if let Some(friend) = &self.friend
+                    && known.at_relay == AtRelay::Everything
+                    && !self.transfers.given().is_given(transfer, Instant::now())
+                {
+                    self.asking.insert(transfer, (first, Instant::now()));
+                    self.transfers.visits().ask_first(transfer);
+                    return Ok(vec![NearbyStep::AskTheirRelay { person: friend.id.0.into() }]);
                 }
-                self.sending = Some(Outgoing { id: transfer, size: known.size, next: first });
-                Ok(vec![NearbyStep::Started { transfer: transfer.0.into() }, NearbyStep::SendMore])
+                Ok(self.give(session, &known, first, other))
+            }
+            Step::Settled(all) if self.friend.is_none() => {
+                let has_changed = self.transfers.hear_settled(self.number, self.me, &all)?;
+                Ok(if has_changed { vec![NearbyStep::TransfersChanged] } else { Vec::new() })
             }
             Step::Chunk { transfer, sealed } => self.chunk(session, transfer, &sealed, now),
             Step::Taken(transfer) => {
@@ -334,14 +403,7 @@ impl Exchange {
     /// Opens a person's offer with the prekey that this device made for them. The file must be from the
     /// device that's connected, whatever it says.
     fn open_from(&self, friend: &Friend, device: DeviceId, offer: &Offer, inner: &[u8]) -> Option<Opened> {
-        let (prekey, _) = bound_client::wrapped_for(offer, self.me)?;
-        let prekey = self.transfers.store.lock().person_prekey(friend.id, prekey).ok()??;
-        if prekey.sender.is_some_and(|sender| sender != device) {
-            return None;
-        }
-        let prekey = friend.keeper.open_prekey(friend.id, &prekey).ok()?;
-        let drop = friend.drops.iter().find(|drop| offer.preamble.sender.bytes() == drop.0)?;
-        let (opened, by) = Opened::from_person((*drop, &friend.log), friend.keeper.log.id(), offer, inner, &prekey).ok()?;
+        let (opened, by) = self.transfers.open_from(&friend.keeper, (friend.id, &friend.log, &friend.drops), offer, inner).ok()?;
         (by == device).then_some(opened)
     }
 
@@ -391,7 +453,7 @@ impl Exchange {
         }
         let state = known.as_ref().map(|known| known.state);
         let answer = match &self.friend {
-            Some(friend) => bound_client::on_person_offer(session.log(), self.me, (&friend.log, other), &friend.drops, &offer, state, now),
+            Some(friend) => bound_client::on_person_offer(session.log(), self.me, (&friend.log, Some(other)), &friend.drops, &offer, state, now),
             None => bound_client::on_offer(session.log(), self.me, other, &offer, state, now),
         };
         if let Some(friend) = &self.friend
@@ -597,6 +659,7 @@ impl Exchange {
 impl Drop for Exchange {
     fn drop(&mut self) {
         self.transfers.given().lost(self.number, Instant::now());
+        self.transfers.forget_claims(self.number);
     }
 }
 

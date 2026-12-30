@@ -11,18 +11,19 @@ use std::{
 };
 
 use bound_client::{
-    AtRelay, CannotSend, Direction, DropKey, FileInfo, Keeper, Offer, Opened, Other, PREKEY_KEPT, PREKEY_SECONDS, PeopleStore, Prekey, PrekeyStore,
-    Sealing, Transfer, TransferStore, decode_offer, decode_person_offer, encode_offer,
+    AtRelay, CannotSend, Direction, DropKey, Fate, FileInfo, Keeper, Offer, Opened, Other, PREKEY_KEPT, PREKEY_SECONDS, PeopleStore, Prekey,
+    PrekeyStore, Sealing, Settled, Transfer, TransferStore, decode_offer, decode_person_offer, encode_offer,
 };
-use bound_domain::{DeviceId, EntryHash, Outcome, Problem, Signature, TransferId, TransferState};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Outcome, Problem, Signature, TransferId, TransferState};
 use bound_store::{FileError, PartialFile, part_of, parts_folder};
 
 use crate::{
-    BoundError, BoundStore, DeviceSigner, Identity, SealedFileKey,
+    BoundError, BoundStore, DeviceSigner, Elsewhere, Identity, RelayRefusal, SealedFileKey,
     given::Given,
     nearby::unix_now,
     people::read_id,
     people_nearby::{Known, load, version},
+    relay_visits::Visits,
     rng,
 };
 
@@ -114,6 +115,15 @@ pub struct TransferInfo {
     /// then this is `false`.
     #[uniffi(default = false)]
     pub is_taken: bool,
+    /// What another of the owner's devices did with a person's file, if this one knows: "Being saved on
+    /// My Mac". Once that one saved or declined it, the status here is `Cancelled`, unless this device
+    /// had dealt with it as well.
+    #[uniffi(default = None)]
+    pub elsewhere: Option<Elsewhere>,
+    /// Why the relay of the person that this file is for doesn't have it, while its status is `Waiting`.
+    /// It still goes directly.
+    #[uniffi(default = None)]
+    pub refusal: Option<RelayRefusal>,
 }
 
 /// A file to send.
@@ -158,6 +168,9 @@ const CHECKED_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// A file without a record is only deleted when it's this old, since another process may be making it.
 const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Devices that are getting files, by [who said so](crate::settled).
+type Claims = BTreeMap<u64, BTreeMap<TransferId, DeviceId>>;
+
 /// Every transfer that this device knows. Its methods can take long, so call them off the main thread.
 #[derive(uniffi::Object)]
 pub struct Transfers {
@@ -173,8 +186,12 @@ pub struct Transfers {
     pub(crate) topped_up: Mutex<BTreeMap<DeviceId, u64>>,
     /// Which devices of people took the files that this one sends.
     given: Mutex<Given>,
-    /// Goes up when a file from or to a person ends, so that connections tell the others.
-    ended: AtomicU64,
+    /// Goes up when something happens to a file from or to a person, so that connections tell the others.
+    pub(crate) changes: AtomicU64,
+    /// Which of the owner's other devices are getting which files, by who said so.
+    claimed_elsewhere: Mutex<Claims>,
+    /// What this process knows of other people's relays.
+    pub(crate) visits: Mutex<Visits>,
     /// The people as they were saved last, and the owner's log that they were checked against. Checking
     /// everybody's log again for every message would take too long.
     known: Mutex<Option<(EntryHash, Arc<Known>)>>,
@@ -194,7 +211,9 @@ impl Transfers {
             claims: Mutex::default(),
             topped_up: Mutex::default(),
             given: Mutex::default(),
-            ended: AtomicU64::default(),
+            changes: AtomicU64::default(),
+            claimed_elsewhere: Mutex::default(),
+            visits: Mutex::default(),
             known: Mutex::default(),
         };
         for folder in [&new.outbox, &new.arriving, &new.thumbnails] {
@@ -208,7 +227,8 @@ impl Transfers {
     /// that's arriving now.
     ///
     /// Without a relay, this also forgets what one had. It deletes every file to or from somebody who was
-    /// removed, and what came from a device that a person removed and isn't saved yet.
+    /// removed, and what came from a device that a person removed and isn't saved yet. If a removed
+    /// person's relay still has a file, `relays_to_ask` names it once more, to delete it there.
     pub fn list(&self, identity: &Identity, now: u64) -> Result<Vec<TransferInfo>, BoundError> {
         if self.store.lock().transfers()?.iter().any(|transfer| transfer.other.person().is_some()) {
             self.forget_removed(&identity.reader())?;
@@ -216,7 +236,8 @@ impl Transfers {
         let all = self.store.lock().transfers()?;
         // Nobody can get anything from a relay that the owner has removed, or tell it anything.
         if identity.relay().is_none() {
-            for transfer in all.iter().filter(|transfer| transfer.at_relay != AtRelay::Nothing) {
+            let is_at_own = |transfer: &&Transfer| transfer.direction == Direction::Receiving || transfer.other.device().is_some();
+            for transfer in all.iter().filter(|transfer| transfer.at_relay != AtRelay::Nothing).filter(is_at_own) {
                 self.store.lock().note_at_relay(transfer.direction, transfer.id, AtRelay::Nothing)?;
             }
         }
@@ -226,7 +247,13 @@ impl Transfers {
                 self.end(transfer, TransferState::Expired, None)?;
             }
         }
-        Ok(self.store.lock().transfers()?.into_iter().map(|transfer| self.describe(transfer)).collect())
+        let elsewhere = self.elsewhere()?;
+        let mut all = self.store.lock().transfers()?;
+        if all.iter().any(|transfer| transfer.other.person().is_some()) {
+            let known = self.known(&identity.reader())?;
+            all.retain(|transfer| transfer.other.person().is_none_or(|person| known.added.contains(&person)));
+        }
+        Ok(all.into_iter().map(|transfer| self.describe(transfer, &elsewhere)).collect())
     }
 
     /// A file that another device sent, without looking through the whole list. For the process that
@@ -234,7 +261,8 @@ impl Transfers {
     pub fn received(&self, id: Vec<u8>) -> Result<Option<TransferInfo>, BoundError> {
         let id = TransferId(id.try_into().map_err(|_| BoundError::Invalid)?);
         let transfer = self.store.lock().transfer(Direction::Receiving, id)?;
-        Ok(transfer.map(|transfer| self.describe(transfer)))
+        let elsewhere = self.elsewhere()?;
+        Ok(transfer.map(|transfer| self.describe(transfer, &elsewhere)))
     }
 
     /// Encrypts a file for one of the owner's other devices, and puts it in the outbox.
@@ -260,11 +288,13 @@ impl Transfers {
     }
 
     /// Encrypts a file for a person, so that any of their devices can take it, and puts it in the outbox.
-    /// Connections with them offer it after `update_transfers`.
+    /// Connections with them offer it after `update_transfers`, and `relays_to_ask` then names their relay.
+    /// If `PersonInfo::relay` is `None` and they aren't near, say so before calling this: the file waits
+    /// here until they are, until they have a relay, or until it expires.
     ///
     /// Fails with `NotAllowed` if the person was removed, if their status isn't `Ready`, or if this device
     /// may not send, and with `NoPrekeys` if none of their devices has left a key: "Not sent, waiting for
-    /// Sam's devices". Try again after `ReadyWithPerson`.
+    /// Sam's devices". Try again after `ReadyWithPerson`, or after `PeopleChanged` from a relay.
     pub fn send_to_person(
         &self,
         identity: &Identity,
@@ -295,10 +325,16 @@ impl Transfers {
                 error => error.into(),
             })
         };
-        self.seal(Other::Person { person, device: None }, file, now, signer, progress, start)
+        let sent = self.seal(Other::Person { person, device: None }, file, now, signer, progress, start)?;
+        // Their relay only takes it with this drop's key, also once they have another.
+        let id = TransferId(sent.id.as_slice().try_into().map_err(|_| BoundError::Damaged)?);
+        let sent_to = identity.reader().seal_sent_to(id, &to.details.their_drop, &mut rng())?;
+        self.store.lock().note_sent_to(id, &sent_to)?;
+        Ok(sent)
     }
 
-    /// Stops sending a file. Fails with `Changed` if it's too late.
+    /// Stops sending a file. Fails with `Changed` if it's too late. For one that's at a person's relay,
+    /// only the connection there finds out, and says `TooLate`.
     pub fn cancel(&self, id: Vec<u8>) -> Result<(), BoundError> {
         self.end(&self.find(Direction::Sending, id)?, TransferState::Cancelled, None)
     }
@@ -325,11 +361,13 @@ impl Transfers {
     }
 
     /// Forgets a transfer that's over. Fails with `NotAllowed` for one that was cancelled as long as
-    /// the relay has something of it, or the other device would still get it.
+    /// the relay has something of it, or the other device would still get it. For a person's relay, that
+    /// ends when the file expires.
     pub fn forget(&self, id: Vec<u8>, is_sending: bool) -> Result<(), BoundError> {
         let direction = if is_sending { Direction::Sending } else { Direction::Receiving };
         let transfer = self.find(direction, id)?;
-        if transfer.state == TransferState::Cancelled && matches!(transfer.at_relay, AtRelay::Something | AtRelay::Everything) {
+        let is_done = transfer.other.person().is_some() && bound_client::has_expired(transfer.expires_at, unix_now());
+        if transfer.state == TransferState::Cancelled && has_copy(&transfer) && !is_done {
             return Err(BoundError::NotAllowed);
         }
         if transfer.state.is_over() {
@@ -356,8 +394,8 @@ impl Transfers {
     /// Prekeys that nothing needs any more. Call after anything changed. Those for people aren't in the
     /// keychain, and this destroys them itself.
     pub fn spent_prekeys(&self, identity: &Identity) -> Result<Vec<SpentPrekey>, BoundError> {
-        let now = unix_now();
-        self.store.lock().destroy_old_person_prekeys(now.saturating_sub(PREKEY_KEPT), now.saturating_sub(PREKEY_SECONDS))?;
+        let until = self.people_read_until(identity)?;
+        self.store.lock().destroy_old_person_prekeys(until.saturating_sub(PREKEY_KEPT), until.saturating_sub(PREKEY_SECONDS))?;
         let mut spent = Vec::new();
         // Not in the loop's head, where the lock would last as long as the loop.
         let all = self.store.lock().transfers()?;
@@ -427,7 +465,7 @@ impl Transfers {
         // Without its record, nobody would ever delete the file.
         finish().inspect_err(|_: &BoundError| self.delete_file(Direction::Sending, id))?;
         self.keep_thumbnail(&transfer, thumbnail.as_deref());
-        Ok(self.describe(transfer))
+        Ok(self.describe(transfer, &BTreeMap::new()))
     }
 
     /// Deletes files that a crash left without a record.
@@ -445,6 +483,22 @@ impl Transfers {
             }
         }
         Ok(())
+    }
+
+    /// Up to when this device has everything that people left at the owner's relay. Until it has read a
+    /// file there, it needs the prekeys for it.
+    fn people_read_until(&self, identity: &Identity) -> Result<u64, BoundError> {
+        let now = unix_now();
+        let may_use_relay = identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay);
+        let relay = bound_client::relay_address(&identity.log, &identity.secrets).filter(|_| may_use_relay);
+        let Some(relay) = relay.map(|relay| bound_client::hash_of(relay.as_bytes())) else { return Ok(now) };
+        let store = self.store.lock();
+        let is_used = store.drops_at_relays()?.iter().any(|drop| drop.is_own && drop.relay == relay);
+        Ok(if is_used { now.min(store.people_read_at()?.unwrap_or_default()) } else { now })
+    }
+
+    pub(crate) fn claimed_elsewhere(&self) -> MutexGuard<'_, Claims> {
+        self.claimed_elsewhere.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn claims(&self) -> MutexGuard<'_, BTreeMap<TransferId, Option<PartialFile>>> {
@@ -490,6 +544,7 @@ impl Transfers {
             None => None,
         };
         claims.insert(id, None);
+        self.changes.fetch_add(1, Ordering::Relaxed);
         Some(Claim { transfers: self.clone(), id, file })
     }
 
@@ -511,11 +566,33 @@ impl Transfers {
         bytes.map(|bytes| decode(&bytes).map_err(|_| BoundError::Damaged)).transpose()
     }
 
-    /// Every transfer with one of the owner's devices, newest first.
-    pub(crate) fn with_devices(&self) -> Result<Vec<Transfer>, BoundError> {
+    /// Every transfer that the owner's own relay may have, newest first: those between own devices, and
+    /// from people.
+    pub(crate) fn at_own_relay(&self) -> Result<Vec<Transfer>, BoundError> {
         let mut all = self.store.lock().transfers()?;
-        all.retain(|transfer| transfer.other.device().is_some());
+        all.retain(|transfer| transfer.other.device().is_some() || transfer.direction == Direction::Receiving);
         Ok(all)
+    }
+
+    /// Opens a person's offer with the prekey that this device made for them, given the drops that only
+    /// they have. Returns the device that sent it.
+    pub(crate) fn open_from(
+        &self,
+        keeper: &Keeper,
+        (person, log, drops): (EntryHash, &IdentityLog, &[DropId]),
+        offer: &Offer,
+        inner: &[u8],
+    ) -> Result<(Opened, DeviceId), CannotOpen> {
+        let (prekey, _) = bound_client::wrapped_for(offer, keeper.me).ok_or(CannotOpen::NoKey)?;
+        let prekey = self.store.lock().person_prekey(person, prekey).ok().flatten().ok_or(CannotOpen::NoKey)?;
+        let opened = || {
+            let secret = keeper.open_prekey(person, &prekey).ok()?;
+            let drop = drops.iter().find(|drop| offer.preamble.sender.bytes() == drop.0)?;
+            let (opened, by) = Opened::from_person((*drop, log), keeper.log.id(), offer, inner, &secret).ok()?;
+            let is_theirs = prekey.sender.is_none_or(|sender| sender == by) && bound_client::may_send(log, by);
+            is_theirs.then_some((opened, by))
+        };
+        opened().ok_or(CannotOpen::NotTheirs)
     }
 
     /// How many files from this person wait for the owner's answer, and whether that's all there can be.
@@ -561,6 +638,11 @@ impl Transfers {
             }
             if transfer.state.needs_file() {
                 self.end(&transfer, TransferState::Cancelled, None)?;
+                has_changed = true;
+            }
+            // Their relay still has to hear of it. The list doesn't show it meanwhile.
+            if transfer.direction == Direction::Sending && has_copy(&transfer) && !bound_client::has_expired(transfer.expires_at, unix_now()) {
+                continue;
             }
             self.delete_file(transfer.direction, transfer.id);
             let _ = fs::remove_file(self.thumbnail(transfer.direction, transfer.id));
@@ -587,7 +669,7 @@ impl Transfers {
 
     /// Changes whenever a connection with a person may have something to say about a file.
     pub(crate) fn news(&self) -> (u64, u64) {
-        (self.given().changes(Instant::now()), self.ended.load(Ordering::Relaxed))
+        (self.given().changes(Instant::now()), self.changes.load(Ordering::Relaxed))
     }
 
     /// Keeps an offer that the app has opened, or found that it can't.
@@ -675,11 +757,14 @@ impl Transfers {
         }
     }
 
-    fn describe(&self, transfer: Transfer) -> TransferInfo {
+    fn describe(&self, transfer: Transfer, elsewhere: &BTreeMap<TransferId, Settled>) -> TransferInfo {
+        let refusal = self.refusal(&transfer);
         let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state, at_relay, is_taken } = transfer;
         let is_sending = direction == Direction::Sending;
         let picture = Some(self.thumbnail(direction, id)).filter(|path| path.exists()).map(|path| path.to_string_lossy().into_owned());
         let is_from_person = !is_sending && other.person().is_some();
+        let elsewhere = elsewhere.get(&id).filter(|_| is_from_person).copied();
+        let is_taken = is_taken || elsewhere.is_some_and(|other| other.fate == Fate::Claimed);
         let (preview, thumbnail) = if is_from_person { (picture, None) } else { (None, picture) };
         TransferInfo {
             id: id.0.into(),
@@ -704,6 +789,8 @@ impl Transfers {
             person: other.person().map(|person| person.0.into()),
             preview,
             is_taken: is_taken && !state.is_over(),
+            elsewhere: elsewhere.map(Into::into),
+            refusal,
         }
     }
 
@@ -728,7 +815,7 @@ impl Transfers {
                 Direction::Receiving if !state.needs_file() => self.destroy_person_prekey(transfer)?,
                 Direction::Receiving => {}
             }
-            self.ended.fetch_add(1, Ordering::Relaxed);
+            self.changes.fetch_add(1, Ordering::Relaxed);
         }
         if !state.needs_file() {
             self.delete_file(transfer.direction, transfer.id);
@@ -754,18 +841,32 @@ pub(crate) enum TakenIn {
     CannotOpen(Option<Transfer>),
 }
 
-/// What the app needs to open an offer. `from_person` is the device that sends it, if it's a person's.
-pub(crate) fn sealed_key(offer: &Offer, me: DeviceId, from_person: Option<DeviceId>) -> Option<SealedFileKey> {
+/// Why a person's file can't be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CannotOpen {
+    /// This device has no prekey for it, or not any more.
+    NoKey,
+    /// It isn't from a device that this person is known to have.
+    NotTheirs,
+}
+
+/// Whether a relay may still give the file to somebody.
+pub(crate) fn has_copy(transfer: &Transfer) -> bool {
+    matches!(transfer.at_relay, AtRelay::Something | AtRelay::Everything)
+}
+
+/// What the app needs to open an offer. `from` is the device that sends it, if it's a person's and known.
+pub(crate) fn sealed_key(offer: &Offer, me: DeviceId, from: Option<DeviceId>) -> Option<SealedFileKey> {
     let (prekey, sealed) = bound_client::wrapped_for(offer, me)?;
     let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
     Some(SealedFileKey {
         transfer: offer.preamble.transfer.0.into(),
-        sender: from_person.or(offer.preamble.sender.device())?.0.into(),
+        sender: from.or(offer.preamble.sender.device()).map(|sender| sender.0.into()).unwrap_or_default(),
         prekey: prekey.0.into(),
         encapsulated_key: encapsulated_key.into(),
         ciphertext: ciphertext.into(),
         context: bound_client::wrapping_context(offer),
-        is_from_person: from_person.is_some(),
+        is_from_person: offer.preamble.sender.device().is_none(),
     })
 }
 
@@ -810,6 +911,7 @@ impl Drop for Claim {
             Some(file) if file.is_there() => claims.insert(self.id, Some(file)),
             _ => claims.remove(&self.id),
         };
+        self.transfers.changes.fetch_add(1, Ordering::Relaxed);
     }
 }
 

@@ -5,13 +5,17 @@ use super::*;
 
 /// The first device of somebody who's called this by others.
 pub fn person(test: &str, first_key: u8, name: &str) -> App {
+    person_and_words(test, first_key, name).0
+}
+/// The same, with their recovery words.
+pub fn person_and_words(test: &str, first_key: u8, name: &str) -> (App, String) {
     let (store, _) = store(test);
     let new = new_identity(keys(first_key), "iPhone".into(), 100).unwrap();
     let secret = new.change.new_secret().unwrap().bytes;
     new.change.finish(&store, sign(first_key, &new.change)).unwrap();
     let app = App::new(first_key, store, vec![secret]);
     app.identity().set_own_name(&app.store, signer(&app), format!(" {name}\n")).unwrap();
-    app
+    (app, new.words.join(" "))
 }
 pub fn another(test: &str, first_key: u8, phone: &mut App) -> App {
     let mut new = App::new(first_key, store(test).0, vec![]);

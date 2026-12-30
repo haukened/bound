@@ -126,6 +126,14 @@ pub enum NearbyStep {
         /// The transfer.
         transfer: Vec<u8>,
     },
+    /// Somebody's device accepted a file that also waits at the person's relay. Another of their devices
+    /// may be getting it there, so this asks first. Within about 5 seconds, call `update_transfers` on the
+    /// connection to their relay, or make the one that `Transfers::relays_to_ask` names. Go on calling
+    /// `tick`: if there's no answer by then, the file goes anyway.
+    AskTheirRelay {
+        /// The person's ID.
+        person: Vec<u8>,
+    },
     /// Once the network has taken everything before this, call `send_more`.
     SendMore,
     /// More of a file has gone or arrived.

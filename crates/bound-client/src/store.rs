@@ -1,7 +1,7 @@
 use alloc::{string::String, vec::Vec};
 
-use bound_domain::{Change, DeviceId, DeviceName, EntryHash, IdentityLog, MergeOutcome, Number, PrekeyId, TransferId, TransferState};
-use bound_wire::{LogHead, PrekeysLeft, decode_log, encode_log};
+use bound_domain::{Change, DeviceId, DeviceName, DropId, EntryHash, IdentityLog, MergeOutcome, Number, PrekeyId, TransferId, TransferState};
+use bound_wire::{LogHead, NoteSlot, PrekeysLeft, Settled, decode_log, encode_log};
 
 use crate::prekeys::{Prekey, PrekeyBatch};
 
@@ -161,6 +161,16 @@ pub struct Transfer {
     pub is_taken: bool,
 }
 
+/// The drop that a file for a person is for, and the relay where it is or was, encrypted with an owner
+/// secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentTo {
+    /// The number of the owner secret.
+    pub secret: usize,
+    /// The encrypted drop.
+    pub sealed: Vec<u8>,
+}
+
 /// Remembers transfers. The files themselves are kept elsewhere.
 pub trait TransferStore {
     /// Every transfer, newest first.
@@ -196,6 +206,19 @@ pub trait TransferStore {
 
     /// Notes whether a file that this device could receive went to another of the owner's devices.
     fn note_taken(&mut self, id: TransferId, is_taken: bool) -> Result<(), StoreError>;
+
+    /// Keeps the drop that a file for a person is for, instead of any before.
+    fn note_sent_to(&mut self, id: TransferId, to: &SentTo) -> Result<(), StoreError>;
+
+    /// That drop. `None` if it was never noted, or the transfer was forgotten.
+    fn sent_to(&self, id: TransferId) -> Result<Option<SentTo>, StoreError>;
+
+    /// Notes what another of the owner's devices did with a person's file, instead of what was noted
+    /// before.
+    fn note_settled(&mut self, settled: &Settled) -> Result<(), StoreError>;
+
+    /// All of those whose transfers aren't forgotten.
+    fn settled(&self) -> Result<Vec<Settled>, StoreError>;
 
     /// Drops the offer of one that's over, once nothing needs it.
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;
@@ -273,6 +296,39 @@ pub struct PersonChange {
 /// The people that a device knows were removed, with the number of each removal.
 pub type Removals = Vec<(EntryHash, Number)>;
 
+/// What this device knows of a drop at a relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropAtRelay {
+    /// The drop.
+    pub drop: DropId,
+    /// Who was given it, or whose it is.
+    pub person: EntryHash,
+    /// Whether this device's owner made it.
+    pub is_own: bool,
+    /// The SHA-256 of the relay's address.
+    pub relay: [u8; 32],
+    /// Where this device leaves its notes.
+    pub slot: NoteSlot,
+    /// Stands for what its last note there says, if it left one.
+    pub said: Option<[u8; 32]>,
+    /// The number of the newest note that was read there.
+    pub read: u64,
+    /// When the relay last answered about this drop, in seconds since 1970. For an own one, when it was
+    /// made or its making was repeated.
+    pub time: u64,
+    /// Whether the relay said that it's deleted.
+    pub is_gone: bool,
+}
+
+/// The list of people at the owner's relay, as this device last saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListAtRelay {
+    /// The SHA-256 of the encrypted list.
+    pub hash: [u8; 32],
+    /// Stands for what's in it.
+    pub digest: [u8; 32],
+}
+
 /// Keeps the list of people, and what only this device has to know about each. Several processes may
 /// use it at once.
 pub trait PeopleStore {
@@ -313,6 +369,27 @@ pub trait PeopleStore {
     /// Destroys every one-time prekey that was made before `one_time`, and every fallback that a newer one
     /// for the same person replaced before `replaced`.
     fn destroy_old_person_prekeys(&mut self, one_time: u64, replaced: u64) -> Result<(), StoreError>;
+
+    /// Every drop that this device uses at a relay, in order of their IDs.
+    fn drops_at_relays(&self) -> Result<Vec<DropAtRelay>, StoreError>;
+
+    /// Notes one, instead of what was known of it.
+    fn note_drop(&mut self, drop: &DropAtRelay) -> Result<(), StoreError>;
+
+    /// Forgets one.
+    fn forget_drop(&mut self, drop: DropId) -> Result<(), StoreError>;
+
+    /// The list at the owner's relay, if this device has seen it.
+    fn list_at_relay(&self) -> Result<Option<ListAtRelay>, StoreError>;
+
+    /// Notes the list at the owner's relay.
+    fn note_list_at_relay(&mut self, list: &ListAtRelay) -> Result<(), StoreError>;
+
+    /// When everything was last read that people had left at the owner's relay, in seconds since 1970.
+    fn people_read_at(&self) -> Result<Option<u64>, StoreError>;
+
+    /// Notes that everything was read.
+    fn note_people_read(&mut self, time: u64) -> Result<(), StoreError>;
 
     /// The removals that each of the owner's other devices knew of when it last sent its list.
     fn known_removals(&self) -> Result<Vec<(DeviceId, Removals)>, StoreError>;

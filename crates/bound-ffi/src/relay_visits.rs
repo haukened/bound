@@ -1,0 +1,205 @@
+//! Which other people's relays to contact, and when.
+use std::{
+    collections::BTreeMap,
+    sync::{MutexGuard, PoisonError},
+};
+
+use bound_client::{AtRelay, Direction, DropKey, Keeper, PeopleStore, Transfer, TransferStore};
+use bound_domain::{DropId, DropSeed, EntryHash, TransferId, TransferState};
+
+use crate::{BoundError, Identity, RelayRefusal, Transfers, people::read_id, relay::shown, relay_files::is_soon_after, transfers::has_copy};
+
+/// How often to look for news at a person's relay while none of this device's files is there.
+pub(crate) const LOOK_AGAIN: u64 = 24 * 60 * 60;
+/// How long to leave a relay alone that couldn't be reached, while no file needs it.
+const TRY_AGAIN: u64 = 60 * 60;
+/// How long to leave one alone that doesn't know the drop. The person's own devices may not have been
+/// there yet.
+const REFUSED_AGAIN: u64 = 10 * 60;
+
+/// A relay of another person to connect to now, with `RelayConnection::to_person`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PersonRelay {
+    /// The person's ID.
+    pub person: Vec<u8>,
+    /// The relay's address without `https://`.
+    pub relay: String,
+    /// Where to leave files there. A person can have more than one while they're changing something.
+    pub drop: Vec<u8>,
+}
+
+/// A person's drop at their relay.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub person: EntryHash,
+    pub relay: String,
+    pub seed: DropSeed,
+}
+
+/// What this process knows of other people's relays. Not kept by a connection, as they're short.
+#[derive(Default)]
+pub(crate) struct Visits {
+    /// Files that a device accepted directly, and whether another is getting them from the relay.
+    asked: BTreeMap<TransferId, Option<bool>>,
+    refusals: BTreeMap<TransferId, RelayRefusal>,
+    /// When each drop was tried last, and whether the relay refused it.
+    tried: BTreeMap<DropId, (u64, bool)>,
+    /// When a note was last written for a drop, and what it says.
+    pub written: BTreeMap<DropId, (u64, [u8; 32])>,
+}
+
+impl Visits {
+    /// Has the next connection to the person's relay ask who is getting this file.
+    pub fn ask_first(&mut self, id: TransferId) {
+        self.asked.entry(id).or_default();
+    }
+
+    pub fn is_claimed(&self, id: TransferId) -> Option<bool> {
+        self.asked.get(&id).copied().flatten()
+    }
+
+    /// Whether somebody waits for that answer.
+    pub fn is_asked(&self, id: TransferId) -> bool {
+        self.asked.get(&id) == Some(&None)
+    }
+
+    pub fn answer(&mut self, id: TransferId, is_claimed: bool) {
+        if let Some(asked) = self.asked.get_mut(&id) {
+            *asked = Some(is_claimed);
+        }
+    }
+
+    pub fn forget_asked(&mut self, id: TransferId) {
+        self.asked.remove(&id);
+    }
+
+    pub fn note_refusal(&mut self, id: TransferId, refusal: Option<RelayRefusal>) {
+        match refusal {
+            Some(refusal) => self.refusals.insert(id, refusal),
+            None => self.refusals.remove(&id),
+        };
+    }
+
+    pub fn note_tried(&mut self, drop: DropId, now: u64, was_refused: bool) {
+        self.tried.insert(drop, (now, was_refused));
+    }
+
+    /// Whether a file could only go if the relay's rules changed.
+    fn is_too_large(&self, id: TransferId) -> bool {
+        self.refusals.get(&id) == Some(&RelayRefusal::TooLarge)
+    }
+}
+
+#[uniffi::export]
+impl Transfers {
+    /// Other people's relays to connect to now. Call it when Bound opens, after `send_to_person`,
+    /// `cancel` or a change to people, on `AskTheirRelay`, and about once an hour.
+    ///
+    /// It names a relay while a file of this device is open there or can go there, and once a day
+    /// otherwise. Connect only to these, to each once at a time, and close each on `Done`. The owner's own
+    /// relay has no part in it.
+    pub fn relays_to_ask(&self, identity: &Identity, now: u64) -> Result<Vec<PersonRelay>, BoundError> {
+        let may_use_relay = identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay);
+        if identity.conflicting.is_some() || !may_use_relay {
+            return Ok(Vec::new());
+        }
+        let keeper = identity.reader();
+        self.forget_removed(&keeper)?;
+        let drops = self.store.lock().drops_at_relays()?;
+        let mut due = Vec::new();
+        for (place, files) in self.places(&keeper)? {
+            let drop = DropKey::new(&place.seed)?.id()?;
+            let relay = bound_client::hash_of(place.relay.as_bytes());
+            let known = drops.iter().find(|known| known.drop == drop && known.relay == relay);
+            if known.is_some_and(|known| known.is_gone) {
+                // Nobody has to ask again to know that.
+                for file in files.iter().filter(|file| file.at_relay != AtRelay::Over) {
+                    self.store.lock().note_at_relay(Direction::Sending, file.id, AtRelay::Over)?;
+                }
+                continue;
+            }
+            let tried = self.visits().tried.get(&drop).copied();
+            let is_soon = |seconds| tried.is_some_and(|(tried, _)| is_soon_after(tried, now, seconds));
+            let was_refused = tried.is_some_and(|(_, was_refused)| was_refused);
+            let is_needed = files.iter().any(|file| self.is_open_there(file, now));
+            let is_due = if is_needed {
+                !(was_refused && is_soon(REFUSED_AGAIN))
+            } else {
+                !known.is_some_and(|known| is_soon_after(known.time, now, LOOK_AGAIN)) && !is_soon(TRY_AGAIN)
+            };
+            if is_due {
+                due.push(PersonRelay { person: place.person.0.into(), relay: shown(&place.relay), drop: drop.0.into() });
+            }
+        }
+        Ok(due)
+    }
+}
+
+impl Transfers {
+    pub(crate) fn visits(&self) -> MutexGuard<'_, Visits> {
+        self.visits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Finds what `relays_to_ask` named.
+    pub(crate) fn place(&self, keeper: &Keeper, named: &PersonRelay) -> Result<Place, BoundError> {
+        let person = read_id(named.person.clone())?;
+        let is_it = |place: &Place| {
+            let drop = DropKey::new(&place.seed).and_then(|key| key.id());
+            place.person == person && shown(&place.relay) == named.relay && drop.is_ok_and(|drop| drop.0[..] == named.drop)
+        };
+        self.places(keeper)?.into_iter().map(|(place, _)| place).find(is_it).ok_or(BoundError::Changed)
+    }
+
+    /// This device's files that are at this place or should go there, newest first.
+    pub(crate) fn files_at(&self, keeper: &Keeper, place: &Place) -> Result<Vec<Transfer>, BoundError> {
+        Ok(self.places(keeper)?.into_iter().find(|(other, _)| other == place).map(|(_, files)| files).unwrap_or_default())
+    }
+
+    /// Where people can be reached now, and where this device still has files.
+    fn places(&self, keeper: &Keeper) -> Result<Vec<(Place, Vec<Transfer>)>, BoundError> {
+        let known = self.known(keeper)?;
+        let mut places = Vec::new();
+        for (id, person) in &known.reachable {
+            let to = &person.details.their_drop;
+            if let Some(relay) = &to.relay {
+                places.push((Place { person: *id, relay: relay.clone(), seed: to.seed.clone() }, Vec::new()));
+            }
+        }
+        let all = self.store.lock().transfers()?;
+        for transfer in all.into_iter().filter(|transfer| transfer.direction == Direction::Sending) {
+            let Some(person) = transfer.other.person() else { continue };
+            if !has_copy(&transfer) && (transfer.state, transfer.at_relay) != (TransferState::Waiting, AtRelay::Nothing) {
+                continue;
+            }
+            let Some(sent_to) = self.store.lock().sent_to(transfer.id)? else { continue };
+            let sent_to = keeper.open_sent_to(transfer.id, &sent_to)?;
+            // It stays where it is. If it's nowhere yet, it goes to the relay that they use now.
+            let relay = if has_copy(&transfer) {
+                sent_to.relay
+            } else {
+                known.reachable.get(&person).and_then(|person| person.details.their_drop.relay.clone())
+            };
+            let Some(relay) = relay else { continue };
+            let place = Place { person, relay, seed: sent_to.seed };
+            match places.iter_mut().find(|(other, _)| *other == place) {
+                Some((_, files)) => files.push(transfer),
+                None => places.push((place, vec![transfer])),
+            }
+        }
+        Ok(places)
+    }
+
+    /// Whether something can still become of a file at the person's relay.
+    pub(crate) fn is_open_there(&self, file: &Transfer, now: u64) -> bool {
+        !bound_client::has_expired(file.expires_at, now) && (has_copy(file) || !self.visits().is_too_large(file.id))
+    }
+
+    /// Why a file isn't at the person's relay.
+    pub(crate) fn refusal(&self, transfer: &Transfer) -> Option<RelayRefusal> {
+        let is_sent = transfer.direction == Direction::Sending && transfer.other.person().is_some();
+        if !is_sent || transfer.state != TransferState::Waiting {
+            return None;
+        }
+        if transfer.at_relay == AtRelay::Over { Some(RelayRefusal::Gone) } else { self.visits().refusals.get(&transfer.id).copied() }
+    }
+}

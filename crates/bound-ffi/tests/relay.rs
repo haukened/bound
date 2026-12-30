@@ -10,100 +10,12 @@ mod privacy;
 
 use std::{path::PathBuf, sync::Arc};
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::Request,
-};
 use bound_ffi::*;
-use bound_relay::{config::Config, http, parts::DiskParts, store::SqliteStore};
-use bound_relay_core::{RelayStore as _, hash_invite};
+use bound_relay::http;
 use bound_wire::{Invite, write_relay_code};
-use common::*;
-use tokio::runtime::Runtime;
-use tower::ServiceExt as _;
+use common::{relay::TestRelay, *};
 
-struct TestRelay {
-    folder: PathBuf,
-    router: Router,
-    runtime: Runtime,
-}
 impl TestRelay {
-    fn new(test: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("bound-ffi-relay-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        Self::at(folder)
-    }
-    fn at(folder: PathBuf) -> Self {
-        let is_small = folder.to_str().unwrap().contains("small");
-        let has_push = folder.to_str().unwrap().contains("push") || folder.to_str().unwrap().contains("privacy");
-        let config = Config::load(|name| match name {
-            "BOUND_PUBLIC_URL" => Some("https://relay.example".into()),
-            "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
-            "BOUND_MAX_FILE_SIZE" if is_small => Some("4MB".into()),
-            "BOUND_IDENTITY_QUOTA" if is_small => Some("7MB".into()),
-            // Nothing here sends pushes, so the key isn't read.
-            "BOUND_APNS_KEY_FILE" if has_push => Some("key.p8".into()),
-            "BOUND_APNS_KEY_ID" | "BOUND_APNS_TEAM_ID" if has_push => Some("ABC123DEFG".into()),
-            "BOUND_APNS_TOPIC" if has_push => Some("com.example.app".into()),
-            _ => None,
-        });
-        let store = SqliteStore::open(&folder.join("relay.sqlite")).unwrap();
-        let app = http::App::new(config.unwrap(), store, DiskParts::open(&folder.join("transfers")).unwrap()).unwrap();
-        Self { router: http::public(app), runtime: Runtime::new().unwrap(), folder }
-    }
-    fn restarted(mut self) -> Self {
-        let folder = std::mem::take(&mut self.folder);
-        self.runtime = Runtime::new().unwrap();
-        Self::at(folder)
-    }
-    fn invite(&self, code: u8) -> Arc<RelayCode> {
-        let mut store = SqliteStore::open(&self.folder.join("relay.sqlite")).unwrap();
-        store.add_invite(hash_invite(&[code; 16]), http::now() + 60).unwrap();
-        RelayCode::read(&write_relay_code(&Invite { relay: "https://relay.example".into(), code: [code; 16] })).unwrap()
-    }
-    fn ask(&self, request: &RelayRequest) -> (u16, Vec<u8>) {
-        let path = request.url.strip_prefix("https://relay.example").unwrap();
-        let sent = Request::builder().method(request.method.as_str()).uri(path).header("bound-request", &request.proof);
-        let sent = sent.body(Body::from(request.body.clone())).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
-        })
-    }
-    /// What the relay sends of a file, from this byte on.
-    fn download(&self, request: &RelayRequest, from: u64) -> (u16, Vec<u8>) {
-        let path = request.url.strip_prefix("https://relay.example").unwrap();
-        let mut sent = Request::builder().uri(path).header("bound-request", &request.proof);
-        if from > 0 {
-            sent = sent.header("range", format!("bytes={from}-"));
-        }
-        let sent = sent.body(Body::empty()).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
-        })
-    }
-    /// What the relay answers to the system, which sends only what it was given.
-    fn fetch(&self, download: &RelayDownload) -> (u16, Vec<u8>) {
-        let path = download.url.strip_prefix("https://relay.example").unwrap();
-        let sent = Request::builder().uri(path).header("bound-fetch", &download.proof).body(Body::empty()).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), usize::MAX).await.unwrap().to_vec())
-        })
-    }
-    fn upload(&self, upload: &RelayUpload) -> (u16, Vec<u8>) {
-        let path = upload.url.strip_prefix("https://relay.example").unwrap();
-        let part = std::fs::read(&upload.path).unwrap();
-        let sent = Request::builder().method("PUT").uri(path).header("bound-part", &upload.proof).header("content-length", part.len());
-        let sent = sent.body(Body::from(part)).unwrap();
-        self.runtime.block_on(async {
-            let answer = self.router.clone().oneshot(sent).await.unwrap();
-            (answer.status().as_u16(), to_bytes(answer.into_body(), 1 << 20).await.unwrap().to_vec())
-        })
-    }
     /// Lets the relay answer until it would wait. Returns what else the app was told.
     fn visit(&self, app: &App) -> Vec<RelayStep> {
         self.visit_with(app, &no_transfers(&app.store), vec![], usize::MAX)
@@ -171,15 +83,6 @@ impl TestRelay {
         told
     }
 }
-impl Drop for TestRelay {
-    fn drop(&mut self) {
-        // It has none once another took its place.
-        if !self.folder.as_os_str().is_empty() {
-            let _ = std::fs::remove_dir_all(&self.folder);
-        }
-    }
-}
-
 fn change(app: &App, change: Arc<PendingChange>) {
     change.finish(&app.store, sign(app.first_key, &change)).unwrap();
 }
@@ -509,11 +412,6 @@ impl SealingProgress for Quiet {
 
 const MIB: usize = 1 << 20;
 
-fn parts_at(relay: &TestRelay) -> usize {
-    let folders = std::fs::read_dir(relay.folder.join("transfers")).unwrap();
-    folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap().count()).sum()
-}
-
 #[test]
 fn a_file_goes_to_the_relay_in_parts() {
     let relay = TestRelay::new("parts");
@@ -530,10 +428,10 @@ fn a_file_goes_to_the_relay_in_parts() {
     let told = relay.visit_with(&phone, &outbox.transfers, vec![], 2);
     let progress = |bytes| RelayStep::Progress { transfer: file.id.clone(), is_sending: true, bytes };
     assert!(told.contains(&progress(5)) && told.last() == Some(&RelayStep::Ended { problem: RelayProblem::Offline }));
-    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Something, 2));
+    assert_eq!((outbox.copy(&file.id), relay.parts()), (RelayCopy::Something, 2));
     let told = relay.visit_with(&phone, &outbox.transfers, vec![], 1);
     assert!(told.contains(&progress(64 * MIB as u64 + 5)) && told.contains(&RelayStep::TransfersChanged));
-    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Everything, 3));
+    assert_eq!((outbox.copy(&file.id), relay.parts()), (RelayCopy::Everything, 3));
     assert_eq!(outbox.transfers.list(&outbox.identity, http::now()).unwrap()[0].status, TransferStatus::Waiting, "sent isn't delivered");
     relay.visit_with(&phone, &outbox.transfers, vec![], 0);
 
@@ -541,7 +439,7 @@ fn a_file_goes_to_the_relay_in_parts() {
     outbox.transfers.cancel(file.id.clone()).unwrap();
     assert_eq!(outbox.transfers.forget(file.id.clone(), true), Err(BoundError::NotAllowed));
     relay.visit_with(&phone, &outbox.transfers, vec![], 0);
-    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+    assert_eq!((outbox.copy(&file.id), relay.parts()), (RelayCopy::Over, 0));
     outbox.transfers.forget(file.id, true).unwrap();
 }
 
@@ -679,7 +577,7 @@ fn a_file_can_be_cancelled_right_after_it_was_sent() {
         outbox.transfers.cancel(file.id.clone()).unwrap();
     };
     relay.visit_and(&phone, &outbox.transfers, vec![], usize::MAX, Some(&cancel));
-    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+    assert_eq!((outbox.copy(&file.id), relay.parts()), (RelayCopy::Over, 0));
 }
 
 #[test]
@@ -716,7 +614,7 @@ fn a_relay_can_be_too_small() {
     std::fs::remove_dir_all(relay.folder.join("transfers")).unwrap();
     let relay = relay.restarted();
     relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
-    assert_eq!((outbox.copy(&first), parts_at(&relay)), (RelayCopy::Everything, 2));
+    assert_eq!((outbox.copy(&first), relay.parts()), (RelayCopy::Everything, 2));
 }
 
 #[test]
@@ -839,7 +737,7 @@ fn a_file_arrives_through_the_relay() {
     let (placed, begun) = mac.visit(usize::MAX, 0);
     assert!(placed == [vec![7; 65 * MIB + 3]]);
     assert_eq!(begun, [2 * (MIB as u64 + 16)]);
-    assert_eq!((mac.status(), parts_at(&relay)), (vec![TransferStatus::Delivered], 0));
+    assert_eq!((mac.status(), relay.parts()), (vec![TransferStatus::Delivered], 0));
     assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]), "only once");
 
     visit();
@@ -877,7 +775,7 @@ fn the_owner_decides_about_a_file_from_the_relay() {
     mac.inbox.transfers.decline(&mac.app.identity(), Arc::new(TestSigner(4)), second.clone(), http::now()).unwrap();
     assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]));
     visit();
-    assert_eq!((status(&second), parts_at(&relay)), (TransferStatus::Declined, 0));
+    assert_eq!((status(&second), relay.parts()), (TransferStatus::Declined, 0));
 
     // One that's cancelled no longer waits for an answer.
     let third = outbox.send(&phone, &mac.app, 5).unwrap().id;
@@ -962,7 +860,7 @@ fn a_cancelled_upload_leaves_the_relay() {
             _ => {}
         }
     }
-    assert_eq!((outbox.copy(&file.id), parts_at(&relay)), (RelayCopy::Over, 0));
+    assert_eq!((outbox.copy(&file.id), relay.parts()), (RelayCopy::Over, 0));
     assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]));
 }
 
@@ -979,5 +877,5 @@ fn nothing_is_received_until_a_conflict_is_settled() {
     relay.visit(&mac.app);
     meet((&phone.identity(), 1, &phone.store), (&mac.app.identity(), 4, &mac.app.store));
     assert!(mac.app.identity().conflict().is_some());
-    assert_eq!((mac.visit(usize::MAX, 0), mac.status(), parts_at(&relay)), ((vec![], vec![]), vec![], 2));
+    assert_eq!((mac.visit(usize::MAX, 0), mac.status(), relay.parts()), ((vec![], vec![]), vec![], 2));
 }

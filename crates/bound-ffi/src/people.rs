@@ -88,11 +88,7 @@ impl Identity {
     /// The people, as this device knows them now. If a device was removed since, this also renews what
     /// the others need, so call it after every change to the owner's devices.
     pub fn people(&self, store: &BoundStore, signer: Arc<dyn DeviceSigner>) -> Result<People, BoundError> {
-        let people = match change(store, self.keeper(signer.clone()), |_| Ok(())) {
-            // A device with a limit, or one whose key is locked away, still shows what it has.
-            Err(BoundError::Invalid) => OwnPeople::load(&*store.lock(), self.keeper(signer))?,
-            result => result?,
-        };
+        let people = renewed(store, &self.keeper(signer))?;
         let (store, waiting) = (store.lock(), people.to_approve());
         let mut infos = Vec::new();
         for (id, person) in people.everybody().iter() {
@@ -189,6 +185,15 @@ impl Identity {
     pub(crate) fn keeper(&self, signer: Arc<dyn DeviceSigner>) -> Keeper {
         let sign = Arc::new(move |bytes: &[u8]| Some(Signature(signer.sign(bytes.into())?.try_into().ok()?)));
         Keeper { me: self.me, log: self.log.clone(), secrets: self.secrets.clone(), sign }
+    }
+}
+
+/// Loads the list, brought up to date as far as this device can.
+pub(crate) fn renewed(store: &BoundStore, keeper: &Keeper) -> Result<OwnPeople, BoundError> {
+    match change(store, keeper.clone(), |_| Ok(())) {
+        // A device with a limit, or one whose key is locked away, still shows what it has.
+        Err(BoundError::Invalid) => Ok(OwnPeople::load(&*store.lock(), keeper.clone())?),
+        result => result,
     }
 }
 

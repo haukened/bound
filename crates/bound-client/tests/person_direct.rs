@@ -165,7 +165,8 @@ fn an_offer_from_a_person_must_name_a_drop_that_only_they_have() {
         };
         Offer { preamble, keys: vec![WrappedKey { device, prekey: PrekeyId([4; 16]), sealed: vec![9; 194] }], manifest: vec![0; 5] }
     };
-    let decide = |log: &IdentityLog, from, offer: &Offer, state, now| on_person_offer(&ana.log, id(1), (log, id(from)), &drops, offer, state, now);
+    let decide =
+        |log: &IdentityLog, from, offer: &Offer, state, now| on_person_offer(&ana.log, id(1), (log, Some(id(from))), &drops, offer, state, now);
     let right = offer(Sender::Drop(drops[0]), ana.log.id(), id(1));
     assert_eq!(decide(&sam.log, 11, &right, None, 10), OnOffer::Open);
     assert_eq!(decide(&sam.log, 11, &right, Some(TransferState::Declined), START + DAY), OnOffer::Repeat);

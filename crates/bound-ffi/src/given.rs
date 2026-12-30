@@ -40,6 +40,19 @@ impl Given {
         self.holders.get(&id).is_some_and(|holder| holder.device != device)
     }
 
+    /// Whether a device has the file, or may still come back for it.
+    pub fn is_given(&mut self, id: TransferId, now: Instant) -> bool {
+        self.let_go(now);
+        self.holders.contains_key(&id)
+    }
+
+    /// The person's relay says that one of their devices is getting the file there. Whoever that is, it
+    /// isn't given to anybody for a while.
+    pub fn hold(&mut self, id: TransferId, now: Instant) {
+        self.holders.insert(id, Holder { device: DeviceId([0; 32]), connection: u64::MAX, lost: Some(now) });
+        self.changes += 1;
+    }
+
     /// The file is over, or the device that had it can't save it.
     pub fn release(&mut self, id: TransferId) {
         self.holders.remove(&id);
@@ -89,6 +102,9 @@ mod tests {
         assert!(!given.give(id, phone, 4, at(570)));
 
         given.release(id);
-        assert!(given.give(id, phone, 4, at(571)));
+        assert!(!given.is_given(id, at(571)));
+        given.hold(id, at(571));
+        assert!(!given.give(id, phone, 4, at(630)));
+        assert!(given.give(id, phone, 4, at(631)));
     }
 }

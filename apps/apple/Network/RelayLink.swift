@@ -353,6 +353,8 @@ final class RelayLink {
                 #endif
             // Nothing asks for these yet.
             case .pushTokenSaved, .pushTokenDeleted, .noPush: break
+            // The screens for people aren't there yet.
+            case .openNoteKey, .peopleChanged, .relayTooOld, .peopleOff, .tooLate, .done: break
             case .stop(let number):
                 requests.removeValue(forKey: number)?.cancel()
                 quick.remove(number)

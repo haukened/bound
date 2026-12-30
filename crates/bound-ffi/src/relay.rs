@@ -5,21 +5,24 @@ use std::{
 };
 
 use bound_client::{
-    Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use, read_relay_code,
+    DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_people_inbox,
+    decode_relay_use, read_relay_code,
 };
 use bound_domain::{DeviceId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
 use crate::{
-    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PlaceResult, Rest, SealedFileKey,
-    SealedOwnerSecret, Transfers,
+    BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PersonRelay, PlaceResult, Rest, SealedFileKey,
+    SealedNoteKey, SealedOwnerSecret, Transfers,
     nearby::{split, unix_now},
     relay_files::{FilePurpose, Files},
     relay_inbox::{InboxPurpose, Incoming},
+    relay_people::{Folk, PeoplePurpose, Visit},
     rng,
+    settled::RELAY,
 };
 
 /// How long the relay may hold a request while there's nothing new, in seconds.
-const WAIT: u32 = 50;
+pub(crate) const WAIT: u32 = 50;
 
 /// Why a relay's code can't be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -51,12 +54,15 @@ pub struct RelayRequest {
     pub method: String,
     /// The whole address.
     pub url: String,
-    /// The value of the header `Bound-Request`.
+    /// The value of the header that `header` names.
     pub proof: String,
     /// The body, which can be empty.
     pub body: Vec<u8>,
     /// How long the relay may take on purpose, in seconds. Wait that much longer than usual.
     pub waits: u32,
+    /// The name of the header for `proof`. It's `Bound-Drop` at another person's relay.
+    #[uniffi(default = "Bound-Request")]
+    pub header: String,
 }
 
 /// A part of a file to send to the relay, with `PUT`, from the file on disk. Don't follow redirects.
@@ -100,6 +106,9 @@ pub enum RelayRefusal {
     TooLarge,
     /// There's no room for it now.
     Full,
+    /// The other person's relay takes nothing from the owner any more: they removed the owner, or changed
+    /// something that this device hasn't heard of. "Not sent, no longer available".
+    Gone,
 }
 
 /// Why the relay can't be used now.
@@ -239,6 +248,31 @@ pub enum RelayStep {
     /// This relay can't tell devices about files through Apple. That's normal: files come when Bound
     /// is opened.
     NoPush,
+    /// Open one of these keys with the agreement key and `context` as associated data: try each until one
+    /// works. Then call `note_key_opened`, also if none does, which is normal for a device that's new. If
+    /// the agreement key can't be used now, do nothing: the note waits.
+    OpenNoteKey {
+        /// The sealed keys.
+        keys: Vec<SealedNoteKey>,
+        /// The HPKE associated data.
+        context: Vec<u8>,
+    },
+    /// The list of people changed. Load it again, make new `NearbyPeople`, and call `exchange_people` on
+    /// connections to own devices.
+    PeopleChanged,
+    /// The owner's relay doesn't know about people: "Update your relay to get files from people". All else
+    /// goes on.
+    RelayTooOld,
+    /// The operator turned people off: "This relay only takes files from your own devices". All else goes
+    /// on.
+    PeopleOff,
+    /// Somebody already has this file, or is getting it, so it can't be cancelled.
+    TooLate {
+        /// The transfer.
+        transfer: Vec<u8>,
+    },
+    /// Nothing is left to do at the other person's relay. Close this connection.
+    Done,
     /// This connection is over. Make another later.
     Ended {
         /// Why.
@@ -336,6 +370,8 @@ pub(crate) struct Running {
     newest: u64,
     pub files: Files,
     pub incoming: Incoming,
+    /// `None` for the relay that the owner leaves.
+    pub folk: Option<Folk>,
 }
 
 pub(crate) enum Purpose {
@@ -349,15 +385,44 @@ pub(crate) enum Purpose {
     SendLog(Vec<Vec<u8>>),
     File(FilePurpose),
     Incoming(InboxPurpose),
+    People(PeoplePurpose),
 }
 
 #[uniffi::export]
 impl RelayConnection {
     /// Connects to the relay in use. Fails with `NotAllowed` if there's none, or if this device may
     /// not use it.
+    ///
+    /// It also keeps the relay's copy of the list of people, their drops and the notes up to date. Call
+    /// `update_transfers` after every change to people.
     #[uniffi::constructor]
     pub fn open(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Result<Arc<Self>, BoundError> {
-        Self::to_relay_of(identity, identity, signer, transfers)
+        let connection = Self::to_relay_of(identity, identity, signer.clone(), transfers.clone())?;
+        let mut running = connection.lock();
+        running.folk = Some(Folk::new(transfers, identity.keeper(signer), &running.relay, None));
+        drop(running);
+        Ok(connection)
+    }
+
+    /// Connects to another person's relay, which `Transfers::relays_to_ask` named. Fails with `Changed` if
+    /// that isn't right any more, and with `NotAllowed` if this device may not use relays.
+    ///
+    /// It works like a connection to the owner's relay, but sends only this device's files for that person,
+    /// and nothing comes from there except notes. `use_system_uploads` works as usual, with the transfers to
+    /// this person that the system is busy with. Nothing is handed over before the relay has answered,
+    /// because their devices have to be able to read this one's note first. In `update_transfers`, give the
+    /// person's ID among those nearby if there's a connection with them. Close it on `Done`.
+    #[uniffi::constructor]
+    pub fn to_person(
+        identity: &Identity,
+        signer: Arc<dyn DeviceSigner>,
+        relay: PersonRelay,
+        transfers: Arc<Transfers>,
+    ) -> Result<Arc<Self>, BoundError> {
+        let visit = Visit::new(transfers.place(&identity.reader(), &relay)?)?;
+        let address = visit.place.relay.clone();
+        let folk = Folk::new(transfers.clone(), identity.keeper(signer.clone()), &address, Some(visit));
+        Self::new(address, identity, signer, transfers, Some(folk))
     }
 
     /// Connects to the relay that was in use `before`, to leave word there that it isn't any more.
@@ -370,6 +435,10 @@ impl RelayConnection {
     /// What to do first.
     pub fn start(&self) -> Vec<RelayStep> {
         let mut running = self.lock();
+        if let Some(visit) = running.folk.as_ref().and_then(|folk| folk.visit.as_ref()) {
+            running.files.transfers.visits().note_tried(visit.drop, unix_now(), false);
+            return running.ask_about_drop(0).into_iter().collect();
+        }
         vec![running.ask_inbox(0)]
     }
 
@@ -400,10 +469,10 @@ impl RelayConnection {
 
     /// Uploads and asks for whatever is new in the list of transfers. Call on `Connected`, and after
     /// the owner did something or another device came near or went. `nearby` are the devices that
-    /// files can go to directly. They get a head start of two minutes.
+    /// files can go to directly, and the people. They get a head start of two minutes.
     pub fn update_transfers(&self, nearby: Vec<Vec<u8>>) -> Vec<RelayStep> {
         let mut running = self.lock();
-        running.files.nearby = Some(nearby.into_iter().filter_map(|id| Some(DeviceId(id.try_into().ok()?))).collect());
+        running.files.nearby = Some(nearby.into_iter().filter_map(|id| id.try_into().ok()).collect());
         running.work().unwrap_or_else(|problem| running.end(problem))
     }
 
@@ -488,12 +557,20 @@ impl RelayConnection {
     /// The answer to `OpenFileKey`, as for a direct connection.
     pub fn file_key_opened(&self, transfer: Vec<u8>, opened: Option<OpenedFileKey>, save_automatically: bool) -> Result<Vec<RelayStep>, BoundError> {
         let id = TransferId(transfer.try_into().map_err(|_| BoundError::Invalid)?);
-        let prekey = opened.as_ref().map(|opened| opened.prekey.as_slice().try_into().map(PrekeySecret)).transpose();
+        // Bound finds those for people itself.
+        let prekey = opened.as_ref().filter(|opened| !opened.prekey.is_empty());
+        let prekey = prekey.map(|opened| opened.prekey.as_slice().try_into().map(PrekeySecret)).transpose();
         let prekey = prekey.map_err(|_| BoundError::Invalid)?;
-        let found = opened.as_ref().map(|opened| opened.inner.as_slice()).zip(prekey);
+        let found = opened.as_ref().map(|opened| (opened.inner.as_slice(), prekey));
         let wanted = if save_automatically { TransferState::Accepted } else { TransferState::Waiting };
         let mut running = self.lock();
         Ok(running.opened(id, found, wanted).unwrap_or_else(|problem| running.end(problem)))
+    }
+
+    /// The answer to `OpenNoteKey`: the 32 bytes that were inside, or `None` if none of them opened.
+    pub fn note_key_opened(&self, key: Option<Vec<u8>>) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        running.note_opened(key.as_deref()).unwrap_or_else(|problem| running.end(problem))
     }
 
     /// The answer to `PlaceFile`. Always give it, even if the connection is over.
@@ -547,6 +624,19 @@ impl RelayConnection {
         if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
             return Err(BoundError::NotAllowed);
         }
+        Self::new(relay, identity, signer, transfers, None)
+    }
+
+    fn new(
+        relay: String,
+        identity: &Identity,
+        signer: Arc<dyn DeviceSigner>,
+        transfers: Arc<Transfers>,
+        folk: Option<Folk>,
+    ) -> Result<Arc<Self>, BoundError> {
+        if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
+            return Err(BoundError::NotAllowed);
+        }
         Ok(Arc::new(Self(Mutex::new(Running {
             relay,
             log: identity.log.clone(),
@@ -562,6 +652,7 @@ impl RelayConnection {
             newest: 0,
             files: Files::new(transfers.clone()),
             incoming: Incoming::new(transfers),
+            folk,
         }))))
     }
 
@@ -575,13 +666,29 @@ impl Running {
     fn end(&mut self, problem: RelayProblem) -> Vec<RelayStep> {
         self.asked.clear();
         self.incoming.stop();
+        match self.folk.as_ref().map(|folk| folk.visit.as_ref()) {
+            Some(Some(visit)) if problem == RelayProblem::Refused => {
+                self.files.transfers.visits().note_tried(visit.drop, unix_now(), true);
+            }
+            Some(None) => self.files.transfers.forget_claims(RELAY),
+            _ => {}
+        }
         vec![RelayStep::Ended { problem }]
     }
 
     pub(crate) fn ask(&mut self, purpose: Purpose, what: (&'static str, String, Vec<u8>), waits: u32) -> RelayStep {
-        let request = bound_client::RelayRequest::new(&self.relay, &self.log, self.me, what, unix_now(), &mut rng());
         let number = self.next;
         self.next += 1;
+        if let Some(visit) = self.folk.as_ref().and_then(|folk| folk.visit.as_ref()) {
+            let Ok(request) = DropRequest::new(&self.relay, &visit.key, what, unix_now(), &mut rng()) else {
+                return RelayStep::Ended { problem: RelayProblem::Damaged };
+            };
+            self.asked.insert(number, purpose);
+            let DropRequest { relay, method, path, body, header } = request;
+            let (url, name) = (format!("{relay}{path}"), "Bound-Drop".into());
+            return RelayStep::Ask { request: RelayRequest { number, method: method.into(), url, proof: header, body, waits, header: name } };
+        }
+        let request = bound_client::RelayRequest::new(&self.relay, &self.log, self.me, what, unix_now(), &mut rng());
         match sign(request, number, waits, &*self.signer) {
             Some(request) => {
                 self.asked.insert(number, purpose);
@@ -593,7 +700,9 @@ impl Running {
     }
 
     fn ask_inbox(&mut self, wait: u32) -> RelayStep {
-        let path = format!("/v1/inbox?after={}&wait={wait}", self.newest);
+        // Older relays ignore the last part.
+        let people = if self.folk.is_some() { "&people=1" } else { "" };
+        let path = format!("/v1/inbox?after={}&wait={wait}{people}", self.newest);
         self.ask(Purpose::Inbox, ("GET", path, Vec::new()), wait)
     }
 
@@ -612,7 +721,11 @@ impl Running {
     }
 
     fn answered(&mut self, purpose: Purpose, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
+        if self.is_visiting() && (status, body) == (401, b"removed") {
+            return self.drop_is_gone();
+        }
         let purpose = match purpose {
+            Purpose::People(purpose) => return self.people_answered(purpose, status, body),
             Purpose::File(purpose) => return self.file_answered(purpose, status, body),
             Purpose::Incoming(purpose) => return self.inbox_answered(purpose, status, body),
             other => other,
@@ -636,7 +749,7 @@ impl Running {
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
         }
         let step = match purpose {
-            Purpose::File(_) | Purpose::Incoming(_) => return Ok(Vec::new()),
+            Purpose::File(_) | Purpose::Incoming(_) | Purpose::People(_) => return Ok(Vec::new()),
             Purpose::Usage => {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
@@ -663,7 +776,10 @@ impl Running {
                 }
             }
             Purpose::Inbox => {
-                let inbox = decode_inbox(body).map_err(|_| RelayProblem::Damaged)?;
+                let (inbox, people) = match decode_people_inbox(body) {
+                    Ok((inbox, people)) => (inbox, Some(people)),
+                    Err(_) => (decode_inbox(body).map_err(|_| RelayProblem::Damaged)?, None),
+                };
                 match bound_client::compare_with_relay(&self.log, inbox.log, !self.has_sent_log) {
                     LogAtRelay::Different => self.read_log(),
                     LogAtRelay::Behind(runs) => self.send_log(runs),
@@ -673,6 +789,10 @@ impl Running {
                         if !core::mem::replace(&mut self.is_connected, true) {
                             steps.insert(0, RelayStep::Connected);
                         }
+                        steps.extend(match people {
+                            Some(people) => self.look_at_people(people)?,
+                            None => self.is_too_old().into_iter().collect(),
+                        });
                         steps.extend(self.look(&inbox)?);
                         return Ok(steps);
                     }
@@ -700,5 +820,5 @@ pub(crate) fn shown(relay: &str) -> String {
 fn sign(request: bound_client::RelayRequest, number: u32, waits: u32, signer: &dyn DeviceSigner) -> Option<RelayRequest> {
     let signature = Signature(signer.sign(request.to_sign())?.try_into().ok()?);
     let (url, proof) = (format!("{}{}", request.relay, request.path), request.header(&signature));
-    Some(RelayRequest { number, method: request.method.into(), url, proof, body: request.body, waits })
+    Some(RelayRequest { number, method: request.method.into(), url, proof, body: request.body, waits, header: "Bound-Request".into() })
 }

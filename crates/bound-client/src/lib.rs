@@ -34,12 +34,13 @@ mod typed_code;
 
 pub use adding::{Adding, AddingStep, CannotAdd, NewPerson, check_person, prove_to_person};
 pub use bound_wire::{
-    DropStatus, Fate, Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, NoteContents, NoteSlot, Offer, PeopleInbox, PeopleRun, PeopleUpdate, PrekeysLeft,
-    RelayStatus, RelayUse, SealedNote, Settled, SignedPrekeys, UnreadableCode, UnsignedPart, decode_batches, decode_drop_status, decode_inbox,
-    decode_offer, decode_people_answer, decode_people_inbox, decode_people_run, decode_person_offer, decode_relay_status, decode_relay_use,
-    decode_sealed_note, decode_settled, decode_signed_prekeys, decode_taken, details_part, encode_new_drop, encode_note_contents, encode_offer,
-    encode_people_run, encode_people_update, encode_push_token, encode_settled, encode_signed_note, encode_signed_prekeys, encode_signed_receipt,
-    encode_taken, log_for_note, note_to_sign, own_name_part, read_device_code, read_person_code, read_relay_code, standing_part,
+    DropStatus, Fate, Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, MAX_SETTLED, NoteContents, NoteSlot, Offer, PeopleInbox, PeopleRun, PeopleUpdate,
+    PrekeysLeft, RelayStatus, RelayUse, SealedNote, Settled, SignedPrekeys, UnreadableCode, UnsignedPart, decode_batches, decode_drop_status,
+    decode_inbox, decode_offer, decode_people_answer, decode_people_inbox, decode_people_run, decode_person_offer, decode_relay_status,
+    decode_relay_use, decode_sealed_note, decode_settled, decode_signed_prekeys, decode_taken, details_part, encode_new_drop, encode_note_contents,
+    encode_offer, encode_people_run, encode_people_update, encode_push_token, encode_settled, encode_signed_note, encode_signed_prekeys,
+    encode_signed_receipt, encode_taken, log_for_note, note_to_sign, own_name_part, read_device_code, read_person_code, read_relay_code,
+    standing_part,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -49,15 +50,15 @@ pub use file_names::{numbered_file_name, safe_file_name};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
-pub use people::{DirectNote, Exchanged, Keeper, OwnPeople, Reachable, SignWith, removed_people};
+pub use people::{DirectNote, Exchanged, Keeper, OwnPeople, Reachable, RelayNote, SignWith, digest_of, removed_people};
 pub use people_list::{open_people, seal_people};
-pub use person_relay::{DropRequest, PEOPLE_PATH, drop_path, new_note_slot, note_path};
+pub use person_relay::{DropRequest, PEOPLE_PATH, drop_path, hash_of, new_note_slot, note_path};
 pub use prekeys::{
     BATCH_PREKEYS, BATCH_PREKEYS_FOR_PERSON, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, PREKEY_KEPT, PREKEY_SECONDS, Prekey, PrekeyBatch, PrekeySecret,
     WRAPPING_INFO, top_up, unwrap_key, wrap_key,
 };
 pub use receiving::{
-    OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, on_person_offer, read_receipt, receipt_device, wrapped_for,
+    OnOffer, Opened, Unsealing, can_retry, has_expired, may_send, offer_hash, on_offer, on_person_offer, read_receipt, receipt_device, wrapped_for,
     wrapping_context, write_receipt,
 };
 pub use recovery::{RecoveryKey, WrongWords};
@@ -69,9 +70,9 @@ pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, s
 pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LoadError, Other, PeopleStore, PersonChange, PrekeyStore,
-    Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore, load_conflicting, load_identity, may_miss_a_removal,
-    save_conflicting, save_identity,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, IdentityStore, LastNote, ListAtRelay, LoadError, Other, PeopleStore,
+    PersonChange, PrekeyStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore, load_conflicting,
+    load_identity, may_miss_a_removal, save_conflicting, save_identity,
 };
 pub use sync::{LogSync, SyncStep, Synced};
 pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, open_person_manifest, seal_manifest, sealed_manifest_bytes};

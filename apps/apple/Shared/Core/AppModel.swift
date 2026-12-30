@@ -90,6 +90,8 @@ final class AppModel {
         switch (relay.notTaken[file.id], relay.status) {
         case (.full, _): return .relayFull
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
+        // Only other people's relays say so.
+        case (.gone, _): return away
         case (nil, .online), (nil, .connecting):
             #if os(iOS)
             if relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }

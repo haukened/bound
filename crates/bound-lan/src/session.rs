@@ -3,9 +3,9 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use bound_client::{Failed, LogSync, NewPrekeys, PrekeyBatch, PrekeysLeft, SyncStep, Synced, top_up};
 use bound_domain::{DeviceId, EntryHash, IdentityLog, NearbyKey, OwnerSecret, TransferId};
 use bound_wire::{
-    Offer, PeopleRun, decode_accept, decode_cancel, decode_offer, decode_people_run, decode_person_offer, decode_prekeys_left, decode_receipt,
-    decode_signed_prekeys, decode_signed_receipt, decode_taken, encode_accept, encode_cancel, encode_offer, encode_people_run, encode_prekeys_left,
-    encode_signed_prekeys, encode_taken,
+    Offer, PeopleRun, Settled, decode_accept, decode_cancel, decode_offer, decode_people_run, decode_person_offer, decode_prekeys_left,
+    decode_receipt, decode_settled, decode_signed_prekeys, decode_signed_receipt, decode_taken, encode_accept, encode_cancel, encode_offer,
+    encode_people_run, encode_prekeys_left, encode_settled, encode_signed_prekeys, encode_taken,
 };
 use rand_core::CryptoRng;
 
@@ -23,8 +23,9 @@ const PREKEYS: u8 = 11;
 /// Only between two people, like the next.
 const TAKEN: u8 = 12;
 const NOTE: u8 = 13;
-/// Only since version 2 of the protocol.
+/// Only since version 2 of the protocol, like the next.
 const PEOPLE: u8 = 14;
+const SETTLED: u8 = 15;
 
 /// The most bytes of the list of people in one message.
 const PEOPLE_RUN_BYTES: usize = 1024 * 1024;
@@ -86,6 +87,8 @@ pub enum Step {
     Cancelled(TransferId),
     /// The other device's list of people, encrypted. Nothing in it is checked yet.
     People(Vec<u8>),
+    /// What the owner's devices did with files from people, as far as the other device knows.
+    Settled(Vec<Settled>),
     /// The device on the other side, which [`Session::other`] names, knows the nearby key of this number.
     /// Whether it belongs to that person is still to be checked. Tell it about this owner with
     /// [`Session::introduce`].
@@ -313,6 +316,12 @@ impl Session {
         steps
     }
 
+    /// Says what the owner's devices did with files from people, the newest first. Does nothing if the
+    /// other device has an older version.
+    pub fn send_settled(&mut self, settled: &[Settled]) -> Vec<Step> {
+        if self.shares_people() { self.send(SETTLED, &encode_settled(settled)) } else { Vec::new() }
+    }
+
     /// What arrives now, if anything.
     pub fn receiving(&self) -> Option<TransferId> {
         self.receiving.map(|(transfer, _)| transfer)
@@ -404,7 +413,7 @@ impl Session {
                 Ok(vec![Step::KeepPrekeys(batch)])
             }
             (kind, Some(_)) if self.ready => self.ready_message(kind, body),
-            (OFFER | CANCEL | PEOPLE, Some(_)) => self.keep_early(kind, body),
+            (OFFER | CANCEL | PEOPLE | SETTLED, Some(_)) => self.keep_early(kind, body),
             _ => Err(Failed),
         }
     }
@@ -454,6 +463,7 @@ impl Session {
                 }
                 Step::People(core::mem::take(&mut self.people))
             }
+            SETTLED if self.connection.version() >= 2 && !self.is_with_person() => Step::Settled(decode_settled(body).map_err(|_| Failed)?),
             // Each kind of offer is refused where the other belongs.
             OFFER if self.is_with_person() => Step::Offered(Box::new(decode_person_offer(body).map_err(|_| Failed)?)),
             OFFER => Step::Offered(Box::new(decode_offer(body).map_err(|_| Failed)?)),
@@ -535,6 +545,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use bound_client::NewIdentity;
     use bound_domain::{Change, DeviceName, EntryContent, KeyProtection, NewDevice, Policy, PublicKey, Signature, Signed, Signer};
+    use bound_wire::Fate;
     use p256::ecdsa::signature::Signer as _;
 
     use super::*;
@@ -609,6 +620,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn devices_say_what_they_did_with_files_from_people() {
+        let settled = |n: u8, fate| Settled { transfer: TransferId([n; 16]), device: DeviceId([n; 32]), fate };
+        let all = vec![settled(2, Fate::Claimed), settled(1, Fate::Declined), settled(3, Fate::Delivered)];
+        let (mut sides, _) = connected([false, false]);
+        let sent = sides[0].send_settled(&all);
+        assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Settled(all)]);
+        let broken = sides[0].send(SETTLED, &[1]);
+        assert_eq!(talk(&mut sides, [broken, vec![]])[1], [Step::Close]);
+    }
+
     /// Version 1 closes the connection when it gets a type that it doesn't know.
     #[test]
     fn an_older_version_never_hears_of_people() {
@@ -622,10 +644,14 @@ mod tests {
             assert_eq!(talk(&mut sides, [asked, vec![]])[1], [Step::TopUp]);
             let cancelled = sides[1].cancel(TransferId([1; 16]));
             assert_eq!(talk(&mut sides, [vec![], cancelled])[0], [Step::Cancelled(TransferId([1; 16]))]);
+            assert!(sides.iter_mut().all(|side| side.send_settled(&[]).is_empty()));
             // Someone who sends it anyway is cut off, as before.
             let run = encode_people_run(&PeopleRun { position: 0, is_last: true, bytes: vec![1] });
-            let sent = sides[0].send(PEOPLE, &run);
-            assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Close]);
+            for (kind, body) in [(PEOPLE, run), (SETTLED, encode_settled(&[]))] {
+                let (mut sides, _) = connected(is_old);
+                let sent = sides[0].send(kind, &body);
+                assert_eq!(talk(&mut sides, [sent, vec![]])[1], [Step::Close]);
+            }
         }
     }
 

@@ -3,27 +3,28 @@
 //! The copy keeps what it had when one of the owner's other devices was removed, although parts
 //! which that device signed no longer count. This device signs them again: by itself whatever takes
 //! only the signing key, and with the owner's approval that somebody was added.
-use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
 
 use bound_domain::{
-    Details, DeviceId, DeviceName, DropAt, DropId, EntryHash, IdentityLog, KnownPerson, MadeDrop, MadeKey, NearbyKey, Number, NumberedKey,
-    OwnerSecret, People, Person, PrekeyId, Signature, SignedFallback, SignedPart, Standing, UncheckedPeople, is_signed_by,
+    Details, DeviceId, DeviceName, DropAt, DropId, DropSeed, EntryHash, Histories, IdentityLog, KnownPerson, MadeDrop, MadeKey, NearbyKey, Number,
+    NumberedKey, OwnerSecret, People, Person, PrekeyId, Signature, SignedFallback, SignedPart, Standing, TransferId, UncheckedPeople, is_signed_by,
 };
 use bound_wire::{
-    LogHead, NoteContents, SignedPrekeys, UnsignedPart, details_part, encode_note_contents, encode_signed_note, log_for_note, note_to_sign,
-    own_name_part, standing_part,
+    LogHead, NoteContents, SignedPrekeys, UnsignedPart, details_part, encode_note_contents, encode_people, encode_signed_note, log_for_note,
+    note_to_sign, own_name_part, standing_part,
 };
 use rand_core::CryptoRng;
+use sha2::{Digest, Sha256};
 
 use crate::{
     DropKey, LastNote, NewFallback, NewPerson, NewPrekeys, Note, PREKEY_SECONDS, PeopleStore, PersonChange, PrekeyBatch, PrekeySecret, Removals,
-    SavedPeople, SealedPrekey, StoreError,
+    SavedPeople, SealedPrekey, SentTo, StoreError,
     channel::Refused,
     new_drop_seed, open_people,
     pairing::random,
     people_list::open_unchecked,
     prekeys::{FALLBACK_SECONDS, FEW_PREKEYS_FOR_PERSON},
-    read_note, relay_address, seal_people,
+    read_note, relay_address, seal_note, seal_people,
     secrets::{open, seal},
     whole_log,
 };
@@ -34,6 +35,8 @@ const DROP_LASTS: u64 = 30 * 24 * 60 * 60;
 const NEARBY_KEY_LASTS: u64 = 90 * 24 * 60 * 60;
 /// The label of the key for the private halves of prekeys for people.
 const PREKEYS: &[u8] = b"bound/v1/person/prekeys";
+/// The label of the key for the drop that a file is for.
+const SENT_TO: &[u8] = b"bound/v1/person/sent-to";
 
 /// Signs with this device's signing key, which needs nobody's presence. `None` if the key can't be
 /// used now.
@@ -116,23 +119,39 @@ impl Keeper {
         key.try_into().map(PrekeySecret).map_err(|_| Refused)
     }
 
-    /// Prekeys for a note that only this device of a person gets: a new batch if it needs one, and the
-    /// fallback that they have already, or a new one. Also returns the private halves to save.
+    /// Encrypts the drop that a file is for, to keep it with the transfer.
+    pub fn seal_sent_to(&self, transfer: TransferId, to: &DropAt, rng: &mut impl CryptoRng) -> Result<SentTo, Refused> {
+        let (number, secret) = self.newest()?;
+        let plain = [&to.seed.0, to.relay.as_deref().unwrap_or_default().as_bytes()].concat();
+        Ok(SentTo { secret: number, sealed: seal(secret, SENT_TO, &transfer.0, &plain, rng)? })
+    }
+
+    /// Decrypts it.
+    pub fn open_sent_to(&self, transfer: TransferId, sent_to: &SentTo) -> Result<DropAt, Refused> {
+        let secret = self.secrets.get(sent_to.secret).ok_or(Refused)?;
+        let plain = open(secret, SENT_TO, &transfer.0, &sent_to.sealed)?;
+        let (seed, relay) = plain.split_first_chunk().ok_or(Refused)?;
+        let relay = String::from_utf8(relay.into()).map_err(|_| Refused)?;
+        Ok(DropAt { relay: Some(relay).filter(|relay| !relay.is_empty()), seed: DropSeed(*seed) })
+    }
+
+    /// Prekeys for a note to a person: a new batch for each of these devices, and the fallback that
+    /// they have already, or a new one. Also returns the private halves to save.
     #[allow(clippy::type_complexity)]
     pub(crate) fn new_prekeys(
         &self,
-        (person, device): (EntryHash, DeviceId),
-        needs_batch: bool,
+        person: EntryHash,
+        devices: &[DeviceId],
         fallback: Option<NewFallback>,
         time: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<(Vec<SignedPrekeys>, SignedFallback, Vec<(Option<DeviceId>, PrekeySecret)>), Refused> {
         let sign = |bytes: &[u8]| (self.sign)(bytes).ok_or(Refused);
         let (mut batches, mut secrets) = (Vec::new(), Vec::new());
-        if needs_batch {
-            let new = NewPrekeys::for_person(self.me, device, time, rng)?;
+        for device in devices {
+            let new = NewPrekeys::for_person(self.me, *device, time, rng)?;
             batches.push(new.signed(sign(&new.to_sign())?));
-            secrets.extend(new.secrets.into_iter().map(|secret| (Some(device), secret)));
+            secrets.extend(new.secrets.into_iter().map(|secret| (Some(*device), secret)));
         }
         let fallback = match fallback {
             Some(known) => known,
@@ -169,6 +188,17 @@ pub struct DirectNote {
     pub signed: Vec<u8>,
     /// What to save.
     pub exchanged: Exchanged,
+}
+
+/// A note to leave at a relay. Save [`RelayNote::exchanged`] before it goes out.
+pub struct RelayNote {
+    /// The note, encrypted for the person's devices.
+    pub sealed: Vec<u8>,
+    /// What to save.
+    pub exchanged: Exchanged,
+    /// Stands for what it says. Once the relay has it, give this to [`OwnPeople::write_for_relay`]
+    /// the next time.
+    pub said: [u8; 32],
 }
 
 /// Somebody to whom files can go, and from whom they can come.
@@ -292,6 +322,32 @@ impl OwnPeople {
     /// Opens the private half of a prekey.
     pub fn open_prekey(&self, person: EntryHash, prekey: &SealedPrekey) -> Result<PrekeySecret, Refused> {
         self.by.open_prekey(person, prekey)
+    }
+
+    /// Stands for what the owner's other devices would get, so that two copies can be compared.
+    pub fn digest(&self) -> Result<[u8; 32], Refused> {
+        digest_of(&self.people())
+    }
+
+    /// Takes people out of a list from before the last removal, as only the relay may still have it:
+    /// everybody who isn't known here, going by the owner's log of that time. Afterwards, whatever a
+    /// removed device had signed waits for the owner's approval as usual. Returns whether there was
+    /// anybody.
+    pub fn take_older(&mut self, sealed: &[u8]) -> bool {
+        let older = self.by.secrets.iter().enumerate().take(removals(&self.by.log)).rev();
+        let Some(list) = older.into_iter().find_map(|(number, secret)| {
+            let list = open_unchecked(sealed, secret, number, self.by.log.id()).ok()?;
+            let entries = self.by.log.entries();
+            let length = (1..=entries.len()).rev().find(|length| self.by.log.secret_number(*length) == number)?;
+            Some(list.check(&self.by.log.first(length)?))
+        }) else {
+            return false;
+        };
+        let new: Vec<_> = list.iter().filter(|(id, _)| self.kept.get(id).is_none()).map(|(id, person)| (*id, person.clone())).collect();
+        let own_name = list.own_name().filter(|_| self.kept.own_name().is_none()).cloned();
+        let is_any = !new.is_empty() || own_name.is_some();
+        self.kept.merge(People::new(own_name, new));
+        is_any
     }
 
     /// Whether a device that knows of these removals may still show somebody whom this one doesn't.
@@ -504,7 +560,7 @@ impl OwnPeople {
         now: u64,
         rng: &mut impl CryptoRng,
     ) -> Result<Option<Exchanged>, Refused> {
-        let mut known = self.people().get(&person).and_then(|person| Some(person.details.as_ref()?.log.clone())).ok_or(Refused)?;
+        let mut known = self.known_log(person)?;
         if !log.is_none_or(|log| log.id() == person && known.learn(log)) {
             return Err(Refused);
         }
@@ -512,41 +568,118 @@ impl OwnPeople {
         if note.contents.device != device || note.log.identity() != Some(person) {
             return Err(Refused);
         }
-        let is_new = self.take_note(person, &note, last, now, rng)?;
-        let heard = Some((last_note(&note, now), note.prekeys_for(self.by.me)));
-        Ok(is_new.then(|| Exchanged { person, time: now, heard, sent: self.notes_sent(&person), own_prekeys: Vec::new() }))
+        self.heard(person, &note, last, now, rng)
+    }
+
+    /// The same for a note that was at a relay, given what [`open_note`](crate::open_note) returned. It
+    /// can be from any of the person's devices.
+    pub fn hear_from_relay(
+        &mut self,
+        person: EntryHash,
+        signed: &[u8],
+        last: &[LastNote],
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Option<Exchanged>, Refused> {
+        let note = read_note(signed, &self.known_log(person)?, self.by.log.id())?;
+        if note.log.identity() != Some(person) {
+            return Err(Refused);
+        }
+        self.heard(person, &note, last, now, rng)
+    }
+
+    fn known_log(&self, person: EntryHash) -> Result<Histories, Refused> {
+        self.people().get(&person).and_then(|person| Some(person.details.as_ref()?.log.clone())).ok_or(Refused)
+    }
+
+    fn heard(&mut self, person: EntryHash, note: &Note, last: &[LastNote], now: u64, rng: &mut impl CryptoRng) -> Result<Option<Exchanged>, Refused> {
+        let before = last.iter().find(|last| last.device == note.contents.device && last.number > note.contents.number);
+        let is_new = self.take_note(person, note, last, now, rng)?;
+        let prekeys = note.prekeys_for(self.by.me);
+        let heard = match before {
+            // The device that wrote it counts these keys as given, and they're only kept once.
+            Some(newer) if prekeys.is_some() => newer.clone(),
+            _ if is_new => last_note(note, now),
+            _ => return Ok(None),
+        };
+        Ok(Some(Exchanged { person, time: now, heard: Some((heard, prekeys)), sent: self.notes_sent(&person), own_prekeys: Vec::new() }))
     }
 
     /// Writes a note for the device of a person that's connected, given the prekeys that this device
     /// already made for them. The list must be [renewed](OwnPeople::renew) before.
     pub fn write_note(&self, to: (EntryHash, DeviceId), made: &[SealedPrekey], now: u64, rng: &mut impl CryptoRng) -> Result<DirectNote, Refused> {
-        let ((person, device), by) = (to, &self.by);
-        let Reachable { log: theirs, details } = self.reachable().remove(&person).ok_or(Refused)?;
-        let left = made.iter().filter(|prekey| prekey.sender == Some(device) && prekey.time.saturating_add(PREKEY_SECONDS) > now).count();
-        let fallback = made.iter().filter(|prekey| prekey.sender.is_none()).max_by_key(|prekey| prekey.time);
-        let fallback = fallback.filter(|prekey| now.saturating_sub(prekey.time) < FALLBACK_SECONDS);
-        let fallback = fallback.map(|prekey| NewFallback::again(by.me, person, prekey.time, self.open_prekey(person, prekey)?)).transpose()?;
-        let (prekeys, fallback, own_prekeys) = by.new_prekeys(to, left < FEW_PREKEYS_FOR_PERSON, fallback, now, rng)?;
-        let number = self.notes_sent(&person).checked_add(1).ok_or(Refused)?;
-        let log = log_for_note(&by.log);
-        let runs = if log.is_none() { whole_log(&by.log, None) } else { Vec::new() };
-        let contents = encode_note_contents(&NoteContents {
+        let (person, device) = to;
+        let to = self.reachable().remove(&person).ok_or(Refused)?;
+        let needs: &[_] = if has_few(made, device, now) { &[device] } else { &[] };
+        let contents = self.contents(person, &to)?;
+        let runs = if contents.log.is_none() { whole_log(&self.by.log, None) } else { Vec::new() };
+        let (signed, exchanged) = self.finish_note(person, contents, needs, made, now, rng)?;
+        Ok(DirectNote { log: runs, signed, exchanged })
+    }
+
+    /// Writes a note for all of a person's devices, to leave it at this drop: one of theirs, or the one
+    /// that they were given. `None` if they'd learn nothing from it, going by what the last one there
+    /// said. The list must be [renewed](OwnPeople::renew) before.
+    pub fn write_for_relay(
+        &self,
+        (person, drop): (EntryHash, DropId),
+        made: &[SealedPrekey],
+        before: Option<[u8; 32]>,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Option<RelayNote>, Refused> {
+        let to = self.reachable().remove(&person).ok_or(Refused)?;
+        let theirs = to.log.as_ref().ok_or(Refused)?;
+        let mut devices: Vec<_> = theirs.devices().filter(|(_, record)| record.active).map(|(id, _)| *id).collect();
+        devices.sort_unstable();
+        let contents = self.contents(person, &to)?;
+        let readers = devices.iter().flat_map(|device| device.0);
+        let said = Sha256::new().chain_update(encode_note_contents(&contents)).chain_update(readers.collect::<Vec<_>>()).finalize().into();
+        let needs_more = devices.iter().any(|device| has_few(made, *device, now)) || fallback_in_use(made, now).is_none();
+        if before == Some(said) && !needs_more {
+            return Ok(None);
+        }
+        // All of them, as this note takes the place of one that some may not have read.
+        let (signed, exchanged) = self.finish_note(person, contents, &devices, made, now, rng)?;
+        Ok(Some(RelayNote { sealed: seal_note(&signed, drop, theirs, rng)?, exchanged, said }))
+    }
+
+    /// What a note says, apart from its number, its time and its prekeys.
+    fn contents(&self, person: EntryHash, Reachable { log: theirs, details }: &Reachable) -> Result<NoteContents, Refused> {
+        let by = &self.by;
+        Ok(NoteContents {
             device: by.me,
-            number,
-            time: now,
+            number: 0,
+            time: 0,
             name: self.kept.own_name().ok_or(Refused)?.content().clone(),
-            log,
+            log: log_for_note(&by.log),
             drop: DropAt { relay: relay_address(&by.log, &by.secrets), seed: details.drops.last().ok_or(Refused)?.seed.clone() },
             nearby: details.nearby.last().ok_or(Refused)?.key.clone(),
-            prekeys,
-            fallbacks: vec![fallback],
+            prekeys: Vec::new(),
+            fallbacks: Vec::new(),
             // The first entry's hash is the identity's ID, and that's all that's known without a log.
             seen_log: theirs.as_ref().map_or(LogHead { sequence: 0, hash: person }, head_of),
             seen_nearby: details.their_nearby.last().map(|key| key.number),
-        });
+        })
+    }
+
+    fn finish_note(
+        &self,
+        person: EntryHash,
+        contents: NoteContents,
+        needs: &[DeviceId],
+        made: &[SealedPrekey],
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<(Vec<u8>, Exchanged), Refused> {
+        let by = &self.by;
+        let fallback = fallback_in_use(made, now);
+        let fallback = fallback.map(|prekey| NewFallback::again(by.me, person, prekey.time, self.open_prekey(person, prekey)?)).transpose()?;
+        let (prekeys, fallback, own_prekeys) = by.new_prekeys(person, needs, fallback, now, rng)?;
+        let number = self.notes_sent(&person).checked_add(1).ok_or(Refused)?;
+        let contents = encode_note_contents(&NoteContents { number, time: now, prekeys, fallbacks: vec![fallback], ..contents });
         let signature = (by.sign)(&note_to_sign(by.log.id(), person, &contents)).ok_or(Refused)?;
-        let exchanged = Exchanged { person, time: now, heard: None, sent: number, own_prekeys };
-        Ok(DirectNote { log: runs, signed: encode_signed_note(&contents, &signature), exchanged })
+        Ok((encode_signed_note(&contents, &signature), Exchanged { person, time: now, heard: None, sent: number, own_prekeys }))
     }
 
     fn own_name(&self, name: DeviceName) -> Result<SignedPart<DeviceName>, Refused> {
@@ -594,6 +727,11 @@ pub(crate) fn head_of(log: &IdentityLog) -> LogHead {
 pub(crate) fn last_note(note: &Note, read_at: u64) -> LastNote {
     let NoteContents { device, number, time, name, seen_log, seen_nearby, .. } = note.contents.clone();
     LastNote { device, number, time, read_at, name, seen_log, seen_nearby }
+}
+
+/// Stands for what's in a list, as [`OwnPeople::digest`] does.
+pub fn digest_of(list: &People) -> Result<[u8; 32], Refused> {
+    encode_people(list).map(|encoded| Sha256::digest(encoded).into()).map_err(|_| Refused)
 }
 
 /// The people that a list says were removed.
@@ -673,6 +811,17 @@ fn leave_out_old_keys(details: &mut Details, now: u64) {
     if matches!(details.nearby.as_slice(), [_, newest] if newest.confirmed || now.saturating_sub(newest.time) >= NEARBY_KEY_LASTS) {
         details.nearby.remove(0);
     }
+}
+
+/// Whether a person's device has too few prekeys of this one left.
+fn has_few(made: &[SealedPrekey], device: DeviceId, now: u64) -> bool {
+    made.iter().filter(|prekey| prekey.sender == Some(device) && prekey.time.saturating_add(PREKEY_SECONDS) > now).count() < FEW_PREKEYS_FOR_PERSON
+}
+
+/// The fallback to give out, unless it's time for a new one.
+fn fallback_in_use(made: &[SealedPrekey], now: u64) -> Option<&SealedPrekey> {
+    let newest = made.iter().filter(|prekey| prekey.sender.is_none()).max_by_key(|prekey| prekey.time);
+    newest.filter(|prekey| now.saturating_sub(prekey.time) < FALLBACK_SECONDS)
 }
 
 fn removals(log: &IdentityLog) -> usize {

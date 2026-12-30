@@ -5,9 +5,10 @@ use std::{
 };
 
 use bound_client::{
-    AtRelay, Direction, Inbox, Offer, OnOffer, Opened, Other, PartToFetch, PrekeySecret, Transfer, TransferStore, decode_offer, transfer_path,
+    AtRelay, Direction, Inbox, Offer, OnOffer, Opened, Other, PartToFetch, PrekeySecret, Reachable, Transfer, TransferStore, decode_offer,
+    decode_person_offer, transfer_path,
 };
-use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Outcome, PART_BYTES, Problem, TransferId, TransferState};
+use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, DropId, EntryHash, Outcome, PART_BYTES, Problem, TransferId, TransferState};
 use bound_store::{FileError, part_of, parts_folder};
 
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     nearby::unix_now,
     relay::{Purpose, Running, problem},
     relay_files::{is_soon_after, stored},
-    transfers::{Claim, TakenIn, sealed_key, sign, write_receipt},
+    transfers::{CannotOpen, Claim, TakenIn, sealed_key, sign, write_receipt},
 };
 
 /// The most offers that one connection keeps.
@@ -73,6 +74,10 @@ pub(crate) struct Incoming {
     /// How often a chunk in a downloaded part was damaged.
     damaged_chunks: BTreeMap<(TransferId, u64), u32>,
     tries: BTreeMap<TransferId, u32>,
+    /// Files from people whose sender this device doesn't know.
+    ignored: BTreeSet<TransferId>,
+    /// Those for which the notes were read once more.
+    looked_up: BTreeSet<TransferId>,
 }
 
 struct Arriving {
@@ -112,6 +117,42 @@ impl Incoming {
             ready: BTreeSet::new(),
             damaged_chunks: BTreeMap::new(),
             tries: BTreeMap::new(),
+            ignored: BTreeSet::new(),
+            looked_up: BTreeSet::new(),
+        }
+    }
+
+    pub fn offer(&self, id: TransferId) -> Option<Offer> {
+        self.offers.get(&id).cloned()
+    }
+
+    pub fn drop_offer(&mut self, id: TransferId) {
+        self.offers.remove(&id);
+    }
+
+    /// Whether this is the first time that this file couldn't be opened.
+    pub fn is_first_try(&mut self, id: TransferId) -> bool {
+        self.looked_up.insert(id)
+    }
+
+    /// Doesn't show a file, unless something about people changes.
+    pub fn ignore(&mut self, id: TransferId) {
+        self.ignored.insert(id);
+    }
+
+    pub fn look_at_ignored(&mut self) {
+        for id in core::mem::take(&mut self.ignored) {
+            self.asked.remove(&id);
+            self.looked_up.remove(&id);
+        }
+    }
+
+    /// Another device let go of these, so they needn't wait any longer.
+    pub fn try_again(&mut self, ids: impl Iterator<Item = TransferId>) {
+        for id in ids {
+            if self.later.remove(&id).is_some() {
+                self.asked.remove(&id);
+            }
         }
     }
 
@@ -142,7 +183,7 @@ impl Running {
         let Incoming { asked, later, .. } = &mut self.incoming;
         asked.retain(|id| inbox.waiting.contains(id) && !later.get(id).is_some_and(due));
         later.retain(|_, wait| !due(wait));
-        let all = self.incoming.transfers.with_devices().map_err(stored)?;
+        let all = self.all()?;
         let known = |id| all.iter().find(|transfer: &&Transfer| transfer.id == id && transfer.direction == Direction::Receiving);
         for id in &inbox.waiting {
             if self.incoming.asked.len() >= MAX_OFFERS || self.incoming.asked.contains(id) {
@@ -170,7 +211,7 @@ impl Running {
 
     /// Does whatever the owner decided meanwhile.
     pub fn work_on_incoming(&mut self) -> Steps {
-        let all = self.incoming.transfers.with_devices().map_err(stored)?;
+        let all = self.all()?;
         let mut steps = Vec::new();
         let is_wanted = |id: &TransferId| {
             all.iter().any(|other| other.id == *id && other.direction == Direction::Receiving && other.state == TransferState::Accepted)
@@ -210,7 +251,10 @@ impl Running {
 
     pub fn inbox_answered(&mut self, purpose: InboxPurpose, status: u16, body: &[u8]) -> Steps {
         match (purpose, status) {
-            (InboxPurpose::Offer(id), 200) => self.offered(id, decode_offer(body).map_err(|_| RelayProblem::Damaged)?),
+            (InboxPurpose::Offer(id), 200) => {
+                let offer = decode_offer(body).or_else(|_| decode_person_offer(body));
+                self.offered(id, offer.map_err(|_| RelayProblem::Damaged)?)
+            }
             (InboxPurpose::Claim(id), 200) => {
                 let Some(arriving) = self.incoming.arriving.as_mut().filter(|arriving| arriving.claim.id() == id) else { return Ok(Vec::new()) };
                 arriving.claimed_at = unix_now();
@@ -271,8 +315,42 @@ impl Running {
             return Ok(Vec::new());
         }
         let state = known.as_ref().map(|known| known.state);
-        let Some(sender) = offer.preamble.sender.device() else { return Ok(Vec::new()) };
-        match (bound_client::on_offer(&self.log, self.me, sender, &offer, state, unix_now()), known) {
+        let Some(sender) = offer.preamble.sender.device() else {
+            // Their notes come first, and with them the devices that they have now.
+            if self.incoming.only.is_some() {
+                return self.decide_about(id, offer);
+            }
+            let Some(folk) = &mut self.folk else { return Ok(Vec::new()) };
+            folk.offers.insert(id, offer);
+            return self.work_on_people();
+        };
+        let answer = bound_client::on_offer(&self.log, self.me, sender, &offer, state, unix_now());
+        self.go_by(id, offer, answer, known)
+    }
+
+    /// Decides about an offer from a person, once everything about them is known.
+    pub fn decide_about(&mut self, id: TransferId, offer: Offer) -> Steps {
+        let Some((_, person)) = self.sender_of(&offer)? else {
+            self.incoming.ignore(id);
+            return Ok(Vec::new());
+        };
+        let Some(log) = &person.log else { return Ok(Vec::new()) };
+        let known = self.incoming.find(id)?;
+        let state = known.as_ref().map(|known| known.state);
+        let answer = bound_client::on_person_offer(&self.log, self.me, (log, None), &person.drops(), &offer, state, unix_now());
+        self.go_by(id, offer, answer, known)
+    }
+
+    /// The person whose drop an offer came through.
+    fn sender_of(&self, offer: &Offer) -> Result<Option<(EntryHash, Reachable)>, RelayProblem> {
+        let Some(folk) = &self.folk else { return Ok(None) };
+        let known = self.incoming.transfers.known(&folk.keeper).map_err(stored)?;
+        let person = known.drops.get(&DropId(offer.preamble.sender.bytes())).map(|(person, _)| *person);
+        Ok(person.and_then(|person| Some((person, known.reachable.get(&person)?.clone()))))
+    }
+
+    fn go_by(&mut self, id: TransferId, offer: Offer, answer: OnOffer, known: Option<Transfer>) -> Steps {
+        match (answer, known) {
             (OnOffer::Ignore, _) => Ok(Vec::new()),
             (OnOffer::Repeat, Some(known)) => self.repeat(&known),
             (answer, known) => {
@@ -308,14 +386,30 @@ impl Running {
     }
 
     /// The app opened an offer, or found that its prekey is gone.
-    pub fn opened(&mut self, id: TransferId, found: Option<(&[u8], PrekeySecret)>, wanted: TransferState) -> Steps {
+    pub fn opened(&mut self, id: TransferId, found: Option<(&[u8], Option<PrekeySecret>)>, wanted: TransferState) -> Steps {
         if !self.incoming.opening.remove(&id) || self.is_in_conflict()? {
             return Ok(Vec::new());
         }
         let Some(offer) = self.incoming.offers.get(&id) else { return Ok(Vec::new()) };
-        let Some(sender) = offer.preamble.sender.device() else { return Ok(Vec::new()) };
-        let open = || found.and_then(|(inner, prekey)| Opened::new(&self.log, offer, inner, &prekey).ok());
-        let taken = self.incoming.transfers.take_in(offer, Other::Device(sender), open, wanted, unix_now()).map_err(stored)?;
+        let taken = if let Some(sender) = offer.preamble.sender.device() {
+            let open = || found.and_then(|(inner, prekey)| Opened::new(&self.log, offer, inner, &prekey?).ok());
+            self.incoming.transfers.take_in(offer, Other::Device(sender), open, wanted, unix_now())
+        } else {
+            let Some((person, Reachable { log: Some(log), details })) = self.sender_of(offer)? else { return Ok(Vec::new()) };
+            let drops = Reachable { log: None, details }.drops();
+            let Some(folk) = &self.folk else { return Ok(Vec::new()) };
+            let opened = found.ok_or(CannotOpen::NoKey);
+            let opened = opened.and_then(|(inner, _)| self.incoming.transfers.open_from(&folk.keeper, (person, &log, &drops), offer, inner));
+            match opened {
+                // The owner is always asked.
+                Ok((opened, by)) => {
+                    let from = Other::Person { person, device: Some(by) };
+                    self.incoming.transfers.take_in(offer, from, || Some(opened), TransferState::Waiting, unix_now())
+                }
+                Err(why) => return self.cannot_open(id, why),
+            }
+        };
+        let taken = taken.map_err(stored)?;
         let (state, is_new, opened) = match taken {
             TakenIn::Kept { state, is_new, opened } => (state, is_new, opened),
             TakenIn::CannotOpen(_) => return self.fail(id, Problem::CannotOpen),
@@ -663,7 +757,7 @@ impl Running {
     }
 
     /// Tells the sender that this device can't save a file. That ends it at the relay.
-    fn fail(&mut self, id: TransferId, problem: Problem) -> Steps {
+    pub fn fail(&mut self, id: TransferId, problem: Problem) -> Steps {
         let Some(offer) = self.incoming.offers.remove(&id) else { return Ok(Vec::new()) };
         let receipt = write_receipt(&offer, self.me, Outcome::Failed(problem), unix_now(), &*self.signer).ok_or(RelayProblem::Offline)?;
         let failed = TransferState::Failed(problem);
