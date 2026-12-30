@@ -443,7 +443,7 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 ## People
 
-> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. Only the codes and channels for adding a person and the [relay's side](#relay-api-for-people) exist already, with their tests.
+> **For v0.3, being built.** It changes nothing for v0.1 and v0.2.
 
 A is one person and B the other. Each has an identity with up to 16 devices, and up to 32 during a recovery. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
 
@@ -455,7 +455,7 @@ The channel is the one for [enrollment](#enrollment), opened with a code for a p
 2. Each checks the other's log, and that it's a different identity. Then it signs the proof below with its device's signing key. The other side checks it against an active device in the log.
 3. Only now does each side ask its user: "Add Sam?" An approval is signed with the admin key, as part of the [list of people](#the-list-of-people).
 4. Each says that it agreed, and only after both did, each sends its [note](#notes).
-5. Each saves the other as a person and says that it's done.
+5. Each saves the other as a person and says that it's done. The side that scanned or typed the code says so only after it has heard it from the other. So the showing side can leave as soon as it hears it, and nobody waits for a message that was lost.
 
 If either declines or the connection is lost before step 4, nobody keeps anything. If it's lost later, one side can have the other and not the reverse. Nothing works between them then, and adding again repairs it.
 
@@ -490,7 +490,8 @@ signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of
 ```
 
 - Contents, log, batches, fallbacks and `log_head` are byte strings with their own encoding, as strict as that of the [identity log](#identity-log). A relay address starts with `https://` and has at most 255 bytes.
-- `number` goes up with every note of a device. Older ones are ignored. `time` is only for display. The nearby number is one of [these](#numbers).
+- `number` goes up with every note of a device. Older ones are ignored. The nearby number is one of [these](#numbers).
+- **Notes from different devices** of a person can name different drops. A new drop always comes with a new nearby key, so the drop in the note with the highest nearby number counts. With the same number, the note with the later `time` does, because then only the relay's address can differ. Apart from that, `time` is only for display.
 - **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key in its 33-byte form.
 - **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback` and their bytes, and replaced and destroyed like the others.
 - A note has at most one batch for each device of the reader and one fallback for each device of the writer, both in order of the devices' IDs and at most 32. The batches are of the device that wrote the note. A fallback of a device that was removed is ignored, and one with a wrong signature or for another reader spoils the note.
@@ -549,13 +550,15 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
                                  their fallbacks, device ID]
   ```
 - **Encryption:** AES-256-GCM with a random 12-byte nonce in front. The key comes from the newest owner secret with HKDF-SHA256 and the label `bound/v1/people`. The associated data is `people` and the secret's number, as 8 bytes. Before that, the list is padded to a multiple of 64 KiB like a note. It's at most 4 MiB. If it would be larger, the longest logs are left out, so that no person can keep the owner's devices from sharing the list.
-- **After a device was removed,** the first v0.3 device that knows makes new drops and nearby keys for everyone, signs the whole list again, and encrypts it under the new secret. It does this for any removal that the list doesn't reflect, because a v0.2 device can remove one too, and doesn't know the list.
+- **After a device was removed,** the first v0.3 device that knows makes new drops and nearby keys for everyone, signs again whatever it has to, and encrypts the list under the new secret. It does this for any removal that the list doesn't reflect, because a v0.2 device can remove one too, and doesn't know the list. The number of a person's details shows whether they're from after the last removal.
+- **What the removed device had signed** no longer counts. Each device keeps its last copy, and signs that again with its signing key: names, details and removals. That somebody was added takes the admin key. If a v0.3 device removes the other, the same confirmation by the owner covers both. Otherwise, the app asks the owner later. Until then, nothing is sent to or accepted from the people that the removed device had added. One device that signs is enough. A limit on a device has the same effect.
 - **When the other person removed a device,** the same happens for that person only.
 - **After recovery,** the new device takes the list as it is before it removes the lost devices, and then does the same.
+- **Two devices can add the same person at once,** or make new keys for them. Then two nearby keys have the same number, and the person may have either. The device that merges the lists keeps the key and drop of the version that wins, gives the key the next number as one that isn't confirmed, and keeps the other pair as the earlier one if there's room, or if the person has confirmed that key.
 - An old drop is deleted once the new one was used, or after 30 days. An own nearby key that the other person hasn't confirmed yet doesn't replace the last confirmed one for 90 days. Both are advertised, or two people without a relay could miss each other for good.
 - A removed person stays in the list without details, so that an older copy can't bring them back. After 500 of those, the oldest by `time` is dropped.
 
-Two v0.3 devices of one owner exchange the encrypted list on every connection. Through a relay, a device replaces the whole block, and the relay refuses if somebody else did so meanwhile. Then the device merges and tries again.
+Two v0.3 devices of one owner exchange the encrypted list on every connection, and again after every change. A device answers with its own list if that changed, so each knows which removals the other has heard of. Through a relay, a device replaces the whole block, and the relay refuses if somebody else did so meanwhile. Then the device merges and tries again.
 
 ### People nearby
 
@@ -640,7 +643,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | Channel for adding a person | HPKE with a pre-shared key (RFC 9180), or the CPace draft | `hpke`, own CPace module | Already on the list for v0.1 (E9-06) |
 | Proof of identity in that channel | ECDSA P-256 (FIPS 186-5) over a value bound to the channel | Secure Enclave, `p256` | **Needed.** The signed content is our design |
 | Notes | HPKE base mode, AES-256-GCM (SP 800-38D), ECDSA | `hpke`, `aes-gcm`, `p256` | **Needed**, for signing then encrypting to several devices |
-| List of people | AES-256-GCM, HKDF-SHA256 (RFC 5869) | `aes-gcm`, `hkdf` | Together with the merging rules |
+| List of people, and prekeys for people in the database | AES-256-GCM, HKDF-SHA256 (RFC 5869) | `aes-gcm`, `hkdf` | Together with the merging rules |
 | Tags and proofs nearby | HMAC-SHA-256 (FIPS 198-1), then TLS 1.3 (RFC 8446) with raw public keys (RFC 7250) | `hmac`, `rustls` with `aws-lc-rs` | **Needed.** Recognizing without being tracked is our design |
 | Drop keys | ECDSA P-256, `DeriveKeyPair` of RFC 9180 | `p256`, `hpke` | **Needed**, with what a relay can still link |
 | Files for a person | As for own devices | As for own devices | With the changed signature |
@@ -656,7 +659,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | Going back to an older app or relay | Refused, as today, because the database is newer. The relay keeps a copy from before the upgrade |
 
 - **On the wire,** the version is told by the preamble's first field, TLS's application protocol, new paths and headers, and `people=1`. The version of logs, codes, receipts and requests stays 1.
-- **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`.
+- **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v1/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them.
 - **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
 
 ## Compatibility
