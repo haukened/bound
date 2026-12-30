@@ -43,7 +43,7 @@ An unlocked stolen device could enroll an attacker's device or revoke the owner'
 - The recovery key outranks devices. An entry signed by it can undo earlier device-signed entries.
 - If a contact sees two different entries with the same sequence number, sending to that person pauses until a recovery-signed entry resolves it.
 - Contacts are told when a person's devices change.
-- Contacts see each other when they're nearby, once both have added the other. Nobody else nearby is ever shown, and strangers can't tell whose device it is. How contacts recognize each other nearby has yet to be specified.
+- Contacts see each other when they're nearby, once both have added the other. Nobody else nearby is ever shown, and strangers can't tell whose device it is. How contacts recognize each other is [proposed for v0.3](protocol.md#people-nearby).
 - Conflicts can also happen innocently, when two devices make changes while apart. The owner resolves either kind with the recovery key.
 
 **Settling a conflict.** The device shows both versions from where they part, and the owner chooses one and enters the 24 words. The recovery key then signs the first entry of that version, in place of the device that did. Its hash stays the same, so the changes after it remain valid, and every other device adopts that version when it next connects.
@@ -85,8 +85,43 @@ v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([prot
 
 **Being nearby is never enough to create trust.** Signals can be relayed, and a stranger can stand close.
 
+## People in v0.3
+
+> **Proposed, not approved.** Nothing here is built, and it doesn't change v0.1 or v0.2.
+
+"Contact" and "person" mean the same. Apps say "person".
+
+**What each side keeps about the other:** the identity ID, a checked copy of the log, a name, where to send files, and the keys to recognize each other nearby. All of the owner's devices share this list ([decision 0009](decisions/0009-people-list-outside-the-identity-log.md)). An identity can have 100 people.
+
+**What the other person's app can see:** the owner's name, the devices there are and were, when they were added, their public keys and limits, and the address of the relay. Device names stay encrypted.
+
+| What happens | What the other person's app does |
+|---|---|
+| **New name** | Keeps the name that was approved, and offers the new one. So nobody can quietly take the name of somebody else |
+| **Device added** | Says so on the person's screen and in one notification. Later files are for that device too. Sending goes on |
+| **Device added with the recovery key** | The same, but says "with the recovery key", since that can also mean a stolen key |
+| **Device removed** | Stops encrypting for it, refuses its files, and makes new keys for this person |
+| **Recovery key replaced** | Follows the log. The old key no longer counts ([rule 5](protocol.md#identity-log)) |
+| **Two histories** | Stops sending to and accepting from this person, until an entry signed by their recovery key settles it. If both histories have one, the two have to remove and add each other again |
+| **Relay changed or removed** | Uses the new address once a device has heard of it. Files at the old relay expire there |
+| **Everything lost, new identity** | It's a new person. After adding them, the app asks whether they replaced somebody |
+
+The other side hears of any of this only from the person's devices, directly or through a relay. Until then it goes by what it knows, as [described above](#revocation-limits).
+
+**Removing somebody** is the only way to stop them. There's no separate block, because nobody can come back without being added in person again.
+
+- **On this device, at once:** they're no longer recognized nearby, no connection from them is accepted, and their waiting files are gone. Files on their way to them are cancelled where possible.
+- **At the owner's relay, as soon as one device reaches it:** their drop is deleted, with every file in it. Nothing new is accepted, whatever the other devices know.
+- **On the owner's other devices:** when they next connect. Until then one could still see them nearby or accept a file directly.
+- **What stays:** files that were saved, on both sides, with the person's name in History. They also keep the owner's name and device list as they last knew them. A file that's at their relay, and that no device could cancel in time, may still arrive.
+- **They aren't told.** Their files stop with "Not sent, no longer available". Since that can also mean other things, it's a hint, not a message.
+
+**Losing every device.** With a relay, the recovery key brings the people back. The new device makes new keys for each of them, and their apps hear about it as above. Without a relay, everybody has to be added again.
+
+**A thief with an unlocked device** can send to the owner's people as the owner, until the device is removed and they've heard of it. Adding a person needs Face ID, Touch ID or the passcode.
+
 ## Open questions
 
-- How the contact list is backed up. The identity survives losing every device; the contact list does not yet.
-- How contacts are verified when they can't meet in person.
+- How the contact list is backed up. An answer is [proposed for v0.3](#people-in-v03).
+- How contacts are verified when they can't meet in person. [Proposed](decisions/0010-add-people-in-person-only.md): not in v0.3.
 - Whether personal identities need an optional second approval for enrollment.
