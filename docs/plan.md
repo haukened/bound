@@ -240,10 +240,9 @@ In M10 and M11 the core and the apps change the same files of the iPhone and Mac
 | Users swipe the app away before "Sent" | Detect at next launch and offer Resume |
 | Home users can't make a relay reachable | Say so early; provide a hosted-server guide |
 | App Store rejects the license or design | Early TestFlight submission; legal review if one becomes available |
-| Name conflict | Check before public TestFlight |
+| Name conflict | Checked by the owner in December 2026. The name stays |
 
 ## Open questions
 
 1. Who will do the outside security review, and is there a budget?
-2. Is the name final enough to register a bundle ID?
-3. Should the Mac app also go to the App Store?
+2. Should the Mac app also go to the App Store?
