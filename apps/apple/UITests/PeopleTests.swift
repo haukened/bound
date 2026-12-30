@@ -27,6 +27,7 @@ final class PeopleTests: AppTestCase {
         app.buttons["Show my code"].tap()
         XCTAssertTrue(app.staticTexts["Scan with Bound on their phone"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.buttons["Scan their code"].exists)
+        XCTAssertTrue(app.images["Pairing code, changing every 5 seconds"].waitForExistence(timeout: 30))
         capture("73-code")
         app.buttons["Use a code instead"].tap()
         let sam = try OtherDevice(person: "Sam")

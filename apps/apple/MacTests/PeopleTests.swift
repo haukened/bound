@@ -102,7 +102,7 @@ final class PeopleTests: TwoDevicesTestCase {
         pairing.start(.type)
         pairing.typed(digits)
         try await wait(for: "the warning") { self.pairing.stage == .warning(.wrongCode) }
-        XCTAssertEqual(sam.ending, .wrongCode)
+        try await wait(for: "the other's end") { sam.ending == .wrongCode }
         try await take("78-wrong", adding)
 
         // The other way round.
