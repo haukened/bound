@@ -25,9 +25,11 @@ struct InboxSetupView: View {
 
 struct SettingsView: View {
     @AppStorage(Lifetime.setting, store: Lifetime.settings) private var lifetime = Lifetime.week
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         Screen("Settings") {
+            if case .ready(let identity) = model.stage { OwnNameCard(identity: identity) }
             Card {
                 FolderRow(title: "Inbox folder")
                 SaveAutomaticallyRow()

@@ -7,6 +7,8 @@ import XCTest
 @MainActor
 class TwoDevicesTestCase: XCTestCase {
     let network = MemoryNetwork()
+    /// Where codes are used.
+    let table = PairingTable()
     var phone: OtherDevice!
     var model: AppModel!
     var folder: URL!
@@ -16,14 +18,14 @@ class TwoDevicesTestCase: XCTestCase {
         folder = .temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
-        phone = try OtherDevice(setUpAs: "My iPhone")
+        phone = try OtherDevice(setUpAs: "My iPhone", makePairingLink: table.makeLink)
         let vault = Vault(inbox: deviceInbox)
         try await phone.add(
             vault.prepareToJoin(), named: "My Mac",
             // Under a test profile, the key doesn't ask for anyone.
             sign: { try await vault.signChange($0, confirmed: LAContext()) }, save: { try await vault.finish($0, saving: $1) }
         )
-        model = AppModel(makeLink: network.makeLink)
+        model = AppModel(makeLink: network.makeLink, makePairingLink: table.makeLink)
         await model.load()
         try phone.meetOthers(makeLink: network.makeLink)
         try await wait(for: "keys to encrypt files with") { self.phone.hasPrekeys }

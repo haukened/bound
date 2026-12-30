@@ -117,12 +117,41 @@ actor Vault: NearbyStorage, RelayStorage {
 
     /// Removes one of the owner's other devices, and replaces the secret it knew.
     func remove(_ device: Data, confirmed context: LAContext) throws -> Opened {
-        try change(confirmed: context) { try $0.removeDevice(device: device, now: $1) }
+        let opened = try change(confirmed: context) { try $0.removeDevice(device: device, now: $1) }
+        keepPeople(confirmed: context)
+        return opened
     }
 
     /// Changes what one of the owner's other devices may do.
     func limit(_ device: Data, to rules: DeviceRules, confirmed context: LAContext) throws -> Opened {
-        try change(confirmed: context) { try $0.setRules(device: device, rules: rules, now: $1) }
+        let opened = try change(confirmed: context) { try $0.setRules(device: device, rules: rules, now: $1) }
+        keepPeople(confirmed: context)
+        return opened
+    }
+
+    /// Whoever that device had added stays, since the owner is confirming anyway.
+    private func keepPeople(confirmed context: LAContext) {
+        do { try approvePeople(confirmed: context) } catch {
+            // The list of people offers it again.
+            log.error("People not approved", .error(error))
+        }
+    }
+
+    /// Confirms everybody who was added by a device that's removed or has a limit now.
+    func approvePeople(confirmed context: LAContext) throws {
+        let (keys, identity) = try current()
+        guard let pending = try identity.approvePeople(store: openStore(), signer: OwnSigner(keys)) else { return }
+        try pending.finish(store: openStore(), signatures: pending.toSign().map { try keys.signChange($0, confirmed: context) })
+    }
+
+    /// Reads or changes the list of people, with the identity as it's saved now.
+    func withPeople<Result: Sendable>(_ act: @Sendable (Identity, BoundStore, OwnSigner) throws -> Result) throws -> Result {
+        let (keys, identity) = try current()
+        return try act(identity, openStore(), OwnSigner(keys))
+    }
+
+    func exchangePeople(on connection: NearbyConnection) throws -> [NearbyStep] {
+        try connection.exchangePeople(store: openStore(), identity: current().identity)
     }
 
     /// Tells all the owner's devices to use a relay that already let the owner in.

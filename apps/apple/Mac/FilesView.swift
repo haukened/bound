@@ -5,7 +5,7 @@ struct FilesView: View {
     let identity: Identity
     @Environment(AppModel.self) private var model
 
-    enum Destination: Hashable { case devices, settings }
+    enum Destination: Hashable { case devices, people, settings }
 
     var body: some View {
         let files = model.files.inOrder
@@ -23,12 +23,14 @@ struct FilesView: View {
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
                 NavigationLink(value: Destination.devices) { Label("Devices", systemImage: "macbook.and.iphone") }
+                NavigationLink(value: Destination.people) { Label("People", systemImage: "person.2") }
                 NavigationLink(value: Destination.settings) { Label("Settings", systemImage: "slider.horizontal.3") }
             }
         }
         .navigationDestination(for: Destination.self) { destination in
             switch destination {
             case .devices: Screen("Devices") { DeviceCards(identity: identity) } buttons: { AddDeviceButton() }
+            case .people: PeopleView(identity: identity)
             case .settings: SettingsView()
             }
         }

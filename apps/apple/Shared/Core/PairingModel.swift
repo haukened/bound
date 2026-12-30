@@ -3,10 +3,21 @@ import Observation
 
 private let log = Log("pairing")
 
-/// One visit to "Add a device", which may take several attempts.
+/// One visit to "Add a device" or "Add a person", which may take several attempts.
 @MainActor @Observable
 final class PairingModel {
     enum Entry { case scan, type, showCode, showDigits }
+
+    /// What is being added.
+    enum Purpose {
+        case ownDevice
+        /// This device, to an identity on another one.
+        case thisDevice
+        case person
+    }
+
+    /// Something that fills the screen, and leaves no way to go on.
+    enum Warning { case codeUsedTwice, codeForDevice, codeForPerson, wrongCode }
 
     enum Stage: Equatable {
         /// Showing or reading a code, as `entry` says.
@@ -14,9 +25,11 @@ final class PairingModel {
         case connecting
         case askToAdd(name: String, inHardware: Bool)
         case askToJoin(name: String)
+        case askToAddPerson(name: String, isKnown: Bool)
         case waiting(name: String)
         /// The owner is confirming, or something is being saved.
         case working
+        case warning(Warning)
         case ended(PairingEnding)
         /// This device can't use the code, or can't reach the other.
         case problem(AppModel.Problem, opensSettings: Bool = false)
@@ -27,24 +40,29 @@ final class PairingModel {
     /// The text of the QR code on screen, and when it last changed.
     private(set) var code: (text: String, since: Date)?
     private(set) var digits: String?
-    /// The other device.
+    /// The other device or person.
     private(set) var name: String?
-    let isNew: Bool
+    let purpose: Purpose
 
-    private let party: PairingParty
+    private let makeParty: () async throws -> PairingParty
+    private let makeLink: PairingLink.Make
     private let vault: Vault
-    private let finished: () -> Void
+    private let finished: (AddedPerson?) -> Void
+    /// Makes `party`, which is new for every attempt.
+    private var preparing: Task<Void, Never>?
+    private var party: PairingParty?
     private var pairing: Pairing?
-    private var link: PairingLink?
+    private var link: (any PairingCarrier)?
     private var clock: Task<Void, Never>?
     private var port: UInt16?
     private var isListening = false
 
-    init(party: PairingParty, isNew: Bool, vault: Vault, finished: @escaping () -> Void) {
-        self.party = party
-        self.isNew = isNew
-        self.vault = vault
-        self.finished = finished
+    /// `finished` gets the person, if it was one.
+    init(
+        _ purpose: Purpose, vault: Vault, makeLink: @escaping PairingLink.Make = { PairingLink(handle: $0) },
+        makeParty: @escaping () async throws -> PairingParty, finished: @escaping (AddedPerson?) -> Void
+    ) {
+        (self.purpose, self.vault, self.makeLink, self.makeParty, self.finished) = (purpose, vault, makeLink, makeParty, finished)
         #if os(iOS)
         entry = .scan
         #else
@@ -59,6 +77,19 @@ final class PairingModel {
         self.entry = entry
         stage = .code
         name = nil
+        preparing = Task {
+            do {
+                let party = try await makeParty()
+                guard !Task.isCancelled else { return }
+                self.party = party
+                show(entry, for: party)
+            } catch {
+                if !Task.isCancelled { fail("Not added", error) }
+            }
+        }
+    }
+
+    private func show(_ entry: Entry, for party: PairingParty) {
         guard entry == .showCode || entry == .showDigits else { return }
         do {
             let pairing = try entry == .showCode ? Pairing.showCode(party: party) : Pairing.showDigits(party: party)
@@ -72,12 +103,17 @@ final class PairingModel {
     /// The camera saw a QR code. Returns whether it was one of Bound's.
     func scanned(_ text: String) -> Bool {
         guard stage == .code, entry == .scan else { return true }
+        // The camera soon sees it again.
+        guard let party else { return false }
         return use { try Pairing.scanned(party: party, text: text) }
     }
 
     func typed(_ digits: String) {
-        guard stage == .code, entry == .type else { return }
-        _ = use { try Pairing.typed(party: party, digits: digits) }
+        Task {
+            await preparing?.value
+            guard stage == .code, entry == .type, let party else { return }
+            _ = use { try Pairing.typed(party: party, digits: digits) }
+        }
     }
 
     func accept() {
@@ -106,7 +142,11 @@ final class PairingModel {
         } catch CodeError.NewerVersion {
             stage = .problem(.init(title: "Not added, Bound is out of date", detail: "Update Bound on this \(deviceKind)."))
         } catch CodeError.ForPerson {
-            stage = .problem(.init(title: "Not added, code is for a person", detail: nil))
+            log.notice("Code is for a person")
+            warn(.codeForPerson)
+        } catch CodeError.ForDevice {
+            log.notice("Code is for a device")
+            warn(.codeForDevice)
         } catch CodeError.BothSetUp {
             stage = .problem(.init(title: "Not added, both already set up", detail: nil))
         } catch CodeError.NeitherSetUp {
@@ -117,8 +157,8 @@ final class PairingModel {
         return true
     }
 
-    private func begin(_ pairing: Pairing) -> PairingLink {
-        let link = PairingLink { [weak self] event in self?.handle(event, of: pairing) }
+    private func begin(_ pairing: Pairing) -> any PairingCarrier {
+        let link = makeLink { [weak self] event in self?.handle(event, of: pairing) }
         self.pairing = pairing
         self.link = link
         refreshCode()
@@ -135,9 +175,11 @@ final class PairingModel {
     }
 
     private func stop() {
+        preparing?.cancel()
         clock?.cancel()
         link?.stop()
-        (pairing, link, clock, port, code, digits) = (nil, nil, nil, nil, nil, nil)
+        (preparing, party, pairing, link, clock) = (nil, nil, nil, nil, nil)
+        (port, code, digits) = (nil, nil, nil)
         isListening = false
     }
 
@@ -190,8 +232,9 @@ final class PairingModel {
             case .askToJoin(let name):
                 self.name = name
                 stage = .askToJoin(name: name)
-            // Only when adding a person, which has no screens yet.
-            case .askToAddPerson: break
+            case .askToAddPerson(let name, let isKnown):
+                self.name = name
+                stage = .askToAddPerson(name: name, isKnown: isKnown)
             case .waitFor(let name):
                 self.name = name
                 stage = .waiting(name: name)
@@ -202,8 +245,13 @@ final class PairingModel {
                 finish()
             case .ended(let ending):
                 log.notice("Ended", .state(ending))
-                stop()
-                stage = .ended(ending)
+                switch ending {
+                case .codeUsedTwice: warn(.codeUsedTwice)
+                case .wrongCode: warn(.wrongCode)
+                default:
+                    stop()
+                    stage = .ended(ending)
+                }
             }
         }
     }
@@ -212,7 +260,7 @@ final class PairingModel {
         stage = .working
         Task {
             do {
-                let context = try await confirmOwner(isNew ? "add this \(deviceKind)" : "add \(name ?? "a device")")
+                let context = try await confirmOwner(purpose == .thisDevice ? "add this \(deviceKind)" : "add \(name ?? "a device")")
                 run(try pairing.signed(signature: await vault.signChange(bytes, confirmed: context)), of: pairing)
             } catch {
                 giveUp(on: pairing, error)
@@ -233,7 +281,7 @@ final class PairingModel {
 
     private func finish() {
         // A new device's last message must still arrive, so its connection closes a little later.
-        let link = link
+        let (link, person) = (link, pairing?.addedPerson())
         self.link = nil
         pairing = nil
         clock?.cancel()
@@ -241,7 +289,12 @@ final class PairingModel {
             try? await Task.sleep(for: .seconds(5))
             link?.stop()
         }
-        finished()
+        finished(person)
+    }
+
+    private func warn(_ warning: Warning) {
+        stop()
+        stage = .warning(warning)
     }
 
     private func giveUp(on pairing: Pairing, _ error: Error) {

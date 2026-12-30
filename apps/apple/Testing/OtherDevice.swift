@@ -4,29 +4,36 @@ import Foundation
 @testable import Bound
 #endif
 
-/// A second device for the app to pair with. It uses the app's own core and networking, but
-/// software keys, and says yes to everything.
+/// A second device for the app to pair with, the owner's or somebody else's. It uses the app's own core
+/// and networking, but software keys, and says yes to everything unless told otherwise.
 @MainActor
 final class OtherDevice {
     private(set) var ending: PairingEnding?
     private(set) var finished = false
     private(set) var askedAbout: String?
+    /// What its user does when asked about somebody.
+    enum Answer { case yes, no, wait }
+    var answer = Answer.yes
+    /// Whether it leaves at the worst moment, when the app has saved a person and this device hasn't.
+    var leavesBeforeSaving = false
 
     private let keys: [P256.Signing.PrivateKey]
     private let agreement = P256.KeyAgreement.PrivateKey()
     private let store: BoundStore
-    private var identity: Identity?
+    private var identity: Identity? { didSet { storage.identity = identity } }
     private var secrets: [NewSecret] = []
     private var nearby: Nearby?
     private var relay: RelayLink?
     private lazy var storage = Storage(store: store, folder: folder, agreement: agreement)
     private let folder: URL
     private var pairing: Pairing?
-    private var link: PairingLink?
+    private var link: (any PairingCarrier)?
+    private let makePairingLink: PairingLink.Make
     private var clock: Task<Void, Never>?
 
     /// Not set up yet, unless `named` says what it's called on an identity of its own.
-    init(setUpAs name: String? = nil) throws {
+    init(setUpAs name: String? = nil, makePairingLink: @escaping PairingLink.Make = { PairingLink(handle: $0) }) throws {
+        self.makePairingLink = makePairingLink
         keys = [P256.Signing.PrivateKey(), P256.Signing.PrivateKey()]
         folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -35,6 +42,7 @@ final class OtherDevice {
             let change = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000).change
             secrets = [change.newSecret()!]
             identity = try change.finish(store: store, signature: sign(change.toSign()))
+            storage.identity = identity
         }
     }
 
@@ -42,23 +50,111 @@ final class OtherDevice {
     func showDigits(name: String = "My Mac") throws -> String {
         let party = try identity.map { try PairingParty.existing(identity: $0) } ?? PairingParty.newDevice(keys: publicKeys, name: name)
         let pairing = try Pairing.showDigits(party: party)
-        let link = PairingLink { [weak self] in self?.handle($0) }
+        try listen(for: pairing)
+        return pairing.digits()!
+    }
+
+    /// Somebody else, whose device this is.
+    convenience init(person name: String, makePairingLink: @escaping PairingLink.Make = { PairingLink(handle: $0) }) throws {
+        try self.init(setUpAs: "Phone", makePairingLink: makePairingLink)
+        try call(themselves: name)
+    }
+
+    func call(themselves name: String) throws { try identity!.setOwnName(store: store, signer: Signer(key: keys[0]), name: name) }
+
+    /// Shows a typed code for adding a person, and returns it.
+    func showDigitsToPerson() throws -> String {
+        let pairing = try Pairing.showDigits(party: person())
+        try listen(for: pairing)
+        return pairing.digits()!
+    }
+
+    /// Shows a QR code for adding a person, and returns its text as it is now.
+    func showCodeToPerson() throws -> String {
+        let pairing = try Pairing.showCode(party: person())
+        try listen(for: pairing)
+        return pairing.codeText(addresses: [])!
+    }
+
+    /// The text of a QR code for adding one of the owner's devices. Nobody listens.
+    func codeForDevice() throws -> String { try Pairing.showCode(party: .existing(identity: identity!)).codeText(addresses: [])! }
+
+    /// Uses the digits or the QR code that the app shows for adding a person.
+    func type(_ digits: String) throws { try find(with: Pairing.typed(party: person(), digits: digits)) }
+    func scan(_ text: String) throws { try find(with: Pairing.scanned(party: person(), text: text)) }
+
+    /// Answers the question it was asked, after waiting.
+    func agree() { run(pairing!.accept(now: UInt64(Date.now.timeIntervalSince1970))) }
+
+    /// What this device knows about people.
+    var people: People? { try? identity?.people(store: store, signer: Signer(key: keys[0])) }
+    /// Renames somebody, or removes them.
+    func rename(_ person: Data, to name: String) throws {
+        try identity!.renamePerson(store: store, signer: Signer(key: keys[0]), person: person, name: name)
+        tellOthers()
+    }
+    func remove(_ person: Data) throws {
+        try identity!.removePerson(store: store, signer: Signer(key: keys[0]), person: person)
+        tellOthers()
+    }
+
+    private func tellOthers() { if let identity { nearby?.use(identity, signer: Signer(key: keys[0]), transfers: storage.kept) } }
+
+    /// Each attempt needs a new one.
+    private func person() throws -> PairingParty { try .person(identity: identity!, store: store, signer: Signer(key: keys[0])) }
+
+    private func listen(for pairing: Pairing) throws {
+        let link = start(pairing)
+        try link.listen(as: pairing.serviceName()!, bluetooth: nil)
+    }
+
+    private func find(with pairing: Pairing) {
+        start(pairing).find(at: pairing.nearbyAddresses(networks: attachedNetworks()), bluetooth: nil) { pairing.mayBeOther(serviceName: $0) }
+    }
+
+    private func start(_ pairing: Pairing) -> any PairingCarrier {
+        clock?.cancel()
+        link?.stop()
+        (finished, ending, askedAbout) = (false, nil, nil)
+        let link = makePairingLink { [weak self] in self?.handle($0) }
         (self.pairing, self.link) = (pairing, link)
-        try link.listen(as: pairing.serviceName()!)
         clock = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 self?.run(pairing.tick())
             }
         }
-        return pairing.digits()!
+        return link
+    }
+
+    /// Adds another device of the same owner, without a network in between.
+    func addDevice(_ other: OtherDevice, named name: String) async throws {
+        try await add(other.publicKeys, named: name, sign: other.sign) { pairing, new in
+            other.secrets += new
+            return try pairing.save(store: other.store)
+        }
+        try load()
+    }
+
+    /// Adds somebody without a network in between, or adds them again.
+    func add(_ other: OtherDevice) async throws {
+        try await add(other.person(), sign: other.sign) { pairing, _ in try pairing.save(store: other.store) }
+    }
+
+    /// Adds whoever uses the app. `sign` and `save` do that device's part.
+    func add(_ other: PairingParty, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
+        let mine = try Pairing.showDigits(party: person())
+        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!), sign: sign, save: save)
     }
 
     /// Adds a new device without a network in between. `sign` and `save` do that device's part.
     func add(_ keys: DeviceKeys, named name: String, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: PairingParty.existing(identity: identity!))
-        let theirs = try Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!)
-        pairing = mine
+        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!), sign: sign, save: save)
+    }
+
+    private func connect(_ mine: Pairing, with theirs: Pairing, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
+        (pairing, finished, ending) = (mine, false, nil)
         var forMe = mine.opened(connection: 1), forThem = theirs.opened(connection: 1)
         while !forMe.isEmpty || !forThem.isEmpty {
             if !forMe.isEmpty {
@@ -178,6 +274,12 @@ final class OtherDevice {
         identity = try store.identity(keys: publicKeys, secrets: (secrets + storage.secrets).map(\.bytes))
     }
 
+    /// Leaves the local network, until it meets the others again.
+    func goAway() {
+        nearby?.stop()
+        nearby = nil
+    }
+
     func stop() {
         nearby?.stop()
         relay?.stop()
@@ -207,12 +309,16 @@ final class OtherDevice {
         case .close(let connection): link?.close(connection)
         case .askToAdd(let name, _), .askToJoin(let name), .askToAddPerson(let name, _):
             askedAbout = name
+            guard answer == .yes else { return answer == .no ? pairing.cancel() : [] }
             return pairing.accept(now: UInt64(Date.now.timeIntervalSince1970))
         case .sign(let bytes): return pairing.signed(signature: try! sign(bytes))
         case .save(let new):
+            if leavesBeforeSaving { return pairing.cancel() }
             secrets += new
             return try! pairing.save(store: store)
-        case .finished: finished = true
+        case .finished:
+            finished = true
+            tellOthers()
         case .ended(let ending): self.ending = ending
         case .hideCode, .waitFor: break
         }
@@ -244,6 +350,7 @@ private final class Patient: SealingProgress {
 @MainActor
 private final class Storage: NearbyStorage, RelayStorage {
     let store: BoundStore
+    var identity: Identity?
     /// How many batches of prekeys came.
     private(set) var batches = 0
     let kept: Transfers
@@ -313,6 +420,9 @@ private final class Storage: NearbyStorage, RelayStorage {
     func save(_ connection: RelayConnection, secrets: [SealedOwnerSecret]) throws {
         try open(secrets)
         try connection.save(store: store)
+    }
+    func exchangePeople(on connection: NearbyConnection) throws -> [NearbyStep] {
+        try identity.map { try connection.exchangePeople(store: store, identity: $0) } ?? []
     }
     func noteConflict(on connection: RelayConnection) throws { try connection.noteConflict(store: store) }
     func noteConflict(on connection: NearbyConnection) throws { try connection.noteConflict(store: store) }

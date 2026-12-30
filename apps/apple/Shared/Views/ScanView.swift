@@ -10,6 +10,8 @@ struct ScanView<Cancel: View>: View {
     /// Returns whether to stop.
     let found: (String) -> Bool
     let enterCode: () -> Void
+    /// Offers to show a code instead.
+    var showCode: (() -> Void)?
     @ViewBuilder let cancel: Cancel
     @Environment(\.openURL) private var openURL
     @State private var allowed: Bool?
@@ -30,12 +32,31 @@ struct ScanView<Cancel: View>: View {
             if allowed == false {
                 Button("Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }.buttonStyle(.boundMain)
             }
+            if let showCode { Button("Show my code", action: showCode).buttonStyle(.boundSoft) }
             Button("Enter code") { enterCode() }.buttonStyle(.boundSoft)
             cancel
         }
         .task { allowed = await AVCaptureDevice.requestAccess(for: .video) }
+        #if DEBUG
+        .task(id: allowed) { if allowed == true { await ScannedInTest.useOnce(found) } }
+        #endif
     }
 }
+
+#if DEBUG
+/// The simulator has no camera, so a test says what it sees.
+@MainActor
+private enum ScannedInTest {
+    private static var text = ProcessInfo.processInfo.environment["BOUND_TEST_SCAN"]
+
+    static func useOnce(_ found: (String) -> Bool) async {
+        while let seen = text, !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled, found(seen) { text = nil }
+        }
+    }
+}
+#endif
 
 private struct Camera: UIViewRepresentable {
     /// Returns whether to stop.

@@ -16,6 +16,8 @@ protocol NearbyStorage: Sendable {
     func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) async throws -> [NearbyStep]
     /// Moves a file that arrived to where the owner keeps them.
     func place(_ file: ArrivedFile, on connection: NearbyConnection) async throws -> [NearbyStep]
+    /// Takes in the list of people if it arrived, and sends this device's if the other lacks it.
+    func exchangePeople(on connection: NearbyConnection) async throws -> [NearbyStep]
 }
 
 /// A file that's here and genuine.
@@ -141,6 +143,8 @@ final class Nearby {
         let isSame = self.identity?.version() == identity.version()
         (self.identity, self.signer, self.transfers) = (identity, signer, transfers)
         guard link != nil else { return start() }
+        // Whoever stays connected hears what changed about people.
+        defer { for (number, session) in sessions { exchangePeople(on: number, session.connection) } }
         guard !isSame else { return }
         // Tells everyone what changed, except the device that it came from.
         let kept = sessions.filter { $0.key == source }
@@ -319,6 +323,10 @@ final class Nearby {
         }
     }
 
+    private func exchangePeople(on number: UInt64, _ connection: NearbyConnection) {
+        add(on: number) { [storage] in try await storage.exchangePeople(on: connection) }
+    }
+
     private func update() {
         let found = Set(tried.values.compactMap { $0 }).union(sessions.values.compactMap(\.device))
         if found != devices { devices = found }
@@ -340,6 +348,7 @@ final class Nearby {
                 update()
                 note(session.connection)
                 add(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
+                exchangePeople(on: number, session.connection)
                 add(on: number) { try session.connection.updateTransfers() }
             case .otherIsCurrent: note(session.connection)
             case .conflict:
@@ -353,8 +362,11 @@ final class Nearby {
                     try await storage.keepPrekeys(from: session.connection)
                     return []
                 }
-            // The screens for people aren't there yet.
-            case .peopleArrived, .peopleChanged, .readyWithPerson, .askTheirRelay: break
+            case .peopleArrived: exchangePeople(on: number, session.connection)
+            // Afterwards, `use` tells the others.
+            case .peopleChanged: Task { await changed() }
+            // The app doesn't connect to people yet.
+            case .readyWithPerson, .askTheirRelay: break
             case .transfersChanged: moved(nil)
             case .openFileKey(let key):
                 add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }

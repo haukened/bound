@@ -70,6 +70,7 @@ private struct MainTabs: View {
     var body: some View {
         TabView {
             Tab("Home", systemImage: "house") { DeviceNavigation { HomeView(identity: identity) } }
+            Tab("People", systemImage: "person.2") { DeviceNavigation { PeopleView(identity: identity) } }
             Tab("History", systemImage: "clock") { DeviceNavigation { HistoryView(identity: identity) } }
             Tab("You", systemImage: "person") { DeviceNavigation { YouView(identity: identity) } }
         }
@@ -126,6 +127,7 @@ private struct YouView: View {
 
     var body: some View {
         Screen("You") {
+            OwnNameCard(identity: identity)
             VStack(alignment: .leading, spacing: Space.small) {
                 Text("Devices").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 DeviceCards(identity: identity)

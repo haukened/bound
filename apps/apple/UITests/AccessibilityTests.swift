@@ -14,6 +14,70 @@ final class AccessibilityTests: AppTestCase {
         try visitScreens()
     }
 
+    func testPeople() throws { try visitPeople() }
+
+    func testPeopleWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitPeople()
+    }
+
+    private func visitPeople() throws {
+        createIdentity()
+        app.buttons["Later"].tap()
+        app.tabBars.buttons["People"].tap()
+        XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
+        audit("no-people")
+        app.buttons["Add a person"].tap()
+        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 30))
+        audit("own-name")
+        giveOwnName()
+        allowCamera()
+        audit("person-scan")
+        reach(app.buttons["Show my code"]).tap()
+        XCTAssertTrue(app.staticTexts["Scan with Bound on their phone"].waitForExistence(timeout: 30))
+        audit("person-code")
+        app.buttons["Use a code instead"].tap()
+        let sam = try OtherDevice(person: "Sam"), other = try OtherDevice(person: "Sam")
+        defer { sam.stop(); other.stop() }
+        let digits = shownDigits()
+        audit("person-digits")
+        try sam.type(digits)
+        XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
+        audit("person-ask")
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 30))
+        audit("person-added")
+        app.buttons["Done"].tap()
+
+        app.buttons["Add a person"].tap()
+        try type(other.showDigitsToPerson())
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.buttons["Keep both"].waitForExistence(timeout: 30))
+        audit("person-replaced")
+        app.buttons["Keep both"].tap()
+        XCTAssertTrue(person("Sam").waitForExistence(timeout: 30))
+        audit("people")
+        person("Sam").tap()
+        XCTAssertTrue(app.buttons["Name, Sam"].waitForExistence(timeout: 30))
+        audit("person")
+        app.buttons["Name, Sam"].tap()
+        XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 30))
+        audit("person-name")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+
+        XCTAssertTrue(app.buttons["Add a person"].waitForExistence(timeout: 30))
+        app.buttons["Add a person"].tap()
+        let wrong = try sam.showDigitsToPerson()
+        type(wrong.dropLast() + (wrong.last == "0" ? "1" : "0"))
+        XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
+        audit("warning")
+        XCTAssertEqual(problems, [])
+    }
+
     private func visitScreens() throws {
         app.launch()
         XCTAssertTrue(app.buttons["Set up"].waitForExistence(timeout: 30))

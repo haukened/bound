@@ -31,8 +31,16 @@ final class AppModel {
     private(set) var busy = false
     var problem: Problem?
 
-    /// Adding a device, while that's on screen.
+    /// Adding a device or a person, while that's on screen.
     private(set) var pairing: PairingModel?
+    /// The people the owner added, and what they call the owner.
+    private(set) var people: People?
+    /// Asks what people should call the owner, before the first one is added.
+    private(set) var asksOwnName = false
+    /// Somebody who was just added.
+    private(set) var addedPerson: AddedPerson?
+    /// How many changes to each person's devices the owner has seen.
+    private var seenChanges = SeenChanges.saved { didSet { if seenChanges != oldValue { SeenChanges.saved = seenChanges } } }
     /// The last step of setting up, after the owner's second device was added.
     private(set) var offersRelay = false
     /// This device just got the owner's identity back.
@@ -50,8 +58,10 @@ final class AppModel {
     /// A device that was added while there were others, one of which it may have replaced.
     private(set) var justAdded: DeviceInfo?
     private var hasLoaded = false
+    private let makePairingLink: PairingLink.Make
 
-    init(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }) {
+    init(makeLink: @escaping Nearby.MakeLink = { NearbyLink(handle: $0) }, makePairingLink: @escaping PairingLink.Make = { PairingLink(handle: $0) }) {
+        self.makePairingLink = makePairingLink
         let vault = Vault(inbox: deviceInbox)
         self.vault = vault
         weak var model: AppModel?
@@ -194,13 +204,14 @@ final class AppModel {
             return problem = Problem(title: "Not added, \(mostDevices()) devices at most", detail: "Remove one that you no longer use.")
         }
         guard case .ready(let identity) = stage, let party = try? PairingParty.existing(identity: identity) else { return }
-        startPairing(party, isNew: false, isSetup: !identity.hadOthers())
+        startPairing(.ownDevice, isSetup: !identity.hadOthers()) { party }
     }
 
     /// Adds this device to an identity on another one.
     func join(named name: String) async {
         await run("Not added") {
-            self.startPairing(try PairingParty.newDevice(keys: await self.vault.prepareToJoin(), name: name), isNew: true)
+            let party = try PairingParty.newDevice(keys: await self.vault.prepareToJoin(), name: name)
+            self.startPairing(.thisDevice) { party }
         }
     }
 
@@ -316,22 +327,104 @@ final class AppModel {
         }
     }
 
+    func addPerson() {
+        guard case .ready(let identity) = stage, identity.canChangeDevices() else { return }
+        guard !isInConflict else { return problem = Problem(title: "Sending paused, devices changed twice", detail: nil) }
+        guard people?.ownName != nil else { return asksOwnName = true }
+        startPairing(.person) { [vault] in
+            try await vault.withPeople { try PairingParty.person(identity: $0, store: $1, signer: $2) }
+        }
+    }
+
+    /// Changes what other people call the owner. Goes on with adding somebody, if that asked for it.
+    func setOwnName(_ name: String) async -> Bool {
+        let isChanged = await changePeople("Not saved") { try $0.setOwnName(store: $1, signer: $2, name: name) }
+        if isChanged, asksOwnName {
+            asksOwnName = false
+            addPerson()
+        }
+        return isChanged
+    }
+
+    func stopAskingOwnName() { asksOwnName = false }
+
+    /// Calls a person something else on the owner's devices, or by their own name again.
+    func rename(_ person: PersonInfo, to name: String?) async -> Bool {
+        await changePeople("Not saved") { try $0.renamePerson(store: $1, signer: $2, person: person.id, name: name) }
+    }
+
+    func useNewName(of person: PersonInfo) async {
+        _ = await changePeople("Not saved") { try $0.useNewName(store: $1, signer: $2, person: person.id) }
+    }
+
+    /// It takes no Face ID, Touch ID or passcode, so that it's quick.
+    func remove(_ person: PersonInfo) async -> Bool {
+        await changePeople("Not removed") { try $0.removePerson(store: $1, signer: $2, person: person.id) }
+    }
+
+    /// Keeps everybody who was added by a device that's gone or limited now.
+    func approvePeople() async {
+        await run("Not kept") {
+            let context = try await confirmOwner("keep these people")
+            try await self.vault.approvePeople(confirmed: context)
+            await self.load()
+        }
+    }
+
+    func finishAddingPerson() { addedPerson = nil }
+
+    /// Whether a person has a new device that the owner hasn't seen yet.
+    func hasNewDevice(_ person: PersonInfo) -> Bool {
+        person.changes.dropFirst(seenChanges[person.id] ?? .max).contains { $0.kind == .added || $0.kind == .addedWithRecoveryKey }
+    }
+
+    func sawChanges(of person: PersonInfo) {
+        if seenChanges[person.id] != nil { seenChanges[person.id] = person.changes.count }
+    }
+
+    private func changePeople(_ failure: StaticString, _ act: @escaping @Sendable (Identity, BoundStore, OwnSigner) throws -> Void) async -> Bool {
+        var isDone = false
+        await run(failure) {
+            try await self.vault.withPeople(act)
+            await self.load()
+            isDone = true
+        }
+        return isDone
+    }
+
+    /// Also makes new keys for people if a device was removed, so it comes before the other devices hear
+    /// about that.
+    private func loadPeople() async {
+        do {
+            let people = try await vault.withPeople { try $0.people(store: $1, signer: $2) }
+            // What was there from the start isn't news.
+            seenChanges = Dictionary(uniqueKeysWithValues: people.people.map { ($0.id, seenChanges[$0.id] ?? $0.changes.count) })
+            self.people = people
+        } catch {
+            log.error("People not listed", .error(error))
+        }
+    }
+
     /// The new device didn't replace another, or the owner has removed that one.
     func finishAdding() { justAdded = nil }
 
     func stopPairing() {
-        pairing?.cancel()
+        guard let stopped = pairing else { return }
+        stopped.cancel()
         pairing = nil
+        // The device or person may be saved already.
+        if stopped.purpose != .thisDevice { Task { await load() } }
     }
 
-    private func startPairing(_ party: PairingParty, isNew: Bool, isSetup: Bool = false) {
+    private func startPairing(_ purpose: PairingModel.Purpose, isSetup: Bool = false, _ makeParty: @escaping () async throws -> PairingParty) {
         var before: Set<Data> = []
         if case .ready(let identity) = stage { before = Set(identity.devices().map(\.id)) }
-        pairing = PairingModel(party: party, isNew: isNew, vault: vault) { [weak self] in
+        pairing = PairingModel(purpose, vault: vault, makeLink: makePairingLink, makeParty: makeParty) { [weak self] person in
             Task {
                 await self?.load()
+                self?.addedPerson = person
                 // This device and one other could hardly have been replaced.
-                if !isNew, before.count > 1, case .ready(let identity) = self?.stage {
+                if purpose == .ownDevice, before.count > 1, case .ready(let identity) = self?.stage {
                     self?.justAdded = identity.devices().first { !before.contains($0.id) }
                 }
                 guard let self else { return }
@@ -385,8 +478,10 @@ final class AppModel {
         recoveryKeySaved = opened.recoveryKeySaved
         guard !opened.identity.isRemoved() else {
             disconnect()
+            (people, addedPerson, asksOwnName) = (nil, nil, false)
             return stage = .removed
         }
+        await loadPeople()
         stage = .ready(opened.identity)
         await files.refresh()
         if let signer = try? await vault.signer(), !inBackground { relay.use(opened.identity, signer: signer) }
@@ -422,6 +517,15 @@ final class AppModel {
             log.error(failure, .error(error))
             return Problem(title: "\(failure)", detail: "Restart this \(deviceKind), then try again.")
         }
+    }
+}
+
+private enum SeenChanges {
+    private static let key = "seenChanges" + (profile.map { "-\($0)" } ?? "")
+
+    static var saved: [Data: Int] {
+        get { (UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]).reduce(into: [:]) { $0[Data(base64Encoded: $1.key) ?? Data()] = $1.value } }
+        set { UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: newValue.map { ($0.key.base64EncodedString(), $0.value) }), forKey: key) }
     }
 }
 
