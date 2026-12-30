@@ -6,6 +6,7 @@ struct PairingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         screen.onChange(of: scenePhase) {
@@ -95,11 +96,9 @@ struct PairingView: View {
                     if let code = pairing.code { MovingCode(text: code.text, since: code.since) } else { Color.clear }
                 }
                 .frame(maxWidth: .infinity, minHeight: 320)
+                if textSize.isAccessibilitySize { codeInstead }
             } buttons: {
-                #if os(iOS)
-                Button("Scan their code") { pairing.start(.scan) }.buttonStyle(.boundSoft)
-                #endif
-                Button("Use a code instead") { pairing.start(.showDigits) }.buttonStyle(.boundSoft)
+                if !textSize.isAccessibilitySize { codeInstead }
                 cancel
             }
         case .showDigits:
@@ -108,15 +107,28 @@ struct PairingView: View {
                     .font(.system(size: 64, weight: .semibold).monospacedDigit())
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: 240)
+                    .frame(maxWidth: .infinity, minHeight: textSize.isAccessibilitySize ? 96 : 240)
                     .accessibilityLabel((pairing.digits ?? "").map(String.init).joined(separator: " "))
                     .accessibilityIdentifier("digits")
+                if textSize.isAccessibilitySize { digitsInstead }
             } buttons: {
-                Button("Show a QR code") { pairing.start(.showCode) }.buttonStyle(.boundSoft)
-                Button("Enter a code") { pairing.start(.type) }.buttonStyle(.boundSoft)
+                if !textSize.isAccessibilitySize { digitsInstead }
                 cancel
             }
         }
+    }
+
+    // With very large text these go below the code, which they'd otherwise push off the screen.
+    @ViewBuilder private var codeInstead: some View {
+        #if os(iOS)
+        Button("Scan their code") { pairing.start(.scan) }.buttonStyle(.boundSoft)
+        #endif
+        Button("Use a code instead") { pairing.start(.showDigits) }.buttonStyle(.boundSoft)
+    }
+
+    @ViewBuilder private var digitsInstead: some View {
+        Button("Show a QR code") { pairing.start(.showCode) }.buttonStyle(.boundSoft)
+        Button("Enter a code") { pairing.start(.type) }.buttonStyle(.boundSoft)
     }
 
     private var cancel: some View {

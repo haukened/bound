@@ -36,10 +36,14 @@ final class AccessibilityTests: AppTestCase {
         reach(app.buttons["Show my code"]).tap()
         XCTAssertTrue(app.staticTexts["Scan with Bound on their phone"].waitForExistence(timeout: 30))
         audit("person-code")
-        app.buttons["Use a code instead"].tap()
+        // With large text it's behind "Cancel" at first, which counts as within reach.
+        let digitsButton = app.buttons["Use a code instead"]
+        if digitsButton.frame.maxY > app.buttons["Cancel"].frame.minY { app.swipeUp() }
+        digitsButton.tap()
         let sam = try OtherDevice(person: "Sam"), other = try OtherDevice(person: "Sam")
         defer { sam.stop(); other.stop() }
         let digits = shownDigits()
+        XCTAssertTrue(app.staticTexts["digits"].isHittable)
         audit("person-digits")
         try sam.type(digits)
         XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
@@ -136,6 +140,8 @@ final class AccessibilityTests: AppTestCase {
             // contrast. The colours are the same at every size.
             let isLarge = !app.launchArguments.isEmpty
             try app.performAccessibilityAudit(for: isLarge ? .all.subtracting(.contrast) : .all) { issue in
+                // A button that can't be used yet is meant to look faint.
+                if issue.auditType == .contrast, issue.element?.isEnabled == false { return true }
                 self.problems.append("\(screen): \(issue.compactDescription) \(issue.element?.label ?? "")")
                 // All of them are reported at the end.
                 return true
