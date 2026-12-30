@@ -14,8 +14,11 @@ final class SystemUploads: NSObject {
     static let shared = SystemUploads()
 
     /// A part is done. Without a status there was no answer. The last number is how many parts of the
-    /// same file are left.
-    var finished: (_ transfer: Data, _ part: UInt64, _ status: UInt16?, _ body: Data, _ left: Int) -> Void = { _, _, _, _, _ in }
+    /// same file are left. Each relay hears only of its own, by its `RelayCarrier.mark`, and says whether
+    /// it's connected.
+    var finished: [Data?: (_ transfer: Data, _ part: UInt64, _ status: UInt16?, _ body: Data, _ left: Int) -> Bool] = [:]
+    /// A file didn't get there, and nobody was connected to hear it.
+    var failedWhileClosed: () -> Void = {}
     /// The same for a download. If the status is 200, the part is in its place.
     var downloaded: (_ transfer: Data, _ part: UInt64, _ status: UInt16?, _ left: Int) -> Void = { _, _, _, _ in }
     /// How many bytes of a file still have to go or come.
@@ -28,6 +31,13 @@ final class SystemUploads: NSObject {
     private struct File: Hashable {
         let transfer: Data
         let isSending: Bool
+        /// Which other person's relay it goes to. The owner's has none.
+        let place: Data?
+    }
+    /// An upload that iOS is busy with.
+    struct Upload: Hashable {
+        let transfer: Data
+        let place: Data?
     }
     private struct Part {
         let task: URLSessionTask
@@ -52,23 +62,28 @@ final class SystemUploads: NSObject {
     private static let settings = UserDefaults(suiteName: appGroup)
     private let isInShareSheet = Bundle.main.bundleURL.pathExtension == "appex"
     private static func busyKey(_ inShareSheet: Bool) -> String { namesKey + (inShareSheet ? "-share" : "-app") }
-    private static func noted(_ inShareSheet: Bool) -> [Data] {
-        (settings?.stringArray(forKey: busyKey(inShareSheet)) ?? []).compactMap { Data(base64Encoded: $0) }
+    private static func noted(_ inShareSheet: Bool) -> [Upload] {
+        (settings?.stringArray(forKey: busyKey(inShareSheet)) ?? []).compactMap { noted in
+            let words = noted.split(separator: " ").map { Data(base64Encoded: String($0)) }
+            return words.first?.map { Upload(transfer: $0, place: words.count > 1 ? words[1] : nil) }
+        }
     }
     private static var names: [String] {
         get { settings?.stringArray(forKey: namesKey) ?? [] }
         set { settings?.set(newValue, forKey: namesKey) }
     }
 
-    private var uploading: Set<Data> { Set(busy.keys.filter(\.isSending).map(\.transfer)) }
+    private var uploading: Set<Upload> { Set(busy.keys.filter(\.isSending).map { Upload(transfer: $0.transfer, place: $0.place) }) }
+
+    func isUploading(_ transfer: Data) -> Bool { busy.keys.contains { $0.isSending && $0.transfer == transfer } }
 
     private func note() {
         let all = isInShareSheet ? uploading.union(earlier) : uploading
-        Self.settings?.set(all.map { $0.base64EncodedString() }, forKey: Self.busyKey(isInShareSheet))
+        Self.settings?.set(all.map { [$0.transfer, $0.place].compactMap { $0?.base64EncodedString() }.joined(separator: " ") }, forKey: Self.busyKey(isInShareSheet))
     }
 
     /// The files that iOS is still busy with, from this launch or an earlier one.
-    func transfers() async -> (uploads: [Data], downloads: [Data]) {
+    func transfers() async -> (uploads: [Upload], downloads: [Data]) {
         if isInShareSheet { return (Array(uploading.union(earlier).union(Self.noted(false))), []) }
         for name in Self.names where !own.values.contains(name) {
             let session = session(name)
@@ -93,26 +108,42 @@ final class SystemUploads: NSObject {
         busy.filter { file, parts in !file.isSending && parts.values.contains { ($0.task.earliestBeginDate ?? .distantPast) > .now } }.map(\.key)
     }
 
-    /// The owner opened Bound. Says whether something was waiting for that.
-    func opened() -> Bool {
-        isWoken = false
+    /// The same for uploads. Those that only give somebody nearby a head start don't count.
+    private var delayedUploads: [File] {
+        busy.filter { file, parts in
+            file.isSending && parts.values.contains { Self.words(of: $0.task).last == Self.late[...] && ($0.task.earliestBeginDate ?? .distantPast) > .now }
+        }.map(\.key)
+    }
+    private nonisolated static let late = "late"
+
+    /// Takes back what waits only because iOS had woken Bound, once this relay can be reached. Until then iOS
+    /// keeps it, as it may get there without Bound. Says whether there was any, so that it's handed over again.
+    func takeBackDelayed(from place: Data?) -> Bool {
+        let delayed = isWoken ? [] : delayedUploads.filter { $0.place == place }
+        for file in delayed { takeBack(file.transfer, from: place) }
         return !delayed.isEmpty
     }
 
-    func handOver(_ uploads: [RelayUpload], of transfer: Data, notBefore: Date, allowsCellular: Bool) {
+    /// The owner opened Bound. Says whether something of the owner's relay was waiting for that.
+    func opened() -> Bool {
+        isWoken = false
+        return !delayed.isEmpty || delayedUploads.contains { $0.place == nil }
+    }
+
+    func handOver(_ uploads: [RelayUpload], of transfer: Data, to place: Data?, notBefore: Date, allowsCellular: Bool) {
         let session = ownSession(isSending: true)
         for upload in uploads {
             guard let request = request("PUT", upload.url, upload.proof, as: "Bound-Part", allowsCellular) else { continue }
             let task = session.uploadTask(with: request, fromFile: URL(filePath: upload.path))
             task.countOfBytesClientExpectsToSend = Int64(clamping: upload.bytes)
-            start(task, File(transfer: transfer, isSending: true), upload.part, upload.bytes, notBefore: notBefore)
+            start(task, File(transfer: transfer, isSending: true, place: place), upload.part, upload.bytes, place: place?.base64EncodedString(), notBefore: notBefore)
         }
         log.debug("Handed over", .file(transfer), .number(uploads.count))
     }
 
     func handOver(_ downloads: [RelayDownload], of transfer: Data, allowsCellular: Bool) {
         let session = ownSession(isSending: false)
-        let file = File(transfer: transfer, isSending: false)
+        let file = File(transfer: transfer, isSending: false, place: nil)
         var last: UInt64?
         for download in downloads {
             // It came while the relay was asked.
@@ -140,7 +171,10 @@ final class SystemUploads: NSObject {
     }
 
     private func start(_ task: URLSessionTask, _ file: File, _ part: UInt64, _ bytes: UInt64, place: String? = nil, notBefore: Date = .distantPast) {
-        task.taskDescription = ([file.transfer.base64EncodedString(), "\(part)"] + (place.map { [$0] } ?? [])).joined(separator: " ")
+        // Base64 has no "-".
+        let isLate = isWoken && file.isSending
+        let words = [file.transfer.base64EncodedString(), "\(part)"] + (place.map { [$0] } ?? (isLate ? ["-"] : [])) + (isLate ? [Self.late] : [])
+        task.taskDescription = words.joined(separator: " ")
         let start = isWoken ? max(notBefore, .now + 600) : notBefore
         if start > .now { task.earliestBeginDate = start }
         busy[file, default: [:]][part] = Part(task: task, left: bytes)
@@ -151,16 +185,22 @@ final class SystemUploads: NSObject {
         task.resume()
     }
 
-    func takeBack(_ transfer: Data) {
-        for isSending in [true, false] {
+    /// What goes to one relay, and what comes from it.
+    func takeBack(_ transfer: Data, from place: Data?) { takeBack { $0.transfer == transfer && $0.place == place } }
+
+    func takeBack(_ transfer: Data) { takeBack { $0.transfer == transfer } }
+
+    func takeBackAll() { takeBack { _ in true } }
+
+    private func takeBack(_ isMeant: (File) -> Bool) {
+        for (file, parts) in busy.filter({ isMeant($0.key) }) {
             // What's cancelled isn't in the list any more, so nobody hears of it.
-            guard let parts = busy.removeValue(forKey: File(transfer: transfer, isSending: isSending)) else { continue }
+            busy[file] = nil
+            let transfer = file.transfer
             log.debug("Taken back", .file(transfer))
             for part in parts.values { part.task.cancel() }
         }
     }
-
-    func takeBackAll() { for file in busy.keys { takeBack(file.transfer) } }
 
     /// iOS launched Bound because a session has news. Call `done` once that's dealt with.
     func woken(for name: String, done: @escaping () -> Void) {
@@ -214,10 +254,16 @@ final class SystemUploads: NSObject {
         Self.names.removeAll { $0 == name }
     }
 
+    /// An upload can name a person's relay in the third place, and a download has its file there.
+    private nonisolated static func words(of task: URLSessionTask) -> [Substring] {
+        task.taskDescription?.split(separator: " ", maxSplits: task is URLSessionDownloadTask ? 2 : 3) ?? []
+    }
+
     private nonisolated static func read(_ task: URLSessionTask) -> (file: File, part: UInt64)? {
-        let words = task.taskDescription?.split(separator: " ", maxSplits: 2) ?? []
+        let words = words(of: task)
         guard words.count >= 2, let transfer = Data(base64Encoded: String(words[0])), let part = UInt64(words[1]) else { return nil }
-        return (File(transfer: transfer, isSending: words.count == 2), part)
+        let isSending = !(task is URLSessionDownloadTask)
+        return (File(transfer: transfer, isSending: isSending, place: isSending && words.count > 2 ? Data(base64Encoded: String(words[2])) : nil), part)
     }
 
     private nonisolated static func left(of task: URLSessionTask) -> UInt64 {
@@ -241,7 +287,9 @@ final class SystemUploads: NSObject {
         if left == 0 { busy[file] = nil }
         if file.isSending {
             // One that was taken back, or that ended before this launch. The relay is asked about those.
-            if isKnown { finished(file.transfer, part, status, body, left) }
+            guard isKnown else { return }
+            let isHeard = finished[file.place]?(file.transfer, part, status, body, left) ?? false
+            if !isHeard, left == 0, !(200..<300).contains(status ?? 0) { failedWhileClosed() }
         } else if isKnown || status == 200 {
             downloaded(file.transfer, part, status, left)
         }

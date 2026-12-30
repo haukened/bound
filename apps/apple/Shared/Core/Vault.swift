@@ -268,6 +268,10 @@ actor Vault: NearbyStorage, RelayStorage {
         return nil
     }
 
+    func openNoteKey(_ keys: [SealedNoteKey], context: Data, on connection: RelayConnection) throws -> [RelayStep] {
+        try connection.noteKeyOpened(key: current().keys.open(keys, context: context))
+    }
+
     /// What's known of a file from another device.
     private func received(_ transfer: Data) throws -> TransferInfo? {
         let all = try transfers().list(identity: current().identity, now: UInt64(Date.now.timeIntervalSince1970))

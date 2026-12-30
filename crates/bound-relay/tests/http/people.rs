@@ -108,6 +108,30 @@ async fn a_file_from_a_person_arrives() {
     assert_eq!(people.settled, [Settled { transfer: file.upload.id(), device: common::id(2), fate: Fate::Delivered }]);
 }
 
+/// Something ends after a device was answered and before it asks again. It hears at once, not after its wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_missed_between_two_requests() {
+    let folder = Folder::new("person-between");
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let file = file_from(&log, ANA, 7, 1000, &[2, 3]);
+    server.send_from(ANA, &file).await;
+    server.signed(&log, 2, "POST", &format!("{}/claim", file.path()), b"").await;
+    let (inbox, _) = server.people_inbox(&log, 3, 0, 0).await;
+    let before = server.drop_status(ANA, "").await;
+    let receipt = file.upload.receipt(Outcome::Delivered, 2);
+    server.signed(&log, 2, "POST", &format!("{}/receipt", file.path()), &receipt).await.is(204, "");
+
+    let start = Instant::now();
+    let (inbox, people) = server.people_inbox(&log, 3, inbox.newest, 30).await;
+    assert_eq!((inbox.waiting.as_slice(), people.settled[0].fate), ([].as_slice(), Fate::Delivered));
+    assert_eq!(server.drop_status(ANA, &format!("?after={}&wait=30", before.newest)).await.over, 1);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    // From here on there's nothing new, so it waits.
+    let start = Instant::now();
+    server.people_inbox(&log, 3, inbox.newest, 1).await;
+    assert!(start.elapsed() >= Duration::from_secs(1));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drops_key_opens_nothing_else() {
     let folder = Folder::new("person-only");

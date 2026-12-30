@@ -12,7 +12,7 @@ type=com.apple.CoreSimulator.SimDeviceType.iPhone-17
 groups=(
   "ReceivingTests SetupTests"
   "AccessibilityTests SendingTests/testSendAPhoto"
-  "PeopleTests PairingTests"
+  "PeopleTests PairingTests RelayTests"
 )
 
 simulators=()

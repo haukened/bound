@@ -74,6 +74,8 @@ struct SendView: View {
                             }
                         }
                     }
+                    // It can be sent all the same, and waits here.
+                    if case .person(let person) = receiver, let warning = model.warning(about: person) { Text(warning) }
                 }
             }
             Card { LifetimeRow(title: "Expires", lifetime: $lifetime) }
@@ -105,7 +107,7 @@ struct SendView: View {
             Button("Cancel", action: close).buttonStyle(.boundSoft).keyboardShortcut(.cancelAction)
         }
         .onChange(of: model.nearby.people) { send(to: receiver) }
-        .onChange(of: model.people) { send(to: receiver) }
+        .onChange(of: model.peopleReads) { send(to: receiver) }
     }
 
     /// Several files at once, each with a status of its own.

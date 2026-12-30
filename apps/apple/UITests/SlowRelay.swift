@@ -13,6 +13,8 @@ final class SlowRelay: Sendable {
         /// What goes wrong with parts whose path ends like this, and how many times.
         var breaksOff: (part: String, times: Int)?
         var damages: (part: String, times: Int)?
+        /// How many uploaded parts the relay won't know what to do with.
+        var losesUploads = 0
         var open: [ObjectIdentifier: [NWConnection]] = [:]
     }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -45,6 +47,11 @@ final class SlowRelay: Sendable {
         }
     }
 
+    /// The next uploaded parts take 12 seconds each and then don't get there.
+    func loseUploads(_ count: Int) { state.withLock { $0.losesUploads = count } }
+    /// How many of those are still to come.
+    var losesUploads: Int { state.withLock { $0.losesUploads } }
+
     func turn(off: Bool) {
         let open = state.withLock { state in
             defer { if off { state.open = [:] } }
@@ -69,6 +76,17 @@ final class SlowRelay: Sendable {
         pass(from: device, to: relay) { [state] data in
             // These requests have no body, and fit in one packet.
             let line = String(decoding: data.prefix(200), as: UTF8.self).split(separator: "\r\n").first?.split(separator: " ") ?? []
+            if line.count == 3, line[0] == "PUT", line[1].contains("/parts/"), let version = data.prefix(200).firstRange(of: Data("/v1/".utf8)) {
+                let isLost = state.withLock { state in
+                    defer { state.losesUploads = max(0, state.losesUploads - 1) }
+                    return state.losesUploads > 0
+                }
+                if isLost {
+                    var data = data
+                    data[version.lowerBound + 2] = UInt8(ascii: "0")
+                    return (data, 12)
+                }
+            }
             let path = line.count == 3 && line[0] == "GET" && line[1].contains("/parts/") ? String(line[1]) : nil
             part.withLock { $0 = path.map { ($0, 0) } }
             if let path { state.withLock { $0.asked.append(path) } }
@@ -97,24 +115,26 @@ final class SlowRelay: Sendable {
         }
     }
 
-    /// `change` can keep the bytes, which ends the connection, and says how long to wait afterwards.
+    /// `change` can keep the bytes, which ends the connection, and says how long to wait first.
     private func pass(from: NWConnection, to: NWConnection, _ change: @escaping @Sendable (Data) -> (Data?, TimeInterval)) {
         from.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self, queue] data, _, isOver, error in
-            var wait = 0.0
+            var content: Data?, wait = 0.0
             if let data {
                 let (changed, pause) = change(data)
                 guard let changed else {
                     from.cancel()
                     return to.cancel()
                 }
-                wait = pause
-                to.send(content: changed, completion: .idempotent)
+                (content, wait) = (changed, pause)
             }
-            guard !isOver, error == nil else {
-                to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in from.cancel() })
-                return
+            queue.asyncAfter(deadline: .now() + wait) { [content] in
+                if let content { to.send(content: content, completion: .idempotent) }
+                guard !isOver, error == nil else {
+                    to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in from.cancel() })
+                    return
+                }
+                self?.pass(from: from, to: to, change)
             }
-            queue.asyncAfter(deadline: .now() + wait) { self?.pass(from: from, to: to, change) }
         }
     }
 }

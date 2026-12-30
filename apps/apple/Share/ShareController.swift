@@ -11,7 +11,7 @@ final class ShareController: UIViewController {
         let host = UIHostingController(rootView: ShareView(model: model, items: items) { [weak self] in
             Task {
                 // iOS goes on with it from here.
-                await model.relay.handOver()
+                await model.handOver()
                 // Lets a file that's going directly finish, if iOS allows.
                 Task { await model.moved(toBackground: true) }
                 self?.extensionContext?.completeRequest(returningItems: nil)

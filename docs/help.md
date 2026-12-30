@@ -50,6 +50,26 @@ If somebody next to you isn't **Nearby**, check that **Show me to people nearby*
 
 A picture from a person stays covered until you choose **Show preview**. **Save automatically** is only for your own devices.
 
+## Sending to a person who's far away
+
+Files go to **their** relay, where they wait until one of their devices gets them. You don't need a relay of your own for that. Once it says **Sent**, you can put your phone away. **Sends through**, on the person's screen, shows which relay it is.
+
+If they have no relay, Bound says so before you send. The file then waits on your device until you're near each other. If they add a relay later, your Bound learns of it when you're next near each other, or through your own relay if you have one.
+
+- **Not sent, Sam's relay is offline:** leave Bound open, or open it again later. It goes on by itself.
+- **Not sent, Sam's relay is full:** the files that you've sent wait there until Sam saves or declines them, and there's only so much room for each person. It goes on once there's room.
+- **Not sent, no longer available:** the relay takes nothing from you any more. Sam may have removed you or changed relays. If you still want to send each other files, meet and add each other again.
+
+Bound asks a person's relay only while a file of yours is there or on its way, and otherwise once a day at most. That relay's operator sees a network address, sizes and times, but no names.
+
+## Getting files from a person
+
+Through a relay, they reach you only through your own. All of your devices ask, and the first one where you choose **Save** gets the file. The others then say where it went.
+
+**Update your relay to get files from people** means that your relay's version is older than your apps. If it says **This relay only takes files from your own devices**, whoever runs it has turned files from people off.
+
+One person can't fill your relay, as each has a limited share, and at most 50 files can wait. If somebody sends too much, remove them. Their waiting files go too.
+
 ## Removing a person
 
 You can't send each other files any more, and they aren't told. Files already saved stay. **Not updated** on one of your devices means that it hasn't heard yet. To undo it, add each other again.

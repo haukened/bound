@@ -38,11 +38,14 @@ struct FileView: View {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
             #if os(iOS)
             if file.isSending, file.status == .waiting, reach == .needsWiFi, CellularRule.usual != .never {
-                Button("Send now") { model.relay.goOnNow(file.id) }.buttonStyle(close == nil ? .boundMain : .boundSoft)
+                Button("Send now") { model.goOnNow(file) }.buttonStyle(close == nil ? .boundMain : .boundSoft)
             }
             #endif
             if file.isSending, file.status == .waiting {
                 Button("Cancel") { Task { await model.files.cancel(file) } }.buttonStyle(.boundSoft)
+            }
+            if file.isSending, file.status == .waiting, reach == .relayFull, let person = file.person {
+                Button("Retry") { model.peopleRelays.retry(person) }.buttonStyle(close == nil ? .boundMain : .boundSoft)
             }
             if file.isSending, file.canRetry {
                 Button("Retry") { Task { await model.files.retry(file) } }.buttonStyle(close == nil ? .boundMain : .boundSoft)
@@ -62,21 +65,19 @@ struct FileView: View {
     /// Only where there's something to do.
     private func advice(_ reach: TransferInfo.Reach, _ name: String, _ person: Data?) -> String? {
         switch reach {
-        case .away where person != nil && !ShownToPeople.isOn: "Turn on \"Show me to people nearby\" in Settings, then open Bound near each other."
-        case .away where person != nil: hasRelay(person) ? "Open Bound near each other." : "\(name) has no relay. Open Bound near each other."
+        case .away where person != nil: model.nearAdvice("\(name) has no relay.")
+        case .onlyNearby where person != nil: model.nearAdvice("The relay is off for this \(deviceKind).")
+        case .unknown: "Open Bound near each other."
+        case .wrongTime: "Check the date and time on this \(deviceKind)."
         case .away: "Open Bound on \(name) near this \(deviceKind). It will be sent then."
         case .noWiFi: "Turn on Wi-Fi. It will be sent when \(name) is nearby."
         case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(name) near this \(deviceKind)."
         case .turnedOff: person == nil ? "Change it in \(name), under Devices." : "Change it on another of your devices."
         case .paused: "Open \(name) in People."
         case .tooLarge: "Send it when \(name) is nearby."
-        case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull, .removed: nil
+        case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull, .removed, .gone: nil
         }
     }
-}
-
-private extension FileView {
-    func hasRelay(_ person: Data?) -> Bool { model.people?.people.first { $0.id == person }?.relay != nil }
 }
 
 private extension TransferInfo {

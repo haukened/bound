@@ -355,7 +355,7 @@ There are two exceptions:
 
 **Recovery.** Every device that was ever removed knows the recovery key's hash, so the recovery key signs the request. The `Bound-Request` header holds `[1, time, signature]`. The signature covers `bound/v1/relay/recovery` and `[relay address, hash, from, time]`, and the time may differ from the relay's by 5 minutes.
 
-**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. A device therefore also hears about new log entries, and when another device has used up its prekeys.
+**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. What changed since the last answer to the same device counts too, so nothing is missed between two requests. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
 **Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. If the owner knows people, it also leaves [notes](#notes) with the new address for them. Files that the relay still has expire there.
 
@@ -648,7 +648,7 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
 - A deleted drop answers `401` with `removed` for 30 days, which isn't treated as an attack. The app then stops asking.
 
-**When an app contacts another person's relay:** to send, while a file that it sent is still open, and otherwise at most once a day while Bound is open. More would show the relay's operator when the app is in use.
+**When an app contacts another person's relay:** to send, while a file that it sent is still open, and otherwise at most once a day while Bound is open. More would show the relay's operator when the app is in use. If the relay doesn't know the drop yet, which is normal just after adding somebody, the app tries again after 10, 40 and 160 seconds, with or without a file.
 
 ### New uses of cryptography
 

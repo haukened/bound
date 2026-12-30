@@ -34,6 +34,7 @@ class TwoDevicesTestCase: XCTestCase {
     override func tearDown() async throws {
         model.nearby.stop()
         model.relay.stop()
+        model.peopleRelays.stop()
         phone.stop()
         try FileManager.default.removeItem(at: folder)
         // The app may still read its keys. In the login keychain, that and deleting them from another

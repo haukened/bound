@@ -1,0 +1,359 @@
+import Network
+import SwiftUI
+import UserNotifications
+import XCTest
+@testable import Bound
+
+/// Two owners, each with a relay of their own. The Mac and its iPhone are Ana's, and Sam is somewhere else.
+final class PeopleRelaysTests: TwoDevicesTestCase {
+    private var sam: OtherDevice!
+    private var samID: Data!
+    private var theirPlace = ""
+    private var identity: Identity {
+        guard case .ready(let identity) = model.stage else { preconditionFailure() }
+        return identity
+    }
+    private var person: PersonInfo { model.people!.people.first { $0.id == samID }! }
+    /// Each code is good for one owner.
+    private static var used = ["THEIR": 0, "PEOPLE": 0]
+
+    override func setUp() async throws {
+        theirPlace = try XCTUnwrap(ProcessInfo.processInfo.environment["BOUND_TEST_THEIR_RELAY"] ?? "")
+        guard !theirPlace.isEmpty else { throw XCTSkip("Run it with with-relay.sh.") }
+        try await super.setUp()
+        try await wait(for: "the other device") { !self.model.nearby.devices.isEmpty }
+        FolderInbox.settings.set(true, forKey: FolderInbox.Setting.isChosen)
+    }
+
+    override func tearDown() async throws {
+        if !theirPlace.isEmpty { setenv("BOUND_TEST_THEIR_RELAY", theirPlace, 1) }
+        guard model != nil else { return }
+        sam?.stop()
+        try await super.tearDown()
+    }
+
+    /// Ana has no relay, and Sam's phone is off when she sends.
+    func testSendThroughTheirRelay() async throws {
+        try await meetSam()
+        XCTAssertEqual(person.relay, "theirs.example")
+        XCTAssertNil(model.relay.address)
+        sam.leaveRelays()
+
+        let lease = try write(3_000_000, as: "Lease.pdf")
+        try await send(lease)
+        XCTAssertEqual(model.status(of: sent("Lease.pdf")), "Sending")
+        try await wait(for: "the relay to have it") { self.sent("Lease.pdf").isSent }
+        XCTAssertEqual(model.status(of: sent("Lease.pdf")), "Sent")
+        try await take("110-sent", fileScreen("Lease.pdf"))
+        try await take("111-person", AnyView(NavigationStack { PeopleStep.person(samID).screen }))
+
+        // Now the Mac is off.
+        await model.moved(toBackground: true)
+        try sam.useRelays()
+        try await wait(for: "the question") { self.sam.files.first?.status == .waiting }
+        XCTAssertNil(sam.content(of: "Lease.pdf"))
+        try sam.accept(sam.files[0])
+        try await wait(for: "the file") { self.sam.content(of: "Lease.pdf") != nil && self.sam.files[0].relayCopy == .over }
+        XCTAssertEqual(sam.content(of: "Lease.pdf"), try Data(contentsOf: lease))
+        XCTAssertEqual(sent("Lease.pdf").status, .waiting)
+
+        await model.moved(toBackground: false)
+        try await wait(for: "the receipt") { self.sent("Lease.pdf").status == .delivered }
+        XCTAssertEqual(model.status(of: sent("Lease.pdf")), "Delivered")
+    }
+
+    /// Both ask, and only the one that's chosen gets it. Files go to the relay of whoever gets them.
+    func testReceiveOnOneOfTwoDevices() async throws {
+        try await meetSamWithTwoDevices()
+        var posted: [UNNotificationRequest] = []
+        let notices = Notices(files: model.files, open: {}, isWindowOpen: { false }, post: { posted.append($0) })
+        model.files.refreshed = { notices.update(name: self.model.name) }
+        await model.files.refresh()
+
+        for name in ["One.pdf", "Two.pdf", "Three.pdf"] {
+            _ = try sam.send(write(500_000, as: name), to: identity.id(), mediaType: "application/pdf")
+        }
+        try await wait(for: "both to ask") { self.model.files.waiting.count == 3 && self.phone.files.count { $0.status == .waiting } == 3 }
+        XCTAssertEqual(Set(posted.map(\.content.title)), ["From Sam"])
+        try await wait(for: "Sam's phone to know") { self.sam.files.count { $0.relayCopy == .everything } == 3 }
+        // From here on, only through the relay.
+        phone.goAway()
+        try await take("112-waiting", files)
+
+        await model.files.accept(received("One.pdf"))
+        try await wait(for: "the file") { self.exists("One.pdf") }
+        XCTAssertEqual(try Data(contentsOf: saved("One.pdf")).count, 500_000)
+        try await wait(for: "the phone to hear") { self.phone.files.first { $0.name == "One.pdf" }?.elsewhere?.state == .saved }
+        XCTAssertNil(phone.content(of: "One.pdf"))
+
+        try phone.accept(phone.files.first { $0.name == "Two.pdf" }!)
+        try await wait(for: "the phone to have it") { self.phone.content(of: "Two.pdf") != nil }
+        try await wait(for: "the Mac to hear") { self.model.status(of: self.received("Two.pdf")) == "Saved on My iPhone" }
+        XCTAssertFalse(exists("Two.pdf"))
+
+        try phone.decline(phone.files.first { $0.name == "Three.pdf" }!)
+        try await wait(for: "the Mac to hear") { self.model.status(of: self.received("Three.pdf")) == "Declined on My iPhone" }
+        XCTAssertTrue(model.files.waiting.isEmpty)
+        try await take("113-elsewhere", files)
+        try await wait(for: "Sam to hear") {
+            self.sam.files.count { $0.status == .delivered } == 2 && self.sam.files.first { $0.name == "Three.pdf" }?.status == .declined
+        }
+    }
+
+    func testAcceptTwiceAtTheSameMoment() async throws {
+        try await meetSamWithTwoDevices()
+        phone.goAway()
+        func onPhone() -> TransferInfo? { phone.files.first { $0.name == "Lease.pdf" } }
+        _ = try sam.send(write(2_000_000, as: "Lease.pdf"), to: identity.id(), mediaType: "application/pdf")
+        try await wait(for: "both to ask") { self.model.files.waiting.count == 1 && onPhone()?.status == .waiting }
+        let mine = Task { await model.files.accept(model.files.waiting[0]) }
+        try phone.accept(XCTUnwrap(onPhone()))
+        await mine.value
+        let (macHasIt, phoneHasIt) = ({ self.exists("Lease.pdf") }, { self.phone.content(of: "Lease.pdf") != nil })
+        try await wait(for: "one to have it") { macHasIt() || phoneHasIt() }
+        try await wait(for: "Sam to hear") { self.sam.files.first { $0.name == "Lease.pdf" }?.status == .delivered }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertNotEqual(macHasIt(), phoneHasIt())
+        let elsewhere = macHasIt() ? onPhone()?.elsewhere : received("Lease.pdf").elsewhere
+        XCTAssertEqual(elsewhere?.state, .saved)
+    }
+
+    /// It's at the relay already when Sam comes home, and he wants it.
+    func testAFileThatIsAtTheRelayGoesDirectly() async throws {
+        try await meetSam()
+        try await send(write(1_000_000, as: "Lease.pdf"))
+        try await wait(for: "the question") { self.sent("Lease.pdf").isSent && self.sam.files.first?.status == .waiting }
+        sam.leaveRelays()
+        try sam.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "them to see each other") { self.model.nearby.people == [self.samID] && !self.sam.peopleNearby.isEmpty }
+        try sam.accept(sam.files[0])
+        try await wait(for: "the file", seconds: 15) { self.sam.content(of: "Lease.pdf") != nil }
+        try await wait(for: "the receipt") { self.sent("Lease.pdf").status == .delivered }
+        try sam.useRelays()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(sam.files.count, 1)
+        XCTAssertNil(sam.content(of: "Lease (2).pdf"))
+    }
+
+    func testCancelInTimeAndTooLate() async throws {
+        try await meetSam()
+        for name in ["Early.pdf", "Late.pdf"] { try await send(write(1000, as: name)) }
+        try await wait(for: "both questions") { self.sam.files.count { $0.status == .waiting } == 2 }
+        try await wait(for: "both to be sent") { self.sent("Early.pdf").isSent && self.sent("Late.pdf").isSent }
+        await model.files.cancel(sent("Early.pdf"))
+        try await wait(for: "the relay to hear") { self.model.status(of: self.sent("Early.pdf")) == "Cancelled" }
+        try await wait(for: "Sam to hear") { self.sam.files.first { $0.name == "Early.pdf" }?.relayCopy == .over }
+
+        // Sam gets it while the Mac has no connection, and so doesn't know.
+        await model.moved(toBackground: true)
+        try sam.accept(sam.files.first { $0.name == "Late.pdf" }!)
+        try await wait(for: "the file") { self.sam.content(of: "Late.pdf") != nil && self.sam.files.first { $0.name == "Late.pdf" }?.relayCopy == .over }
+        await model.files.cancel(sent("Late.pdf"))
+        XCTAssertNil(model.files.problem)
+        await model.moved(toBackground: false)
+        try await wait(for: "the answer") { self.model.files.problem?.title == "Not cancelled, already received" }
+        try await wait(for: "the receipt") { self.sent("Late.pdf").status == .delivered }
+    }
+
+    /// Their relay takes 60 MB from one person here, and leaves about as much again for notes.
+    func testAFullRelayAndAFileThatIsTooLarge() async throws {
+        try await meetSam()
+        try await send(write(70_000_000, as: "Huge.mov"))
+        try await wait(for: "the refusal") { self.model.status(of: self.sent("Huge.mov")) == "Not sent, too large" }
+        try await take("114-too-large", fileScreen("Huge.mov"))
+        for name in ["First.mov", "Another.mov"] {
+            try await send(write(45_000_000, as: name))
+            try await wait(for: "the file to be sent") { self.sent(name).isSent }
+        }
+        try await send(write(45_000_000, as: "Second.mov"))
+        try await wait(for: "the refusal") { self.model.status(of: self.sent("Second.mov")) == "Not sent, Sam's relay is full" }
+        try await take("115-full", fileScreen("Second.mov"))
+        model.peopleRelays.retry(samID)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(model.status(of: sent("Second.mov")), "Not sent, Sam's relay is full")
+
+        // Nobody has to do anything once there's room.
+        try sam.accept(sam.files.first { $0.name == "First.mov" }!)
+        try await wait(for: "the second", seconds: 60) { self.sent("Second.mov").isSent }
+        XCTAssertEqual(sent("First.mov").status, .delivered)
+
+        // What the relay doesn't take still goes directly.
+        try sam.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "the large one") { self.sam.files.contains { $0.name == "Huge.mov" && $0.status == .waiting } }
+        XCTAssertEqual(model.status(of: sent("Huge.mov")), "Sending")
+    }
+
+    func testTheirRelayIsOffline() async throws {
+        try await meetSam()
+        setenv("BOUND_TEST_THEIR_RELAY", "http://localhost:9", 1)
+        try await send(write(1000, as: "Lease.pdf"))
+        try await wait(for: "the loss to be noticed") { self.model.status(of: self.sent("Lease.pdf")) == "Not sent, Sam's relay is offline" }
+        try await take("116-offline", fileScreen("Lease.pdf"))
+        setenv("BOUND_TEST_THEIR_RELAY", theirPlace, 1)
+        try await wait(for: "another try", seconds: 90) { self.sent("Lease.pdf").isSent }
+    }
+
+    func testSamRemovedAna() async throws {
+        try await meetSam()
+        try await send(write(1000, as: "Lease.pdf"))
+        try await wait(for: "the question") { self.sent("Lease.pdf").isSent && self.sam.files.count == 1 }
+        try sam.remove(identity.id())
+        try await wait(for: "the hint") { self.model.status(of: self.sent("Lease.pdf")) == "Not sent, no longer available" }
+        XCTAssertTrue(sam.files.isEmpty)
+        try await take("117-gone", fileScreen("Lease.pdf"))
+    }
+
+    /// Ana hears it before she sends. Once Sam has a relay, the file goes there.
+    func testSomebodyWithoutARelay() async throws {
+        (samID, sam) = try await addSam()
+        let warning = "Sam has no relay. Open Bound near each other."
+        XCTAssertEqual(model.warning(about: person), warning)
+        let lease = try write(1000, as: "Lease.pdf")
+        let picked = try await PickedFile.chosen(lease)
+        try await capture("118", [("send-to", AnyView(SendView(files: [picked], identity: identity, first: .person(person)) {}), CGSize(width: 480, height: 560))])
+        picked.discard()
+        FolderInbox.settings.set(false, forKey: ShownToPeople.setting)
+        XCTAssertEqual(model.warning(about: person), "Turn on \"Show me to people nearby\" in Settings, then open Bound near each other.")
+        FolderInbox.settings.removeObject(forKey: ShownToPeople.setting)
+        try await send(lease)
+        XCTAssertEqual(model.status(of: sent("Lease.pdf")), "Not sent, Sam not nearby")
+
+        try sam.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "them to see each other") { self.model.nearby.people == [self.samID] }
+        XCTAssertNil(model.warning(about: person))
+        try await wait(for: "the question") { self.sam.files.first?.status == .waiting }
+        try await sam.useRelay(code("THEIR"))
+        try sam.useRelays()
+        try await wait(for: "the news") { self.person.relay == "theirs.example" }
+        sam.goAway()
+        try await wait(for: "the relay to have it", seconds: 60) { self.sent("Lease.pdf").isSent }
+    }
+
+    /// Nothing but the relay connects the owner's devices here.
+    func testOwnDevicesShareTheListThroughTheirRelay() async throws {
+        try await useOwnRelay()
+        try phone.useOnlyRelay()
+        try await wait(for: "the phone") { self.phone.isOnline && self.model.nearby.devices.isEmpty }
+        (samID, sam) = try await addSam()
+        try await wait(for: "the phone to have Sam") { self.phone.people?.people.map(\.name) == ["Sam"] }
+        try phone.rename(samID, to: "Samuel")
+        try await wait(for: "the new name") { self.person.name == "Samuel" }
+        let removed = await model.remove(person)
+        XCTAssertTrue(removed)
+        try await wait(for: "the phone to forget them") { self.phone.people?.people.isEmpty == true }
+    }
+
+    func testWhatTheOwnersRelayCannotDo() async throws {
+        try await useOwnRelay()
+        let connection = try XCTUnwrap(model.relay.connection)
+        model.relay.carryOut([.relayTooOld], for: connection)
+        XCTAssertEqual(model.relay.people, .relayTooOld)
+        try await take("119-too-old", AnyView(NavigationStack { RelayView() }))
+        model.relay.carryOut([.peopleOff], for: connection)
+        XCTAssertEqual(model.relay.people, .turnedOff)
+        try await take("120-people-off", AnyView(NavigationStack { RelayView() }))
+    }
+
+    /// A relay sends whoever asks to another address. Nobody goes there.
+    func testRedirectsAreNotFollowed() async throws {
+        let other = try OneAnswer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        let relay = try OneAnswer("HTTP/1.1 307 Temporary Redirect\r\nLocation: \(other.address)/v1\r\nSet-Cookie: a=b\r\nContent-Length: 0\r\n\r\n")
+        defer { for server in [relay, other] { server.stop() } }
+        setenv("BOUND_TEST_THEIR_RELAY", relay.address, 1)
+        let url = "https://theirs.example/v1/drops/1"
+        let request = RelayRequest(number: 1, method: "GET", url: url, proof: "proof", body: Data(), waits: 0, header: "Bound-Drop")
+        for _ in 0..<2 {
+            let answer = try await RelayWeb.shared.send(request)
+            XCTAssertEqual(answer.status, 307)
+        }
+        let part = try write(1000, as: "part")
+        let upload = RelayUpload(number: 2, part: 0, bytes: 1000, url: url, proof: "proof", path: part.path)
+        let answer = try await RelayWeb.shared.send(upload) { _ in }
+        XCTAssertEqual(answer.status, 307)
+        XCTAssertTrue(other.asked.isEmpty)
+        XCTAssertGreaterThanOrEqual(relay.asked.count, 3)
+        XCTAssertTrue(relay.asked[0].contains("Bound-Drop: proof"))
+        XCTAssertFalse(relay.asked.joined().contains("Bound-Request"))
+        XCTAssertFalse(relay.asked.joined().localizedCaseInsensitiveContains("cookie"))
+    }
+
+    // MARK: - What the tests have in common
+
+    private func code(_ whose: String) throws -> String {
+        let codes = try XCTUnwrap(ProcessInfo.processInfo.environment["\(whose)_RELAY_CODES"]).split(separator: "|")
+        defer { Self.used[whose, default: 0] += 1 }
+        return String(codes[Self.used[whose, default: 0]])
+    }
+
+    private func useOwnRelay() async throws {
+        try await phone.useRelay(code("PEOPLE"))
+        try await wait(for: "the news of the relay") { self.model.relay.status == .online }
+    }
+
+    /// Sam has a relay, and then Ana adds him. His relay hears of her before he does anything else.
+    private func meetSam() async throws {
+        let named = await model.setOwnName("Ana")
+        XCTAssertTrue(named)
+        sam = try OtherDevice(person: "Sam", makePairingLink: table.makeLink)
+        try await sam.useRelay(code("THEIR"))
+        samID = try await add(sam).id
+        try sam.useRelays()
+        try await wait(for: "Sam's relay") { self.sam.isOnline }
+        try await Task.sleep(for: .seconds(1))
+    }
+
+    /// Sam sends until he has keys for both of Ana's devices, as each leaves its own at her relay.
+    private func meetSamWithTwoDevices() async throws {
+        try await useOwnRelay()
+        try await meetSam()
+        try phone.useRelays()
+        let hello = try write(10, as: "Hello.txt")
+        for _ in 0..<20 where phone.files.isEmpty {
+            _ = try sam.send(hello, to: identity.id(), mediaType: "text/plain")
+            try await wait(for: "the relay to have it") { self.sam.files.allSatisfy { $0.relayCopy == .everything } }
+            try await Task.sleep(for: .seconds(1))
+        }
+        XCTAssertFalse(phone.files.isEmpty)
+        try await wait(for: "the Mac to ask") { self.model.files.waiting.count == self.sam.files.count }
+        for file in model.files.waiting { await model.files.decline(file) }
+        try await wait(for: "nothing to wait") { self.model.files.waiting.isEmpty && !self.phone.files.contains { $0.status == .waiting } }
+    }
+
+    private func send(_ file: URL) async throws {
+        guard case .sent = await model.files.send(try await PickedFile.chosen(file), to: .person(person), for: 3600) else {
+            return XCTFail(model.files.problem?.title ?? "Not sent")
+        }
+    }
+
+    private var files: AnyView { AnyView(NavigationStack { FilesView(identity: identity) }) }
+    private func fileScreen(_ name: String) -> AnyView { AnyView(NavigationStack { FileView(id: sent(name).key, identity: identity) }) }
+    private func take(_ name: String, _ view: AnyView) async throws { try await capture(name, [("people", view, CGSize(width: 640, height: 560))]) }
+    private func sent(_ name: String) -> TransferInfo { model.files.all.first { $0.isSending && $0.name == name }! }
+    private func received(_ name: String) -> TransferInfo { model.files.all.first { !$0.isSending && $0.name == name }! }
+}
+
+/// A server that gives everybody the same answer.
+private final class OneAnswer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "one answer")
+    private var heard: [String] = []
+    var asked: [String] { queue.sync { heard } }
+    var address: String { "http://localhost:\(listener.port!.rawValue)" }
+
+    init(_ answer: String) throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [weak self, queue] connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] data, _, _, _ in
+                self?.heard.append(String(decoding: data ?? Data(), as: UTF8.self))
+                connection.send(content: Data(answer.utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+            }
+        }
+        listener.start(queue: queue)
+        ready.wait()
+    }
+
+    func stop() { listener.cancel() }
+}

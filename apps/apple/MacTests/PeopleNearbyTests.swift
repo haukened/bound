@@ -60,6 +60,20 @@ final class PeopleNearbyTests: TwoDevicesTestCase {
     }
 
     /// Two people with a device each.
+    /// It leaves at many moments, so also right before the Mac knows who it is.
+    func testADeviceThatLeavesWhileItConnectsIsGone() async throws {
+        network.delay = .milliseconds(50)
+        for moment in 0..<16 {
+            phone.goAway()
+            // Whatever is still on its way arrives.
+            try await Task.sleep(for: .milliseconds(200))
+            try await wait(for: "the phone to leave, \(moment)", seconds: 3) { self.model.nearby.devices.isEmpty }
+            try phone.meetOthers(makeLink: network.makeLink)
+            try await Task.sleep(for: .milliseconds(300 + 15 * moment))
+        }
+        try await wait(for: "the phone") { !self.model.nearby.devices.isEmpty }
+    }
+
     func testPeopleSeeEachOtherWithinTwoSeconds() async throws {
         phone.goAway()
         try await wait(for: "the phone to leave") { self.model.nearby.devices.isEmpty }

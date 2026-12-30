@@ -144,6 +144,36 @@ class AppTestCase: XCTestCase {
         return digits.label.replacingOccurrences(of: " ", with: "")
     }
 
+    /// One of the codes that `with-relay.sh` made, for the owner's relay or that of the person. Each lets one
+    /// owner in, and both simulators have the same ones, so every test says which are its own.
+    func relayCode(_ number: Int, isTheirs: Bool = false) throws -> String {
+        let environment = ProcessInfo.processInfo.environment
+        guard let codes = environment[isTheirs ? "THEIR_RELAY_CODES" : "PEOPLE_RELAY_CODES"] else { throw XCTSkip("Run it with with-relay.sh.") }
+        for name in ["BOUND_TEST_RELAY", "BOUND_TEST_THEIR_RELAY"] { app.launchEnvironment[name] = environment[name] }
+        return String(codes.split(separator: "|")[number])
+    }
+
+    /// Has another device's owner use a relay. Not an async test, or the main queue would stand still, and
+    /// with it the device.
+    func add(relay code: String, to device: OtherDevice) {
+        let added = expectation(description: "the relay")
+        Task {
+            try await device.useRelay(code)
+            added.fulfill()
+        }
+        wait(for: [added], timeout: 30)
+    }
+
+    /// Adds a person who shows a code, from the screen with the camera. Ends on the one that says so.
+    func add(person: OtherDevice, _ name: String) throws {
+        try type(person.showDigitsToPerson())
+        XCTAssertTrue(app.staticTexts["Add \(name)?"].waitForExistence(timeout: 30))
+        app.buttons["Add"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.buttons["Send a file"].waitForExistence(timeout: 30))
+        wait(for: "\(name) to finish") { person.finished }
+    }
+
     func wait(for what: String, atMost seconds: TimeInterval = 30, _ isDone: @escaping () -> Bool) {
         let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
         done.expectationDescription = what

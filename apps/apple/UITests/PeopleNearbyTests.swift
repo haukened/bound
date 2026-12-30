@@ -195,11 +195,6 @@ final class PeopleNearbyTests: AppTestCase {
         app.buttons["Later"].tap()
         sam = try OtherDevice(person: "Sam")
         openPeople()
-        try type(sam.showDigitsToPerson())
-        XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
-        app.buttons["Add"].tap()
-        confirmIfAsked()
-        XCTAssertTrue(app.buttons["Send a file"].waitForExistence(timeout: 30))
-        wait(for: "Sam to finish") { self.sam.finished }
+        try add(person: sam, "Sam")
     }
 }
