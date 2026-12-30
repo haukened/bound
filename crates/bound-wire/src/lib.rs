@@ -15,6 +15,7 @@ mod log;
 mod note;
 mod padding;
 mod pairing;
+mod people_list;
 mod person;
 mod prekeys;
 mod receipt;
@@ -35,6 +36,9 @@ pub use note::{
 };
 pub use pairing::{
     MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, read_relay_code, write_device_code, write_person_code, write_relay_code,
+};
+pub use people_list::{
+    MAX_PEOPLE_BYTES, UnsignedPart, decode_people, details_part, encode_people, own_name_part, pad_people, standing_part, unpad_people,
 };
 pub use person::{PersonMessage, PersonProof, decode_person_message, encode_person_message, person_proof_to_sign};
 pub use prekeys::{

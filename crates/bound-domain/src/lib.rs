@@ -11,6 +11,7 @@ mod keys;
 mod log;
 mod pairing;
 mod people;
+mod people_list;
 mod receipt;
 mod transfer;
 
@@ -24,7 +25,11 @@ pub use pairing::{
     TypedCode,
 };
 pub use people::{DropAt, DropId, DropSeed, Fallback, NearbyKey, Number, NumberedKey, SignedFallback};
+pub use people_list::{
+    Details, KnownPerson, MAX_PEOPLE, MAX_REMOVED_PEOPLE, MadeDrop, MadeKey, People, Person, SignedPart, Standing, UncheckedPeople,
+};
 pub use receipt::{Outcome, Problem, Receipt, TransferState};
 pub use transfer::{
-    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, PART_BYTES, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes, is_signed_by,
+    CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, PART_BYTES, Preamble, PrekeyId, TransferId, WrappedKey, chunks, encrypted_bytes,
+    is_signed_by,
 };

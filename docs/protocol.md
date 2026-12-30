@@ -445,7 +445,7 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 > **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. Only the codes and channels for adding a person exist already, with their tests.
 
-A is one person and B the other. Each has an identity with up to 32 devices. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
+A is one person and B the other. Each has an identity with up to 16 devices, and up to 32 during a recovery. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
 
 ### Messages for adding a person
 
@@ -520,22 +520,40 @@ Whoever reads a number refuses it if the owner's log has fewer removals. So a st
 ### The list of people
 
 ```text
-list     = [1, own name, [person, ...]]
+list     = [1, own name or null, [person, ...]]
 own name = [number, name, device ID, signature]
 person   = [identity ID, standing, details or null]
 standing = [number, whether added, time, device ID, signature]
-details  = [number, name, own name for them or null, log, drops for them, nearby keys for them,
+details  = [number, name, own name for them or null, logs, drops for them, nearby keys for them,
             their drop, their nearby keys, their fallbacks, device ID, signature]
+
+logs                 = [log, ...]                                     none, one or two
+drops for them       = [[time, drop seed], ...]                       one or two
+nearby keys for them = [[[number, nearby key], time, confirmed], ...] one or two
+their nearby keys    = [[number, nearby key], ...]                    one or two
 ```
 
-- **Merging:** for each person, the standing and the details with the higher number win. Equal standings: removed wins. Equal details: the higher SHA-256 wins. Logs are merged by their own rules instead.
-- **Signatures** cover `bound/v1/person/standing`, `bound/v1/person/details` or `bound/v1/person/own-name`, the owner's identity ID, the person's ID and the fields. Adding is signed with the admin key, everything else with the signing key. A device ignores parts signed by a device that is removed or has a limit.
-- **Encryption:** AES-256-GCM with a random 12-byte nonce in front. The key comes from the newest owner secret with HKDF-SHA256 and the label `bound/v1/people`. The associated data is `people` and the secret's number, as 8 bytes. Before that, the list is padded to a multiple of 64 KiB like a note. It's at most 4 MiB.
+- People are in order of their identity IDs. The newest drop and nearby key come last, and the numbers of nearby keys go up. Their drop and fallbacks are as in a [note](#notes). Every number is one of [these](#numbers), and a reader ignores parts whose number it refuses.
+- **Logs** are byte strings with their own encoding. There are two if the person's log has two histories, so that all of the owner's devices know. Nothing is then sent to that person or accepted from them. Of three or more, two are kept. There's none if it was too large for the list.
+
+- **Merging:** for each person, the standing with the higher number wins, and brings its details along. Otherwise, old details could return after somebody was removed and added again. With equal numbers, removed wins. Both added: the higher SHA-256 of the standing wins, and the details with the higher number do, then with the higher SHA-256. The own name is like the details. Each SHA-256 is over what was signed, followed by the signature.
+- **Logs are always merged** by their own rules, whichever standing wins, unless the person is removed. So a device that signs the list again with an older log can't undo a removal in it.
+- The order of merging doesn't matter, with two exceptions. An entry of a log can be missing after the person was removed and added again, and with more than two histories another two can remain. Both end once the devices have merged each other's lists.
+- **Signatures** cover the following. Adding is signed with the admin key, everything else with the signing key. A device ignores parts signed by a device that is removed or has a limit. Without a standing there's no person, and without details they're null. The logs aren't covered, because they're merged separately and are signed themselves.
+
+  ```text
+  "bound/v1/person/own-name" || [owner's identity ID, number, name, device ID]
+  "bound/v1/person/standing" || [owner's identity ID, person's identity ID, number, whether added, time, device ID]
+  "bound/v1/person/details"  || [owner's identity ID, person's identity ID, number, name, own name for them or null,
+                                 drops for them, nearby keys for them, their drop, their nearby keys,
+                                 their fallbacks, device ID]
+  ```
+- **Encryption:** AES-256-GCM with a random 12-byte nonce in front. The key comes from the newest owner secret with HKDF-SHA256 and the label `bound/v1/people`. The associated data is `people` and the secret's number, as 8 bytes. Before that, the list is padded to a multiple of 64 KiB like a note. It's at most 4 MiB. If it would be larger, the longest logs are left out, so that no person can keep the owner's devices from sharing the list.
 - **After a device was removed,** the first v0.3 device that knows makes new drops and nearby keys for everyone, signs the whole list again, and encrypts it under the new secret. It does this for any removal that the list doesn't reflect, because a v0.2 device can remove one too, and doesn't know the list.
 - **When the other person removed a device,** the same happens for that person only.
 - **After recovery,** the new device takes the list as it is before it removes the lost devices, and then does the same.
 - An old drop is deleted once the new one was used, or after 30 days. An own nearby key that the other person hasn't confirmed yet doesn't replace the last confirmed one for 90 days. Both are advertised, or two people without a relay could miss each other for good.
-- A removed person stays in the list without details, so that an older copy can't bring them back. After 500 of those, the oldest is dropped.
+- A removed person stays in the list without details, so that an older copy can't bring them back. After 500 of those, the oldest by `time` is dropped.
 
 Two v0.3 devices of one owner exchange the encrypted list on every connection. Through a relay, a device replaces the whole block, and the relay refuses if somebody else did so meanwhile. Then the device merges and tries again.
 

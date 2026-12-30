@@ -19,6 +19,8 @@ type Kem = DhP256HkdfSha256;
 
 /// The HPKE `info` for sealed owner secrets.
 const SECRETS: &[u8] = b"bound/v1/owner-secrets";
+/// The label of the key for names and relay details in the log.
+const LOG: &[u8] = b"bound/v1/log";
 const NONCE: usize = 12;
 
 /// Makes an owner secret.
@@ -33,23 +35,23 @@ pub fn discovery_key(secret: &OwnerSecret) -> Result<[u8; 32], Refused> {
 
 /// Encrypts a device's name for the log.
 pub fn seal_name(secret: &OwnerSecret, device: &DeviceId, name: &DeviceName, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
-    seal(secret, &name_context(device), name.as_str().as_bytes(), rng)
+    seal(secret, LOG, &name_context(device), name.as_str().as_bytes(), rng)
 }
 
 /// Decrypts a device's name from the log.
 pub fn open_name(secret: &OwnerSecret, device: &DeviceId, sealed: &[u8]) -> Result<DeviceName, Refused> {
-    let name = open(secret, &name_context(device), sealed)?;
+    let name = open(secret, LOG, &name_context(device), sealed)?;
     core::str::from_utf8(&name).ok().and_then(DeviceName::new).ok_or(Refused)
 }
 
 /// Encrypts the relay's details for the log.
 pub fn seal_relay(secret: &OwnerSecret, details: &[u8], rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
-    seal(secret, b"relay", details, rng)
+    seal(secret, LOG, b"relay", details, rng)
 }
 
 /// Decrypts the relay's details from the log.
 pub fn open_relay(secret: &OwnerSecret, sealed: &[u8]) -> Result<Vec<u8>, Refused> {
-    open(secret, b"relay", sealed)
+    open(secret, LOG, b"relay", sealed)
 }
 
 /// What a removal's entry holds for this device: the new secret as an HPKE message for its
@@ -106,20 +108,20 @@ fn name_context(device: &DeviceId) -> Vec<u8> {
 }
 
 /// A random nonce, then the ciphertext. `context` says what it is, so one value can't be moved to
-/// another place.
-fn seal(secret: &OwnerSecret, context: &[u8], plain: &[u8], rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
+/// another place, and `label` which key to use.
+pub(crate) fn seal(secret: &OwnerSecret, label: &[u8], context: &[u8], plain: &[u8], rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
     let nonce: [u8; NONCE] = random(rng);
-    let sealed = log_cipher(secret)?.encrypt(&nonce.into(), Payload { msg: plain, aad: context }).map_err(|_| Refused)?;
+    let sealed = cipher(secret, label)?.encrypt(&nonce.into(), Payload { msg: plain, aad: context }).map_err(|_| Refused)?;
     Ok([nonce.as_slice(), &sealed].concat())
 }
 
-fn open(secret: &OwnerSecret, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
+pub(crate) fn open(secret: &OwnerSecret, label: &[u8], context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
     let (nonce, sealed) = sealed.split_first_chunk::<NONCE>().ok_or(Refused)?;
-    log_cipher(secret)?.decrypt(&(*nonce).into(), Payload { msg: sealed, aad: context }).map_err(|_| Refused)
+    cipher(secret, label)?.decrypt(&(*nonce).into(), Payload { msg: sealed, aad: context }).map_err(|_| Refused)
 }
 
-fn log_cipher(secret: &OwnerSecret) -> Result<Aes256Gcm, Refused> {
-    Ok(Aes256Gcm::new(&derive(secret, b"bound/v1/log")?.into()))
+fn cipher(secret: &OwnerSecret, label: &[u8]) -> Result<Aes256Gcm, Refused> {
+    Ok(Aes256Gcm::new(&derive(secret, label)?.into()))
 }
 
 fn derive(secret: &OwnerSecret, label: &[u8]) -> Result<[u8; 32], Refused> {

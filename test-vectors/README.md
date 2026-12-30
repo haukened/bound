@@ -14,6 +14,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `typed-code.json` | The channel after a typed code. `binding` is only for people |
 | `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
 | `person-note.json` | A drop's ID, fallbacks, notes and sealed notes. See below |
+| `person-list.json` | The list of people. See below |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
@@ -35,6 +36,12 @@ In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arri
 ## Notes
 
 `note` is `[contents, signature]`. Read it as the identity `reader` that knows `known_log` of the writer. `log_head` is the newest entry known afterwards. A `sealed_note` was left at `drop`. Each of the `agreement_private_keys` opens it and gives `note`.
+
+## The list of people
+
+- With `sealed`: decrypt it with `owner_secret`, whose number is `secret_number`. That gives `list`, after the padding.
+- With `owner_log`: decode `list`, and check who signed its parts. `counts` is the list without those that don't count. Without `counts`, all do.
+- With `lists`: merge them in any order, which gives `merged`. Not every signature in them needs to be checked for that.
 
 ## Requests to a relay
 
