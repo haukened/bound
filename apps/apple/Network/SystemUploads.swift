@@ -1,12 +1,12 @@
 #if os(iOS)
 import Foundation
 
-private let log = Log("uploads")
+private let log = Log("system")
 
-/// Uploads that iOS carries on with while Bound is closed. Every part is a request of its own, and
-/// its proof stays good, so nothing has to run here in between.
+/// Uploads and downloads that iOS carries on with while Bound is closed. Every part is a request of its
+/// own, and its proof stays good, so nothing has to run here in between.
 ///
-/// Each process makes its own session, as only one may use a session at a time. The app takes over
+/// Each process makes its own sessions, as only one may use a session at a time. The app takes over
 /// those of earlier launches and of the share sheet. The share sheet leaves the app's alone and only
 /// reads which files they're for.
 @MainActor
@@ -16,24 +16,39 @@ final class SystemUploads: NSObject {
     /// A part is done. Without a status there was no answer. The last number is how many parts of the
     /// same file are left.
     var finished: (_ transfer: Data, _ part: UInt64, _ status: UInt16?, _ body: Data, _ left: Int) -> Void = { _, _, _, _, _ in }
-    /// How many bytes of a file still have to go.
-    var moved: (_ transfer: Data, _ left: UInt64) -> Void = { _, _ in }
-    /// iOS woke Bound to hear what happened. New uploads then start later, so that one which keeps
-    /// failing can't use up the battery.
+    /// The same for a download. If the status is 200, the part is in its place.
+    var downloaded: (_ transfer: Data, _ part: UInt64, _ status: UInt16?, _ left: Int) -> Void = { _, _, _, _ in }
+    /// How many bytes of a file still have to go or come.
+    var moved: (_ transfer: Data, _ isSending: Bool, _ left: UInt64) -> Void = { _, _, _ in }
+    /// iOS woke Bound to hear what happened. Whatever is new then starts later, so that a file which
+    /// keeps failing can't use up the battery.
     var isWoken = false
 
+    /// A file that iOS is busy with. Another device could have given its own file the same name.
+    private struct File: Hashable {
+        let transfer: Data
+        let isSending: Bool
+    }
+    private struct Part {
+        let task: URLSessionTask
+        var left: UInt64
+    }
+
     private var sessions: [String: URLSession] = [:]
-    private var own: String?
-    /// What's still to be sent of each part.
-    private var busy: [Data: [UInt64: UInt64]] = [:] {
+    /// The names of this process's own sessions: one for uploads, so that they don't hold up downloads.
+    private var own: [Bool: String] = [:]
+    private var busy: [File: [UInt64: Part]] = [:] {
         didSet { if Set(busy.keys) != Set(oldValue.keys) { note() } }
     }
     /// What an earlier share sheet handed over, if the app hasn't run since.
     private lazy var earlier = Self.noted(true)
     private var bodies: [String: Data] = [:]
     private var waiting: [String: () -> Void] = [:]
+    /// The sessions among those that have told everything.
+    private var heard: Set<String> = []
 
     private static let namesKey = "uploads" + (profile.map { "-\($0)" } ?? "")
+    private static let downloads = "us.hauken.bound.downloads."
     private static let settings = UserDefaults(suiteName: appGroup)
     private let isInShareSheet = Bundle.main.bundleURL.pathExtension == "appex"
     private static func busyKey(_ inShareSheet: Bool) -> String { namesKey + (inShareSheet ? "-share" : "-app") }
@@ -45,64 +60,105 @@ final class SystemUploads: NSObject {
         set { settings?.set(newValue, forKey: namesKey) }
     }
 
+    private var uploading: Set<Data> { Set(busy.keys.filter(\.isSending).map(\.transfer)) }
+
     private func note() {
-        let all = isInShareSheet ? Set(busy.keys).union(earlier) : Set(busy.keys)
+        let all = isInShareSheet ? uploading.union(earlier) : uploading
         Self.settings?.set(all.map { $0.base64EncodedString() }, forKey: Self.busyKey(isInShareSheet))
     }
 
     /// The files that iOS is still busy with, from this launch or an earlier one.
-    func transfers() async -> [Data] {
-        if isInShareSheet { return Array(Set(busy.keys).union(earlier).union(Self.noted(false))) }
-        for name in Self.names where name != own {
+    func transfers() async -> (uploads: [Data], downloads: [Data]) {
+        if isInShareSheet { return (Array(uploading.union(earlier).union(Self.noted(false))), []) }
+        for name in Self.names where !own.values.contains(name) {
             let session = session(name)
             let tasks = await session.allTasks.filter { $0.state != .completed }
-            for task in tasks { if let (transfer, part) = Self.read(task) { busy[transfer, default: [:]][part] = Self.left(of: task) } }
+            for task in tasks {
+                guard let (file, part) = Self.read(task) else { continue }
+                busy[file, default: [:]][part] = Part(task: task, left: Self.left(of: task))
+            }
             // Nothing is left in it, so it needn't be looked at again.
             if tasks.isEmpty, waiting[name] == nil { forget(name) }
         }
+        for (file, parts) in busy { moved(file.transfer, file.isSending, parts.values.map(\.left).reduce(0, +)) }
         // From here on, the app keeps track of what the share sheet handed over.
         Self.settings?.removeObject(forKey: Self.busyKey(true))
-        return Array(busy.keys)
+        return (Array(uploading), busy.keys.filter { !$0.isSending }.map(\.transfer))
     }
 
     func handOver(_ uploads: [RelayUpload], of transfer: Data, notBefore: Date, allowsCellular: Bool) {
-        let name = own ?? "us.hauken.bound.uploads.\(UUID().uuidString)"
-        if own == nil {
-            own = name
-            Self.names.append(name)
-        }
-        let session = session(name)
-        let start = isWoken ? max(notBefore, .now + 600) : notBefore
+        let session = ownSession(isSending: true)
         for upload in uploads {
-            guard var request = try? RelayWeb.request("PUT", upload.url, timeout: 60) else { continue }
-            request.setValue(upload.proof, forHTTPHeaderField: "Bound-Part")
-            request.allowsCellularAccess = allowsCellular
+            guard let request = request("PUT", upload.url, upload.proof, as: "Bound-Part", allowsCellular) else { continue }
             let task = session.uploadTask(with: request, fromFile: URL(filePath: upload.path))
-            task.taskDescription = "\(transfer.base64EncodedString()) \(upload.part)"
             task.countOfBytesClientExpectsToSend = Int64(clamping: upload.bytes)
-            if start > .now { task.earliestBeginDate = start }
-            busy[transfer, default: [:]][upload.part] = upload.bytes
-            task.resume()
+            start(task, File(transfer: transfer, isSending: true), upload.part, upload.bytes, notBefore: notBefore)
         }
         log.debug("Handed over", .file(transfer), .number(uploads.count))
     }
 
-    func takeBack(_ transfer: Data) {
-        guard busy.removeValue(forKey: transfer) != nil else { return }
-        log.debug("Taken back", .file(transfer))
-        for session in sessions.values {
-            session.getAllTasks { tasks in
-                for task in tasks where Self.read(task)?.transfer == transfer { task.cancel() }
+    func handOver(_ downloads: [RelayDownload], of transfer: Data, allowsCellular: Bool) {
+        let session = ownSession(isSending: false)
+        let file = File(transfer: transfer, isSending: false)
+        var last: UInt64?
+        for download in downloads {
+            // It came while the relay was asked.
+            let there = try? FileManager.default.attributesOfItem(atPath: download.path)[.size] as? UInt64
+            guard there != download.bytes else {
+                last = download.part
+                continue
             }
+            guard var request = request("GET", download.url, download.proof, as: "Bound-Fetch", allowsCellular) else { continue }
+            // Otherwise it could come compressed, and be of another length.
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            let task = session.downloadTask(with: request)
+            task.countOfBytesClientExpectsToReceive = Int64(clamping: download.bytes)
+            start(task, file, download.part, download.bytes, place: Self.short(download.path))
+        }
+        log.debug("Handed over", .file(transfer), .number(downloads.count))
+        if let last { downloaded(transfer, last, 200, busy[file]?.count ?? 0) }
+    }
+
+    private func request(_ method: String, _ url: String, _ proof: String, as header: String, _ allowsCellular: Bool) -> URLRequest? {
+        guard var request = try? RelayWeb.request(method, url, timeout: 60) else { return nil }
+        request.setValue(proof, forHTTPHeaderField: header)
+        request.allowsCellularAccess = allowsCellular
+        return request
+    }
+
+    private func start(_ task: URLSessionTask, _ file: File, _ part: UInt64, _ bytes: UInt64, place: String? = nil, notBefore: Date = .distantPast) {
+        task.taskDescription = ([file.transfer.base64EncodedString(), "\(part)"] + (place.map { [$0] } ?? [])).joined(separator: " ")
+        let start = isWoken ? max(notBefore, .now + 600) : notBefore
+        if start > .now { task.earliestBeginDate = start }
+        busy[file, default: [:]][part] = Part(task: task, left: bytes)
+        #if DEBUG
+        // A simulator would use the Mac's network.
+        if RelayLink.pretendsCellular, task.originalRequest?.allowsCellularAccess == false { return }
+        #endif
+        task.resume()
+    }
+
+    func takeBack(_ transfer: Data) {
+        for isSending in [true, false] {
+            // What's cancelled isn't in the list any more, so nobody hears of it.
+            guard let parts = busy.removeValue(forKey: File(transfer: transfer, isSending: isSending)) else { continue }
+            log.debug("Taken back", .file(transfer))
+            for part in parts.values { part.task.cancel() }
         }
     }
 
-    func takeBackAll() { for transfer in busy.keys { takeBack(transfer) } }
+    func takeBackAll() { for file in busy.keys { takeBack(file.transfer) } }
 
     /// iOS launched Bound because a session has news. Call `done` once that's dealt with.
     func woken(for name: String, done: @escaping () -> Void) {
         waiting[name] = done
+        heard.remove(name)
         _ = session(name)
+    }
+
+    /// Waits until iOS has told everything it woke Bound for. That takes a moment.
+    func hearAll() async {
+        for _ in 0..<30 where !heard.isSuperset(of: waiting.keys) { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     /// Everything was dealt with, so iOS may let Bound sleep again.
@@ -112,14 +168,22 @@ final class SystemUploads: NSObject {
         for done in done { done() }
     }
 
+    private func ownSession(isSending: Bool) -> URLSession {
+        if let name = own[isSending] { return session(name) }
+        let name = (isSending ? "us.hauken.bound.uploads." : Self.downloads) + UUID().uuidString
+        own[isSending] = name
+        Self.names.append(name)
+        return session(name)
+    }
+
     private func session(_ name: String) -> URLSession {
         if let session = sessions[name] { return session }
         let settings = URLSessionConfiguration.background(withIdentifier: name)
         settings.sharedContainerIdentifier = appGroup
         settings.sessionSendsLaunchEvents = true
         settings.isDiscretionary = false
-        // A file can wait this long for its device.
-        settings.timeoutIntervalForResource = 30 * 86400
+        // A file can wait this long for its device. The relay lets a phone download for a day.
+        settings.timeoutIntervalForResource = name.hasPrefix(Self.downloads) ? 86400 : 30 * 86400
         // One after the other, so that an interruption costs at most one part.
         settings.httpMaximumConnectionsPerHost = 1
         settings.httpAdditionalHeaders = ["User-Agent": "Bound", "Accept-Language": "*"]
@@ -137,38 +201,75 @@ final class SystemUploads: NSObject {
         Self.names.removeAll { $0 == name }
     }
 
-    private nonisolated static func read(_ task: URLSessionTask) -> (transfer: Data, part: UInt64)? {
-        let words = task.taskDescription?.split(separator: " ") ?? []
-        guard words.count == 2, let transfer = Data(base64Encoded: String(words[0])), let part = UInt64(words[1]) else { return nil }
-        return (transfer, part)
+    private nonisolated static func read(_ task: URLSessionTask) -> (file: File, part: UInt64)? {
+        let words = task.taskDescription?.split(separator: " ", maxSplits: 2) ?? []
+        guard words.count >= 2, let transfer = Data(base64Encoded: String(words[0])), let part = UInt64(words[1]) else { return nil }
+        return (File(transfer: transfer, isSending: words.count == 2), part)
     }
 
     private nonisolated static func left(of task: URLSessionTask) -> UInt64 {
-        UInt64(clamping: max(task.countOfBytesClientExpectsToSend, 0) - task.countOfBytesSent)
+        let (all, done) = task is URLSessionDownloadTask
+            ? (task.countOfBytesClientExpectsToReceive, task.countOfBytesReceived) : (task.countOfBytesClientExpectsToSend, task.countOfBytesSent)
+        return UInt64(clamping: max(all, 0) - done)
     }
 
-    private func isOver(_ task: String, transfer: Data, part: UInt64, status: UInt16?) {
-        let body = bodies.removeValue(forKey: task) ?? Data()
-        // One that was taken back, or that ended before this launch. The relay is asked about those.
-        guard busy[transfer]?.removeValue(forKey: part) != nil else { return }
-        let left = busy[transfer]?.count ?? 0
-        if left == 0 { busy[transfer] = nil }
-        finished(transfer, part, status, body, left)
+    private func note(_ left: UInt64, of task: URLSessionTask) {
+        guard let (file, part) = Self.read(task), busy[file]?[part]?.task === task else { return }
+        busy[file]?[part]?.left = left
+        moved(file.transfer, file.isSending, busy[file]?.values.map(\.left).reduce(0, +) ?? 0)
+    }
+
+    private func isOver(_ task: URLSessionTask, status: UInt16?) {
+        let body = task.taskDescription.flatMap { bodies.removeValue(forKey: $0) } ?? Data()
+        guard let (file, part) = Self.read(task) else { return }
+        let isKnown = busy[file]?[part]?.task === task
+        if isKnown { busy[file]?[part] = nil }
+        let left = busy[file]?.count ?? 0
+        if left == 0 { busy[file] = nil }
+        if file.isSending {
+            // One that was taken back, or that ended before this launch. The relay is asked about those.
+            if isKnown { finished(file.transfer, part, status, body, left) }
+        } else if isKnown || status == 200 {
+            downloaded(file.transfer, part, status, left)
+        }
+    }
+
+    // MARK: Where parts go
+
+    /// iOS can move the app's folders when it updates the app, so only the rest of a path is kept.
+    private nonisolated static let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?.path ?? NSHomeDirectory()
+    private nonisolated static func short(_ path: String) -> String { path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path }
+
+    /// Puts a part in its place, in one go. If its folder is gone, nobody wants it any more.
+    private nonisolated static func keep(_ arrived: URL, from task: URLSessionTask) {
+        guard (task.response as? HTTPURLResponse)?.statusCode == 200,
+              let place = task.taskDescription?.split(separator: " ", maxSplits: 2).last, place.hasPrefix("/") else { return }
+        // Bound reads it while the iPhone is locked too, as long as it was unlocked once.
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: arrived.path)
+        if rename(arrived.path, root + place) != 0 { log.notice("Part not kept", .number(Int(errno))) }
     }
 }
 
 // The sessions call these on the main queue.
-extension SystemUploads: URLSessionDataDelegate {
+extension SystemUploads: URLSessionDataDelegate, URLSessionDownloadDelegate {
     nonisolated func urlSession(
         _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64
     ) {
-        guard let (transfer, part) = Self.read(task) else { return }
         let left = Self.left(of: task)
-        MainActor.assumeIsolated {
-            guard busy[transfer]?[part] != nil else { return }
-            busy[transfer]?[part] = left
-            moved(transfer, busy[transfer]?.values.reduce(0, +) ?? 0)
-        }
+        MainActor.assumeIsolated { note(left, of: task) }
+    }
+
+    nonisolated func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let left = Self.left(of: downloadTask)
+        MainActor.assumeIsolated { note(left, of: downloadTask) }
+    }
+
+    /// iOS deletes the file once this returns.
+    nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        Self.keep(location, from: downloadTask)
     }
 
     nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -180,10 +281,14 @@ extension SystemUploads: URLSessionDataDelegate {
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        guard let name = task.taskDescription, let (transfer, part) = Self.read(task) else { return }
         let status = error == nil ? (task.response as? HTTPURLResponse).flatMap { UInt16(exactly: $0.statusCode) } : nil
-        if let error { log.debug("Part not sent", .file(transfer), .error(error)) }
-        MainActor.assumeIsolated { isOver(name, transfer: transfer, part: part, status: status) }
+        if let error, let (file, _) = Self.read(task) { log.debug("Part broke off", .file(file.transfer), .error(error)) }
+        MainActor.assumeIsolated { isOver(task, status: status) }
+    }
+
+    nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        guard let name = session.configuration.identifier else { return }
+        MainActor.assumeIsolated { _ = heard.insert(name) }
     }
 
     /// The share sheet still has it. It's looked at again later.

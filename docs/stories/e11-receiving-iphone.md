@@ -37,4 +37,4 @@ M8 · Size L · Depends on: E11-02, E4-06 · Spec: [downloading in parts](../pro
 - Given the network drops, then at most one part is fetched again.
 - Given a part was changed or the file fails its check, then nothing is saved and the sender isn't told "Delivered".
 - Given there's too little space, then I'm told how much is needed and nothing is left behind.
-- Given the phone is locked and Photos can't be used, then the checked file is kept and saved at the next unlock.
+- Given the phone is locked and Photos can't be used, then the checked file is kept, and saved the next time that Bound runs while the phone is unlocked.

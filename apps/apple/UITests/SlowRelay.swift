@@ -1,0 +1,118 @@
+import Foundation
+import Network
+import os
+
+/// Stands between the app and the relay. It counts the parts that iOS asks for, and can be slow, break
+/// off, change a byte or be out of reach.
+final class SlowRelay: Sendable {
+    private struct State {
+        var asked: [String] = []
+        var passed: [String: Int] = [:]
+        var isOff = false
+        var bytesPerSecond = 40_000_000.0
+        /// What goes wrong with parts whose path ends like this, and how many times.
+        var breaksOff: (part: String, times: Int)?
+        var damages: (part: String, times: Int)?
+        var open: [ObjectIdentifier: [NWConnection]] = [:]
+    }
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+    private let queue = DispatchQueue(label: "slow relay")
+    private let listener: NWListener
+    private let relay: NWEndpoint
+
+    init(to address: String) throws {
+        let url = URL(string: address)!
+        relay = .hostPort(host: .init(url.host()!), port: .init(integerLiteral: UInt16(url.port!)))
+        listener = try NWListener(using: .tcp, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [weak self] in self?.carry($0) }
+        listener.start(queue: queue)
+        ready.wait()
+    }
+
+    var address: String { "http://localhost:\(listener.port!.rawValue)" }
+    /// The paths of the parts that were asked for since the last time, such as "/v1/transfers/…/parts/1".
+    var asked: [String] { state.withLock { $0.asked } }
+    /// How many bytes of a part went by.
+    func passed(_ part: Int) -> Int { state.withLock { $0.passed.filter { $0.key.hasSuffix("/\(part)") }.values.max() ?? 0 } }
+
+    func startAfresh(breaksOff: Int? = nil, damages: Int? = nil, times: Int = 1, bytesPerSecond: Double = 40_000_000) {
+        state.withLock {
+            ($0.asked, $0.passed, $0.bytesPerSecond) = ([], [:], bytesPerSecond)
+            $0.breaksOff = breaksOff.map { ("/parts/\($0)", times) }
+            $0.damages = damages.map { ("/parts/\($0)", times) }
+        }
+    }
+
+    func turn(off: Bool) {
+        let open = state.withLock { state in
+            defer { if off { state.open = [:] } }
+            state.isOff = off
+            return off ? state.open.values.flatMap { $0 } : []
+        }
+        for connection in open { connection.cancel() }
+    }
+
+    func stop() {
+        listener.cancel()
+        turn(off: true)
+    }
+
+    private func carry(_ device: NWConnection) {
+        guard !state.withLock({ $0.isOff }) else { return device.cancel() }
+        let relay = NWConnection(to: relay, using: .tcp)
+        state.withLock { $0.open[ObjectIdentifier(device)] = [device, relay] }
+        let part = OSAllocatedUnfairLock<(path: String, bytes: Int)?>(initialState: nil)
+        device.start(queue: queue)
+        relay.start(queue: queue)
+        pass(from: device, to: relay) { [state] data in
+            // These requests have no body, and fit in one packet.
+            let line = String(decoding: data.prefix(200), as: UTF8.self).split(separator: "\r\n").first?.split(separator: " ") ?? []
+            let path = line.count == 3 && line[0] == "GET" && line[1].contains("/parts/") ? String(line[1]) : nil
+            part.withLock { $0 = path.map { ($0, 0) } }
+            if let path { state.withLock { $0.asked.append(path) } }
+            return (data, 0)
+        }
+        pass(from: relay, to: device) { [state] data in
+            guard let (path, bytes) = part.withLock({ part in
+                part?.bytes += data.count
+                return part
+            }) else { return (data, 0) }
+            return state.withLock { state in
+                state.passed[path] = bytes
+                if bytes > 1_000_000, let (wrong, times) = state.breaksOff, times > 0, path.hasSuffix(wrong) {
+                    state.breaksOff?.times -= 1
+                    return (nil, 0)
+                }
+                var data = data
+                if bytes > 1_000_000, let (wrong, times) = state.damages, times > 0, path.hasSuffix(wrong) {
+                    state.damages?.times -= 1
+                    data[data.startIndex] ^= 1
+                }
+                return (data, Double(data.count) / state.bytesPerSecond)
+            }
+        }
+    }
+
+    /// `change` can keep the bytes, which ends the connection, and says how long to wait afterwards.
+    private func pass(from: NWConnection, to: NWConnection, _ change: @escaping @Sendable (Data) -> (Data?, TimeInterval)) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self, queue] data, _, isOver, error in
+            var wait = 0.0
+            if let data {
+                let (changed, pause) = change(data)
+                guard let changed else {
+                    from.cancel()
+                    return to.cancel()
+                }
+                wait = pause
+                to.send(content: changed, completion: .idempotent)
+            }
+            guard !isOver, error == nil else {
+                to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in from.cancel() })
+                return
+            }
+            queue.asyncAfter(deadline: .now() + wait) { self?.pass(from: from, to: to, change) }
+        }
+    }
+}

@@ -95,6 +95,7 @@ From v0.2.
 - **From a device that was removed:** "No longer available".
 - **Settings** gets "Save automatically", which starts off.
 - **Over the cellular limit:** "Waiting for Wi-Fi" with **Receive now**. With cellular use off there's no **Receive now**.
+- **Too little space:** "Not saved, 1.2 GB needed". Nothing is left of it on the phone. The file is below "Waiting" again the next time that Bound connects.
 - **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place.
 - **A relay without push** has "Can't notify this iPhone" on its screen, then "Open Bound to get your files."
 
@@ -186,6 +187,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Relay full | Not sent, relay full | **Retry** |
 | Receiving device full | Not delivered, storage full | **Retry** |
 | Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |
+| Not enough space for a file from another device | Not saved, 1.2 GB needed | |
 | File over the relay's limit | Not sent, over 5 GB | |
 | Over the cellular limit | Waiting for Wi-Fi | **Send now** or **Receive now** |
 | Closed in the App Switcher | Not sent, Bound was closed | **Resume** |

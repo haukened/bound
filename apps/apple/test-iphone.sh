@@ -9,7 +9,7 @@ runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
 type=com.apple.CoreSimulator.SimDeviceType.iPhone-17
 # The first simulator takes these, and the second whatever is left, so no test can be forgotten.
 # Keep the two about equally long.
-first=(PairingTests ReceivingTests)
+first=(ReceivingTests SetupTests)
 
 simulators=()
 for name in "Bound Tests 1" "Bound Tests 2"; do
