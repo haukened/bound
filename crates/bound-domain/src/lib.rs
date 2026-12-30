@@ -9,6 +9,7 @@ mod entry;
 mod histories;
 mod keys;
 mod log;
+mod names;
 mod pairing;
 mod people;
 mod people_list;
@@ -20,6 +21,7 @@ pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, Reco
 pub use histories::Histories;
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MAX_DEVICES, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};
+pub use names::without_invisible;
 pub use pairing::{
     Address, DeviceCode, Invitation, Network, NotANetwork, NotAnAddress, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses,
     TypedCode,

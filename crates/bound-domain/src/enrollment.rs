@@ -2,7 +2,7 @@
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
-use crate::{Device, KeyProtection, PublicKey};
+use crate::{Device, KeyProtection, PublicKey, without_invisible};
 
 /// A device name that's safe to show in a question such as "Add My Mac?".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,23 +12,38 @@ impl DeviceName {
     /// The longest name, in characters.
     pub const MAX_CHARACTERS: usize = 64;
 
-    /// Accepts a name from another device only if it's already clean.
+    /// Accepts a name from another device only if it's already clean. What this refuses can't change, as names
+    /// that were saved or signed must stay readable. [`DeviceName::shown`] is stricter.
     pub fn new(name: &str) -> Option<Self> {
-        Self::cleaned(name).filter(|clean| clean.0 == name)
+        Self::trimmed(name.chars().filter(|c| !misleads(*c)).collect()).filter(|clean| clean.0 == name)
     }
 
     /// Makes a usable name from what the system calls this device. `None` if nothing is left.
     pub fn cleaned(name: &str) -> Option<Self> {
-        let name: String = name.chars().filter(|c| !misleads(*c)).collect();
+        Self::trimmed(visible(name).chars().filter(|c| !misleads(*c)).collect())
+    }
+
+    fn trimmed(name: String) -> Option<Self> {
         let name: String = name.trim().chars().take(Self::MAX_CHARACTERS).collect();
         let name = name.trim_end();
         (!name.is_empty()).then(|| Self(name.into()))
     }
 
-    /// The name.
+    /// The name, as it was saved or signed.
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The name for people to read, without anything that draws as nothing.
+    pub fn shown(&self) -> String {
+        let shown = String::from(visible(&self.0).trim());
+        if shown.is_empty() { "?".into() } else { shown }
+    }
+}
+
+/// The blank of Braille looks like a space, so it becomes one.
+fn visible(name: &str) -> String {
+    without_invisible(&name.replace('\u{2800}', " "))
 }
 
 /// Characters that are invisible, break lines or reverse the text around them, and so could change

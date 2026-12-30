@@ -1,6 +1,8 @@
 //! Names for files that others chose the name of.
 use alloc::{format, string::String};
 
+use bound_domain::without_invisible;
+
 /// The longest name, in bytes. Leaves room for a number within the 255 that file systems allow.
 const LONGEST: usize = 200;
 /// Longer than this, what follows the last dot isn't a kind of file.
@@ -11,7 +13,13 @@ const RESERVED: &[&str] = &["con", "prn", "aux", "nul", "com", "lpt"];
 /// Turns a sender's name into one that's safe on every platform: it can't lead out of the folder,
 /// hide the file, or look like another name than it is.
 pub fn safe_file_name(name: &str) -> String {
-    let replaced: String = name.chars().filter(|c| !is_invisible(*c)).map(|c| if is_unsafe(c) { '_' } else { c }).collect();
+    let replace = |c| match c {
+        // The blank of Braille looks like a space, and is cut off like one.
+        '\u{2800}' => ' ',
+        c if is_unsafe(c) => '_',
+        c => c,
+    };
+    let replaced: String = without_invisible(name).chars().map(replace).collect();
     let trimmed = replaced.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     let (stem, extension) = split(trimmed);
     let mut stem = String::from(cut(stem, LONGEST - extension.len()).trim_end());
@@ -47,10 +55,4 @@ fn cut(text: &str, longest: usize) -> &str {
 
 fn is_unsafe(c: char) -> bool {
     c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\u{2028}' | '\u{2029}')
-}
-
-/// Some of these turn text around, so that "gpj.exe" shows as "exe.jpg". A joiner stays, since
-/// emoji and some scripts need it.
-fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }

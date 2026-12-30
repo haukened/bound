@@ -118,7 +118,7 @@ impl Identity {
 pub(crate) fn name_in(log: &IdentityLog, secrets: &[OwnerSecret], id: &DeviceId) -> Option<String> {
     let (_, record) = log.devices().find(|(device, _)| *device == id)?;
     let name = secrets.iter().find_map(|secret| bound_client::open_name(secret, id, &record.device.sealed_name).ok())?;
-    Some(name.as_str().into())
+    Some(name.shown())
 }
 
 /// The version that the owner chose, before it's saved. Dropping it changes nothing.

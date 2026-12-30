@@ -41,7 +41,7 @@ Status: draft, not independently reviewed
 | Somebody between two devices on a local network | From v0.3, everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
-| Harmful filename or content | Safe names, verification, quarantine mark, never auto-open | E5-04, E5-05 |
+| Harmful filename or content | Safe names without invisible characters, verification, quarantine mark, never auto-open | E5-04, E5-05 |
 | Policy bypass by changing route | Policy checked on both ends and before each route | E8-03 |
 | Plaintext left on the phone | Immediate encryption, prompt deletion, no backup | E2-04 |
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
