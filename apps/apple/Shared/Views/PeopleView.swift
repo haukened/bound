@@ -108,7 +108,7 @@ private struct PersonView: View {
                 }
                 if let name = person.newName {
                     if canChange {
-                        Button { Task { await model.useNewName(of: person) } } label: { Row(title: "Now called \(name)", value: "Use") {} }
+                        Button { Task { await model.useNewName(of: person) } } label: { Row(title: "Now called \(name)", value: "Use", acts: true) {} }
                             .buttonStyle(.plain)
                             .disabled(model.busy)
                     } else {

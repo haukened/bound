@@ -163,6 +163,8 @@ struct Row<Trailing: View>: View {
     var value: String?
     /// Whether tapping it removes something. The value says so, in red.
     var removes = false
+    /// Whether tapping it does what the value says.
+    var acts = false
     var symbol: String?
     @ViewBuilder var trailing: Trailing
     @ScaledMetric private var symbolWidth: CGFloat = 24
@@ -176,10 +178,10 @@ struct Row<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.semibold))
                 if let detail { secondary(detail) }
-                if let value, textSize.isAccessibilitySize { secondary(value, removes ? .boundRed : .boundTextSecondary) }
+                if let value, textSize.isAccessibilitySize { secondary(value, valueColor) }
             }
             Spacer(minLength: 0)
-            if let value, !textSize.isAccessibilitySize { secondary(value, removes ? .boundRed : .boundTextSecondary) }
+            if let value, !textSize.isAccessibilitySize { secondary(value, valueColor) }
             trailing
         }
         .padding(.horizontal, Space.medium)
@@ -187,6 +189,8 @@ struct Row<Trailing: View>: View {
         .frame(minHeight: Space.row)
         .contentShape(.rect)
     }
+
+    private var valueColor: Color { removes ? .boundRed : acts ? .boundLink : .boundTextSecondary }
 
     private func secondary(_ text: String, _ color: Color = .boundTextSecondary) -> some View {
         Text(text).font(.subheadline).foregroundStyle(color)
