@@ -152,4 +152,4 @@ This is a draft, not legal advice. The owner answers Apple's questions and is re
 
 ## Name
 
-The brief notes other products using "Bound", with no trademark clearance. Check before public TestFlight, because changing the bundle ID later means a new app. The protocol label `bound/v1` would stay even if the product name changed.
+The brief notes other products using "Bound". The owner checked the name in December 2026, and it stays. Changing the bundle ID later would mean a new app. The protocol label `bound/v1` would stay even if the product name changed.
