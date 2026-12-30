@@ -1,14 +1,15 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use bound_client::{Failed, LogSync, NewPrekeys, PrekeyBatch, PrekeysLeft, SyncStep, Synced, top_up};
-use bound_domain::{DeviceId, EntryHash, IdentityLog, OwnerSecret, TransferId};
+use bound_domain::{DeviceId, EntryHash, IdentityLog, NearbyKey, OwnerSecret, TransferId};
 use bound_wire::{
-    Offer, PeopleRun, decode_accept, decode_cancel, decode_offer, decode_people_run, decode_prekeys_left, decode_receipt, decode_signed_prekeys,
-    decode_signed_receipt, encode_accept, encode_cancel, encode_offer, encode_people_run, encode_prekeys_left, encode_signed_prekeys,
+    Offer, PeopleRun, decode_accept, decode_cancel, decode_offer, decode_people_run, decode_person_offer, decode_prekeys_left, decode_receipt,
+    decode_signed_prekeys, decode_signed_receipt, decode_taken, encode_accept, encode_cancel, encode_offer, encode_people_run, encode_prekeys_left,
+    encode_signed_prekeys, encode_taken,
 };
 use rand_core::CryptoRng;
 
-use crate::{Connection, Event, Role, SigningKey};
+use crate::{Connection, Event, Role, Secrets, SigningKey};
 
 const LOG_HEAD: u8 = 1;
 const LOG_ENTRIES: u8 = 2;
@@ -19,6 +20,9 @@ const RECEIPT: u8 = 8;
 const CANCEL: u8 = 9;
 const PREKEYS_LEFT: u8 = 10;
 const PREKEYS: u8 = 11;
+/// Only between two people, like the next.
+const TAKEN: u8 = 12;
+const NOTE: u8 = 13;
 /// Only since version 2 of the protocol.
 const PEOPLE: u8 = 14;
 
@@ -82,6 +86,17 @@ pub enum Step {
     Cancelled(TransferId),
     /// The other device's list of people, encrypted. Nothing in it is checked yet.
     People(Vec<u8>),
+    /// The device on the other side, which [`Session::other`] names, knows the nearby key of this number.
+    /// Whether it belongs to that person is still to be checked. Tell it about this owner with
+    /// [`Session::introduce`].
+    Met(usize),
+    /// Part of the other person's log, as a `log_entries` message. It comes before their note.
+    TheirLog(Vec<u8>),
+    /// The other person's note with its signature. Nothing about it is checked yet. If it and the device
+    /// are right, call [`Session::trust`].
+    Note(Vec<u8>),
+    /// The file that this device accepted goes to another of the owner's devices.
+    Taken(TransferId),
 }
 
 /// What this device brings to a connection.
@@ -93,11 +108,14 @@ pub struct Me {
     pub log: IdentityLog,
     /// The owner's secrets, oldest first.
     pub secrets: Vec<OwnerSecret>,
+    /// The nearby keys that this side may prove. See [`Secrets::people`].
+    pub people: Vec<NearbyKey>,
     /// Its signing key.
     pub key: Arc<dyn SigningKey>,
 }
 
-/// A direct connection to another of the owner's devices, from the first byte until it closes.
+/// A direct connection to another of the owner's devices or to another person's, from the first byte
+/// until it closes. Which it is shows when it opens, and each has messages that end the other.
 pub struct Session {
     connection: Connection,
     id: DeviceId,
@@ -122,12 +140,14 @@ pub struct Session {
     early: Vec<(u8, Vec<u8>)>,
     /// What has arrived of the other device's list of people.
     people: Vec<u8>,
+    /// How much of another person's log has arrived.
+    their_log: usize,
 }
 
 impl Session {
     /// Starts one. `now` is on any clock that only moves forward.
     pub fn new(role: Role, me: Me, rng: &mut impl CryptoRng, now: Duration) -> (Self, Vec<Step>) {
-        let (connection, events) = Connection::new(role, me.secrets, me.key.clone(), rng);
+        let (connection, events) = Connection::new(role, Secrets { own: me.secrets, people: me.people }, me.key.clone(), rng);
         let mut session = Self {
             connection,
             id: me.id,
@@ -146,6 +166,7 @@ impl Session {
             receiving: None,
             early: Vec::new(),
             people: Vec::new(),
+            their_log: 0,
         };
         let steps = session.handle(events);
         (session, steps)
@@ -176,7 +197,8 @@ impl Session {
         if self.over {
             return Vec::new();
         }
-        if self.other.is_some() {
+        // Another person's device can't hold the connection open before it's known to be theirs.
+        if self.ready || self.other.is_some() && !self.is_with_person() {
             self.last_heard = now;
         }
         match self.connection.received(bytes) {
@@ -193,6 +215,9 @@ impl Session {
 
     /// Says how many of the other device's prekeys are left here. Call on [`Synced::Ready`].
     pub fn say_prekeys_left(&mut self, left: PrekeysLeft) -> Vec<Step> {
+        if self.is_with_person() {
+            return Vec::new();
+        }
         self.send(PREKEYS_LEFT, &encode_prekeys_left(&left))
     }
 
@@ -216,6 +241,40 @@ impl Session {
         steps
     }
 
+    /// Whether the other side proved a nearby key, so that it's another person's device or a stranger's.
+    pub fn is_with_person(&self) -> bool {
+        self.other.is_some() && self.connection.person().is_some()
+    }
+
+    /// Tells the other person's device about this owner: `log_entries` messages if needed, then the signed
+    /// note. Before the device is known to be theirs, send only the log.
+    pub fn introduce(&mut self, log: &[Vec<u8>], note: Option<&[u8]>) -> Vec<Step> {
+        if !self.is_with_person() {
+            return Vec::new();
+        }
+        let mut steps: Vec<_> = log.iter().flat_map(|run| self.send(LOG_ENTRIES, run)).collect();
+        steps.extend(note.map(|note| self.send(NOTE, note)).unwrap_or_default());
+        steps
+    }
+
+    /// The other person's note and device are right, and saved. From now on, files can be sent.
+    pub fn trust(&mut self) -> Vec<Step> {
+        if self.over || !self.is_with_person() || core::mem::replace(&mut self.ready, true) {
+            return Vec::new();
+        }
+        self.catch_up()
+    }
+
+    /// Tells another person's device that one of their other devices has this file.
+    pub fn taken(&mut self, transfer: TransferId) -> Vec<Step> {
+        if !self.is_with_person() {
+            return Vec::new();
+        }
+        // A device that saved it already answers with its receipt.
+        self.named.insert(transfer);
+        self.send_if_ready(TAKEN, &encode_taken(transfer))
+    }
+
     /// Whether files can be sent and received.
     pub fn is_ready(&self) -> bool {
         self.ready && !self.over
@@ -236,7 +295,7 @@ impl Session {
 
     /// Whether the other device takes part in sharing the list of people. An older version doesn't.
     pub fn shares_people(&self) -> bool {
-        self.is_ready() && self.connection.version() >= 2
+        self.is_ready() && !self.is_with_person() && self.connection.version() >= 2
     }
 
     /// Sends the encrypted list of people. Does nothing if the other device has an older version.
@@ -286,7 +345,7 @@ impl Session {
 
     /// Call every second or so.
     pub fn tick(&mut self, now: Duration) -> Vec<Step> {
-        let limit = if self.other.is_some() { IDLE } else { TO_OPEN };
+        let limit = if self.ready || self.other.is_some() && !self.is_with_person() { IDLE } else { TO_OPEN };
         if self.over || now.saturating_sub(self.last_heard) < limit { Vec::new() } else { self.close() }
     }
 
@@ -309,6 +368,10 @@ impl Session {
                 Event::Send(bytes) => steps.push(Step::Send(bytes)),
                 Event::Open(other) => {
                     self.other = Some(other);
+                    if let Some(person) = self.connection.person() {
+                        steps.push(Step::Met(person));
+                        continue;
+                    }
                     let (sync, first) = LogSync::new(self.log.clone(), self.id, other);
                     self.sync = Some(sync);
                     steps.extend(self.carry_out(first));
@@ -322,6 +385,9 @@ impl Session {
     }
 
     fn message(&mut self, kind: u8, body: &[u8]) -> Result<Vec<Step>, Failed> {
+        if self.is_with_person() {
+            return self.person_message(kind, body);
+        }
         match (kind, &mut self.sync) {
             (LOG_HEAD, Some(sync)) => sync.receive_head(body).map(|more| self.carry_out(more)),
             (LOG_ENTRIES, Some(sync)) => sync.receive_entries(body).map(|more| self.carry_out(more)),
@@ -338,12 +404,41 @@ impl Session {
                 Ok(vec![Step::KeepPrekeys(batch)])
             }
             (kind, Some(_)) if self.ready => self.ready_message(kind, body),
-            (OFFER | CANCEL | PEOPLE, Some(_)) if self.early.iter().map(|(_, body)| body.len()).sum::<usize>() + body.len() <= MAX_EARLY => {
-                self.early.push((kind, body.into()));
-                Ok(Vec::new())
-            }
+            (OFFER | CANCEL | PEOPLE, Some(_)) => self.keep_early(kind, body),
             _ => Err(Failed),
         }
+    }
+
+    /// Another person's device never hears or says what only an owner's devices tell each other.
+    fn person_message(&mut self, kind: u8, body: &[u8]) -> Result<Vec<Step>, Failed> {
+        match kind {
+            LOG_ENTRIES if !self.ready => {
+                self.their_log += body.len();
+                if self.their_log > MAX_EARLY { Err(Failed) } else { Ok(vec![Step::TheirLog(body.into())]) }
+            }
+            NOTE => Ok(vec![Step::Note(body.into())]),
+            OFFER | ACCEPT | CHUNK | RECEIPT | CANCEL | TAKEN if self.ready => self.ready_message(kind, body),
+            // The other side may have checked everything while this one hasn't yet.
+            OFFER | CANCEL => self.keep_early(kind, body),
+            _ => Err(Failed),
+        }
+    }
+
+    fn keep_early(&mut self, kind: u8, body: &[u8]) -> Result<Vec<Step>, Failed> {
+        if self.early.iter().map(|(_, body)| body.len()).sum::<usize>() + body.len() > MAX_EARLY {
+            return Err(Failed);
+        }
+        self.early.push((kind, body.into()));
+        Ok(Vec::new())
+    }
+
+    /// Handles what arrived too early.
+    fn catch_up(&mut self) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for (kind, body) in core::mem::take(&mut self.early) {
+            steps.extend(self.ready_message(kind, &body).unwrap_or_else(|_| self.close()));
+        }
+        steps
     }
 
     fn ready_message(&mut self, kind: u8, body: &[u8]) -> Result<Vec<Step>, Failed> {
@@ -359,7 +454,14 @@ impl Session {
                 }
                 Step::People(core::mem::take(&mut self.people))
             }
+            // Each kind of offer is refused where the other belongs.
+            OFFER if self.is_with_person() => Step::Offered(Box::new(decode_person_offer(body).map_err(|_| Failed)?)),
             OFFER => Step::Offered(Box::new(decode_offer(body).map_err(|_| Failed)?)),
+            TAKEN if self.is_with_person() => {
+                let transfer = decode_taken(body).map_err(|_| Failed)?;
+                self.receiving = self.receiving.filter(|(current, _)| *current != transfer);
+                Step::Taken(transfer)
+            }
             ACCEPT => {
                 let (transfer, first) = decode_accept(body).map_err(|_| Failed)?;
                 self.named.get(&transfer).ok_or(Failed)?;
@@ -406,9 +508,7 @@ impl Session {
                     if result == Synced::Ready {
                         self.ready = true;
                         steps.extend(self.left.map(|_| Step::TopUp));
-                        for (kind, body) in core::mem::take(&mut self.early) {
-                            steps.extend(self.ready_message(kind, &body).unwrap_or_else(|_| self.close()));
-                        }
+                        steps.extend(self.catch_up());
                     } else {
                         steps.extend(self.close());
                     }
@@ -471,7 +571,8 @@ mod tests {
         let signatures = vec![signed(1), signed(4)];
         log.append(entry.with_signatures(signatures)).unwrap();
         let start = |role, n: u8, is_old| {
-            let me = Me { id: DeviceId::of(&key(n).public()), log: log.clone(), secrets: vec![new.secret.clone()], key: Arc::new(key(n)) };
+            let me =
+                Me { id: DeviceId::of(&key(n).public()), log: log.clone(), secrets: vec![new.secret.clone()], people: vec![], key: Arc::new(key(n)) };
             let (mut session, steps) = Session::new(role, me, &mut rng(), Duration::ZERO);
             if is_old {
                 session.connection.be_old();
