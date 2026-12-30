@@ -1,6 +1,6 @@
 # E19: A relay for people
 
-For v0.3. The relay's side of E19-01 to E19-03 is built. What the app does with it isn't yet.
+For v0.3. E19-01 to E19-03 are built in the relay and in the core of the apps, but not in their screens yet.
 
 ## E19-01 Let my people upload
 **As an** owner **I want** my relay to take files from people I've added **so that** they reach me when I'm away.

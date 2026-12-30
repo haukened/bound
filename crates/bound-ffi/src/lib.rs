@@ -17,6 +17,9 @@ mod recovery;
 mod relay;
 mod relay_files;
 mod relay_inbox;
+mod relay_people;
+mod relay_visits;
+mod settled;
 mod transfers;
 
 pub use conflict::*;
@@ -27,6 +30,9 @@ pub use people::{PendingPeople, People, PersonDeviceChange, PersonDeviceChangeKi
 pub use people_nearby::{FoundPerson, NearbyPeople};
 pub use recovery::*;
 pub use relay::*;
+pub use relay_people::SealedNoteKey;
+pub use relay_visits::PersonRelay;
+pub use settled::{Elsewhere, ElsewhereState};
 pub use transfers::*;
 
 use std::{

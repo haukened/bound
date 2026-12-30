@@ -4,11 +4,11 @@ use std::{
     sync::Arc,
 };
 
-use bound_client::{Advertisement, Exchanged, IdentityStore, Keeper, LogFromRelay, OwnPeople, PeopleStore, Reachable, StoreError};
-use bound_domain::{EntryHash, IdentityLog, NearbyKey};
+use bound_client::{Advertisement, DropKey, Exchanged, IdentityStore, Keeper, LogFromRelay, OwnPeople, PeopleStore, Reachable, StoreError};
+use bound_domain::{DropId, DropSeed, EntryHash, IdentityLog, NearbyKey};
 use bound_store::SqliteStore;
 
-use crate::{BoundError, BoundStore, DeviceSigner, Identity, number, people::TRIES, people::change, rng};
+use crate::{BoundError, BoundStore, DeviceSigner, Identity, number, people::TRIES, people::renewed, rng};
 
 /// The people as connections and transfers need them, from one version of the list.
 pub(crate) struct Known {
@@ -17,12 +17,20 @@ pub(crate) struct Known {
     pub added: BTreeSet<EntryHash>,
     /// Those to whom files can go, and from whom they can come.
     pub reachable: BTreeMap<EntryHash, Reachable>,
+    /// Their drops at the owner's relay, and who was given each.
+    pub drops: BTreeMap<DropId, (EntryHash, DropSeed)>,
 }
 
 impl Known {
     pub fn of(people: &OwnPeople) -> Self {
         let added = people.everybody().iter().filter(|(_, person)| person.standing.content().added).map(|(id, _)| *id).collect();
-        Self { version: people.version(), added, reachable: people.reachable() }
+        let reachable = people.reachable();
+        let mut drops = BTreeMap::new();
+        for (id, person) in &reachable {
+            let made = person.details.drops.iter();
+            drops.extend(made.filter_map(|drop| Some((DropKey::new(&drop.seed).ok()?.id().ok()?, (*id, drop.seed.clone())))));
+        }
+        Self { version: people.version(), added, reachable, drops }
     }
 }
 
@@ -63,10 +71,7 @@ impl Identity {
     pub fn nearby_people(&self, store: &BoundStore, signer: Arc<dyn DeviceSigner>) -> Result<Arc<NearbyPeople>, BoundError> {
         let (mut ours, mut theirs) = (Vec::new(), Vec::new());
         if self.conflicting.is_none() && !self.is_removed() {
-            let people = match change(store, self.keeper(signer.clone()), |_| Ok(())) {
-                Err(BoundError::Invalid) => OwnPeople::load(&*store.lock(), self.keeper(signer))?,
-                result => result?,
-            };
+            let people = renewed(store, &self.keeper(signer))?;
             for (id, person) in people.reachable() {
                 ours.extend(person.details.nearby.into_iter().map(|made| (made.confirmed, id, made.key.key)));
                 // The newest is the likeliest.

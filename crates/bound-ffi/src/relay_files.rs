@@ -2,19 +2,21 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, PoisonError},
+    time::Instant,
 };
 
 use bound_client::{
-    AtRelay, Direction, FEW_PREKEYS, Inbox, NewPrekeys, Offer, PartToUpload, PrekeyBatch, PrekeyStore, RelayStatus, Transfer, TransferStore,
+    AtRelay, Direction, FEW_PREKEYS, Inbox, NewPrekeys, Offer, Other, PartToUpload, PrekeyBatch, PrekeyStore, RelayStatus, Transfer, TransferStore,
     decode_batches, decode_relay_status, decode_signed_prekeys, encode_signed_prekeys, may_use_relay, prekeys_path, transfer_path,
 };
-use bound_domain::{DeviceId, IdentityLog, PART_BYTES, Problem, TransferId, TransferState};
+use bound_domain::{DeviceId, DropAt, IdentityLog, PART_BYTES, Problem, TransferId, TransferState};
 use bound_store::{measure_part, part_of};
 
 use crate::{
     NewPrekeySecrets, RelayProblem, RelayRefusal, RelayStep, RelayUpload, Transfers,
     nearby::unix_now,
     relay::{Purpose, Running, problem},
+    relay_people::{Folk, Visit},
     rng,
     transfers::sign,
 };
@@ -39,9 +41,9 @@ pub(crate) enum FilePurpose {
 
 /// What a connection knows about files.
 pub(crate) struct Files {
-    transfers: Arc<Transfers>,
-    /// Devices that files can go to directly. Nothing is uploaded before the app has said so.
-    pub nearby: Option<BTreeSet<DeviceId>>,
+    pub transfers: Arc<Transfers>,
+    /// Devices and people that files can go to directly. Nothing is uploaded before the app has said so.
+    pub nearby: Option<BTreeSet<[u8; 32]>>,
     /// Files whose parts the system uploads by itself, even while the app is closed. `None` if this
     /// device has no such system, and the connection uploads them.
     pub by_system: Option<BTreeSet<TransferId>>,
@@ -93,26 +95,57 @@ impl Files {
         self.transfers.store.lock().transfer(Direction::Sending, id).map_err(stored)
     }
 
-    fn note(&self, id: TransferId, at_relay: AtRelay) -> Result<(), RelayProblem> {
+    /// Tries again whatever the relay refused, as something has changed there.
+    pub fn start_over(&mut self) {
+        self.asked_about.clear();
+        self.ended.clear();
+        self.given_up.clear();
+    }
+
+    /// Doesn't try a file for a person any more until something changes. Tells the app once.
+    pub fn refuse(&mut self, id: TransferId, refusal: RelayRefusal) -> Option<RelayStep> {
+        self.transfers.visits().note_refusal(id, Some(refusal));
+        self.given_up.insert(id).then(|| RelayStep::NotTaken { transfer: id.0.into(), refusal })
+    }
+
+    /// Doesn't try a file any more until something changes.
+    fn give_up(&mut self, id: TransferId, refusal: Option<RelayRefusal>, is_for_person: bool) -> Vec<RelayStep> {
+        if let Some(refusal) = refusal.filter(|_| is_for_person) {
+            return self.refuse(id, refusal).into_iter().collect();
+        }
+        self.given_up.insert(id);
+        refusal.map(|refusal| RelayStep::NotTaken { transfer: id.0.into(), refusal }).into_iter().collect()
+    }
+
+    pub fn note(&self, id: TransferId, at_relay: AtRelay) -> Result<(), RelayProblem> {
         self.transfers.store.lock().note_at_relay(Direction::Sending, id, at_relay).map_err(stored)
     }
 
-    /// From when on the relay should have more of this file, as far as the owner's rules go.
-    fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, now: u64) -> Option<u64> {
-        let other = transfer.other.device()?;
+    /// Whether a file still waits, and isn't going directly to one of a person's devices.
+    fn is_waiting(&self, transfer: &Transfer) -> bool {
+        let is_given = || transfer.other.person().is_some() && self.transfers.given().is_given(transfer.id, Instant::now());
+        transfer.direction == Direction::Sending && transfer.state == TransferState::Waiting && !is_given()
+    }
+
+    /// From when on the relay should have more of this file, as far as the owner's rules go. `is_ready` is
+    /// whether another person's relay may get files.
+    fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, is_ready: bool, now: u64) -> Option<u64> {
+        let (other, is_allowed) = match transfer.other {
+            Other::Device(other) => (other.0, may_use_relay(log, me, other)),
+            Other::Person { person, .. } => (person.0, is_ready && bound_client::may_send(log, me)),
+        };
         let head_start = if self.nearby.as_ref()?.contains(&other) { HEAD_START_SECONDS } else { 0 };
-        let may_go =
-            transfer.state == TransferState::Waiting && !bound_client::has_expired(transfer.expires_at, now) && may_use_relay(log, me, other);
+        let may_go = is_allowed && self.is_waiting(transfer) && !bound_client::has_expired(transfer.expires_at, now);
         may_go.then(|| transfer.created_at.saturating_add(head_start))
     }
 }
 
-/// If this device's own records can't be used now, a later connection may help.
 /// Whether less than this many seconds have passed. A clock that was set back doesn't count.
 pub(crate) fn is_soon_after(last: u64, now: u64, seconds: u64) -> bool {
     now.checked_sub(last).is_some_and(|passed| passed < seconds)
 }
 
+/// If this device's own records can't be used now, a later connection may help.
 pub(crate) fn stored<E>(_: E) -> RelayProblem {
     RelayProblem::Offline
 }
@@ -121,10 +154,8 @@ impl Running {
     /// The relay said what it has for this device.
     pub fn look(&mut self, inbox: &Inbox) -> Result<Vec<RelayStep>, RelayProblem> {
         if self.files.over.replace(inbox.over) != Some(inbox.over) {
-            self.files.asked_about.clear();
-            self.files.ended.clear();
             // There may be room now.
-            self.files.given_up.clear();
+            self.files.start_over();
         }
         let mut steps = self.fetch_prekeys()?;
         steps.extend(self.make_prekeys(inbox)?);
@@ -140,23 +171,50 @@ impl Running {
         Ok(bound_client::load_conflicting(&*self.files.transfers.store.lock(), &self.log).map_err(stored)?.is_some())
     }
 
-    /// Does whatever is next for each file.
+    /// The files that this connection is about, newest first.
+    pub fn all(&self) -> Result<Vec<Transfer>, RelayProblem> {
+        let transfers = &self.files.transfers;
+        match &self.folk {
+            Some(Folk { visit: Some(visit), keeper, .. }) => transfers.files_at(keeper, &visit.place),
+            _ => transfers.at_own_relay(),
+        }
+        .map_err(stored)
+    }
+
+    /// Does whatever is next about people and for each file.
     pub fn work(&mut self) -> Result<Vec<RelayStep>, RelayProblem> {
-        let now = unix_now();
         if self.is_in_conflict()? {
             return Ok(Vec::new());
         }
-        let all = self.files.transfers.with_devices().map_err(stored)?;
+        let steps = self.work_on_people()?;
+        let files = self.work_on_files()?;
+        Ok([steps, files, self.wait_or_finish()?].concat())
+    }
+
+    /// Whether another person's relay may get files. They could be from a device that nobody there knows.
+    fn is_introduced(&self) -> bool {
+        let visit = self.folk.as_ref().and_then(|folk| folk.visit.as_ref());
+        // Sending to somebody can be paused.
+        let is_reachable = |visit: &Visit| {
+            let keeper = self.folk.as_ref().map(|folk| &folk.keeper);
+            keeper.and_then(|keeper| self.files.transfers.known(keeper).ok()).is_some_and(|known| known.reachable.contains_key(&visit.place.person))
+        };
+        visit.is_some_and(|visit| visit.is_introduced && is_reachable(visit))
+    }
+
+    fn work_on_files(&mut self) -> Result<Vec<RelayStep>, RelayProblem> {
+        let now = unix_now();
+        let all = self.all()?;
         let mut steps = self.work_with_system(&all, now)?;
         // What the system has downloaded can be put together without the relay.
-        if self.is_connected || self.incoming.by_system.is_some() {
+        if !self.is_visiting() && (self.is_connected || self.incoming.by_system.is_some()) {
             steps.extend(self.work_on_incoming()?);
         }
         if !self.is_connected {
             return Ok(steps);
         }
         if let Some((number, id, _)) = self.files.uploading
-            && !all.iter().any(|t| t.id == id && t.direction == Direction::Sending && t.state == TransferState::Waiting)
+            && !all.iter().any(|transfer| transfer.id == id && self.files.is_waiting(transfer))
         {
             self.files.uploading = None;
             // Its answer no longer counts, so what the relay lacks isn't known.
@@ -169,6 +227,10 @@ impl Running {
             let id = transfer.id;
             if !matches!(transfer.at_relay, AtRelay::Something | AtRelay::Everything) {
                 continue;
+            }
+            // Somebody waits to get it directly.
+            if self.files.transfers.visits().is_asked(id) && self.is_visiting() {
+                self.files.asked_about.remove(&id);
             }
             match transfer.state {
                 // It came another way, or isn't wanted. The relay needn't keep it.
@@ -184,7 +246,7 @@ impl Running {
         }
         if self.files.uploading.is_none() && self.files.by_system.is_none() {
             for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
-                if self.files.wants_relay(transfer, &self.log, self.me, now).is_some_and(|from| from <= now)
+                if self.files.wants_relay(transfer, &self.log, self.me, self.is_introduced(), now).is_some_and(|from| from <= now)
                     && !self.files.given_up.contains(&transfer.id)
                     && let Some(step) = self.upload(transfer)?
                 {
@@ -200,16 +262,14 @@ impl Running {
     /// takes back those that needn't go there any more.
     fn work_with_system(&mut self, all: &[Transfer], now: u64) -> Result<Vec<RelayStep>, RelayProblem> {
         let Some(by_system) = &self.files.by_system else { return Ok(Vec::new()) };
-        let is_waiting = |id: &TransferId| all.iter().any(|t| t.id == *id && t.direction == Direction::Sending && t.state == TransferState::Waiting);
+        let is_waiting = |id: &TransferId| all.iter().any(|transfer| transfer.id == *id && self.files.is_waiting(transfer));
         let over: Vec<_> = by_system.iter().filter(|id| !is_waiting(id)).copied().collect();
         let mut steps: Vec<_> = over.into_iter().filter_map(|id| self.take_back(id)).collect();
         for transfer in all.iter().rev().filter(|transfer| transfer.direction == Direction::Sending) {
             let id = transfer.id;
             let is_theirs = self.files.by_system.as_ref().is_some_and(|by_system| by_system.contains(&id));
-            let Some(from) = self.files.wants_relay(transfer, &self.log, self.me, now).filter(|_| !is_theirs && !self.files.given_up.contains(&id))
-            else {
-                continue;
-            };
+            let from = self.files.wants_relay(transfer, &self.log, self.me, self.is_introduced(), now);
+            let Some(from) = from.filter(|_| !is_theirs && !self.files.given_up.contains(&id)) else { continue };
             let mut uploads = Vec::new();
             let Some(offer) = self.files.transfers.offer(transfer).map_err(stored)? else { continue };
             if transfer.at_relay == AtRelay::Nothing && !self.files.missing.contains_key(&id) {
@@ -228,17 +288,29 @@ impl Running {
                 continue;
             }
             // From now on, the relay has to hear if it's cancelled.
-            if transfer.at_relay == AtRelay::Nothing {
-                self.files.note(id, AtRelay::Something)?;
-            }
+            self.note_started(transfer)?;
             self.files.by_system.get_or_insert_default().insert(id);
             steps.push(RelayStep::HandOver { transfer: id.0.into(), uploads, not_before: from, expires_at: transfer.expires_at });
         }
         Ok(steps)
     }
 
+    fn note_started(&self, transfer: &Transfer) -> Result<(), RelayProblem> {
+        if transfer.at_relay != AtRelay::Nothing {
+            return Ok(());
+        }
+        if let Some(Folk { visit: Some(visit), keeper, .. }) = &self.folk {
+            // It stays at this relay, also if they change to another.
+            let to = DropAt { relay: Some(visit.place.relay.clone()), seed: visit.place.seed.clone() };
+            let sent_to = keeper.seal_sent_to(transfer.id, &to, &mut rng()).map_err(stored)?;
+            self.files.transfers.store.lock().note_sent_to(transfer.id, &sent_to).map_err(stored)?;
+            self.files.transfers.visits().note_refusal(transfer.id, None);
+        }
+        self.files.note(transfer.id, AtRelay::Something)
+    }
+
     /// Has the system stop with a file, if it's busy with that.
-    fn take_back(&mut self, id: TransferId) -> Option<RelayStep> {
+    pub fn take_back(&mut self, id: TransferId) -> Option<RelayStep> {
         self.files.missing.remove(&id);
         self.files.by_system.as_mut()?.remove(&id).then(|| RelayStep::TakeBack { transfer: id.0.into() })
     }
@@ -301,9 +373,7 @@ impl Running {
             return Ok(Some(RelayStep::TransfersChanged));
         };
         // From now on, the relay has to hear if it's cancelled.
-        if transfer.at_relay == AtRelay::Nothing {
-            self.files.note(id, AtRelay::Something)?;
-        }
+        self.note_started(transfer)?;
         let number = self.next;
         self.next += 1;
         self.asked.insert(number, Purpose::File(FilePurpose::Upload(id, part)));
@@ -317,8 +387,12 @@ impl Running {
         let folder = self.files.transfers.file(Direction::Sending, id);
         let (bytes, hash) = measure_part(&folder, part).map_err(stored)?;
         let Some(upload) = PartToUpload::new(offer, part, bytes, hash) else { return Ok(None) };
-        // The keys can't be used before the first unlock.
-        let signature = sign(&*self.signer, upload.to_sign()).ok_or(RelayProblem::Offline)?;
+        let signature = match self.folk.as_ref().and_then(|folk| folk.visit.as_ref()) {
+            Some(visit) => visit.key.sign(&upload.to_sign()).ok(),
+            // The keys can't be used before the first unlock.
+            None => sign(&*self.signer, upload.to_sign()),
+        };
+        let signature = signature.ok_or(RelayProblem::Offline)?;
         let path = part_of(&folder, part).to_string_lossy().into_owned();
         Ok(Some(RelayUpload { number: 0, part, bytes, url: format!("{}{}", self.relay, upload.path()), proof: upload.header(&signature), path }))
     }
@@ -340,7 +414,13 @@ impl Running {
                     vec![RelayStep::TransfersChanged]
                 }
                 // The other device is getting it, or has it.
-                409 => return Ok(vec![self.ask_status(id)]),
+                409 => {
+                    let visit = self.folk.as_mut().and_then(|folk| folk.visit.as_mut());
+                    let is_late =
+                        visit.is_some_and(|visit| visit.is_news(id)) && self.files.find(id)?.is_some_and(|t| t.state == TransferState::Cancelled);
+                    let late = is_late.then(|| RelayStep::TooLate { transfer: id.0.into() });
+                    return Ok(late.into_iter().chain([self.ask_status(id)]).collect());
+                }
                 _ => return Err(problem(status, body)),
             },
             FilePurpose::PublishPrekeys if status == 204 => Vec::new(),
@@ -354,10 +434,7 @@ impl Running {
 
     fn uploaded(&mut self, id: TransferId, part: u64, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
         self.files.uploading = None;
-        let mut give_up = |refusal: Option<RelayRefusal>| {
-            self.files.given_up.insert(id);
-            refusal.map(|refusal| RelayStep::NotTaken { transfer: id.0.into(), refusal }).into_iter().collect()
-        };
+        let is_visiting = self.is_visiting();
         match (status, body) {
             (201, _) => {
                 self.files.missing.remove(&id);
@@ -371,14 +448,14 @@ impl Running {
                     return Ok(Vec::new());
                 }
             }
-            (413, _) => return Ok(give_up(Some(RelayRefusal::TooLarge))),
-            (507, _) => return Ok(give_up(Some(RelayRefusal::Full))),
-            (403, _) => return Ok(give_up(None)),
+            (413, _) => return Ok(self.files.give_up(id, Some(RelayRefusal::TooLarge), is_visiting)),
+            (507, _) => return Ok(self.files.give_up(id, Some(RelayRefusal::Full), is_visiting)),
+            (403, _) => return Ok(self.files.give_up(id, is_visiting.then_some(RelayRefusal::Gone), is_visiting)),
             (400 | 409 | 410, _) => {
                 let tries = self.files.tries.entry(id).or_default();
                 *tries += 1;
                 if *tries >= MAX_TRIES {
-                    return Ok(give_up(None));
+                    return Ok(self.files.give_up(id, None, is_visiting));
                 }
             }
             _ => return Err(problem(status, body)),
@@ -392,6 +469,16 @@ impl Running {
     fn status(&mut self, id: TransferId, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
         let Some(transfer) = self.files.find(id)? else { return Ok(Vec::new()) };
         let is_waiting = transfer.state == TransferState::Waiting;
+        let reader = match transfer.other {
+            Other::Device(_) => Some(self.log.clone()),
+            Other::Person { person, .. } => {
+                let keeper = self.folk.as_ref().map(|folk| &folk.keeper).ok_or(RelayProblem::Offline)?;
+                let known = self.files.transfers.known(keeper).map_err(stored)?;
+                known.reachable.get(&person).and_then(|person| person.log.clone())
+            }
+        };
+        let is_claimed = status == 200 && decode_relay_status(body) == Ok(RelayStatus::Claimed);
+        self.files.transfers.visits().answer(id, is_claimed);
         let at_relay = match status {
             // It was never there, or the relay lost it.
             // With the system it can still be on its way.
@@ -415,7 +502,7 @@ impl Running {
                 RelayStatus::Answered(signed) => {
                     let offer = self.files.transfers.offer(&transfer).map_err(stored)?;
                     // Only the other device can say so. The relay's word is not enough.
-                    let receipt = offer.and_then(|offer| bound_client::read_receipt(&self.log, &offer, &signed).ok());
+                    let receipt = offer.zip(reader).and_then(|(offer, log)| bound_client::read_receipt(&log, &offer, &signed).ok());
                     if let Some(state) = receipt.map(|receipt| receipt.outcome.into()).filter(|state| transfer.state.can_become(*state)) {
                         self.files.transfers.end(&transfer, state, Some(&signed)).map_err(stored)?;
                     }

@@ -326,7 +326,7 @@ impl OwnPeople {
 
     /// Stands for what the owner's other devices would get, so that two copies can be compared.
     pub fn digest(&self) -> Result<[u8; 32], Refused> {
-        encode_people(&self.people()).map(|encoded| Sha256::digest(encoded).into()).map_err(|_| Refused)
+        digest_of(&self.people())
     }
 
     /// Takes people out of a list from before the last removal, as only the relay may still have it:
@@ -727,6 +727,11 @@ pub(crate) fn head_of(log: &IdentityLog) -> LogHead {
 pub(crate) fn last_note(note: &Note, read_at: u64) -> LastNote {
     let NoteContents { device, number, time, name, seen_log, seen_nearby, .. } = note.contents.clone();
     LastNote { device, number, time, read_at, name, seen_log, seen_nearby }
+}
+
+/// Stands for what's in a list, as [`OwnPeople::digest`] does.
+pub fn digest_of(list: &People) -> Result<[u8; 32], Refused> {
+    encode_people(list).map(|encoded| Sha256::digest(encoded).into()).map_err(|_| Refused)
 }
 
 /// The people that a list says were removed.
