@@ -391,7 +391,7 @@ impl Exchange {
         }
         let state = known.as_ref().map(|known| known.state);
         let answer = match &self.friend {
-            Some(friend) => bound_client::on_person_offer(session.log(), self.me, (&friend.log, other), &friend.drops, &offer, state, now),
+            Some(friend) => bound_client::on_person_offer(session.log(), self.me, (&friend.log, Some(other)), &friend.drops, &offer, state, now),
             None => bound_client::on_offer(session.log(), self.me, other, &offer, state, now),
         };
         if let Some(friend) = &self.friend

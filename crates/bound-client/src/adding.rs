@@ -311,7 +311,7 @@ impl Adding {
         let (drops, nearby) = by.new_keys(self.details_of(&other.id), time, rng)?;
         let sent = self.people.notes_sent(&other.id).checked_add(1).ok_or(CannotAdd::Failed)?;
         // Their other devices never get this note, so they start with the fallback.
-        let (prekeys, fallback, own_prekeys) = by.new_prekeys((other.id, other.device), true, None, time, rng)?;
+        let (prekeys, fallback, own_prekeys) = by.new_prekeys(other.id, &[other.device], None, time, rng)?;
         let note = NoteContents {
             device: by.me,
             number: sent,

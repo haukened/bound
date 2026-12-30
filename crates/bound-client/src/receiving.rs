@@ -49,20 +49,25 @@ pub fn on_offer(log: &IdentityLog, me: DeviceId, from: DeviceId, offer: &Offer, 
 }
 
 /// Decides about an offer from another person's device, given the person's log and the drops that only
-/// they were given. `log` is this owner's.
+/// they were given. `log` is this owner's. A relay can't say which device it's from. [`Opened`] can,
+/// and [`may_send`] has to be asked then.
 pub fn on_person_offer(
     log: &IdentityLog,
     me: DeviceId,
-    (person, from): (&IdentityLog, DeviceId),
+    (person, from): (&IdentityLog, Option<DeviceId>),
     drops: &[DropId],
     offer: &Offer,
     known: Option<TransferState>,
     now: u64,
 ) -> OnOffer {
     let is_theirs = drops.iter().any(|drop| offer.preamble.sender == Sender::Drop(*drop));
-    let is_allowed =
-        || person.active(&from).is_some_and(|record| record.policy.may_send) && log.active(&me).is_some_and(|record| record.policy.may_receive);
+    let is_allowed = || from.is_none_or(|from| may_send(person, from)) && log.active(&me).is_some_and(|record| record.policy.may_receive);
     decide(log, me, offer, is_theirs, is_allowed, known, now)
+}
+
+/// Whether this device of a person may send files.
+pub fn may_send(person: &IdentityLog, device: DeviceId) -> bool {
+    person.active(&device).is_some_and(|record| record.policy.may_send)
 }
 
 fn decide(
