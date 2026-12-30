@@ -127,7 +127,7 @@ The owner does this once, before the first version that updates itself, on the M
 
 1. Get Sparkle's tools: `xcodebuild -resolvePackageDependencies -project Bound.xcodeproj -scheme BoundMac -clonedSourcePackagesDirPath Release/packages`
 2. Make the key: `Release/packages/artifacts/sparkle/Sparkle/bin/generate_keys --account bound`. The private half goes into the login keychain, as "Private key for signing Sparkle updates" with the account `bound`. The public half is printed.
-3. Replace `REPLACE-WITH-PUBLIC-KEY` with the public half in `Bound.xcodeproj/project.pbxproj`. It's there twice. Until then, `release.sh build-mac` stops.
+3. Put the public half in `Bound.xcodeproj/project.pbxproj` as `BOUND_UPDATE_KEY`. It's there twice. If it isn't a valid key, `release.sh build-mac` stops.
 4. Back it up: `Release/packages/artifacts/sparkle/Sparkle/bin/generate_keys --account bound -x ~/bound-updates.key`. Put the content of that file in a password manager, and on paper or a drive that's kept elsewhere. Then delete the file. Never put it in the repository or on GitHub.
 5. Check the backup before the first release: save it to a file, and run `list-mac` with `BOUND_UPDATES_KEY` set to that file's path. It fails if the key isn't the app's. Delete the file again.
 

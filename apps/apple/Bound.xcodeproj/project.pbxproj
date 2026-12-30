@@ -62,7 +62,7 @@
 				CODE_SIGN_ENTITLEMENTS = Config/Mac.entitlements;
 				INFOPLIST_FILE = "Config/Mac-Info.plist";
 				BOUND_TEST_VERSION = NO;
-				BOUND_UPDATE_KEY = "REPLACE-WITH-PUBLIC-KEY";
+				BOUND_UPDATE_KEY = "jMN4k5sQLv860mpJkE7AKmzCbTLKe3tE+ZWy+az6qew=";
 				BOUND_UPDATE_LIST = "https://github.com/haukened/bound/releases/download/mac-updates/appcast.xml";
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
@@ -76,7 +76,7 @@
 				CODE_SIGN_ENTITLEMENTS = "Config/Mac-Release.entitlements";
 				INFOPLIST_FILE = "Config/Mac-Info.plist";
 				BOUND_TEST_VERSION = NO;
-				BOUND_UPDATE_KEY = "REPLACE-WITH-PUBLIC-KEY";
+				BOUND_UPDATE_KEY = "jMN4k5sQLv860mpJkE7AKmzCbTLKe3tE+ZWy+az6qew=";
 				BOUND_UPDATE_LIST = "https://github.com/haukened/bound/releases/download/mac-updates/appcast.xml";
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
