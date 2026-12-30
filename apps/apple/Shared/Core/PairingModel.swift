@@ -56,6 +56,7 @@ final class PairingModel {
     private var clock: Task<Void, Never>?
     private var port: UInt16?
     private var isListening = false
+    private var isSaving = false
 
     /// `finished` gets the person, if it was one.
     init(
@@ -180,7 +181,7 @@ final class PairingModel {
         link?.stop()
         (preparing, party, pairing, link, clock) = (nil, nil, nil, nil, nil)
         (port, code, digits) = (nil, nil, nil)
-        isListening = false
+        (isListening, isSaving) = (false, false)
     }
 
     /// Either Wi-Fi or Bluetooth is enough, and the owner only hears of it when both are missing.
@@ -249,8 +250,10 @@ final class PairingModel {
                 case .codeUsedTwice: warn(.codeUsedTwice)
                 case .wrongCode: warn(.wrongCode)
                 default:
+                    // What is being saved stays, even if the other side left meanwhile.
+                    let isSaved = isSaving && purpose != .thisDevice
                     stop()
-                    stage = .ended(ending)
+                    stage = .ended(isSaved ? .unfinished : ending)
                 }
             }
         }
@@ -270,10 +273,12 @@ final class PairingModel {
 
     private func save(_ secrets: [NewSecret], for pairing: Pairing) {
         stage = .working
+        isSaving = true
         Task {
             do {
                 run(try await vault.finish(pairing, saving: secrets), of: pairing)
             } catch {
+                isSaving = false
                 giveUp(on: pairing, error)
             }
         }
