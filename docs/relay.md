@@ -90,7 +90,7 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 - Own devices can use what people don't, but not the other way round. Space that's only reserved for files from people never stops own devices or notes. If they use it, the next part from a person is refused with `507`. The owner's own notes aren't limited by the share of people.
 - One person can have 50 files here (`507` beyond that) and 5 unfinished uploads (`429`), and these don't count for own devices.
 - Of the parts that may arrive at once, people get at most half, and one person at most a quarter.
-- Requests are limited for each drop as they are for each identity, so one person can't use up another's.
+- Requests are limited for each drop as they are for each identity: 5,000 in the up to 10 minutes that they're remembered. All drops of one identity together have 100,000, and nothing is shared between identities.
 - A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one. It can't be made again meanwhile (`410`).
 - Requests through a drop are logged without a device, as the relay knows none.
 - `bound-relay backup` includes the lists of people, because recovery needs them, and drops, but no notes. `bound-relay remove` deletes all of them.

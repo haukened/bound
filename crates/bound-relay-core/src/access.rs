@@ -12,10 +12,11 @@ use crate::{DropBox, PartStore, Refusal, Relay, RelayStore};
 
 /// How far a device's clock may differ from the relay's.
 pub(crate) const CLOCK_SECONDS: u64 = 5 * 60;
-/// The most requests to remember for one identity or drop, and for all of either sort. They stay for at most twice
-/// `CLOCK_SECONDS`, so this is about 8 each second.
+/// The most requests to remember for one identity or drop, and for all drops of one identity. They stay
+/// for at most twice `CLOCK_SECONDS`, so the first is about 8 each second. Nothing is shared between
+/// identities, so that none can use up what others need.
 const MAX_NONCES_EACH: usize = 5_000;
-const MAX_NONCES: usize = 200_000;
+const MAX_NONCES_OF_OWNER: usize = 100_000;
 
 /// A device that proved who it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,31 +59,58 @@ impl From<&Side> for Side {
     }
 }
 
-/// Whose request it was, the device if that's known, and the nonce.
-type Known = ([u8; 32], Option<DeviceId>, [u8; 16]);
+/// A request that came.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Known {
+    /// The identity that it's for.
+    owner: EntryHash,
+    /// The device that made it, or else the drop.
+    by: Result<DeviceId, DropId>,
+    nonce: [u8; 16],
+}
 
 /// The requests that could still be repeated, by when they were made, and how many each identity
-/// or drop has. A restart forgets them.
+/// and drop has. A restart forgets them.
 #[derive(Default)]
-pub(crate) struct Nonces(BTreeMap<u64, BTreeSet<Known>>, BTreeMap<[u8; 32], usize>);
+pub(crate) struct Nonces {
+    known: BTreeMap<u64, BTreeSet<Known>>,
+    of_owner: BTreeMap<EntryHash, usize>,
+    of_drop: BTreeMap<DropId, usize>,
+}
+
+fn one_less<K: Ord>(counts: &mut BTreeMap<K, usize>, key: &K) {
+    if let Some(count) = counts.get_mut(key) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(key);
+        }
+    }
+}
 
 impl Nonces {
     fn add(&mut self, request: Known, time: u64, now: u64) -> Result<(), Refusal> {
-        let kept = self.0.split_off(&now.saturating_sub(CLOCK_SECONDS));
-        for (whose, ..) in core::mem::replace(&mut self.0, kept).into_values().flatten() {
-            if let Some(count) = self.1.get_mut(&whose) {
-                *count -= 1;
+        let kept = self.known.split_off(&now.saturating_sub(CLOCK_SECONDS));
+        for old in core::mem::replace(&mut self.known, kept).into_values().flatten() {
+            one_less(&mut self.of_owner, &old.owner);
+            if let Err(drop) = old.by {
+                one_less(&mut self.of_drop, &drop);
             }
         }
-        self.1.retain(|_, count| *count > 0);
-        let (whose, ..) = request;
-        if self.1.get(&whose).is_some_and(|count| *count >= MAX_NONCES_EACH) || self.1.values().sum::<usize>() >= MAX_NONCES {
+        let owners = self.of_owner.get(&request.owner).copied().unwrap_or(0);
+        let is_full = match request.by {
+            Ok(_) => owners >= MAX_NONCES_EACH,
+            Err(drop) => owners >= MAX_NONCES_OF_OWNER || self.of_drop.get(&drop).is_some_and(|count| *count >= MAX_NONCES_EACH),
+        };
+        if is_full {
             return Err(Refusal::TooMany);
         }
-        if !self.0.entry(time).or_default().insert(request) {
+        if !self.known.entry(time).or_default().insert(request) {
             return Err(Refusal::Replayed);
         }
-        *self.1.entry(whose).or_default() += 1;
+        *self.of_owner.entry(request.owner).or_default() += 1;
+        if let Err(drop) = request.by {
+            *self.of_drop.entry(drop).or_default() += 1;
+        }
         Ok(())
     }
 }
@@ -112,7 +140,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if caller.time.abs_diff(now) > CLOCK_SECONDS {
             return Err(Refusal::WrongTime);
         }
-        self.nonces.add((caller.identity.0, Some(caller.device), caller.nonce), caller.time, now)?;
+        self.nonces.add(Known { owner: caller.identity, by: Ok(caller.device), nonce: caller.nonce }, caller.time, now)?;
         Ok(Session { identity: caller.identity, device: caller.device })
     }
 
@@ -120,12 +148,12 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     pub fn check_visitor(&mut self, proof: &[u8], method: &str, path: &str, body: &[u8], now: u64) -> Result<Visitor, Refusal> {
         let (caller, signature) = decode_drop_caller(proof).map_err(|_| Refusal::Malformed)?;
         let request = Request { relay: &self.address, method, path, body: Sha256::digest(body).into() };
-        self.signed_by_drop(caller.drop, &drop_request_to_sign(&request, &caller), &signature)?;
+        let drop = self.signed_by_drop(caller.drop, &drop_request_to_sign(&request, &caller), &signature)?;
         if caller.time.abs_diff(now) > CLOCK_SECONDS {
             return Err(Refusal::WrongTime);
         }
         // Apart from the owners' ones, so that visitors can't keep those out.
-        self.visits.add((caller.drop.0, None, caller.nonce), caller.time, now)?;
+        self.visits.add(Known { owner: drop.owner, by: Err(caller.drop), nonce: caller.nonce }, caller.time, now)?;
         Ok(Visitor { drop: caller.drop })
     }
 
@@ -173,21 +201,37 @@ pub(crate) fn signed_by_active<'a>(log: &'a IdentityLog, id: DeviceId, message: 
 mod tests {
     use super::*;
 
+    fn request(owner: u8, by: Result<DeviceId, DropId>, n: u32) -> Known {
+        let mut nonce = [0; 16];
+        nonce[..4].copy_from_slice(&n.to_be_bytes());
+        Known { owner: EntryHash([owner; 32]), by, nonce }
+    }
+
     #[test]
     fn a_busy_device_only_stops_its_own_identity() {
         let mut nonces = Nonces::default();
-        let caller = |identity: u8, time, n: u32| {
-            let mut nonce = [0; 16];
-            nonce[..4].copy_from_slice(&n.to_be_bytes());
-            (([identity; 32], Some(DeviceId([1; 32])), nonce), time)
-        };
-        let add = |nonces: &mut Nonces, (request, time): (Known, u64), now| nonces.add(request, time, now);
-        (0..MAX_NONCES_EACH as u32).for_each(|n| add(&mut nonces, caller(1, 1000, n), 1000).unwrap());
-        assert_eq!(add(&mut nonces, caller(1, 1000, 99_999), 1000), Err(Refusal::TooMany));
-        assert_eq!(add(&mut nonces, caller(2, 1000, 1), 1000), Ok(()));
-        assert_eq!(add(&mut nonces, caller(2, 1000, 1), 1000), Err(Refusal::Replayed));
+        let caller = |identity, n| request(identity, Ok(DeviceId([1; 32])), n);
+        (0..MAX_NONCES_EACH as u32).for_each(|n| nonces.add(caller(1, n), 1000, 1000).unwrap());
+        assert_eq!(nonces.add(caller(1, 99_999), 1000, 1000), Err(Refusal::TooMany));
+        assert_eq!(nonces.add(caller(2, 1), 1000, 1000), Ok(()));
+        assert_eq!(nonces.add(caller(2, 1), 1000, 1000), Err(Refusal::Replayed));
         // Once they're too old to be repeated, there's room again.
-        assert_eq!(add(&mut nonces, caller(1, 1301, 1), 1301), Ok(()));
-        assert_eq!(nonces.1.values().sum::<usize>(), 1);
+        assert_eq!(nonces.add(caller(1, 1), 1301, 1301), Ok(()));
+        assert_eq!((nonces.of_owner.len(), nonces.known.len()), (1, 1));
+    }
+
+    #[test]
+    fn busy_drops_only_stop_those_of_the_same_owner() {
+        let mut nonces = Nonces::default();
+        let visit = |owner, drop, n| request(owner, Err(DropId([drop; 32])), n);
+        let drops = (MAX_NONCES_OF_OWNER / MAX_NONCES_EACH) as u8;
+        for drop in 1..=drops {
+            (0..MAX_NONCES_EACH as u32).for_each(|n| nonces.add(visit(1, drop, n), 1000, 1000).unwrap());
+            assert_eq!(nonces.add(visit(1, drop, 99_999), 1000, 1000), Err(Refusal::TooMany));
+        }
+        assert_eq!(nonces.add(visit(1, drops + 1, 1), 1000, 1000), Err(Refusal::TooMany));
+        assert_eq!(nonces.add(visit(2, drops + 2, 1), 1000, 1000), Ok(()));
+        assert_eq!(nonces.add(visit(1, 1, 1), 1301, 1301), Ok(()));
+        assert_eq!((nonces.of_owner.len(), nonces.of_drop.len()), (1, 1));
     }
 }
