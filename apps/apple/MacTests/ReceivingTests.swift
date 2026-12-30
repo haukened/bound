@@ -157,7 +157,7 @@ final class ReceivingTests: TwoDevicesTestCase {
         XCTAssertFalse(DebugLog.isOn)
         log.notice("After")
         let first = try self.log().split(separator: "\n")
-        XCTAssertTrue(first[0].hasPrefix("Bound 0.3.0, macOS "))
+        XCTAssertTrue(first[0].hasPrefix("Bound 0.3.0 ("))
         XCTAssertEqual(first.count, 2)
         XCTAssertNotNil(first[1].firstMatch(of: /test During file-[0-9a-f]{6} 7$/))
 
