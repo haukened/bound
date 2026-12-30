@@ -20,7 +20,7 @@ final class RelayTests: AppTestCase {
         app.buttons["Recovery key not saved"].tap()
         confirmIfAsked()
         XCTAssertTrue(app.staticTexts["Recovery key"].waitForExistence(timeout: 30))
-        saveWords()
+        saveWords(backTo: "You")
 
         let mac = try OtherDevice()
         let tablet = try OtherDevice()

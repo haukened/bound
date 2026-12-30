@@ -35,7 +35,7 @@ final class PeopleTests: AppTestCase {
         try sam.type(shownDigits())
         XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["You can send each other files."].exists)
-        XCTAssertEqual(sam.askedAbout, "Ana")
+        wait(for: "the other question") { sam.askedAbout == "Ana" }
         capture("74-ask")
         app.buttons["Add"].tap()
         confirmIfAsked()

@@ -37,7 +37,7 @@ final class PeopleTests: TwoDevicesTestCase {
         try await take("72-code", adding)
         try sam.scan(pairing.code!.text)
         try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
-        XCTAssertEqual(sam.askedAbout, "Ana")
+        try await wait(for: "the other question") { sam.askedAbout == "Ana" }
         try await take("73-ask", adding)
         model.stopPairing()
         try await wait(for: "the other to hear it") { sam.ending == .declined }

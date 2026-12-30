@@ -144,9 +144,9 @@ class AppTestCase: XCTestCase {
         wait(for: [done], timeout: seconds)
     }
 
-    /// Writes the recovery key down, from the screen that shows it.
+    /// Writes the recovery key down, from the screen that shows it. Bound then goes back to the tab it was on.
     @discardableResult
-    func saveWords() -> [String] {
+    func saveWords(backTo title: String = "No devices") -> [String] {
         let words = shownWords()
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.textFields.element(boundBy: 2).waitForExistence(timeout: 30))
@@ -157,7 +157,7 @@ class AppTestCase: XCTestCase {
             field.typeText(words[number - 1])
         }
         app.buttons["Continue"].tap()
-        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 30))
         return words
     }
 
