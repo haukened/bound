@@ -72,11 +72,6 @@ struct ListedFile: View {
     }
 }
 
-extension String {
-    /// "photo", but still "PDF"
-    var lowercasedUnlessShort: String { self == uppercased() ? self : lowercased() }
-}
-
 extension FilesModel {
     /// Files that need something first, then the others with the newest first.
     var inOrder: [TransferInfo] {

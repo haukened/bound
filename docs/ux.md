@@ -43,7 +43,7 @@ Three tabs: Home, History and You. People joins them in v0.3.
 
 | Tab | Contents | Main button |
 |---|---|---|
-| Home | "Nearby": devices that can be reached directly now. "Recent": the latest files, each with its name, status and device, and a progress bar while sending | **Send** |
+| Home | "Nearby": devices that can be reached directly now. "Recent": the latest files, each with its name, status and device, and a progress bar while it moves. From v0.2, "Waiting" comes first | **Send** |
 | History | Every file, grouped by day | |
 | You | "Devices", then recovery key, relay and settings | **Add a device** |
 
@@ -51,7 +51,7 @@ Three tabs: Home, History and You. People joins them in v0.3.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
-- **Settings** is a row in You, and on the Mac a screen of its own. It has "Files expire after", the cellular limit (iPhone), notifications, help, "Debug logging" and the version.
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, "Debug logging" and the version.
 - **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)
@@ -71,7 +71,7 @@ Three tabs: Home, History and You. People joins them in v0.3.
 
 - On the same network, "Sending" goes straight to "Delivered".
 - If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.
-- A file over the cellular limit shows "Waiting for Wi-Fi" and **Send now**. With cellular uploads off there's no **Send now**.
+- A file over the cellular limit shows "Waiting for Wi-Fi" and **Send now**. With cellular use off there's no **Send now**.
 - On the iPhone, notifications say "Sent to MacBook Pro", "Delivered to MacBook Pro" or "Not delivered to MacBook Pro" while Bound isn't on screen. Bound asks for permission once the first file is on its way.
 - After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
@@ -90,8 +90,9 @@ From v0.2. "Send to" is the same screen as on the iPhone, in a sheet.
 From v0.2.
 
 - **Home** shows waiting files first, below "Waiting", with **Decline** and **Save**. Files that are arriving or have arrived are below "Recent" and in History, like those that were sent.
-- **Photos and videos** go to Photos, and everything else to the Bound folder in Files. Bound asks for access to Photos when the first photo or video is saved. If Photos doesn't take a file, its screen says "Saved in Files".
-- **A received file's own screen** has **Share**, and **Open in Files** if it's there.
+- **Photos and videos** go to Photos, and everything else to the Bound folder in Files. Bound asks for access to Photos when the first photo or video is saved. If Bound may not add to Photos, or Photos can't show or doesn't take a file, that file goes to the Bound folder too.
+- **A received file's own screen** says "Saved in Photos" or "Saved in Files". One in Files has **Share** and **Open in Files**, unless it was moved or deleted since. One in Photos is shared from there: Bound may only add to Photos, never look into it, and keeps no copy.
+- **From a device that was removed:** "No longer available".
 - **Settings** gets "Save automatically", which starts off.
 - **Over the cellular limit:** "Waiting for Wi-Fi" with **Receive now**. With cellular use off there's no **Receive now**.
 - **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place.
@@ -186,7 +187,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Receiving device full | Not delivered, storage full | **Retry** |
 | Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |
 | File over the relay's limit | Not sent, over 5 GB | |
-| Over the cellular limit | Waiting for Wi-Fi | **Send now** |
+| Over the cellular limit | Waiting for Wi-Fi | **Send now** or **Receive now** |
 | Closed in the App Switcher | Not sent, Bound was closed | **Resume** |
 | Local Network turned off | Local Network is off, on Home | **Settings** |
 | Turned off by policy | Not sent, turned off for My Mac | |

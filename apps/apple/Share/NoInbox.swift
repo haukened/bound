@@ -1,4 +1,5 @@
-/// The iPhone only sends in version 0.1.
+/// The share sheet only sends. What waits for this iPhone is left to the app: it isn't opened, claimed
+/// or answered here, and its keys stay.
 struct NoInbox: Inbox {
     var canReceive: Bool { false }
     var savesAutomatically: Bool { false }

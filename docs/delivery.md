@@ -83,7 +83,7 @@ Every limit is configurable. These are the defaults:
 | Expiry | 7 days | Sender: a default in app settings, changeable per transfer |
 
 - **Full inbox:** the relay refuses the upload. The transfer returns to **Queued** with the reason, and the app retries when it next runs.
-- **Over the cellular limit:** the app waits for Wi-Fi and offers **Send now**. If cellular uploads are off, it only waits.
+- **Over the cellular limit:** the app waits for Wi-Fi and offers **Send now** or **Receive now**. If cellular use is off, it only waits. The limit counts for the relay, as direct transfers never use a cellular network.
 
 ## Cancelling
 

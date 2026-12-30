@@ -16,5 +16,9 @@
 	<string>Scans the codes of your devices and your relay.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds your devices nearby.</string>
+	<!-- Shows the Bound folder in the Files app. Means nothing on a Mac. The other half of it,
+	     LSSupportsOpeningDocumentsInPlace, is in the iPhone target's settings. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
 </dict>
 </plist>

@@ -16,7 +16,7 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 | `Shared/Views` | Bound's look, and the screens both apps use |
 | `iPhone`, `Mac` | What differs |
 | `Sending` | Choosing files, for the iPhone app and its share sheet |
-| `Share` | The iPhone's share sheet |
+| `Share` | The iPhone's share sheet. It never receives: its inbox says so |
 | `ShareMac` | Bound in the Mac's Share menu. It has no keys, and only passes files to the app |
 | `UITests` | Tests that drive the iPhone app in the simulator. The test itself is the second device, on the real network |
 | `MacTests` | Tests that run inside the Mac app, and send and receive files without a network |
@@ -25,6 +25,7 @@ Run `build-core.sh` again whenever something in `crates/` changes. Use `build-co
 - Debug builds read `BOUND_PROFILE`. Each value has its own data and keychain items, so tests and several copies on one computer stay apart.
 - The Mac app's debug build has its own bundle ID. macOS decides about local network access by bundle ID, for apps in the simulator too. With a shared ID, the iPhone app in the simulator finds nothing while macOS waits for an answer about the Mac app.
 - The relay test needs a relay on this computer. `./with-relay.sh xcodebuild … test` builds one, runs it during the tests and tells them where it is. Without it, that test is skipped. Debug builds read its address from `BOUND_TEST_RELAY`.
+- Two more settings are for tests of receiving, in debug builds only: `BOUND_TEST_CELLULAR` pretends that there's only a cellular network, and `BOUND_TEST_STOP` stops Bound right after it saved a file, before it can write that down.
 - The simulator can't enforce Face ID or the passcode on Secure Enclave keys, so only the app asks there. The same goes for debug builds with a `BOUND_PROFILE`, because nobody is there while tests run.
 - The iPhone app and its share sheet share data through an app group and a keychain group. Both names are in `Config/iPhone.entitlements`.
 - With `BOUND_PROFILE`, the Mac saves files in its own temporary folder instead of Downloads.

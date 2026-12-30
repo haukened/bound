@@ -80,7 +80,7 @@ final class AppModel {
 
     /// Whether a file's device can be reached now, and how.
     func reach(of file: TransferInfo) -> TransferInfo.Reach {
-        guard case .ready(let identity) = stage, let (sender, receiver) = identity.ends(of: file) else { return .away }
+        guard case .ready(let identity) = stage, let (sender, receiver) = identity.ends(of: file) else { return file.isSending ? .away : .removed }
         guard sender.rules.sends, receiver.rules.receives else { return .turnedOff }
         if nearby.devices.contains(file.device) { return .nearby }
         if relay.address != nil, !sender.rules.usesRelay || !receiver.rules.usesRelay { return .onlyNearby }
@@ -92,13 +92,16 @@ final class AppModel {
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
         case (nil, .online), (nil, .connecting):
             #if os(iOS)
-            if file.isSending, relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
+            if relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
             #endif
             return .relay
         case (nil, .offline): return .relayOffline
         case (nil, .refused), (nil, .wrongTime), (nil, .turnedOff): return away
         }
     }
+
+    /// Whether the owner can still say yes or no to a file.
+    func asksOwner(about file: TransferInfo) -> Bool { file.asksOwner && reach(of: file) != .removed }
 
     private var away: TransferInfo.Reach { nearby.isCutOff ? .noWiFi : .away }
 
@@ -155,7 +158,7 @@ final class AppModel {
         guard files.isMoving else { return }
         let time = BorrowedTime()
         // The share sheet can use this too. iOS counts the time for as long as the block runs.
-        ProcessInfo.processInfo.performExpiringActivity(withReason: "Sending a file") { isOver in
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Finishing a file") { isOver in
             if isOver { time.end() } else { time.wait() }
         }
         while !time.isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }

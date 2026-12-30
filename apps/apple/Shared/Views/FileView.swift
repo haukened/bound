@@ -67,7 +67,7 @@ struct FileView: View {
         case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(device) near this \(deviceKind)."
         case .turnedOff: "Change it in \(device), under Devices."
         case .tooLarge: "Send it when \(device) is nearby."
-        case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull: nil
+        case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull, .removed: nil
         }
     }
 }
