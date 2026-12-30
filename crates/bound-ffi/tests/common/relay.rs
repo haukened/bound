@@ -11,13 +11,16 @@ use axum::{
     http::Request,
 };
 use bound_ffi::*;
-use bound_relay::{config::Config, http, parts::DiskParts, store::SqliteStore};
+use bound_relay::{apns::Apple, config::Config, http, parts::DiskParts, store::SqliteStore};
 use bound_relay_core::{RelayStore as _, hash_invite};
 use bound_wire::{Invite, decode_people_inbox, encode_inbox, write_relay_code};
 use tokio::runtime::Runtime;
 use tower::ServiceExt as _;
 
-use super::privacy::{copy, hex, unhex};
+use super::{
+    apple::{self, FakeApple},
+    privacy::{PUSHES, copy, hex, unhex},
+};
 
 /// Answers the lines that `v0.2/peer.rs` knows.
 pub type Other = Box<dyn Fn(&str) -> Vec<String>>;
@@ -35,6 +38,8 @@ pub struct TestRelay {
     runtime: Runtime,
     /// Another version of the relay.
     other: Option<Other>,
+    /// Whom it tells about files, if it does.
+    apple: Option<FakeApple>,
 }
 impl TestRelay {
     pub fn new(test: &str) -> Self {
@@ -49,7 +54,9 @@ impl TestRelay {
     }
     fn at(folder: PathBuf, address: String) -> Self {
         let is_small = folder.to_str().unwrap().contains("small");
-        let has_push = folder.to_str().unwrap().contains("push") || folder.to_str().unwrap().contains("privacy");
+        let sends_pushes = folder.to_str().unwrap().contains("privacy");
+        let has_push = sends_pushes || folder.to_str().unwrap().contains("push");
+        let push = apple::config(if sends_pushes { apple::key_file(&folder) } else { "key.p8".into() });
         let config = Config::load(|name| match name {
             "BOUND_PUBLIC_URL" => Some(address.clone()),
             "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
@@ -58,16 +65,23 @@ impl TestRelay {
             "BOUND_MAX_FILE_SIZE" if is_small => Some("4MB".into()),
             "BOUND_IDENTITY_QUOTA" if is_small => Some("7MB".into()),
             "BOUND_PEOPLE" if folder.to_str().unwrap().contains("nobody") => Some("off".into()),
-            // Nothing here sends pushes, so the key isn't read.
-            "BOUND_APNS_KEY_FILE" if has_push => Some("key.p8".into()),
-            "BOUND_APNS_KEY_ID" | "BOUND_APNS_TEAM_ID" if has_push => Some("ABC123DEFG".into()),
-            "BOUND_APNS_TOPIC" if has_push => Some("com.example.app".into()),
+            // It's only read to send pushes.
+            "BOUND_APNS_KEY_FILE" if has_push => Some(push.key_file.to_str().unwrap().into()),
+            "BOUND_APNS_KEY_ID" if has_push => Some(push.key_id.clone()),
+            "BOUND_APNS_TEAM_ID" if has_push => Some(push.team_id.clone()),
+            "BOUND_APNS_TOPIC" if has_push => Some(push.topic.clone()),
             _ => None,
         });
         let store = SqliteStore::open(&folder.join("relay.sqlite")).unwrap();
         let app = http::App::new(config.unwrap(), store, DiskParts::open(&folder.join("transfers")).unwrap()).unwrap();
+        let runtime = Runtime::new().unwrap();
+        let apple = sends_pushes.then(|| runtime.block_on(FakeApple::new(&[])));
+        if let Some(fake) = &apple {
+            let apple = Apple::elsewhere(&push, apple::NAME, ("127.0.0.1", fake.port), fake.roots.clone());
+            runtime.spawn(app.clone().send_pushes(apple.unwrap()));
+        }
         let (inside, router) = (http::internal(app.clone()), http::public(app));
-        Self { router, inside, runtime: Runtime::new().unwrap(), folder, address, is_old: false, asked: RefCell::default(), other: None }
+        Self { router, inside, runtime, folder, address, is_old: false, asked: RefCell::default(), other: None, apple }
     }
     /// The relay of another version, with its data in this folder.
     pub fn of_another_version(folder: PathBuf, address: &str, other: Other) -> Self {
@@ -81,6 +95,7 @@ impl TestRelay {
             is_old: false,
             asked: RefCell::default(),
             other: Some(other),
+            apple: None,
         }
     }
     /// What the relay answers.
@@ -153,6 +168,17 @@ impl TestRelay {
         let (status, metrics) = self.answer(&self.inside, Request::get("/metrics").body(Body::empty()).unwrap());
         assert_eq!(status, 200);
         std::fs::write(folder.with_extension("metrics"), metrics).unwrap();
+    }
+    /// Waits until Apple has this many pushes, and leaves all that it got in this folder.
+    pub fn copy_pushes(&self, count: usize, folder: &Path) {
+        let apple = self.apple.as_ref().unwrap();
+        self.runtime.block_on(apple.soon_has(count));
+        let mut all = vec![];
+        for got in apple.got.lock().unwrap().iter() {
+            let headers = got.headers.iter().flat_map(|(name, value)| [name.as_str().as_bytes(), b": ", value.as_bytes(), b"\n"].concat());
+            all.extend([got.path.as_bytes(), b"\n"].concat().into_iter().chain(headers).chain(format!("{}\n", got.body).into_bytes()));
+        }
+        std::fs::write(folder.join(PUSHES), all).unwrap();
     }
     /// Its records, past all the rules.
     pub fn records(&self) -> rusqlite::Connection {

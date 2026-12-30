@@ -1,4 +1,4 @@
-//! Searches everything that a relay stores and logs for what only the owner's devices may know.
+//! Searches everything that a relay stores, logs and tells Apple for what only the owner's devices may know.
 //!
 //! The relay runs in a process of its own, because only then can its log be read as an operator sees
 //! it. That process leaves copies of the data folder, and a list of what must not be in them.
@@ -11,6 +11,9 @@ use bound_wire::write_header;
 
 pub const FOLDER: &str = "BOUND_PRIVACY_FOLDER";
 pub const PLANT: &str = "BOUND_PRIVACY_PLANT";
+/// The file with all that Apple got.
+pub const PUSHES: &str = "pushes";
+
 pub fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -117,7 +120,9 @@ pub fn search(test: &str, plant: bool, bytes: usize, logged: &[&str]) -> Vec<Str
     }
     assert!(contains(&metrics, b"bound_transfers{"));
     assert!(volume.len() > bytes, "the files were at the relay");
-    let places = [("volume", volume), ("database", database), ("log", log), ("metrics", metrics)];
+    let pushes = std::fs::read(folder.join(PUSHES)).unwrap();
+    assert!(contains(&pushes, b"A file is waiting"));
+    let places = [("volume", volume), ("database", database), ("log", log), ("metrics", metrics), ("pushes", pushes)];
     let places = places.map(|(place, bytes)| (place, bytes.to_ascii_lowercase(), bytes));
 
     let mut found = vec![];

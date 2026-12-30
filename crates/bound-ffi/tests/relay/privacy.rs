@@ -77,6 +77,7 @@ fn transfers_to_search_for() {
 
     let delivered = send(&outbox, &phone, &mac.app);
     visit();
+    relay.copy_pushes(1, &folder);
     secrets.extend(keys_of(&relay, &mac, &delivered));
     relay.copy_to(&folder.join("stored"));
     assert!(mac.visit(usize::MAX, 0).0 == [CONTENT.repeat(4000)]);
@@ -85,6 +86,7 @@ fn transfers_to_search_for() {
     mac.saves_automatically = false;
     let declined = send(&outbox, &phone, &mac.app);
     visit();
+    relay.copy_pushes(2, &folder);
     secrets.extend(keys_of(&relay, &mac, &declined));
     mac.visit(usize::MAX, 0);
     relay.copy_to(&folder.join("asked"));
@@ -100,7 +102,7 @@ fn transfers_to_search_for() {
         println!("{{\"event\":\"planted\",\"header\":\"{}\"}}", write_header(b"??My iPhone"));
     }
     relay.copy_to(&folder.join("ended"));
-    // The relay is meant to know these, so the search must find them.
+    // The relay is meant to know these, and to tell Apple, so the search must find them.
     secrets.extend([("(transfer)".into(), delivered), ("(transfer)".into(), declined), ("(push token)".into(), PUSH_TOKEN.into())]);
     leave(&folder, &secrets);
 }
@@ -110,13 +112,16 @@ fn search_with(plant: bool) -> Vec<String> {
     search("privacy::transfers_to_search_for", plant, 2 * 4000 * CONTENT.len(), &logged)
 }
 
-const EXPECTED: [&str; 6] = [
+const EXPECTED: [&str; 9] = [
     "(transfer) in the volume",
     "(transfer) in the database",
+    "(transfer) in the pushes",
     "(transfer) in the volume",
     "(transfer) in the database",
+    "(transfer) in the pushes",
     "(push token) in the volume",
     "(push token) in the database",
+    "(push token) in the pushes",
 ];
 
 #[test]

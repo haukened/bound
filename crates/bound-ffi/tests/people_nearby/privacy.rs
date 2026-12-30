@@ -1,7 +1,7 @@
 //! What a relay must not know of people and their files.
 use std::collections::HashSet;
 
-use bound_wire::{Invite, write_relay_code};
+use bound_wire::{Invite, write_header, write_relay_code};
 
 use super::{
     common::{privacy::*, relay::TestRelay},
@@ -11,6 +11,7 @@ use super::{
 
 const CONTENT: &[u8] = b"The tangerine ledger is under the third floorboard.\n";
 const NAME: &str = "Holiday.mov";
+const PUSH_TOKEN: &[u8] = b"a token that Apple gave a phone.";
 
 /// What the owner of this device and the person know of each other. An identity's ID says who they are.
 fn known(device: &Device, other: &Device) -> Vec<(String, Vec<u8>)> {
@@ -25,9 +26,8 @@ fn known(device: &Device, other: &Device) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Runs in the other process: Quillon has a phone, a Mac and the relay. Zebulon has a phone, a Mac and
-/// another relay. He sends Quillon three files and takes one back, and then Quillon removes him.
-///
-/// The relay sends no pushes for people's files yet. What they say belongs in this search once it does.
+/// another relay. He sends Quillon three files and takes one back, and then Quillon removes him. The relay
+/// tells the phone about each file through Apple.
 #[test]
 fn people_to_search_for() {
     let Some(folder) = folder() else { return };
@@ -50,11 +50,18 @@ fn people_to_search_for() {
     for device in [&zebulon, &zebulons_mac] {
         visit(device, &relay);
     }
+    let transfers = phone.transfers.clone();
+    let connection = RelayConnection::open(&phone.app.identity(), phone.signer(), transfers).unwrap();
+    let steps = connection.save_push_token(PUSH_TOKEN).unwrap();
+    let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
+    assert_eq!(relay.ask(request).0, 204);
     relay.copy_to(&folder.join("added"));
 
+    let mut sent = vec![];
     for is_wanted in [true, false] {
-        zebulon.send(&phone, NAME, &CONTENT.repeat(400)).unwrap();
+        sent.push(zebulon.send(&phone, NAME, &CONTENT.repeat(400)).unwrap().id);
         visit(&zebulon, &relay);
+        relay.copy_pushes(sent.len(), &folder);
         sync(&phone, &relay);
         sync(&mac, &relay);
         relay.copy_to(&folder.join(if is_wanted { "stored" } else { "asked" }));
@@ -72,6 +79,8 @@ fn people_to_search_for() {
     let cancelled = zebulons_mac.send(&phone, NAME, &CONTENT.repeat(400)).unwrap();
     visit(&zebulons_mac, &relay);
     assert!(relay.parts() > 0);
+    sent.push(cancelled.id.clone());
+    relay.copy_pushes(sent.len(), &folder);
     zebulons_mac.transfers.cancel(cancelled.id).unwrap();
     visit(&zebulons_mac, &relay);
     assert_eq!(relay.parts(), 0);
@@ -107,8 +116,15 @@ fn people_to_search_for() {
     if std::env::var_os(PLANT).is_some() {
         std::fs::write(folder.join("removed.metrics"), format!("bound_transfers{{device=\"{}\"}} 1\n", hex(&device(4)))).unwrap();
     }
-    // The relay is meant to know this, so the search must find it.
+    if std::env::var_os(PLANT).is_some() {
+        let pushes = folder.join(PUSHES);
+        let planted = format!("{{\"from\":\"{}\"}}", write_header(&zebulon.id()));
+        std::fs::write(&pushes, [std::fs::read(&pushes).unwrap(), planted.into()].concat()).unwrap();
+    }
+    // The relay is meant to know these, and to tell Apple the last ones, so the search must find them.
     secrets.push(("(owner's device)".into(), device(14)));
+    secrets.push(("(push token)".into(), PUSH_TOKEN.into()));
+    secrets.extend(sent.into_iter().map(|id| ("(transfer)".into(), id)));
     leave(&folder, &secrets);
 }
 
@@ -121,13 +137,18 @@ fn search_with(plant: bool) -> Vec<String> {
 fn a_relay_never_knows_who_the_people_are() {
     let mut found = search_with(false);
     found.dedup();
-    assert_eq!(found, ["(owner's device) in the volume", "(owner's device) in the database"]);
+    let device = ["(owner's device) in the volume", "(owner's device) in the database"];
+    let token = ["(push token) in the volume", "(push token) in the database", "(push token) in the pushes"];
+    let transfer = ["(transfer) in the volume", "(transfer) in the database", "(transfer) in the pushes"];
+    assert_eq!(found, [&device[..], &token, &transfer, &transfer, &transfer].concat());
 }
 
 #[test]
 fn the_search_finds_people_that_are_planted() {
     let found = search_with(true);
-    for planted in ["Zebulon's identity in the database", "Marmaduke's name in the log", "Zebulon's Mac in the metrics"] {
+    for planted in
+        ["Zebulon's identity in the database", "Marmaduke's name in the log", "Zebulon's Mac in the metrics", "Zebulon's identity in the pushes"]
+    {
         assert!(found.iter().any(|found| found == planted), "{found:?}");
     }
 }

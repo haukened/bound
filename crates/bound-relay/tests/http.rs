@@ -2,6 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 // The signing helpers are the same as for the relay's rules.
+#[cfg(debug_assertions)]
+#[path = "http/apple.rs"]
+mod apple;
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../bound-relay-core/tests/common/mod.rs"]
 mod common;

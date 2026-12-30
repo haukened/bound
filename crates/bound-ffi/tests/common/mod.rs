@@ -1,6 +1,9 @@
 //! Devices that do what an app does.
 // Each test file uses only some of these.
 #[allow(dead_code)]
+#[path = "../../../bound-relay/tests/http/apple.rs"]
+pub mod apple;
+#[allow(dead_code)]
 pub mod people;
 #[allow(dead_code)]
 pub mod privacy;
