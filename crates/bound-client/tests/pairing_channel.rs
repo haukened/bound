@@ -217,10 +217,12 @@ fn shared_vectors_match() {
             }
             .unwrap();
             let mut showing = joined(shown.receive_first(&first, at(0))).0;
+            assert_eq!(showing.binding(), joining.binding());
+            let binding = if *purpose == Purpose::AddPerson { format!(",\n     \"binding\": \"{}\"", hex(joining.binding())) } else { String::new() };
             let from_showing: Vec<_> = [&b"one"[..], b"two"].map(|m| hex(&showing.seal(m).unwrap())).into();
             let from_joining: Vec<_> = [&b"three"[..], b"four"].map(|m| hex(&joining.seal(m).unwrap())).into();
             format!(
-                "    {{\"name\": \"{name}\",\n     \"code\": \"{code}\",\n     \"private_key\": \"{}\",\n     \"hello\": \"{}\", \"first_message\": \"{}\",\n     \"showing_says\": [\"{}\", \"{}\"], \"showing_sends\": [\"{}\"],\n     \"joining_says\": [\"{}\", \"{}\"], \"joining_sends\": [\"{}\"]}}",
+                "    {{\"name\": \"{name}\",\n     \"code\": \"{code}\",\n     \"private_key\": \"{}\",\n     \"hello\": \"{}\", \"first_message\": \"{}\",\n     \"showing_says\": [\"{}\", \"{}\"], \"showing_sends\": [\"{}\"],\n     \"joining_says\": [\"{}\", \"{}\"], \"joining_sends\": [\"{}\"]{binding}}}",
                 hex(&private_key.to_bytes()), hex(b"hello"), hex(&first),
                 hex(b"one"), hex(b"two"), from_showing.join("\", \""),
                 hex(b"three"), hex(b"four"), from_joining.join("\", \""),

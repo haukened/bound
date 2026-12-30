@@ -1,10 +1,12 @@
 //! Shared by the tests.
 // Each test file uses only some of these.
-#![allow(clippy::unwrap_used, dead_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, dead_code)]
 
 use core::time::Duration;
 
-use bound_domain::{DeviceName, KeyProtection, NewDevice, PublicKey, Signature};
+use bound_client::{NewIdentity, remove_device};
+use bound_domain::*;
+use bound_wire::UnsignedEntry;
 use p256::ecdsa::{SigningKey, signature::Signer as _};
 use rand_core::UnwrapErr;
 
@@ -66,4 +68,56 @@ pub fn name(text: &str) -> DeviceName {
 /// A device whose keys are made from this number and the next two. The last is its admin key.
 pub fn device(first: u8) -> NewDevice {
     NewDevice { signing_key: public(first), agreement_key: public(first + 1), admin_key: public(first + 2), protection: KeyProtection::Hardware }
+}
+
+/// An identity whose first device added the others. Each has the keys that [`device`] makes. Its
+/// random numbers count up from `start`.
+pub fn log_of(devices: &[u8], start: u8) -> IdentityLog {
+    let new = NewIdentity::new(&device(devices[0]), &name("First"), 100, &mut Counting(start)).unwrap();
+    let signature = sign(devices[0] + 2, new.pending.to_sign());
+    let mut log = new.pending.finish(signature).unwrap();
+    for other in &devices[1..] {
+        add_device(&mut log, devices[0], *other);
+    }
+    log
+}
+pub fn add_device(log: &mut IdentityLog, by: u8, new: u8) {
+    let change = Change::Enroll { device: device(new).with_sealed_name(vec![new; 40]), policy: Policy::UNRESTRICTED };
+    append(log, change, &[by, new]);
+}
+pub fn append(log: &mut IdentityLog, change: Change, by: &[u8]) {
+    let content = EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time: 200, change };
+    let entry = UnsignedEntry::new(content);
+    let signed = |n: &u8| Signed { by: Signer::Device(DeviceId::of(&public(*n))), signature: sign(n + 2, entry.signed_bytes()) };
+    let signatures = by.iter().map(signed).collect();
+    log.append(entry.with_signatures(signatures)).unwrap();
+}
+pub fn remove(log: &mut IdentityLog, by: u8, device: u8) {
+    let (pending, _) = remove_device(log, id(by), id(device), 300, &mut Counting(by)).unwrap();
+    let signature = sign(by + 2, pending.to_sign());
+    *log = pending.finish(signature).unwrap();
+}
+pub fn id(first: u8) -> DeviceId {
+    DeviceId::of(&public(first))
+}
+
+/// One case of a file of vectors. The values are JSON already. It's invalid if there's a reason.
+pub fn case(name: &str, reason: Option<String>, fields: &[(&str, String)]) -> String {
+    let verdict = reason.map_or("true".into(), |reason| format!("false, \"reason\": \"{reason}\""));
+    let fields: String = fields.iter().map(|(field, value)| format!(",\n     \"{field}\": {value}")).collect();
+    format!("    {{\"name\": \"{name}\", \"valid\": {verdict}{fields}}}")
+}
+/// Bytes as JSON.
+pub fn quoted(bytes: &[u8]) -> String {
+    format!("\"{}\"", hex(bytes))
+}
+pub fn list(items: impl IntoIterator<Item = String>) -> String {
+    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
+}
+/// Changes one byte, which must be there.
+pub fn changed(bytes: &[u8], at: usize, from: u8, to: u8) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    assert_eq!(bytes[at], from);
+    bytes[at] = to;
+    bytes
 }

@@ -13,6 +13,7 @@ mod frame;
 mod header;
 mod log;
 mod pairing;
+mod person;
 mod prekeys;
 mod receipt;
 mod relay;
@@ -28,6 +29,7 @@ pub use log::{MAX_ENTRY_BYTES, UnsignedEntry, decode_entry, decode_log, encode_e
 pub use pairing::{
     MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, read_relay_code, write_device_code, write_person_code, write_relay_code,
 };
+pub use person::{PersonMessage, PersonProof, decode_person_message, encode_person_message, person_proof_to_sign};
 pub use prekeys::{
     MAX_PREKEYS, PrekeysLeft, UnsignedPrekeys, decode_prekeys, decode_prekeys_left, decode_signed_prekeys, encode_prekeys, encode_prekeys_left,
     encode_signed_prekeys, prekeys_to_sign,

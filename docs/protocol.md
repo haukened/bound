@@ -472,6 +472,8 @@ If either declines or the connection is lost before step 4, nobody keeps anythin
 proof = "bound/v1/person/proof" || [binding, side, identity ID of the showing side, identity ID of the joining side, device ID]
 ```
 
+The messages are encoded like those for [enrollment](#then-either-way), with the same limits. `log` is a byte string, and so are a note's `contents`, which hold their own encoding.
+
 `binding` is 32 bytes from the channel, with the label `bound/v1/person/binding`: from the HPKE exporter after a QR code, and from HKDF-SHA256 after a typed one. `side` is 0 for the showing side and 1 for the joining one. Without the proof, somebody could present another person's log as theirs. With both identities and the binding in it, it can't be used in another session.
 
 ### Notes

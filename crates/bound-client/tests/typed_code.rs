@@ -167,9 +167,11 @@ fn shared_vectors_match() {
             let Ok(AfterShare::Answer(answer)) = shown.receive_share(&share, &mut Counting(50), at(1)) else { panic!() };
             let (mut typing, proof) = attempt.finish(&answer).unwrap();
             let Ok(AfterProof::Joined(mut showing)) = shown.receive_proof(&proof, at(1)) else { panic!() };
+            assert_eq!(showing.binding(), typing.binding());
+            let binding = if *purpose == Purpose::AddPerson { format!(",\n     \"binding\": \"{}\"", hex(typing.binding())) } else { String::new() };
             let private = |first: u8| hex(&(first..first + 32).collect::<Vec<_>>());
             format!(
-                "    {{\"name\": \"{name}\", \"code\": \"{}\", \"session\": \"{}\",\n     \"typing_private_key\": \"{}\", \"showing_private_key\": \"{}\",\n     \"share\": \"{}\",\n     \"answer\": \"{}\",\n     \"proof\": \"{}\",\n     \"typing_says\": \"{}\", \"typing_sends\": \"{}\",\n     \"showing_says\": \"{}\", \"showing_sends\": \"{}\"}}",
+                "    {{\"name\": \"{name}\", \"code\": \"{}\", \"session\": \"{}\",\n     \"typing_private_key\": \"{}\", \"showing_private_key\": \"{}\",\n     \"share\": \"{}\",\n     \"answer\": \"{}\",\n     \"proof\": \"{}\",\n     \"typing_says\": \"{}\", \"typing_sends\": \"{}\",\n     \"showing_says\": \"{}\", \"showing_sends\": \"{}\"{binding}}}",
                 core::str::from_utf8(code.digits()).unwrap(), hex(&shown.session().0),
                 private(100), private(50), hex(&share), hex(&answer), hex(&proof),
                 hex(b"one"), hex(&typing.seal(b"one").unwrap()), hex(b"two"), hex(&showing.seal(b"two").unwrap()),

@@ -10,8 +10,9 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `identity-secrets.json` | Recovery words to keys, keys from an owner secret, sealed names and relay, and a secret sealed for a device's agreement key |
 | `enrollment.json` | Messages for adding a device |
 | `pairing-code.json` | QR codes |
-| `pairing-channel.json` | The channel after a QR code |
-| `typed-code.json` | The channel after a typed code |
+| `pairing-channel.json` | The channel after a QR code. `binding` is only for people |
+| `typed-code.json` | The channel after a typed code. `binding` is only for people |
+| `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |

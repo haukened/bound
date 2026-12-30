@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+mod adding;
 mod channel;
 mod conflict;
 mod cpace;
@@ -27,6 +28,7 @@ mod sync;
 mod transfer;
 mod typed_code;
 
+pub use adding::{check_person, prove_to_person};
 pub use bound_wire::{
     Inbox, Invite, MAX_PUSH_TOKEN_BYTES, Offer, PrekeysLeft, RelayStatus, RelayUse, UnreadableCode, decode_batches, decode_inbox, decode_offer,
     decode_relay_status, decode_relay_use, decode_signed_prekeys, encode_offer, encode_push_token, encode_signed_prekeys, encode_signed_receipt,

@@ -4,7 +4,7 @@ use bound_domain::{DeviceName, Entry, KeyProtection, NewDevice, OwnerSecret, Sig
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, encode, exact, read_key},
+    cbor::{Malformed, encode, exact, read_key, read_name},
     decode_entry, decode_log, encode_entry, encode_log,
 };
 
@@ -112,8 +112,4 @@ pub fn decode_enrollment(bytes: &[u8]) -> Result<EnrollmentMessage, Malformed> {
         return Err(Malformed::NotCanonical);
     }
     Ok(message)
-}
-
-fn read_name(d: &mut Decoder) -> Result<DeviceName, Malformed> {
-    DeviceName::new(d.str()?).ok_or(Malformed::Invalid)
 }
