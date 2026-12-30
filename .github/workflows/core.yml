@@ -56,7 +56,7 @@ jobs:
         run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
       - name: Name the cache
         id: key
-        run: echo "key=core-${{ matrix.part }}-$(rustc --version | cut -d' ' -f2)-${{ hashFiles('Cargo.lock') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=core-${{ matrix.part }}-$(rustc --version | cut -d' ' -f2)-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}" >> "$GITHUB_OUTPUT"
       - name: Get what was built before
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -262,6 +262,11 @@ final class RelayLink {
         return await SystemUploads.shared.transfers()
     }
 
+    /// The owner opened Bound, maybe while iOS still had it awake.
+    func opened() {
+        if SystemUploads.shared.opened() { connect() }
+    }
+
     /// The owner changed how much may go over a cellular network.
     func cellularChanged() {
         SystemUploads.shared.takeBackAll()

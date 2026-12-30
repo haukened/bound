@@ -18,3 +18,11 @@ missing_docs = "warn"
 all = "warn"
 indexing_slicing = "warn"
 unwrap_used = "warn"
+
+# Tests spend most of their time on cryptography, which is several times slower without this.
+# Every check that a development build makes stays on.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

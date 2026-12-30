@@ -80,10 +80,23 @@ final class SystemUploads: NSObject {
             // Nothing is left in it, so it needn't be looked at again.
             if tasks.isEmpty, waiting[name] == nil { forget(name) }
         }
+        // The owner is here now, so the relay is asked again, and they start at once.
+        if !isWoken { for file in delayed { takeBack(file.transfer) } }
         for (file, parts) in busy { moved(file.transfer, file.isSending, parts.values.map(\.left).reduce(0, +)) }
         // From here on, the app keeps track of what the share sheet handed over.
         Self.settings?.removeObject(forKey: Self.busyKey(true))
         return (Array(uploading), busy.keys.filter { !$0.isSending }.map(\.transfer))
+    }
+
+    /// Downloads from when iOS woke Bound that have yet to start.
+    private var delayed: [File] {
+        busy.filter { file, parts in !file.isSending && parts.values.contains { ($0.task.earliestBeginDate ?? .distantPast) > .now } }.map(\.key)
+    }
+
+    /// The owner opened Bound. Says whether something was waiting for that.
+    func opened() -> Bool {
+        isWoken = false
+        return !delayed.isEmpty
     }
 
     func handOver(_ uploads: [RelayUpload], of transfer: Data, notBefore: Date, allowsCellular: Bool) {

@@ -6,6 +6,8 @@ cd "$(dirname "$0")/../.."
 profile=${1:-dev}
 folder=$([ "$profile" = dev ] && echo debug || echo "$profile")
 out=apps/apple/Generated
+# What's released is compiled here and now, never taken from a cache.
+[ "$profile" = dev ] || export RUSTC_WRAPPER=
 export IPHONEOS_DEPLOYMENT_TARGET=26.0 MACOSX_DEPLOYMENT_TARGET=26.0
 
 command -v rustup cargo >/dev/null || { echo "Install Rust first: https://rustup.rs" >&2; exit 1; }
