@@ -68,7 +68,8 @@ for one in "${running[@]}"; do wait "$one" || status=1; done
 # A test that never started doesn't fail, so count them.
 written=$(cat UITests/*.swift | grep -cE '^ +func test[A-Za-z0-9_]*\(')
 ran=0
-for result in "$work"/*; do
+# Xcode adds a link without the ending.
+for result in "$work"/*.xcresult; do
   passed=$(xcrun xcresulttool get test-results summary --path "$result" | jq .passedTests)
   ran=$((ran + passed))
 done
