@@ -87,10 +87,14 @@ class AppTestCase: XCTestCase {
         allowCamera()
     }
 
-    func allowCamera() {
+    func allowOnlyCamera() {
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
         XCTAssertTrue(allow.waitForExistence(timeout: 30))
         allow.tap()
+    }
+
+    func allowCamera() {
+        allowOnlyCamera()
         XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
     }
 
@@ -103,15 +107,46 @@ class AppTestCase: XCTestCase {
         field.typeText(String(digits.dropFirst(5)))
     }
 
+    /// A person's row, if there's nothing to say about them.
+    func person(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+
+    /// The first time, before anybody can be added.
+    func giveOwnName() {
+        let field = app.textFields["Name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        field.typeText("Ana")
+        app.buttons["Continue"].tap()
+    }
+
+    /// Opens "Add a person" for the first time, with the camera.
+    func openPeople() {
+        app.tabBars.buttons["People"].tap()
+        XCTAssertTrue(app.buttons["Add a person"].waitForExistence(timeout: 30))
+        app.buttons["Add a person"].tap()
+        giveOwnName()
+        // After adding a device, the camera is allowed already.
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+    }
+
+    /// The digits on the screen.
+    func shownDigits() -> String {
+        let digits = app.staticTexts["digits"]
+        wait(for: "the digits") { digits.exists && digits.label.count == 15 }
+        return digits.label.replacingOccurrences(of: " ", with: "")
+    }
+
     func wait(for what: String, atMost seconds: TimeInterval = 30, _ isDone: @escaping () -> Bool) {
         let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
         done.expectationDescription = what
         wait(for: [done], timeout: seconds)
     }
 
-    /// Writes the recovery key down, from the screen that shows it.
+    /// Writes the recovery key down, from the screen that shows it. Bound then goes back to the tab it was on.
     @discardableResult
-    func saveWords() -> [String] {
+    func saveWords(backTo title: String = "No devices") -> [String] {
         let words = shownWords()
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.textFields.element(boundBy: 2).waitForExistence(timeout: 30))
@@ -122,7 +157,7 @@ class AppTestCase: XCTestCase {
             field.typeText(words[number - 1])
         }
         app.buttons["Continue"].tap()
-        XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 30))
         return words
     }
 

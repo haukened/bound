@@ -9,11 +9,8 @@ struct DeviceView: View {
 
     private var contact: String? {
         guard !model.nearby.devices.contains(device.id) else { return "Nearby" }
-        guard let time = device.lastContact.map({ Date(timeIntervalSince1970: TimeInterval($0)) }) else { return nil }
-        return Calendar.current.isDateInToday(time) ? "Today" : time.formatted(.dateTime.month().day().year())
+        return device.lastContact.map(shownDay)
     }
-
-    private var added: Date { Date(timeIntervalSince1970: TimeInterval(device.added)) }
 
     private var identity: Identity? { if case .ready(let identity) = model.stage { identity } else { nil } }
     private var canChange: Bool { identity?.canChangeDevices() ?? false }
@@ -35,7 +32,7 @@ struct DeviceView: View {
                 if let contact {
                     Row(title: "Last contact", value: contact) {}.accessibilityElement(children: .combine)
                 }
-                Row(title: "Added", value: added.formatted(.dateTime.month().day().year())) {}
+                Row(title: "Added", value: shownDate(device.added)) {}
                     .accessibilityElement(children: .combine)
                 if !device.inHardware { Row(title: "Software keys") {} }
             }
@@ -61,7 +58,7 @@ struct DeviceView: View {
     }
 }
 
-/// Lets rows inside open a device's own screen, or the choice between two versions.
+/// Lets rows inside open the screen of a device or a person, or the choice between two versions.
 struct DeviceNavigation<Content: View>: View {
     @ViewBuilder let content: Content
     @Environment(AppModel.self) private var model
@@ -72,6 +69,7 @@ struct DeviceNavigation<Content: View>: View {
             content
                 .navigationDestination(for: DeviceInfo.self) { DeviceView(device: $0) }
                 .navigationDestination(for: ConflictStep.self) { $0.screen }
+                .navigationDestination(for: PeopleStep.self) { $0.screen }
                 .navigationDestination(for: FileLink.self) { link in
                     if case .ready(let identity) = model.stage {
                         #if os(iOS)

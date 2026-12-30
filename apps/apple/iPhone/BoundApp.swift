@@ -47,6 +47,9 @@ struct BoundApp: App {
     private var model: AppModel { Self.model }
 
     private static let notices = SentNotices()
+    /// Kept here because adding a device or a person takes the tabs off the screen.
+    @State private var tab = MainTab.home
+    private var isNew: Bool { if case .new = model.stage { true } else { false } }
 
     init() {
         PickedFile.discardLeftovers()
@@ -59,19 +62,24 @@ struct BoundApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: model) { MainTabs(identity: $0) }
+            RootView(model: model) { MainTabs(identity: $0, tab: $tab) }
+                .onChange(of: isNew) { if isNew { tab = .home } }
         }
     }
 }
 
+private enum MainTab { case home, people, history, you }
+
 private struct MainTabs: View {
     let identity: Identity
+    @Binding var tab: MainTab
 
     var body: some View {
-        TabView {
-            Tab("Home", systemImage: "house") { DeviceNavigation { HomeView(identity: identity) } }
-            Tab("History", systemImage: "clock") { DeviceNavigation { HistoryView(identity: identity) } }
-            Tab("You", systemImage: "person") { DeviceNavigation { YouView(identity: identity) } }
+        TabView(selection: $tab) {
+            Tab("Home", systemImage: "house", value: MainTab.home) { DeviceNavigation { HomeView(identity: identity) } }
+            Tab("People", systemImage: "person.2", value: MainTab.people) { DeviceNavigation { PeopleView(identity: identity) } }
+            Tab("History", systemImage: "clock", value: MainTab.history) { DeviceNavigation { HistoryView(identity: identity) } }
+            Tab("You", systemImage: "person", value: MainTab.you) { DeviceNavigation { YouView(identity: identity) } }
         }
     }
 }
@@ -126,6 +134,7 @@ private struct YouView: View {
 
     var body: some View {
         Screen("You") {
+            OwnNameCard(identity: identity)
             VStack(alignment: .leading, spacing: Space.small) {
                 Text("Devices").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 DeviceCards(identity: identity)

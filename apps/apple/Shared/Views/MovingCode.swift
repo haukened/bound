@@ -11,6 +11,8 @@ struct MovingCode: View {
     @State private var previous: Dots?
 
     var body: some View {
+        // Read here, as SwiftUI doesn't see a read inside the canvas and would leave the first code blank.
+        let (shown, previous) = (shown, previous)
         TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
             Canvas { context, size in
                 guard let shown else { return }
@@ -30,8 +32,8 @@ struct MovingCode: View {
         .accessibilityLabel("Pairing code, changing every 5 seconds")
         .accessibilityAddTraits(.isImage)
         .onChange(of: text, initial: true) {
-            previous = shown
-            shown = Dots(text)
+            self.previous = self.shown
+            self.shown = Dots(text)
         }
     }
 }

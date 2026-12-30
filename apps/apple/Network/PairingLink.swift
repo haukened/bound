@@ -1,15 +1,33 @@
 import Foundation
 import Network
 
+/// How `PairingModel` reaches the other device. Tests have one without a network.
+@MainActor
+protocol PairingCarrier: AnyObject {
+    /// Whether neither Wi-Fi nor Bluetooth can work now, because they're off or not allowed.
+    var isCutOff: Bool { get }
+    /// Waits for the other device. Uses Bluetooth too if given its service.
+    func listen(as name: String, bluetooth service: Data?) throws
+    /// Looks for the other device, and keeps connecting to it until stopped. Uses Bluetooth too if
+    /// given its service.
+    func find(at addresses: [PairingAddress], bluetooth service: Data?, isOther: @escaping @MainActor (String) -> Bool)
+    func send(_ bytes: Data, on number: UInt64)
+    /// Closes a connection once everything is sent.
+    func close(_ number: UInt64)
+    func stop()
+}
+
 /// Finds the other device and carries bytes to and from it, over Wi-Fi or a cable and over Bluetooth
 /// at once. It understands none of them: `Pairing` decides who is trusted, and which connection to use.
 @MainActor
-final class PairingLink {
+final class PairingLink: PairingCarrier {
     enum Event {
         /// The other device can connect now. Without a port, only Bluetooth is left.
         case listening(port: UInt16?)
         case connection(Connections.Event)
     }
+
+    typealias Make = @MainActor (@escaping (Event) -> Void) -> any PairingCarrier
 
     /// A place to connect to.
     private enum Place: Hashable {
@@ -39,11 +57,9 @@ final class PairingLink {
         connections = Connections { [weak self] in self?.happened($0) }
     }
 
-    /// Whether neither Wi-Fi nor Bluetooth can work now, because they're off or not allowed.
     var isCutOff: Bool { (bluetooth?.isOff ?? true) && (isNetworkRefused || !mayReachNetwork()) }
 
-    /// Waits for the other device. Uses Bluetooth too if given its service.
-    func listen(as name: String, bluetooth service: Data? = nil) throws {
+    func listen(as name: String, bluetooth service: Data?) throws {
         let listener = try NWListener(using: Connections.parameters)
         listener.service = NWListener.Service(name: name, type: Self.service)
         listener.stateUpdateHandler = { [weak self] state in
@@ -69,9 +85,7 @@ final class PairingLink {
         bluetooth?.listen()
     }
 
-    /// Looks for the other device, and keeps connecting to it until stopped. Uses Bluetooth too if
-    /// given its service.
-    func find(at addresses: [PairingAddress], bluetooth service: Data? = nil, isOther: @escaping @MainActor (String) -> Bool) {
+    func find(at addresses: [PairingAddress], bluetooth service: Data?, isOther: @escaping @MainActor (String) -> Bool) {
         for address in addresses {
             if let port = NWEndpoint.Port(rawValue: address.port) {
                 candidates.insert(.network(.hostPort(host: NWEndpoint.Host(address.ip), port: port)))
@@ -106,7 +120,6 @@ final class PairingLink {
         if isBluetooth(number) { bluetooth?.send(bytes, on: number) } else { connections.send(bytes, on: number) }
     }
 
-    /// Closes a connection once everything is sent.
     func close(_ number: UInt64) {
         trying[number] = nil
         if isBluetooth(number) { bluetooth?.close(number) } else { connections.close(number) }

@@ -1,18 +1,19 @@
 import SwiftUI
 
-/// Adding a device, from the code to the result.
+/// Adding a device or a person, from the code to the result.
 struct PairingView: View {
     let pairing: PairingModel
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         screen.onChange(of: scenePhase) {
             // An app in the background can't answer the other device. Results stay to be read.
             guard scenePhase == .background else { return }
             switch pairing.stage {
-            case .ended, .problem: break
+            case .warning, .ended, .problem: break
             default: model.stopPairing()
             }
         }
@@ -35,15 +36,23 @@ struct PairingView: View {
                 Button("Join") { pairing.accept() }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
                 cancel
             }
+        case .askToAddPerson(let name, let isKnown):
+            Screen(
+                isKnown ? "Add \(name) again?" : "Add \(name)?",
+                subtitle: isKnown ? "\(name) is already added. Do this if sending doesn't work." : "You can send each other files.", symbol: "person"
+            ) {} buttons: {
+                Button("Add") { pairing.accept() }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
+                cancel
+            }
         case .waiting(let name):
-            Screen("Approve on \(name)", symbol: otherSymbol) {} buttons: { cancel }
-        case .ended(.codeUsedTwice):
-            CodeUsedTwiceWarning { pairing.start(pairing.entry) }
+            Screen(isPerson ? "\(name) has to approve" : "Approve on \(name)", symbol: otherSymbol) {} buttons: { cancel }
+        case .warning(let warning):
+            WarningView(warning: warning) { pairing.start(pairing.entry) }
         case .ended(let ending):
             Screen(title(for: ending)) {
-                if ending == .unfinished { Text("Remove \(pairing.name ?? "the device"), then add it again.") }
+                if let detail = detail(for: ending) { Text(detail) }
             } buttons: {
-                if ending != .unfinished { startAgain }
+                if ending != .unfinished || isPerson { startAgain }
                 close
             }
         case .problem(let problem, let opensSettings):
@@ -65,12 +74,15 @@ struct PairingView: View {
         switch pairing.entry {
         case .scan:
             #if os(iOS)
-            ScanView(title: "Add a device", place: "on your other device", found: pairing.scanned, enterCode: { pairing.start(.type) }) { cancel }
+            ScanView(
+                title: title, place: isPerson ? "on their phone" : "on your other device", found: pairing.scanned,
+                enterCode: { pairing.start(.type) }, showCode: isPerson ? { pairing.start(.showCode) } : nil
+            ) { cancel }
             #else
             EmptyView()
             #endif
         case .type:
-            Screen("Enter code") {
+            Screen("Enter code", subtitle: isPerson ? "From the person you're adding." : nil) {
                 DigitsField { pairing.typed($0) }
             } buttons: {
                 #if os(macOS)
@@ -79,30 +91,44 @@ struct PairingView: View {
                 cancel
             }
         case .showCode:
-            Screen("Add a device", subtitle: "Scan with Bound on your phone") {
+            Screen(title, subtitle: isPerson ? "Scan with Bound on their phone" : "Scan with Bound on your phone") {
                 Group {
                     if let code = pairing.code { MovingCode(text: code.text, since: code.since) } else { Color.clear }
                 }
                 .frame(maxWidth: .infinity, minHeight: 320)
+                if textSize.isAccessibilitySize { codeInstead }
             } buttons: {
-                Button("Use a code instead") { pairing.start(.showDigits) }.buttonStyle(.boundSoft)
+                if !textSize.isAccessibilitySize { codeInstead }
                 cancel
             }
         case .showDigits:
-            Screen("Enter this code", subtitle: "On your other device.") {
+            Screen("Enter this code", subtitle: isPerson ? "On their device, to add a person." : "On your other device.") {
                 Text(split(pairing.digits ?? ""))
                     .font(.system(size: 64, weight: .semibold).monospacedDigit())
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: 240)
+                    .frame(maxWidth: .infinity, minHeight: textSize.isAccessibilitySize ? 96 : 240)
                     .accessibilityLabel((pairing.digits ?? "").map(String.init).joined(separator: " "))
                     .accessibilityIdentifier("digits")
+                if textSize.isAccessibilitySize { digitsInstead }
             } buttons: {
-                Button("Show a QR code") { pairing.start(.showCode) }.buttonStyle(.boundSoft)
-                Button("Enter a code") { pairing.start(.type) }.buttonStyle(.boundSoft)
+                if !textSize.isAccessibilitySize { digitsInstead }
                 cancel
             }
         }
+    }
+
+    // With very large text these go below the code, which they'd otherwise push off the screen.
+    @ViewBuilder private var codeInstead: some View {
+        #if os(iOS)
+        Button("Scan their code") { pairing.start(.scan) }.buttonStyle(.boundSoft)
+        #endif
+        Button("Use a code instead") { pairing.start(.showDigits) }.buttonStyle(.boundSoft)
+    }
+
+    @ViewBuilder private var digitsInstead: some View {
+        Button("Show a QR code") { pairing.start(.showCode) }.buttonStyle(.boundSoft)
+        Button("Enter a code") { pairing.start(.type) }.buttonStyle(.boundSoft)
     }
 
     private var cancel: some View {
@@ -119,21 +145,38 @@ struct PairingView: View {
 
     private func title(for ending: PairingEnding) -> String {
         switch ending {
-        case .wrongCode: "Not added, wrong code"
         case .declined: "Not added, declined"
         case .expired: "Not added, code expired"
         case .unfinished: "Not finished"
-        case .cancelled, .failed, .codeUsedTwice, .yourself, .tooManyPeople, .twoHistories: "Not added"
+        case .yourself: "Not added, that's you"
+        case .tooManyPeople: "Not added, 100 people at most"
+        case .twoHistories: "Not added, their devices changed twice"
+        // The last two are warnings.
+        case .cancelled, .failed, .wrongCode, .codeUsedTwice: "Not added"
         }
     }
+
+    private func detail(for ending: PairingEnding) -> String? {
+        switch ending {
+        case .unfinished where isPerson: "Add \(pairing.name ?? "them") again."
+        case .unfinished: "Remove \(pairing.name ?? "the device"), then add it again."
+        case .tooManyPeople: "Remove somebody first."
+        case .twoHistories: "They have to settle it in Bound."
+        default: nil
+        }
+    }
+
+    private var isPerson: Bool { pairing.purpose == .person }
+    private var title: String { isPerson ? "Add a person" : "Add a device" }
 
     private func split(_ digits: String) -> String { "\(digits.prefix(4)) \(digits.dropFirst(4))" }
 
     private var otherSymbol: String {
+        if isPerson { return "person" }
         #if os(iOS)
-        "laptopcomputer"
+        return "laptopcomputer"
         #else
-        "iphone"
+        return "iphone"
         #endif
     }
 }
@@ -147,8 +190,9 @@ let localNetworkSettings: URL = {
     #endif
 }()
 
-/// Bound's one loud warning. There's no way to go on.
-struct CodeUsedTwiceWarning: View {
+/// Bound's one kind of loud warning. There's no way to go on.
+struct WarningView: View {
+    let warning: PairingModel.Warning
     let startAgain: () -> Void
 
     var body: some View {
@@ -156,8 +200,8 @@ struct CodeUsedTwiceWarning: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.medium) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 56)).accessibilityHidden(true)
-                    Text("Someone else used this code").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("Someone may be interfering. Nothing was added.").font(.title3)
+                    Text(text.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text(text.detail).font(.title3)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -168,6 +212,15 @@ struct CodeUsedTwiceWarning: View {
         .foregroundStyle(.white)
         .background(Color.boundWarning, ignoresSafeAreaEdges: .all)
         .onAppear { AccessibilityNotification.ScreenChanged().post() }
+    }
+
+    private var text: (title: String, detail: String) {
+        switch warning {
+        case .codeUsedTwice: ("Someone else used this code", "Someone may be interfering. Nothing was added.")
+        case .codeForDevice: ("This code adds a device", "It's only for your own devices. Nothing was added.")
+        case .codeForPerson: ("This code adds a person", "Nothing was added.")
+        case .wrongCode: ("Wrong code", "Check that you're both adding the same thing. Nothing was added.")
+        }
     }
 }
 

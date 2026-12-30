@@ -22,6 +22,26 @@ Two devices used the same QR code, so someone else may have seen or photographed
 
 Only approve a new device while it says it's waiting for you.
 
+## This code adds a device, or a person
+
+A code works for one thing only. **Add a device** in **You** is for your own iPhones and Macs, which then share everything. **Add a person** in **People** is for somebody else. The two of you can send each other files, but neither sees the other's devices or files.
+
+If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**.
+
+## Adding a person
+
+You have to be together. One shows a code, the other scans or types it, and both approve. It works over Wi-Fi or Bluetooth, without internet. All your devices then know the person.
+
+**Not finished** means that the connection was lost at the last step. Add each other again, which repairs it.
+
+The name you choose for yourself is what they see. You can call them something else, and only your devices show that. If their name changes, Bound keeps the old one until you choose **Use**.
+
+## Removing a person
+
+You can't send each other files any more, and they aren't told. Files already saved stay. **Not updated** on one of your devices means that it hasn't heard yet. To undo it, add each other again.
+
+If you remove one of your devices, the people that it had added need your approval. Usually the same Face ID, Touch ID or passcode covers both. Otherwise, **People** says **Sending paused** until you approve them or remove them.
+
 ## Your recovery key
 
 The 24 words let you add a new device and remove the old ones if you lose them all. Anyone with the words can do the same, so keep them on paper, somewhere safe. If you use a relay, keep its address with them.

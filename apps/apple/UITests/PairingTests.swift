@@ -183,11 +183,15 @@ final class PairingTests: AppTestCase {
         let digits = try mac.showDigits()
         // The first two digits say which device it is, so only the last one is wrong.
         type(digits.dropLast() + (digits.last == "0" ? "1" : "0"))
-        XCTAssertTrue(app.staticTexts["Not added, wrong code"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
+        // There's no way to go on.
+        XCTAssertEqual(app.buttons.allElementsBoundByIndex.map(\.label), ["Start again"])
         capture("26-wrong")
         wait(for: "the other device to stop") { mac.ending == .wrongCode }
 
-        app.buttons["Close"].tap()
+        app.buttons["Start again"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 30))
+        app.buttons["Cancel"].tap()
         XCTAssertTrue(app.staticTexts["No devices"].waitForExistence(timeout: 30))
     }
 }

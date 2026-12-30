@@ -39,7 +39,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 
 ## Main screens (iPhone)
 
-Three tabs: Home, History and You. People joins them in v0.3.
+Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 
 | Tab | Contents | Main button |
 |---|---|---|
@@ -171,7 +171,7 @@ Removing a device, replacing the recovery key and recovering need Face ID, Touch
 | Situation | Text | Action |
 |---|---|---|
 | Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
-| Wrong code typed | Not added, wrong code | **Start again** |
+| Wrong code typed | [Full-screen warning](#codes-that-are-wrong-or-used-twice) | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
@@ -211,7 +211,7 @@ Only where someone has a decision to make or something to fix. Normal statuses, 
 
 ### Code used twice
 
-This is the one loud warning in Bound. It appears when a second device uses the same QR code, which means someone else has seen it. It fills the screen in `warning`, with white text, on every device that can still be reached:
+This was the first loud warning in Bound, and v0.3 has [three more](#codes-that-are-wrong-or-used-twice). It appears when a second device uses the same QR code, which means someone else has seen it. It fills the screen in `warning`, with white text, on every device that can still be reached:
 
 > **Someone else used this code**
 >
@@ -229,15 +229,15 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 - **Reduce Motion:** no wave or sweep. The code still changes every 5 seconds, all at once.
 - **Reading it:** the camera screen is Bound's, and the system's own reader finds the code. If phones struggle, check the corner markers first, then soften the wave.
 - **Titles:** "Add a device" or "Add a person". Approval names the same thing: "Add My Mac?" with "It joins your devices.", or "Add Sam?" with "You can send each other files."
-- **Wrong kind of code:** "Not added, code is for a person" or "Not added, code is for a device".
+- **Wrong kind of code:** a [full-screen warning](#codes-that-are-wrong-or-used-twice).
 
 ## People
 
-> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
+> **For v0.3, being built.** It changes nothing for v0.1 and v0.2. These screens use the existing parts: one column, cards with rows, one cobalt button, and the same code and scanner.
 
 **Where.** On the iPhone, People is a tab between Home and History. On the Mac, a button next to Devices opens it. "Contact" is never used on screen.
 
-**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you."
+**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you." "Added a device" stays until the owner has opened the person's screen.
 
 ### Adding
 
@@ -246,6 +246,8 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 | Own name, the first time | "Your name", then "People see it when you add each other." A field | **Continue** |
 | Phone | "Add a person", with the camera | **Show my code**, **Enter code**, **Cancel** |
 | Showing | "Add a person", then "Scan with Bound on their phone", with the moving code | **Scan their code** (iPhone), **Use a code instead**, **Cancel** |
+| Showing digits | "Enter this code", then "On their device, to add a person." | **Show a QR code**, **Enter a code**, **Cancel** |
+| Typing digits | "Enter code", then "From the person you're adding." | **Show a QR code** (Mac), **Cancel** |
 | Approve, on both devices | "Add Sam?", then "You can send each other files." | **Add**, then Face ID, Touch ID or passcode, and **Cancel** |
 | Waiting for the other | "Sam has to approve" | **Cancel** |
 | Result, on both | "Sam added" | **Done**, **Send a file** |
@@ -258,9 +260,11 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 | Problem | Text |
 |---|---|
 | Own code, or another own device | "Not added, that's you" |
-| Already there | "Sam is already added". The keys are renewed |
-| Lost at the last step | "Not finished", then "Add Sam again." |
-| 100 people | "Not added, 100 people at most" |
+| Already there | "Add Sam again?", then "Sam is already added. Do this if sending doesn't work." The keys are renewed |
+| Lost at the last step | "Not finished", then "Add Sam again.", with **Start again** |
+| 100 people | "Not added, 100 people at most", then "Remove somebody first." |
+| Their device list has two histories | "Not added, their devices changed twice", then "They have to settle it in Bound." |
+| This device has a limit | "This iPhone has limits, so it can't add people. Use another one.", in the list |
 | Own devices in conflict | "Sending paused, devices changed twice", as elsewhere |
 | Other app too old | "Not added, Bound is out of date on the other device" |
 
@@ -275,15 +279,15 @@ From v0.3, all of these fill the screen in `warning`, for devices and people ali
 | For a person, scanned to add a device | "This code adds a person" | "Nothing was added." |
 | Wrong 8 digits | "Wrong code" | "Check that you're both adding the same thing. Nothing was added." |
 
-Codes that aren't Bound's are still ignored by the camera, and expired ones still say "Not added, code expired". Until v0.3, only the first of these fills the screen.
+Codes that aren't Bound's are still ignored by the camera, and expired ones still say "Not added, code expired".
 
 ### A person's screen
 
-The name, then "Nearby" or the date of the last contact, and **Send**. Below that:
+The name, then "Nearby" or "Last contact: Today" or a date, and **Send**. Below that:
 
 | Row | Contents |
 |---|---|
-| Name | The name, which can be changed for oneself. If theirs changed: "Now called Samuel", with **Use** |
+| Name | The name, which can be changed for oneself: "Only your devices show it.", with **Save**, and **Use Sam** to go back to their own. If theirs changed: "Now called Samuel", with **Use** |
 | Sends through | The address of their relay, or "Only nearby" |
 | Devices | "3 devices". It opens the changes with their dates: "Device added", "Device added with the recovery key", "Device removed", "Recovery key replaced" |
 | Files | The files sent to and received from them, as in History |
@@ -295,6 +299,7 @@ The name, then "Nearby" or the date of the last contact, and **Send**. Below tha
 |---|---|---|
 | Their device list has two histories | "Sending to Sam paused", then "Sam's devices changed twice. Sam has to settle it in Bound." | |
 | Both histories confirmed with their recovery key | "Sending to Sam paused", then "Remove Sam, then add each other again." | **Remove**, in red |
+| The device that added them was removed or got a limit elsewhere | "Sending to Sam paused", then "The device that added Sam was removed or limited." In the list: "Sending paused", then "Some people need your approval". Both open "Keep Sam?" or "Keep these people?" | **Keep** or **Keep all**, then Face ID, Touch ID or passcode, and **Remove** on each row |
 | A device was added | Notification: "Sam added a device" | |
 
 ### Sending to a person

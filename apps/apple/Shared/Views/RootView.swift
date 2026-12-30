@@ -9,7 +9,7 @@ struct RootView<Main: View>: View {
 
     var body: some View {
         Group {
-            if let pairing = model.pairing { PairingView(pairing: pairing) } else { screen }
+            if let pairing = model.pairing { PairingView(pairing: pairing) } else if model.asksOwnName { OwnNameView(isFirst: true) } else { screen }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.boundBackground)
@@ -49,6 +49,8 @@ struct RootView<Main: View>: View {
                 OfferRelayView()
             } else if let added = model.justAdded {
                 ReplacedView(added: added, identity: identity)
+            } else if let added = model.addedPerson {
+                AddedPersonView(added: added)
             } else {
                 main(identity)
             }
@@ -141,7 +143,7 @@ struct DeviceList: View {
     }
 
     private func detail(of device: DeviceInfo) -> String? {
-        device.mayMissARemoval ? "Not updated" : device.inHardware ? nil : "Software keys"
+        device.mayMissARemoval || model.people?.devicesNotUpdated.contains(device.id) == true ? "Not updated" : device.inHardware ? nil : "Software keys"
     }
 }
 
