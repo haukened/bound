@@ -64,7 +64,7 @@ Status: draft, not independently reviewed
 | Contact passes off a file as somebody else's | The signature covers the sender's identity, and the drop belongs to one person | E16-02 |
 | Contact takes over another contact's name | The approved name stays until the owner accepts a new one | E18-02 |
 | Contact presents a log that isn't theirs | Proof with a device key, bound to the channel | E14-01 |
-| Contact fills the relay or sends too much | A share for each person, fixed numbers of files and pushes, removal | E17-05, E19-02 |
+| Contact fills the relay or sends too much | A share for each person, fixed numbers of files and pushes, no lasting room for files that don't come, removal | E17-05, E19-02 |
 | Unwanted or harmful pictures | The preview isn't opened until it's tapped, and nothing is saved unasked | E17-01 |
 | Relay's database shows who knows whom | It has only drops | E19-04 |
 | A restricted or stolen device adds people | Admin key and a presence check. Devices with a limit can't | E14-01, E14-05 |

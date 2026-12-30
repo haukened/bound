@@ -86,7 +86,7 @@ A backup has your devices and their keys' public halves, but no files. Keep `.en
 
 ## Files from other people
 
-From v0.3 you can add people in the app, and they can send you files through your relay. They need no invite and can't see who else uses it. All of them together get at most half of your 20 GB, so there's always room for your own devices. [What the relay learns about people](relay.md#what-the-relay-learns-about-people) says what you can see as its operator.
+From v0.3 you can add people in the app, and they can send you files through your relay. They need no invite and can't see who else uses it. All of them together get at most half of your 20 GB. Files that they only announced never take room from your own devices, but on a small disk, files that have arrived do. [What the relay learns about people](relay.md#what-the-relay-learns-about-people) says what you can see as its operator.
 
 If you don't want that, add `BOUND_PEOPLE=off` to `.env` and run `docker compose up -d`. Files that are waiting can still be fetched.
 

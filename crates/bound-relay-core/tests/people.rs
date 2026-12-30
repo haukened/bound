@@ -343,7 +343,7 @@ fn one_person_uses_only_their_share() {
     let rest = 1000 * MIB - room(most) - 64 * MIB;
     assert_eq!(left(&relay, &ben, drop_id(BEN)), rest - MIB);
     assert_eq!(Upload::from_person(&log, 9, rest - MIB + 1, BEN, &[2]).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
-    Upload::from_person(&log, 9, rest - MIB, BEN, &[2]).send(&mut relay, &disk, 1, NOW).unwrap();
+    Upload::from_person(&log, 9, rest - MIB, BEN, &[2]).send_all(&mut relay, &disk);
     assert_eq!(relay.leave_note(&ben, drop_id(BEN), slot(1), b"x", NOW), Err(Refusal::Full));
 
     // The other half is for own devices, whatever people do.
@@ -353,7 +353,7 @@ fn one_person_uses_only_their_share() {
     assert_eq!(relay.usage(&two).unwrap().used, 2000 * MIB);
     assert_eq!(Upload::new(&log, 22, 1).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
     let totals = relay.totals(NOW).unwrap();
-    assert_eq!((totals.own.stored.0, totals.people.stored.0, totals.people.uploading.0, totals.reserved_bytes), (2, 1, 1, 2000 * MIB));
+    assert_eq!((totals.own.stored.0, totals.people.stored.0, totals.reserved_bytes), (2, 2, 2000 * MIB));
 
     // An end makes room.
     relay.answer(&two, large.id(), &large.receipt(Outcome::Delivered, 2), NOW).unwrap();
@@ -371,6 +371,51 @@ fn own_devices_can_use_what_people_dont() {
     assert_eq!(relay.drop_status(&ana, drop_id(ANA), 0).unwrap().room_left, 99 * MIB);
     assert_eq!(Upload::from_person(&log, 9, 100 * MIB, ANA, &[2]).arrive(&mut relay, 1, NOW), Err(Refusal::Full));
     assert!(Upload::from_person(&log, 9, 99 * MIB, ANA, &[2]).arrive(&mut relay, 1, NOW).is_ok());
+}
+
+#[test]
+fn files_that_never_come_hold_nobody_up() {
+    let (mut relay, disk, log, [one, ..]) = with_people(limits());
+    make(&mut relay, &one, 102).unwrap();
+    // Two people say that they'll send as much as people may.
+    let promised = [(1, ANA), (2, BEN)].map(|(n, drop)| Upload::from_person(&log, n, 499 * MIB, drop, &[2]));
+    for file in &promised {
+        file.arrive(&mut relay, 1, NOW).unwrap();
+    }
+    let honest = Upload::from_person(&log, 3, MIB, 102, &[2]);
+    assert_eq!(honest.arrive(&mut relay, 1, NOW), Err(Refusal::Full));
+    // Notes don't wait for that, from either side. Nor do own devices, even if the disk is small.
+    relay.leave_note(&(&one).into(), drop_id(102), slot(1), &[7; 2048], NOW).unwrap();
+    relay.leave_note(&(&visitor(102)).into(), drop_id(102), slot(1), &[7; 2048], NOW).unwrap();
+    disk.0.borrow_mut().0 = 700 * MIB;
+    let own = Upload::new(&log, 9, 400 * MIB);
+    own.send(&mut relay, &disk, 1, NOW).unwrap();
+
+    // Now the disk can't take what was promised. Whoever is refused leaves the room to others.
+    for file in &promised {
+        assert_eq!(file.arrive(&mut relay, 2, NOW), Err(Refusal::Full));
+    }
+    honest.send_all(&mut relay, &disk);
+    disk.0.borrow_mut().0 = 10_000 * MIB;
+    promised[0].send(&mut relay, &disk, 1, NOW).unwrap();
+
+    // The one that never came is forgotten, and can still come.
+    relay.clean_up(NOW + ROOM_SECONDS).unwrap();
+    assert_eq!(relay.totals(NOW).unwrap().people.uploading, (1, 64 * MIB));
+    assert_eq!(relay.status(&visitor(BEN), promised[1].id(), NOW), Err(Refusal::NotFound));
+    for number in 0..=promised[1].preamble.parts() {
+        promised[1].send(&mut relay, &disk, number, NOW + ROOM_SECONDS).unwrap();
+    }
+}
+
+#[test]
+fn the_owners_notes_dont_need_the_share_of_people() {
+    let (mut relay, disk, log, [one, ..]) = with_people(limits());
+    for (n, drop) in [(1, ANA), (2, BEN)] {
+        Upload::from_person(&log, n, 499 * MIB, drop, &[2]).send_all(&mut relay, &disk);
+    }
+    assert_eq!(relay.leave_note(&(&visitor(ANA)).into(), drop_id(ANA), slot(1), b"x", NOW), Err(Refusal::Full));
+    relay.leave_note(&(&one).into(), drop_id(ANA), slot(1), &[7; 2048], NOW).unwrap();
 }
 
 #[test]

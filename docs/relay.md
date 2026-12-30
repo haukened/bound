@@ -47,6 +47,7 @@ There is no open registration. Without an invite, the relay answers only a healt
 
 - An upload becomes visible only when every part is present and flushed to disk. Only then does the relay answer **Stored**.
 - Space for the declared size is reserved when the first part of an upload arrives, against the identity quota, total storage and free disk.
+- **An upload that stops** keeps that space for 2 hours after a part last arrived or began to. Then only the parts that are here take room, and the next one is accepted if the rest still fits. An upload without any part is forgotten at that time, and any other after 7 days without a new one. It isn't over then: its sender gets `404` for its status and can start again. A restart of the relay starts these times again.
 - Every minute the relay deletes expired transfers, abandoned uploads and lapsed leases. It also checks expiry before every new download, so a late cleanup never delivers an expired file. A download already running may finish within its current lease.
 - On delivery, decline, cancel, failure reported by the receiver, or expiry, the file and wrapped keys are deleted. A status record (ID, result, times, receipt) remains for 30 days.
 - Deleted data may remain in filesystem snapshots or backups. Excluding transfers from backups avoids this.
@@ -86,7 +87,8 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 | `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA`, of which it's a part |
 
 - An upload through a drop is refused from its headers, before the body is read, if the signature is wrong, a limit is reached or the drop is gone.
-- Own devices can use what people don't, but not the other way round. One person can have 50 files here (`507` beyond that) and 5 unfinished uploads (`429`), and these don't count for own devices.
+- Own devices can use what people don't, but not the other way round. Space that's only reserved for files from people never stops own devices or notes. If they use it, the next part from a person is refused with `507`. The owner's own notes aren't limited by the share of people.
+- One person can have 50 files here (`507` beyond that) and 5 unfinished uploads (`429`), and these don't count for own devices.
 - Of the parts that may arrive at once, people get at most half, and one person at most a quarter.
 - Requests are limited for each drop as they are for each identity, so one person can't use up another's.
 - A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one. It can't be made again meanwhile (`410`).

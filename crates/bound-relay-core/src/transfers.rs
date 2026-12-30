@@ -1,5 +1,5 @@
 //! Encrypted files on their way.
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeSet, vec, vec::Vec};
 
 use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, Sender, TransferId, encrypted_bytes};
 use bound_wire::{
@@ -25,6 +25,11 @@ const LONGEST_AHEAD: u64 = 31 * 24 * 60 * 60;
 /// How many files one person can have here at once, and how many of those unfinished.
 const MAX_FROM_PERSON: usize = 50;
 const MAX_UNFINISHED_FROM_PERSON: usize = 5;
+/// How long an upload keeps the room for what's still to come, after a part last arrived or began to.
+/// One without any part here is forgotten then. No part may take this long.
+pub const ROOM_SECONDS: u64 = 2 * 60 * 60;
+/// How long the parts of an unfinished upload stay without any more arriving. A phone can be off for days.
+const ABANDONED_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// The most that the notes at a drop can take, from both sides.
 const NOTES_AT_DROP: u64 = 2 * (MAX_NOTES_AT_DROP * MAX_NOTE_BYTES) as u64;
 
@@ -57,6 +62,14 @@ pub enum Saved {
     Partly,
     /// That was the last one. The transfer now waits for the recipient.
     Stored,
+}
+
+/// How an unfinished upload is going. A restart forgets this, and then the time starts again.
+pub(crate) struct Progress {
+    /// When a part last arrived, or began to.
+    last: u64,
+    /// Whether the room for what's still to come is set aside.
+    has_room: bool,
 }
 
 /// Transfers from one sort of sender.
@@ -140,12 +153,37 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             return match transfer.part(number) {
                 Some(old) if *old == new => Ok(Arrival::Known),
                 Some(_) => Err(Refusal::Conflict),
-                None => Ok(read),
+                None => self.keep_room(&transfer, now).map(|()| read),
             };
         }
         let transfer = self.make_room(&part, now)?;
         self.store.save_transfer(&transfer)?;
+        self.uploads.insert(id, Progress { last: now, has_room: true });
         Ok(read)
+    }
+
+    /// More of an upload arrives. Checks that the rest still fits, unless its room was kept. Own devices
+    /// may have used what was only set aside for people, so for those it's checked each time.
+    fn keep_room(&mut self, transfer: &Transfer, now: u64) -> Result<(), Refusal> {
+        let (id, sender) = (transfer.preamble.transfer, transfer.preamble.sender);
+        if is_from_person(transfer) || !self.has_room(id) {
+            // If it doesn't fit, others can have the room.
+            self.uploads.entry(id).or_insert(Progress { last: now, has_room: false }).has_room = false;
+            let taken = self.taken(&self.store.open_transfers()?, transfer.preamble.recipient, sender, is_from_person(transfer))?;
+            self.check_fits(&taken, sender, transfer.reserved().saturating_sub(transfer.arrived()))?;
+        }
+        self.uploads.insert(id, Progress { last: now, has_room: true });
+        Ok(())
+    }
+
+    fn has_room(&self, id: TransferId) -> bool {
+        self.uploads.get(&id).is_none_or(|progress| progress.has_room)
+    }
+
+    /// The room that a transfer takes, with what's set aside for the rest of it.
+    fn held(&self, transfer: &Transfer) -> u64 {
+        let is_whole = transfer.stored.is_some() || self.has_room(transfer.preamble.transfer);
+        if is_whole { transfer.reserved() } else { transfer.arrived() }
     }
 
     /// Checks a new transfer against the limits.
@@ -176,13 +214,14 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if is_from_person(&transfer) && all.iter().filter(alike).count() >= MAX_FROM_PERSON {
             return Err(Refusal::Full);
         }
-        self.check_fits(&self.taken(&all, recipient, sender)?, sender, transfer.reserved())?;
+        self.check_fits(&self.taken(&all, recipient, sender, is_from_person(&transfer))?, sender, transfer.reserved())?;
         Ok(transfer)
     }
 
     /// Adds up what these transfers, which aren't over, and all notes may take: together, for this
-    /// identity and for this sender.
-    fn taken(&self, all: &[Transfer], identity: EntryHash, sender: Sender) -> Result<Taken, StoreError> {
+    /// identity and for this sender. Room that's set aside for people's files, which may never come,
+    /// can be left out.
+    fn taken(&self, all: &[Transfer], identity: EntryHash, sender: Sender, with_promised: bool) -> Result<Taken, StoreError> {
         let mut taken = Taken::default();
         let mut add = |owner: EntryHash, from: Sender, bytes: u64| {
             taken.all += bytes;
@@ -194,9 +233,12 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         };
         let mut to_come = 0;
         for transfer in all {
-            add(transfer.preamble.recipient, transfer.preamble.sender, transfer.reserved());
-            if transfer.stored.is_none() {
-                to_come += transfer.reserved().saturating_sub(transfer.arrived());
+            let is_here = transfer.stored.is_some();
+            let counts = is_here || with_promised || !is_from_person(transfer);
+            let held = if counts { self.held(transfer) } else { transfer.arrived() };
+            add(transfer.preamble.recipient, transfer.preamble.sender, held);
+            if !is_here {
+                to_come += held.saturating_sub(transfer.arrived());
             }
         }
         for (owner, drop, bytes) in self.store.note_bytes()? {
@@ -225,16 +267,20 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if is_good { Ok(()) } else { Err(Refusal::Full) }
     }
 
-    /// Checks a note that takes this much more room at a drop.
-    pub(crate) fn check_note_fits(&self, drop: &DropBox, new: u64) -> Result<(), Refusal> {
-        let sender = Sender::Drop(drop.id);
-        self.check_fits(&self.taken(&self.store.open_transfers()?, drop.owner, sender)?, sender, new)
+    /// Checks a note that takes this much more room at a drop. The owner's can use the room of own
+    /// devices. Neither side's has to wait for files that may never come.
+    pub(crate) fn check_note_fits(&self, side: &Side, drop: &DropBox, new: u64) -> Result<(), Refusal> {
+        let sender = match side {
+            Side::Owner(session) => Sender::Device(session.device),
+            Side::Visitor(_) => Sender::Drop(drop.id),
+        };
+        self.check_fits(&self.taken(&self.store.open_transfers()?, drop.owner, sender, false)?, sender, new)
     }
 
     /// The largest encrypted file that still fits, as far as that's about the drop and its owner.
     pub(crate) fn room_left(&self, drop: &DropBox) -> Result<u64, StoreError> {
         let sender = Sender::Drop(drop.id);
-        let taken = self.taken(&self.store.open_transfers()?, drop.owner, sender)?;
+        let taken = self.taken(&self.store.open_transfers()?, drop.owner, sender, true)?;
         Ok(self.left(&taken, sender).saturating_sub(MAX_FIRST_PART_BYTES))
     }
 
@@ -283,6 +329,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             self.queue_pushes(&transfer, now)?;
         }
         self.store.save_transfer(&transfer)?;
+        if let Some(progress) = self.uploads.get_mut(&ticket.transfer) {
+            progress.last = now;
+        }
         Ok(if transfer.stored.is_some() { Saved::Stored } else { Saved::Partly })
     }
 
@@ -310,7 +359,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `GET /v1/usage`. What the caller's identity uses.
     pub fn usage(&self, session: &Session) -> Result<RelayUse, Refusal> {
         self.log_of(session)?;
-        let used = self.taken(&self.store.open_transfers()?, session.identity, session.device.into())?.identity;
+        let used = self.taken(&self.store.open_transfers()?, session.identity, session.device.into(), true)?.identity;
         Ok(RelayUse { used, allowed: self.limits.identity_bytes, largest_file: self.limits.file_bytes })
     }
 
@@ -458,10 +507,11 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(true)
     }
 
-    /// Ends what has expired and forgets what ended long ago. Call it every minute. Returns how
-    /// many expired.
+    /// Ends what has expired, gives up uploads that stopped, and forgets what ended long ago. Call it
+    /// every minute. Returns how many expired.
     pub fn clean_up(&mut self, now: u64) -> Result<u64, StoreError> {
         let mut expired = 0;
+        let mut unfinished = BTreeSet::new();
         for mut transfer in self.store.open_transfers()? {
             if is_over(&transfer, now) {
                 transfer.end = Some(End { at: now, how: How::Expired });
@@ -472,11 +522,30 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
                 // deleted with everything in it, even if a crash got in between.
                 transfer.end = Some(End { at: now, how: How::Cancelled });
                 self.finish(transfer).map_err(|_| StoreError)?;
+            } else if transfer.stored.is_none() && self.is_going(&transfer, now)? {
+                unfinished.insert(transfer.preamble.transfer);
             }
         }
+        self.uploads.retain(|id, _| unfinished.contains(id));
         self.store.forget(now.saturating_sub(REMEMBER_SECONDS), now)?;
         self.forget_pushes(now)?;
         Ok(expired)
+    }
+
+    /// Whether an unfinished upload stays. One that stopped first loses the room for what's still to come,
+    /// and later everything. It isn't ended but forgotten, so that its sender can start over.
+    fn is_going(&mut self, transfer: &Transfer, now: u64) -> Result<bool, StoreError> {
+        let id = transfer.preamble.transfer;
+        let progress = self.uploads.entry(id).or_insert(Progress { last: now, has_room: true });
+        let idle = now.saturating_sub(progress.last);
+        progress.has_room &= idle < ROOM_SECONDS;
+        if idle < if transfer.parts.is_empty() { ROOM_SECONDS } else { ABANDONED_SECONDS } {
+            return Ok(true);
+        }
+        // In this order, as the next start deletes parts that nothing is known about.
+        self.store.forget_transfer(id)?;
+        self.parts.remove(id)?;
+        Ok(false)
     }
 
     /// Whether the sender is still one of its owner's devices, or its drop is still there.
@@ -522,7 +591,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             };
             group.0 += 1;
             group.1 += transfer.arrived();
-            totals.reserved_bytes += transfer.reserved();
+            totals.reserved_bytes += self.held(&transfer);
             totals.next_expiry = Some(totals.next_expiry.map_or(transfer.expires_at, |next| next.min(transfer.expires_at)));
         }
         totals.reserved_bytes += self.store.note_bytes()?.iter().map(|(.., bytes)| bytes).sum::<u64>();
