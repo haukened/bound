@@ -39,7 +39,7 @@ struct FileView: View {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
             #if os(iOS)
             if file.isSending, file.status == .waiting, reach == .needsWiFi, CellularRule.usual != .never {
-                Button("Send now") { model.relay.sendNow(file.id) }.buttonStyle(close == nil ? .boundMain : .boundSoft)
+                Button("Send now") { model.relay.goOnNow(file.id) }.buttonStyle(close == nil ? .boundMain : .boundSoft)
             }
             #endif
             if file.isSending, file.status == .waiting {

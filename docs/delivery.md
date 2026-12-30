@@ -88,7 +88,7 @@ Every limit is configurable. These are the defaults:
 ## Cancelling
 
 - **Queued or Sending:** the transfer stops and partial data is deleted.
-- **Stored:** the relay is asked to delete it. If a device has already claimed it, cancelling is refused. An iPhone that downloads in the background can hold its claim for up to a day.
+- **Stored:** the relay is asked to delete it. If a device has already claimed it, cancelling is refused. An iPhone that downloads in the background, or waits for Wi-Fi to do that, can hold its claim for up to a day.
 - **Delivered:** cannot be cancelled. The app never claims to remove a file from another device.
 
 ## Transport constraints

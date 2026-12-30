@@ -1,19 +1,42 @@
 import SwiftUI
 
-/// Hears from iOS when uploads have finished while Bound was closed.
+/// Hears from iOS when uploads or downloads have finished while Bound was closed.
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    private var isAwake = false
+    private var time = UIBackgroundTaskIdentifier.invalid
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // iOS doesn't wake Bound for this while it's still running for a moment after it was left.
+        BoundApp.model.relay.broughtWhileClosed = { [weak self] in self?.wake(application) }
+        return true
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession name: String, completionHandler: @escaping () -> Void) {
+        SystemUploads.shared.woken(for: name, done: completionHandler)
+        wake(application)
+    }
+
+    private func wake(_ application: UIApplication) {
         let uploads = SystemUploads.shared
-        uploads.woken(for: name, done: completionHandler)
         guard application.applicationState == .background else { return uploads.sleep() }
+        guard !isAwake else { return }
+        isAwake = true
+        time = application.beginBackgroundTask { [weak self] in self?.letGo(application) }
         Task {
             uploads.isWoken = true
+            await uploads.hearAll()
             await BoundApp.model.wake()
             // The owner may have opened Bound meanwhile.
             if application.applicationState == .background { await BoundApp.model.moved(toBackground: true) }
-            uploads.isWoken = false
+            (uploads.isWoken, isAwake) = (false, false)
             uploads.sleep()
+            letGo(application)
         }
+    }
+
+    private func letGo(_ application: UIApplication) {
+        application.endBackgroundTask(time)
+        time = .invalid
     }
 }
 

@@ -190,24 +190,7 @@ final class ReceivingTests: AppTestCase {
 
     /// The Mac sends and goes away, and the iPhone has only a cellular network.
     func testReceiveThroughTheRelay() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let relay = environment["BOUND_TEST_RELAY"], let code = environment["RECEIVING_RELAY_CODE"] else {
-            throw XCTSkip("Run it with with-relay.sh.")
-        }
-        app.launchEnvironment["BOUND_TEST_RELAY"] = relay
-        mac = try pairWithMac()
-        // Not an async test, or the main queue would stand still, and with it the Mac.
-        let added = expectation(description: "the relay")
-        Task {
-            try await mac.useRelay(code)
-            added.fulfill()
-        }
-        wait(for: [added], timeout: 30)
-        app.tabBars.buttons["You"].tap()
-        XCTAssertTrue(app.buttons["Relay, Online"].waitForExistence(timeout: 30))
-        // The Mac can only send through the relay with keys that the iPhone left there.
-        app.terminate()
-        try mac.useOnlyRelay()
+        try pairThroughRelay("RECEIVING_RELAY_CODE")
         let small = try write("Small \(tag).pdf", size: 1_000_000)
         try send(small)
 
@@ -258,6 +241,92 @@ final class ReceivingTests: AppTestCase {
         wait(for: "every receipt") { self.mac.files.allSatisfy { $0.status == .delivered } }
     }
 
+    /// iOS gets the parts of a file while Bound isn't there.
+    func testDownloadWithBoundClosed() throws {
+        let relay = try pairThroughRelay("CLOSED_RELAY_CODE", slowly: true)!
+        defer { relay.stop() }
+        app.launch()
+        let first = try writeRandom("First \(tag).pdf", size: 130_000_000)
+        try send(first)
+        XCTAssertTrue(save(first).waitForExistence(timeout: 60))
+        relay.startAfresh()
+        // The owner leaves at once.
+        save(first).tap()
+        XCUIDevice.shared.press(.home)
+        try waitForDelivery(atMost: 120)
+        XCTAssertNotEqual(app.state, .runningForeground)
+        XCTAssertEqual(try inFiles(first.lastPathComponent), try Data(contentsOf: first))
+        XCTAssertEqual(relay.asked.map { $0.suffix(2) }, ["/1", "/2"])
+
+        // Bound isn't even running while the rest comes.
+        app.activate()
+        let second = try writeRandom("Second \(tag).pdf", size: 130_000_000)
+        try send(second)
+        XCTAssertTrue(save(second).waitForExistence(timeout: 60))
+        relay.startAfresh(bytesPerSecond: 15_000_000)
+        save(second).tap()
+        open(second, "Receiving")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' MB of 130 MB'")).firstMatch.waitForExistence(timeout: 30))
+        capture("78-receiving")
+        wait(for: "some of the last part") { relay.passed(2) > 5_000_000 }
+        app.terminate()
+        wait(for: "the rest of it", atMost: 60) { relay.passed(2) > 130_000_000 - 64 << 20 }
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertNil(try inFiles(second.lastPathComponent))
+
+        // It's put together without the relay, and the Mac hears of it later.
+        relay.turn(off: true)
+        app.launch()
+        open(second, "Received", atMost: 60)
+        XCTAssertEqual(try inFiles(second.lastPathComponent), try Data(contentsOf: second))
+        XCTAssertNotEqual(mac.files.first { $0.name == second.lastPathComponent }?.status, .delivered)
+        relay.turn(off: false)
+        app.terminate()
+        app.launch()
+        try waitForDelivery()
+        XCTAssertEqual(relay.asked.map { $0.suffix(2) }, ["/1", "/2"], "Nothing came twice")
+    }
+
+    func testTroubleWithDownloads() throws {
+        let relay = try pairThroughRelay("TROUBLE_RELAY_CODE", slowly: true)!
+        defer { relay.stop() }
+        // Too little space. Nothing is left behind, and it comes once there's enough.
+        app.launchEnvironment["BOUND_TEST_FREE"] = "20000000"
+        app.launch()
+        let large = try writeRandom("Large \(tag).pdf", size: 70_000_000)
+        try send(large)
+        XCTAssertTrue(save(large).waitForExistence(timeout: 60))
+        relay.startAfresh(breaksOff: 2)
+        save(large).tap()
+        open(large, "Not saved, 118.2 MB needed")
+        capture("79-too-little-space")
+        XCTAssertEqual(relay.asked, [])
+        XCTAssertEqual(try arriving(), [])
+        app.terminate()
+
+        // The connection breaks off in the second part, which is all that comes again.
+        app.launchEnvironment["BOUND_TEST_FREE"] = nil
+        app.launch()
+        // It's offered again.
+        XCTAssertTrue(save(large).waitForExistence(timeout: 60))
+        save(large).tap()
+        try waitForDelivery(atMost: 180)
+        XCTAssertEqual(try inFiles(large.lastPathComponent), try Data(contentsOf: large))
+        XCTAssertEqual(relay.asked.map { $0.suffix(2) }, ["/1", "/2", "/2"])
+
+        // Someone changes a byte, each time.
+        let changed = try writeRandom("Changed \(tag).pdf", size: 3_000_000)
+        try send(changed)
+        XCTAssertTrue(save(changed).waitForExistence(timeout: 60))
+        relay.startAfresh(damages: 1, times: 9)
+        save(changed).tap()
+        open(changed, "Not received, file damaged", atMost: 90)
+        XCTAssertEqual(relay.asked.count, 2)
+        XCTAssertNil(try inFiles(changed.lastPathComponent))
+        XCTAssertEqual(try arriving(), [])
+        wait(for: "the Mac to hear") { self.mac.files.first { $0.name == changed.lastPathComponent }?.status == .failed(problem: .damaged) }
+    }
+
     func testCellularRule() {
         defer { CellularRule.settings?.removeObject(forKey: CellularRule.setting) }
         func allowed(_ rule: CellularRule, _ size: UInt64, _ transfer: Data = Data([1])) -> Bool {
@@ -278,11 +347,34 @@ final class ReceivingTests: AppTestCase {
 
     // MARK: Steps
 
+    /// Pairs with a Mac that then uses only the relay. The app isn't running afterwards.
+    @discardableResult
+    private func pairThroughRelay(_ code: String, slowly: Bool = false) throws -> SlowRelay? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["BOUND_TEST_RELAY"], let code = environment[code] else { throw XCTSkip("Run it with with-relay.sh.") }
+        let relay = slowly ? try SlowRelay(to: address) : nil
+        app.launchEnvironment["BOUND_TEST_RELAY"] = relay?.address ?? address
+        mac = try pairWithMac()
+        // Not an async test, or the main queue would stand still, and with it the Mac.
+        let added = expectation(description: "the relay")
+        Task {
+            try await mac.useRelay(code)
+            added.fulfill()
+        }
+        wait(for: [added], timeout: 30)
+        app.tabBars.buttons["You"].tap()
+        XCTAssertTrue(app.buttons["Relay, Online"].waitForExistence(timeout: 30))
+        // The Mac can only send through the relay with keys that the iPhone left there.
+        app.terminate()
+        try mac.useOnlyRelay()
+        return relay
+    }
+
     private func save(_ file: URL) -> XCUIElement { app.buttons["Save \(file.lastPathComponent)"] }
 
-    private func open(_ file: URL, _ status: String) {
+    private func open(_ file: URL, _ status: String, atMost seconds: TimeInterval = 30) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(file.lastPathComponent), \(status)")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertTrue(row.waitForExistence(timeout: seconds))
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         row.tap()
         XCTAssertTrue(app.staticTexts[status].waitForExistence(timeout: 30))
@@ -306,12 +398,12 @@ final class ReceivingTests: AppTestCase {
 
     private func send(_ file: URL) throws {
         let sent = try mac.send(file, mediaType: "application/pdf")
-        wait(for: "the relay to have it") { self.mac.files.first { $0.id == sent.id }?.relayCopy == .everything }
+        wait(for: "the relay to have it", atMost: 120) { self.mac.files.first { $0.id == sent.id }?.relayCopy == .everything }
     }
 
     /// Of the last file that was sent.
-    private func waitForDelivery() throws {
-        wait(for: "delivery") { self.mac.files.max { $0.createdAt < $1.createdAt }?.status == .delivered }
+    private func waitForDelivery(atMost seconds: TimeInterval = 30) throws {
+        wait(for: "delivery", atMost: seconds) { self.mac.files.max { $0.createdAt < $1.createdAt }?.status == .delivered }
     }
 
     // MARK: Files
@@ -321,6 +413,24 @@ final class ReceivingTests: AppTestCase {
         let seed = Int.random(in: 1..<1000)
         try Data((0..<size).map { UInt8(truncatingIfNeeded: ($0 &* 31 &+ $0 >> 8) ^ seed) }).write(to: file)
         return file
+    }
+
+    private func writeRandom(_ name: String, size: Int) throws -> URL {
+        let file = folder.appending(path: name)
+        var data = Data(count: size)
+        data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, size) }
+        try data.write(to: file)
+        return file
+    }
+
+    /// What's left of files on their way to this test's app.
+    private func arriving() throws -> [String] {
+        let groups = simulator.appending(path: "Containers/Shared/AppGroup")
+        for group in try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil) {
+            let folder = group.appending(path: "Bound-\(app.launchEnvironment["BOUND_PROFILE"]!)/Arriving")
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: folder.path) { return files }
+        }
+        return []
     }
 
     private func picture(_ part: CGFloat = 0) -> UIImage {

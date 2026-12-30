@@ -33,7 +33,7 @@ struct ReceivedView: View {
                 Button("Decline") { Task { await model.files.decline(file) } }.buttonStyle(.boundSoft)
             }
             if file.status == .accepted, reach == .needsWiFi, CellularRule.usual != .never {
-                Button("Receive now") { model.relay.receiveNow(file.id) }.buttonStyle(.boundMain)
+                Button("Receive now") { model.relay.goOnNow(file.id) }.buttonStyle(.boundMain)
             }
             if case .files(let saved?) = place {
                 ShareLink("Share", item: saved).labelStyle(.titleOnly).buttonStyle(.boundMain)

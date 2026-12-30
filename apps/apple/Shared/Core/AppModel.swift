@@ -70,7 +70,7 @@ final class AppModel {
         )
         (files.nearby, files.relay) = (nearby, relay)
         nearby.devicesChanged = { model?.relay.updateTransfers() }
-        relay.systemMoved = { files.noteLeft($1, of: $0) }
+        relay.systemMoved = { files.noteLeft($2, of: $0, isSending: $1) }
         model = self
     }
 
@@ -141,27 +141,30 @@ final class AppModel {
     }
 
     #if os(iOS)
-    /// iOS has news about uploads and gives Bound a few seconds. Finds out what has arrived, and hands
-    /// over what the relay still lacks.
+    /// iOS has news about uploads or downloads and gives Bound a few seconds. Saves what has come, finds
+    /// out what has arrived, and hands over what's still missing.
     func wake() async {
         inBackground = false
         hasLoaded = true
         await load()
-        for _ in 0..<30 {
+        for _ in 0..<40 {
             try? await Task.sleep(for: .milliseconds(500))
-            if relay.hasSettled { break }
+            if relay.hasSettled, !relay.isBusy { break }
         }
     }
 
+    /// Whether something would stand still if Bound was closed now.
+    private var needsTime: Bool { files.isMoving || relay.isBusy || files.isWaitingForRelay && !relay.hasSettled }
+
     /// Lets a file that's on its way go on for as long as iOS allows, usually about 30 seconds.
     private func finishMoving() async {
-        guard files.isMoving else { return }
+        guard needsTime else { return }
         let time = BorrowedTime()
         // The share sheet can use this too. iOS counts the time for as long as the block runs.
         ProcessInfo.processInfo.performExpiringActivity(withReason: "Finishing a file") { isOver in
             if isOver { time.end() } else { time.wait() }
         }
-        while !time.isOver, inBackground, files.isMoving { try? await Task.sleep(for: .milliseconds(250)) }
+        while !time.isOver, inBackground, needsTime { try? await Task.sleep(for: .milliseconds(250)) }
         // A file may only just have become ready.
         if inBackground { await relay.handOver() }
         if inBackground { disconnect() }

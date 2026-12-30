@@ -16,9 +16,8 @@ protocol RelayStorage: Sendable {
     /// Saves the private halves first, so that nothing arrives that can't be opened.
     func publishPrekeys(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) async throws -> [RelayStep]
     func transfers() async throws -> Transfers
-    /// Returns nothing if this device doesn't receive files. Throws if its keys can't be used now. Over a
-    /// cellular network, files above the owner's limit wait.
-    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection, isCellular: Bool) async throws -> [RelayStep]
+    /// Returns nothing if this device doesn't receive files. Throws if its keys can't be used now.
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) async throws -> [RelayStep]
     /// Moves a file that arrived to where the owner keeps them.
     func place(_ file: ArrivedFile, on connection: RelayConnection) async throws -> [RelayStep]
 }
@@ -53,8 +52,10 @@ final class RelayLink {
     @ObservationIgnored private let moved: (FileProgress?) -> Void
     /// The devices that files can go to directly.
     @ObservationIgnored private let nearby: () -> Set<Data>
-    /// This much of a file still has to go, and iOS sees to it.
-    @ObservationIgnored var systemMoved: (_ transfer: Data, _ left: UInt64) -> Void = { _, _ in }
+    /// This much of a file still has to go or come, and iOS sees to it.
+    @ObservationIgnored var systemMoved: (_ transfer: Data, _ isSending: Bool, _ left: UInt64) -> Void = { _, _, _ in }
+    /// iOS got the last part of a file while there was no connection.
+    @ObservationIgnored var broughtWhileClosed: () -> Void = {}
     @ObservationIgnored private var identity: Identity?
     @ObservationIgnored private var signer: (any DeviceSigner)?
     @ObservationIgnored private var connection: RelayConnection?
@@ -64,6 +65,10 @@ final class RelayLink {
     @ObservationIgnored private var isLeaving = false
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var requests: [UInt32: Task<Void, Never>] = [:]
+    /// Those that the relay answers at once.
+    @ObservationIgnored private var quick: Set<UInt32> = []
+    /// How many things go on here, such as putting a file together.
+    @ObservationIgnored private var working = 0
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
     /// When the current connection began to work.
@@ -103,16 +108,14 @@ final class RelayLink {
             // It says at once how things are, and then each time that the network changes.
             for await path in NWPathMonitor() where path.status == .satisfied {
                 guard let self else { return }
-                let wasCellular = isCellular
                 isCellular = path.usesInterfaceType(.cellular) || Self.pretendsCellular
-                // Files may have waited for this, or may have to wait now.
-                if self.retry != nil || isCellular != wasCellular { self.connect() }
+                if self.retry != nil { self.connect() }
             }
         }
     }
 
     /// A simulator has no cellular network, so tests say that there's one. Only in debug builds.
-    private static var pretendsCellular: Bool {
+    static var pretendsCellular: Bool {
         #if DEBUG
         ProcessInfo.processInfo.environment["BOUND_TEST_CELLULAR"] != nil
         #else
@@ -152,6 +155,9 @@ final class RelayLink {
     /// Whether it had time to ask about every file, or can't be reached.
     var hasSettled: Bool { address == nil || status != .connecting && (onlineSince.map { $0 < .now - 4 } ?? true) }
 
+    /// Whether something goes on that iOS can't finish while Bound is closed.
+    var isBusy: Bool { working > 0 || !quick.isEmpty }
+
     /// Finds out how much of the relay is in use.
     func askUsage() {
         guard let connection else { return }
@@ -173,13 +179,23 @@ final class RelayLink {
 
     private func open() async {
         guard let identity, let signer, let transfers = try? await storage.transfers(), !Task.isCancelled else { return }
+        working += 1
+        defer { working -= 1 }
         do {
             let connection = try RelayConnection.open(identity: identity, signer: signer, transfers: transfers)
             #if os(iOS)
-            connection.useSystemUploads(busyWith: await listenToSystem())
+            let busy = await listenToSystem()
+            connection.useSystemDownloads(busyWith: busy.downloads)
+            connection.useSystemUploads(busyWith: busy.uploads)
             guard !Task.isCancelled else { return }
-            #endif
             self.connection = connection
+            if (try? transfers.list(identity: identity, now: UInt64(Date.now.timeIntervalSince1970)))?.contains(where: { !$0.isSending && $0.status == .accepted }) == true {
+                await putTogether(on: connection)
+                guard !Task.isCancelled else { return }
+            }
+            #else
+            self.connection = connection
+            #endif
             log.debug("Connecting")
             run(connection) { connection.start() }
         } catch {
@@ -194,33 +210,49 @@ final class RelayLink {
     func handOver() async {
         guard let identity, let signer, !isLeaving, let transfers = try? await storage.transfers(),
               let connection = try? RelayConnection.open(identity: identity, signer: signer, transfers: transfers) else { return }
-        connection.useSystemUploads(busyWith: await listenToSystem())
+        connection.useSystemUploads(busyWith: await listenToSystem().uploads)
         let nearby = Array(nearby())
         let steps = await Task.detached { connection.updateTransfers(nearby: nearby) }.value
         for step in steps { carryOutBySystem(step) }
     }
 
-    /// Sends a file that waited for Wi-Fi.
-    func sendNow(_ transfer: Data) {
+    /// Puts together what iOS has brought. That needs no relay, which may be out of reach.
+    private func putTogether(on connection: RelayConnection) async {
+        let nearby = Array(nearby())
+        var steps = await Task.detached { connection.updateTransfers(nearby: nearby) }.value
+        while !steps.isEmpty {
+            switch steps.removeFirst() {
+            case .openFileKey(let key):
+                do { steps += try await storage.openFileKey(key, on: connection) } catch { log.error("Not opened", .error(error)) }
+            case .placeFile(let transfer, let path, let name):
+                do { steps += try await storage.place(ArrivedFile(transfer: transfer, path: path, name: name), on: connection) } catch {
+                    log.error("Not placed", .error(error))
+                }
+                moved(nil)
+            case let step: carryOut([step], for: connection)
+            }
+        }
+    }
+
+    /// Sends or gets a file that waited for Wi-Fi.
+    func goOnNow(_ transfer: Data) {
         CellularRule.makeException(for: transfer)
         SystemUploads.shared.takeBack(transfer)
         // It starts by asking what the relay already has.
         connect()
     }
 
-    /// Gets a file that waited for Wi-Fi.
-    func receiveNow(_ transfer: Data) {
-        CellularRule.makeException(for: transfer)
-        // A connection asks only once about each file.
-        connect()
-    }
-
-    private func listenToSystem() async -> [Data] {
+    private func listenToSystem() async -> (uploads: [Data], downloads: [Data]) {
         SystemUploads.shared.finished = { [weak self] transfer, part, status, body, left in
             guard let self, let connection else { return }
             run(connection) { connection.systemFinished(transfer: transfer, part: part, status: status, body: body, left: UInt32(clamping: left)) }
         }
-        SystemUploads.shared.moved = { [weak self] transfer, left in self?.systemMoved(transfer, left) }
+        SystemUploads.shared.downloaded = { [weak self] transfer, part, status, left in
+            guard let self else { return }
+            guard let connection else { return left == 0 ? broughtWhileClosed() : () }
+            run(connection) { connection.systemDownloaded(transfer: transfer, part: part, status: status, left: UInt32(clamping: left)) }
+        }
+        SystemUploads.shared.moved = { [weak self] transfer, isSending, left in self?.systemMoved(transfer, isSending, left) }
         return await SystemUploads.shared.transfers()
     }
 
@@ -240,6 +272,17 @@ final class RelayLink {
         case .takeBack(let transfer): SystemUploads.shared.takeBack(transfer)
         default: break
         }
+    }
+
+    private func handOver(_ downloads: [RelayDownload], of transfer: Data, space: UInt64, for connection: RelayConnection) async {
+        if let free = freeSpace(), free < space {
+            log.notice("Too little space", .file(transfer))
+            return run(connection) { connection.noSpaceFor(transfer: transfer) }
+        }
+        // The limit is for the whole file, however little is missing.
+        let file = try? await storage.transfers().received(id: transfer)
+        guard connection === self.connection else { return }
+        SystemUploads.shared.handOver(downloads, of: transfer, allowsCellular: CellularRule.allows(transfer, size: file?.size ?? .max))
     }
     #endif
 
@@ -262,14 +305,22 @@ final class RelayLink {
         for request in requests.values { request.cancel() }
         // It can be busy with a file. Closing it lets another connection go on with that.
         if let connection { Task.detached { connection.close() } }
-        (connection, retry, opening, requests, isReady, onlineSince) = (nil, nil, nil, [:], false, nil)
+        (connection, retry, opening, requests, quick, isReady, onlineSince) = (nil, nil, nil, [:], [], false, nil)
     }
 
     /// Signing and reading answers take a moment, so they stay off the main thread.
     private func run(_ connection: RelayConnection, _ work: @escaping @Sendable () -> [RelayStep]) {
-        Task.detached { [weak self] in
-            let steps = work()
-            await self?.carryOut(steps, for: connection)
+        whileBusy { [weak self] in
+            let steps = await Task.detached { work() }.value
+            self?.carryOut(steps, for: connection)
+        }
+    }
+
+    private func whileBusy(_ work: @escaping () async -> Void) {
+        working += 1
+        Task {
+            await work()
+            working -= 1
         }
     }
 
@@ -288,15 +339,23 @@ final class RelayLink {
                 #if os(iOS)
                 carryOutBySystem(step)
                 #endif
+            case .handOverDownloads(let transfer, let downloads, _, let space):
+                #if os(iOS)
+                whileBusy { [weak self] in await self?.handOver(downloads, of: transfer, space: space, for: connection) }
+                #else
+                break
+                #endif
             // Nothing asks for these yet.
-            case .handOverDownloads, .pushTokenSaved, .pushTokenDeleted, .noPush: break
-            case .stop(let number): requests.removeValue(forKey: number)?.cancel()
+            case .pushTokenSaved, .pushTokenDeleted, .noPush: break
+            case .stop(let number):
+                requests.removeValue(forKey: number)?.cancel()
+                quick.remove(number)
             case .progress(let transfer, let isSending, let bytes):
                 moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
-            case .openFileKey(let key): Task { await open(key, on: connection) }
+            case .openFileKey(let key): whileBusy { [weak self] in await self?.open(key, on: connection) }
             case .placeFile(let transfer, let path, let name):
                 let file = ArrivedFile(transfer: transfer, path: path, name: name)
-                Task { await place(file, on: connection) }
+                whileBusy { [weak self] in await self?.place(file, on: connection) }
             case .notTaken(let transfer, let refusal):
                 log.notice("Not taken", .file(transfer), .state(refusal))
                 notTaken[transfer] = refusal
@@ -309,10 +368,12 @@ final class RelayLink {
     }
 
     private func send(_ request: RelayRequest, for connection: RelayConnection) {
+        if request.waits == 0 { quick.insert(request.number) }
         requests[request.number] = Task { [weak self] in
             let answer = await Self.answer { try await RelayWeb.shared.send(request) }
             guard !Task.isCancelled, let self else { return }
             requests[request.number] = nil
+            quick.remove(request.number)
             run(connection) {
                 guard let answer else { return connection.failed(number: request.number) }
                 return connection.answered(number: request.number, status: answer.status, body: answer.body)
@@ -369,9 +430,7 @@ final class RelayLink {
 
     private func open(_ key: SealedFileKey, on connection: RelayConnection) async {
         do {
-            carryOut(try await storage.openFileKey(key, on: connection, isCellular: isCellular), for: connection)
-            // It may have been accepted only now that its size is known.
-            if isCellular { updateTransfers() }
+            carryOut(try await storage.openFileKey(key, on: connection), for: connection)
         } catch {
             // The Mac may be locked. The next connection asks for it again.
             log.error("Not opened", .error(error))

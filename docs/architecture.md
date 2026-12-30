@@ -200,6 +200,8 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 
 - A push starts Bound's notification extension for about 30 seconds. It reads the offer, shows what the file is and, with "Save automatically" on, starts the download. It shares the app's data in the same way as the share extension.
 - Downloads use background sessions too, [one request for each part](protocol.md#downloading-in-parts). When they're done, iOS wakes the app, which checks and saves the file and sends the receipt.
+- When the owner leaves Bound right after **Save**, the app stays awake until the relay has answered and the downloads are handed over. iOS decides when to start those that were handed over after the app left the screen, and may wait for power and Wi-Fi.
+- The app can't run when the phone is unlocked. A file that couldn't be saved while it was locked is saved the next time Bound runs, at the latest when it's opened.
 - **None of this is proven on a real iPhone yet** (P12 to P14 in [plan.md](plan.md#v02-prototypes)).
 
 ## macOS behaviour

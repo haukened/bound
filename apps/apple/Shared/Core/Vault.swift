@@ -219,20 +219,11 @@ actor Vault: NearbyStorage, RelayStorage {
         return try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: inbox.savesAutomatically)
     }
 
-    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection, isCellular: Bool) throws -> [RelayStep] {
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) async throws -> [RelayStep] {
         guard inbox.canReceive else { return [] }
-        #if os(iOS)
-        if isCellular {
-            if let file = try received(key.transfer), file.status == .accepted, !CellularRule.allows(file.id, size: file.size) { return [] }
-            // Its size is known only once it's opened. If it may come, it's opened again.
-            let steps = try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: false)
-            if inbox.savesAutomatically, steps.contains(.transfersChanged), try received(key.transfer)?.status == .waiting {
-                try transfers().accept(id: key.transfer)
-            }
-            return steps
-        }
-        #endif
-        return try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: inbox.savesAutomatically)
+        let (opened, isWanted) = try (open(key), inbox.savesAutomatically)
+        // This can put together a large file. The vault does other things meanwhile.
+        return try await Task.detached { try connection.fileKeyOpened(transfer: key.transfer, opened: opened, saveAutomatically: isWanted) }.value
     }
 
     /// Returns nothing if the prekey is gone. Throws if the hardware refuses, as it may be locked, and

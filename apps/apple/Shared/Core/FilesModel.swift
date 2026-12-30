@@ -46,7 +46,12 @@ final class FilesModel {
 
     /// What needs an answer from the owner.
     var waiting: [TransferInfo] { all.filter(\.asksOwner) }
-    var isMoving: Bool { isPreparing || all.contains { !$0.status.isOver && moved[$0.id] != nil && !bySystem.contains($0.id) } }
+    var isMoving: Bool { isPreparing || isActing || all.contains { !$0.status.isOver && moved[$0.id] != nil && !bySystem.contains($0.id) } }
+    /// Whether the relay has a file that the owner wants. iOS can get it while Bound is closed, but only
+    /// once the relay was asked.
+    var isWaitingForRelay: Bool { all.contains { $0.isWanted && $0.relayCopy == .something } }
+    /// The owner just decided something.
+    @ObservationIgnored private var isActing = false
     /// Files that iOS goes on with while Bound is closed.
     @ObservationIgnored private var bySystem: Set<Data> = []
 
@@ -99,10 +104,10 @@ final class FilesModel {
         if progress.isBySystem { bySystem.insert(progress.transfer) } else { bySystem.remove(progress.transfer) }
     }
 
-    /// The system still has to send this much of a file.
-    func noteLeft(_ left: UInt64, of transfer: Data) {
-        guard let file = all.first(where: { $0.id == transfer && $0.isSending }), !file.status.isOver, !file.isSent else { return }
-        note(FileProgress(isBySystem: true, transfer: transfer, isSending: true, bytes: file.size - min(left, file.size)))
+    /// The system still has to send or get this much of a file.
+    func noteLeft(_ left: UInt64, of transfer: Data, isSending: Bool) {
+        guard let file = all.first(where: { $0.id == transfer && $0.isSending == isSending }), !file.status.isOver, !file.isSent else { return }
+        note(FileProgress(isBySystem: true, transfer: transfer, isSending: isSending, bytes: file.size - min(left, file.size)))
     }
 
     func hasWork(with device: Data) -> Bool {
@@ -118,8 +123,8 @@ final class FilesModel {
             file.discard()
         }
         do {
-            if let needed = Self.missingSpace(for: file) {
-                problem = .init(title: "Not sent, \(needed.formatted(.byteCount(style: .file))) needed", detail: nil)
+            if let needed = missingSpace(for: file.size) {
+                problem = .init(title: "Not sent, \(needed) needed", detail: nil)
                 return nil
             }
             let (transfers, identity, signer) = try await (vault.transfers(), vault.identity(), vault.signer())
@@ -168,6 +173,8 @@ final class FilesModel {
 
     /// `tooLate` says what happened if the file has moved on meanwhile.
     private func act(_ tooLate: String, _ work: @escaping @Sendable (Transfers, Identity, OwnSigner) throws -> Void) async {
+        isActing = true
+        defer { isActing = false }
         do {
             let (transfers, identity, signer) = try await (vault.transfers(), vault.identity(), vault.signer())
             try await Task.detached { try work(transfers, identity, signer) }.value
@@ -184,15 +191,14 @@ final class FilesModel {
         nearby?.updateTransfers()
         relay?.updateTransfers()
     }
+}
 
-    /// How much more space is needed to encrypt a file, if there isn't enough.
-    private static func missingSpace(for file: PickedFile) -> Int64? {
-        let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        guard let free = values?.volumeAvailableCapacityForImportantUsage, free > 0 else { return nil }
-        // A little more for the encryption itself.
-        let needed = Int64(file.size + file.size / 1000 + 1 << 20)
-        return needed > free ? needed - free : nil
-    }
+/// How much more space a file needs on this device, if there isn't enough.
+private func missingSpace(for size: UInt64, besides more: UInt64 = 1 << 20) -> String? {
+    guard let free = freeSpace() else { return nil }
+    // A little more for the encryption itself.
+    let needed = size + size / 1000 + more
+    return needed > free ? Int64(clamping: needed - free).formatted(.byteCount(style: .file)) : nil
 }
 
 private func now() -> UInt64 {
@@ -229,6 +235,8 @@ extension TransferStatus {
 }
 
 extension TransferInfo {
+    /// The owner wants it, and it isn't here yet.
+    var isWanted: Bool { !isSending && status == .accepted }
     /// Tells it from one that another device happened to name the same.
     var key: Data { id + [isSending ? 1 : 0] }
     var date: Date { Date(timeIntervalSince1970: TimeInterval(createdAt)) }
@@ -298,7 +306,9 @@ extension TransferInfo {
         case .cancelled: isCancelling ? "Cancelling" : "Cancelled"
         case .failed(.cannotOpen): isSending ? "Not delivered, can't be opened" : "Not received, can't be opened"
         case .failed(.damaged): isSending ? "Not delivered, file damaged" : "Not received, file damaged"
-        case .failed(.noSpace): isSending ? "Not delivered, storage full" : "Not saved, storage full"
+        case .failed(.noSpace) where isSending: "Not delivered, storage full"
+        // While it's put together, one of its parts is there twice.
+        case .failed(.noSpace): missingSpace(for: size, besides: 65 << 20).map { "Not saved, \($0) needed" } ?? "Not saved, storage full"
         }
     }
 

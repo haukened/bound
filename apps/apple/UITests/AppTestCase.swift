@@ -100,10 +100,10 @@ class AppTestCase: XCTestCase {
         field.typeText(String(digits.dropFirst(5)))
     }
 
-    func wait(for what: String, _ isDone: @escaping () -> Bool) {
+    func wait(for what: String, atMost seconds: TimeInterval = 30, _ isDone: @escaping () -> Bool) {
         let done = expectation(for: NSPredicate { _, _ in isDone() }, evaluatedWith: nil)
         done.expectationDescription = what
-        wait(for: [done], timeout: 30)
+        wait(for: [done], timeout: seconds)
     }
 
     /// Writes the recovery key down, from the screen that shows it.

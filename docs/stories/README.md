@@ -28,6 +28,7 @@ Still to check:
 | Refusing Local Network, camera, Bluetooth and notifications | E1-10, E1-11, E3-01, E6-03 |
 | Sharing from Photos and Files: one item, several, and one too large for the extension | E2-01, E2-04 |
 | An upload finishes with the phone locked and Bound closed, also after the network drops and through a proxy that limits requests to 100 MB | E4-01, E3-05 |
+| A large file is saved with Bound left right after **Save** and the phone locked, over Wi-Fi and over cellular, with one network drop. A photo too | E11-04 |
 | The cellular limit, "Send now", "Receive now", and cellular turned off | E2-07, E11-03 |
 | A photo, a Live Photo's picture and a video from the Mac are in Photos with the original bytes and name, and another file is in the Bound folder. **Open in Files** shows it | E11-02 |
 | The Mac fetches files within 30 seconds of waking, and after a restart and first unlock | E4-03 |
