@@ -110,7 +110,7 @@ A part may stand still for 2 minutes, and take a minute plus what it needs at 16
 
 ## Logging
 
-The relay writes one JSON object per line and never writes log files itself.
+The relay writes one JSON object per line and never writes log files itself. The example keeps at most 50 MB of each container's log.
 
 - **stdout:** requests, security events and state changes.
 - **stderr:** faults that need the operator, including the reason for a failed start.

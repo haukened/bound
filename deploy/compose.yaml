@@ -1,5 +1,11 @@
 # A Bound relay behind Caddy, which gets the certificate. See docs/running-a-relay.md.
 # Needs a file named .env next to this one, with a line such as BOUND_HOST=relay.example.com
+
+# Docker keeps logs forever otherwise.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "5" }
+
 services:
   relay:
     # Built here, unless BOUND_IMAGE names a released one.
@@ -22,6 +28,7 @@ services:
       # Push needs four more settings and a key from Apple. They go into compose.override.yaml, as
       # docs/running-a-relay.md says. Without them the relay connects to nothing.
     volumes: ["relay:/data"]
+    logging: *logging
     networks:
       inside: { ipv4_address: 172.30.30.3, ipv6_address: "fd30:30::3" }
     # No ports: only Caddy reaches it. Port 9090 has status and metrics, and must stay private.
@@ -35,6 +42,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data
+    logging: *logging
     networks:
       inside: { ipv4_address: 172.30.30.2, ipv6_address: "fd30:30::2" }
 
