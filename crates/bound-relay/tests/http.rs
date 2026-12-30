@@ -573,30 +573,27 @@ async fn a_database_of_the_first_version_keeps_everything() {
     assert_eq!(care::restore(&other.0, &mut backup.as_slice()), Ok(1));
 }
 
-/// The records of a relay of v0.2, with everything as it was except for the dates.
-fn records_of_v02(folder: &Path) -> rusqlite::Connection {
+/// The records of a relay of v0.2, with everything as it was except for the dates, and the files that they are about.
+fn records_of_v02(folder: &Path, log: &IdentityLog) -> (rusqlite::Connection, [File; 4]) {
     let records = rusqlite::Connection::open(folder.join("relay.sqlite")).unwrap();
     records.execute_batch(include_str!("v0.2.sql")).unwrap();
-    let ids: Vec<[u8; 16]> = {
-        let mut all = records.prepare("SELECT id FROM transfer").unwrap();
-        all.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
-    };
-    for id in ids {
-        // The dates are also in the preamble, and so in part 0.
-        let file = File::new(&two_devices(), id[0], 1000);
+    // Made once, because the dates are also in the preamble, and so in part 0.
+    let files = [7, 8, 9, 10].map(|n| File::new(log, n, 1000));
+    for file in &files {
+        let id = file.upload.id().0;
         let preamble = encode_preamble(&file.upload.preamble);
         let end = file.upload.preamble.expires_at as i64;
         records.execute("UPDATE transfer SET preamble = ?2, their_expiry = ?3, expires_at = ?3 WHERE id = ?1", (id, preamble, end)).unwrap();
         records.execute("UPDATE part SET hash = ?2 WHERE transfer = ?1 AND number = 0", (id, file.part(0).hash)).unwrap();
     }
     records.execute("UPDATE transfer SET ended_at = ?1 WHERE ended_at IS NOT NULL", [now() as i64]).unwrap();
-    records
+    (records, files)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_database_of_v02_keeps_everything() {
     let (folder, log) = (Folder::new("upgrade-v02"), two_devices());
-    let records = records_of_v02(&folder.0);
+    let (records, [stored, unfinished, cancelled, answered]) = records_of_v02(&folder.0, &log);
     let rows = |records: &rusqlite::Connection| {
         let tables = ["identity", "transfer", "part", "prekeys", "invite", "push_token", "push"];
         tables.map(|table| records.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u32>(0)).unwrap())
@@ -604,7 +601,6 @@ async fn a_database_of_v02_keeps_everything() {
     let before = rows(&records);
     assert_eq!(before, [1, 4, 6, 0, 0, 1, 0]);
     // The parts on disk are the ones that v0.2 wrote.
-    let [stored, unfinished, cancelled, answered] = [7, 8, 9, 10].map(|n| File::new(&log, n, 1000));
     for (file, number) in [(&stored, 0), (&stored, 1), (&unfinished, 1)] {
         let place = folder.0.join("transfers").join(hex(&file.upload.id().0));
         std::fs::create_dir_all(&place).unwrap();
