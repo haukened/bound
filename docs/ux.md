@@ -237,7 +237,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 
 **Where.** On the iPhone, People is a tab between Home and History. On the Mac, a button next to Devices opens it. "Contact" is never used on screen.
 
-**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". If several apply, the first of "Sending paused", "Added a device", "New name" and "Nearby" is shown. The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you." "Added a device" stays until the owner has opened the person's screen.
+**The list.** One row for each person, with the name and, if there's something to say, one status: "Nearby", "Sending paused", "Added a device" or "New name". If several apply, the first of "Sending paused", "Added a device", "New name" and "Nearby" is shown. The main button is **Add a person**. With nobody there: "No people", then "Add someone who's with you." "Added a device" stays until the owner has opened the person's screen. If two people have the same name, their rows here and in "Send to" say when they were added: "Added Dec 30, 2026".
 
 ### Adding
 
@@ -253,6 +253,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 | Result, on both | "Sam added" | **Done**, **Send a file** |
 | Result, if there are others | "Sam added", then "Did they replace one of these?" Only if the name is the same as somebody's | **Keep both**, and **Remove** on the row |
 
+- Until somebody outside the project has reviewed it, the screens with the camera and with the moving code say below it: "Experimental. Nobody outside the project has checked the encryption for sending to people yet."
 - One person shows and the other scans. Either can do either, and one scan is enough for both.
 - Two computers use the 8-digit code, as for devices.
 - "Add a person" shows only codes for a person and accepts only those. The title says which one it is, and the code's prefix and channel make sure of it.
@@ -289,7 +290,7 @@ The name, then "Nearby" or "Last contact: Today" or a date, and **Send**. Below 
 |---|---|
 | Name | The name, which can be changed for oneself: "Only your devices show it.", with **Save**, and **Use Sam** to go back to their own. If theirs changed: "Now called Samuel", with **Use** |
 | Sends through | The address of their relay, or "Only nearby" |
-| Devices | "3 devices". It opens the changes with their dates: "Device added", "Device added with the recovery key", "Device removed", "Recovery key replaced" |
+| Devices | "3 devices". It opens the changes with their dates: "Device added", "Device added with the recovery key", "Device removed", "Recovery key replaced". Until the owner has opened this screen, the row says what's new: "Added a device: Today", or "Added a device with the recovery key: Today" |
 | Files | How many were sent to and received from them. It opens them, as in History. The row is there once there are any |
 | **Remove** | In red |
 
@@ -342,7 +343,7 @@ The same cards and notifications as from own devices, with "From Sam", **Decline
 - **Your name:** in You, above the devices. On the Mac, in Settings.
 - **"Show me to people nearby":** starts on, and is for one device: "On this iPhone" or "On this Mac". When off, this device doesn't look for people either: "People can reach you only through your relay." Own devices still see each other.
 - On the relay's screen, if it's too old: "Update your relay to get files from people". If its operator turned people off: "This relay only takes files from your own devices".
-- On an own device with an older version: "Update Bound on My Mac to get files from people".
+- On the screen of an own device with an older version: "Update Bound on My Mac to get files from people." This device knows it once the two have met nearby since Bound was opened, because a relay doesn't say.
 
 ## Accessibility
 
