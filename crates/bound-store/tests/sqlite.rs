@@ -1,5 +1,5 @@
 //! The SQLite store keeps every rule for stores, and what only matters for data on disk.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::{
     path::{Path, PathBuf},
@@ -47,6 +47,7 @@ fn it_keeps_the_rules_for_stores() {
     let secrets = NewPrekeys::one_time(DeviceId([1; 32]), DeviceId([2; 32]), 1, &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap().secrets;
     let prekeys: Vec<_> = secrets.iter().take(5).map(|secret| secret.public().unwrap()).collect();
     store_tests::check_prekeys(&mut SqliteStore::open(&Folder::new().file()).unwrap(), prekeys.as_slice().try_into().unwrap());
+    store_tests::check_people(&mut SqliteStore::open(&Folder::new().file()).unwrap(), prekeys[0]);
 }
 
 #[test]
