@@ -643,6 +643,18 @@ fn a_key_alone_does_not_make_anybody_a_friend() {
     assert_eq!(ana.data().people_version().unwrap(), version, "nothing was saved");
 }
 
+/// Ana's Mac was removed. It still has the keys that she and Sam made for each other, and would like to know
+/// what has changed since.
+#[test]
+fn a_removed_device_learns_nothing_by_posing_as_a_person() {
+    let [mut ana, sam] = friends("posing");
+    let mac = with_another("posing-mac", 4, &mut ana);
+    remove(&mut ana, &mac);
+    let posing = Liar::new(&ana, &sam, 4);
+    assert!(posing.was_refused(), "{:?}", posing.told);
+    assert!(!posing.seen.iter().any(|step| matches!(step, Step::TheirLog(_))), "{:?}", posing.seen);
+}
+
 /// Sam's phone passes on a file that names his Mac as the sender.
 #[test]
 fn a_file_only_counts_from_the_device_that_brings_it() {
