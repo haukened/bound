@@ -42,6 +42,7 @@ struct DeviceView: View {
                 SwitchRow(title: "Can use a relay", detail: rules.usesRelay ? nil : "Only sends and receives nearby", isOn: rule(\.usesRelay))
             }
             .disabled(!canChange || model.busy)
+            if model.nearby.tooOldForPeople.contains(device.id) { Text("Update Bound on \(device.shownName) to get files from people.") }
             if !canChange { Text("This \(deviceKind) has limits, so it can't change your devices. Use another one.") }
         } buttons: {
             if let identity, identity.receivers.contains(where: { $0.id == device.id }) { SendButton(identity: identity, receiver: .device(device)) }

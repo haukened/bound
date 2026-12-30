@@ -80,6 +80,9 @@ final class Nearby {
     /// Somebody wants a file directly that may also be at their relay. It has 5 seconds to say whether
     /// another of their devices is getting it.
     @ObservationIgnored var askTheirRelay: (_ person: Data) -> Void = { _ in }
+    /// The IDs of own devices with a version of Bound that doesn't know about people, as they were last met
+    /// since the app started.
+    private(set) var tooOldForPeople: Set<Data> = []
     /// Whether the user lets Bound use the local network.
     private(set) var isAllowed = true
     /// Whether Wi-Fi is off and there's no other network, so that no device can be near.
@@ -128,6 +131,9 @@ final class Nearby {
     @ObservationIgnored private var source: UInt64?
     /// How often in a row a connection to somebody broke before anything of a file went over it.
     @ObservationIgnored private var failures: [OtherSide: Int] = [:]
+    /// How often in a row a connection to a name ended before it was known whose it is. A person whose
+    /// devices changed twice stays unknown until that's settled.
+    @ObservationIgnored private var unknown: [String: Int] = [:]
     /// When a connection with files last ended.
     @ObservationIgnored private(set) var lastMoved: ContinuousClock.Instant?
     /// How many files are being put in their place.
@@ -195,7 +201,7 @@ final class Nearby {
         link?.stop()
         for session in sessions.values { session.worker.stop() }
         (link, clock, identity, known, source) = (nil, nil, nil, nil, nil)
-        (sessions, names, tried, ownNames, devices, people, failures) = ([:], [:], [:], [], [], [], [:])
+        (sessions, names, tried, ownNames, devices, people, failures, unknown) = ([:], [:], [:], [], [], [], [:], [:])
     }
 
     /// Forgets people who were here and wouldn't be recognized any more.
@@ -255,6 +261,7 @@ final class Nearby {
             log.debug("Names nearby", .number(names.count))
             self.names = names
             tried = tried.filter { names[$0.key] != nil }
+            unknown = unknown.filter { names[$0.key] != nil }
             connect()
             update()
         case .connection(.opened(let number)):
@@ -337,7 +344,9 @@ final class Nearby {
         }
         letGo(of: session)
         guard let name = session.name, session.other == nil, !session.isSettled else { return }
-        after(.seconds(5)) { nearby in
+        let tries = unknown[name, default: 0]
+        unknown[name] = tries + 1
+        after(.seconds(5 << min(tries, 4))) { nearby in
             guard nearby.tried[name] == .some(nil), !nearby.sessions.values.contains(where: { $0.name == name }) else { return }
             nearby.tried[name] = nil
             nearby.connect()
@@ -407,9 +416,17 @@ final class Nearby {
 
     private func knows(_ other: OtherSide, on number: UInt64) {
         sessions[number]?.other = other
-        // It can be gone from the network by now. Then nothing would take it out again.
-        if let name = sessions[number]?.name, names[name] != nil { tried[name] = other }
+        if let name = sessions[number]?.name {
+            unknown[name] = nil
+            // It can be gone from the network by now. Then nothing would take it out again.
+            if names[name] != nil { tried[name] = other }
+        }
         update()
+    }
+
+    func note(_ device: Data, isTooOldForPeople isTooOld: Bool) {
+        guard tooOldForPeople.contains(device) != isTooOld else { return }
+        if isTooOld { tooOldForPeople.insert(device) } else { tooOldForPeople.remove(device) }
     }
 
     private func run(_ steps: [NearbyStep], on number: UInt64) {
@@ -424,6 +441,7 @@ final class Nearby {
             case .ready(let device):
                 log.debug("Knows the device", .number(Int(number)), .device(device))
                 knows(.device(device), on: number)
+                note(device, isTooOldForPeople: session.connection.isOtherTooOldForPeople())
                 note(session.connection)
                 add(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
                 exchangePeople(on: number, session.connection)
