@@ -4,8 +4,10 @@ use alloc::{
     sync::Arc,
 };
 
-use bound_domain::{DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, Signature, is_signed_by};
-use bound_wire::{Caller, Request, decode_caller, decode_drop_caller, drop_request_to_sign, request_to_sign};
+use bound_domain::{DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, Sender, Signature, is_signed_by};
+use bound_wire::{
+    Caller, Request, decode_caller, decode_drop_caller, decode_fetch, decode_person_part, decode_upload_part, drop_request_to_sign, request_to_sign,
+};
 use sha2::{Digest, Sha256};
 
 use crate::{DropBox, PartStore, Refusal, Relay, RelayStore};
@@ -157,11 +159,34 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(Visitor { drop: caller.drop })
     }
 
-    /// Whether a request with this `Bound-Drop` header is worth reading. Its signature covers the
-    /// body, so it's checked only after that.
-    pub fn may_visit(&self, proof: &[u8]) -> Result<(), Refusal> {
+    /// Whether a request with this `Bound-Request` header is worth reading. Its signature covers the
+    /// body, so it's checked only after that. Returns the identity, or nothing if the device was removed
+    /// or the time is wrong, which only the device itself is told.
+    pub fn may_call(&self, proof: &[u8], now: u64) -> Result<Option<EntryHash>, Refusal> {
+        let (caller, _) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
+        let log = self.store.log(caller.identity)?.ok_or(Refusal::Unauthorized)?;
+        let (_, record) = log.devices().find(|(id, _)| **id == caller.device).ok_or(Refusal::Unauthorized)?;
+        Ok((record.active && caller.time.abs_diff(now) <= CLOCK_SECONDS).then_some(caller.identity))
+    }
+
+    /// The same for a `Bound-Drop` header. That a drop was deleted is no secret.
+    pub fn may_visit(&self, proof: &[u8], now: u64) -> Result<Option<DropId>, Refusal> {
         let (caller, _) = decode_drop_caller(proof).map_err(|_| Refusal::Malformed)?;
-        self.open_drop(caller.drop).map(drop)
+        self.open_drop(caller.drop)?;
+        Ok((caller.time.abs_diff(now) <= CLOCK_SECONDS).then_some(caller.drop))
+    }
+
+    /// Whether a `Bound-Part` or `Bound-Fetch` header names a sender or device that's known here. Its
+    /// signature is checked next, before anything else happens.
+    pub fn may_move_parts(&self, header: &[u8]) -> Result<bool, Refusal> {
+        let is_active = |identity, device| Ok(self.store.log(identity)?.is_some_and(|log| log.active(&device).is_some()));
+        if let Ok((part, _)) = decode_upload_part(header).or_else(|_| decode_person_part(header)) {
+            return match part.preamble.sender {
+                Sender::Device(device) => is_active(part.preamble.recipient, device),
+                Sender::Drop(drop) => Ok(self.open_drop(drop).is_ok()),
+            };
+        }
+        decode_fetch(header).map_or(Ok(false), |(fetch, _)| is_active(fetch.identity, fetch.device))
     }
 
     /// Finds a drop by its ID and checks that its key signed this.

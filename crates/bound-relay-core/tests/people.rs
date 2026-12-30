@@ -120,6 +120,7 @@ fn a_request_counts_once_here_and_now() {
     assert_eq!(relay.check_visitor(&good, "PUT", path, b"", NOW), Err(Refusal::Unauthorized));
     assert_eq!(relay.check_visitor(&good, "GET", "/v1/drops/y", b"", NOW), Err(Refusal::Unauthorized));
     assert_eq!(relay.check_visitor(&good, "GET", path, b"x", NOW), Err(Refusal::Unauthorized));
+    assert_eq!((relay.may_visit(&good, NOW), relay.may_visit(&good, NOW + 301)), (Ok(Some(drop_id(ANA))), Ok(None)));
     assert_eq!(relay.check_visitor(&good, "GET", path, b"", NOW), Ok(visitor(ANA)));
     assert_eq!(relay.check_visitor(&good, "GET", path, b"", NOW + 1), Err(Refusal::Replayed));
     for time in [NOW - 301, NOW + 301] {
@@ -128,7 +129,7 @@ fn a_request_counts_once_here_and_now() {
     }
     let unknown = drop_proof(110, NOW, [2; 16], ("GET", path, b""));
     assert_eq!(relay.check_visitor(&unknown, "GET", path, b"", NOW), Err(Refusal::Unauthorized));
-    assert_eq!(relay.may_visit(&unknown), Err(Refusal::Unauthorized));
+    assert_eq!(relay.may_visit(&unknown, NOW), Err(Refusal::Unauthorized));
     assert_eq!(relay.check_visitor(b"x", "GET", path, b"", NOW), Err(Refusal::Malformed));
 
     // For another relay, or signed with another drop's key.
@@ -180,7 +181,7 @@ fn a_deleted_drop_is_empty_and_says_so_for_30_days() {
 
     let request = drop_proof(ANA, NOW, [1; 16], ("GET", "/", b""));
     let refused = |relay: &mut Tested, now, why| {
-        assert_eq!(relay.may_visit(&request), Err(why));
+        assert_eq!(relay.may_visit(&request, now), Err(why));
         assert_eq!(relay.check_visitor(&request, "GET", "/", b"", now), Err(why));
         assert_eq!(relay.status(&ana, stored.id(), now), Err(why));
         assert_eq!(relay.drop_status(&(&ana).into(), ana.drop, 0), Err(why));

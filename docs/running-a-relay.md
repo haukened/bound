@@ -129,7 +129,7 @@ The relay must be able to reach `api.push.apple.com` on port 443. It connects to
 
 ## Ban attackers
 
-The relay slows down an address that keeps failing. If you use [CrowdSec](https://docs.crowdsec.net) on the server, it can ban such addresses completely. In `bound/deploy/crowdsec`:
+The relay slows down an address that keeps failing, but still lets your own devices through. If you use [CrowdSec](https://docs.crowdsec.net) on the server, it can ban such addresses completely. In `bound/deploy/crowdsec`:
 
 ```sh
 sudo cp acquis.yaml /etc/crowdsec/acquis.d/bound-relay.yaml

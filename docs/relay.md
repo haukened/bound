@@ -97,6 +97,17 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 - A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, for up to 10 files an hour each. Beyond that, their files wait without one. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
 - New [metrics](#metrics): `bound_drops`, and `source` on `bound_transfers` and `bound_stored_bytes`. Totals only. A dashboard that names only `state` has to add up both sources.
 
+## Slow and busy clients
+
+A signature covers the whole body of a request, so the relay can check it only after reading that. Parts are the exception, as their header has a signature of its own. For other requests:
+
+- **Before reading,** the relay looks whether the identity, device or drop in the header is known here, and otherwise refuses. Only a registration may name a new one. Log entries for an unknown identity get `404`.
+- **Places** for bodies that are arriving are separate for owners' devices, for people, for log entries and for everyone else, such as new identities. One address can have 4 of each sort, and one identity or drop a quarter of them. Beyond 64 KiB, a body needs one of a few large places, but only once that much has arrived. An address can have 2 of those, and an identity or drop half.
+- **A body that stands still** for 20 seconds is given up with `429`. So is one that takes longer than 30 seconds plus what it needs at 1 KiB a second, or at 8 KiB a second beyond 64 KiB.
+- **An address** that makes 20 bad requests in a minute has to wait until the minute is over, and each body that stopped counts as 3. A wrong clock and a removed device don't count. Requests with a good signature still work from there, also for log entries, as others can share the address.
+
+A part may stand still for 2 minutes, and take a minute plus what it needs at 16 KiB a second.
+
 ## Logging
 
 The relay writes one JSON object per line and never writes log files itself.

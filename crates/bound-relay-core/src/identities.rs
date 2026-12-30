@@ -78,6 +78,11 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         run(&log, from)
     }
 
+    /// Whether log entries for this identity are worth reading.
+    pub fn has_identity(&self, identity: EntryHash) -> Result<(), Refusal> {
+        self.store.log(identity)?.map(drop).ok_or(Refusal::NotFound)
+    }
+
     /// `POST /v1/identities/{id}/log`. Anyone may bring entries, as their signatures speak for
     /// themselves. Returns whether there was anything new. `Conflict` means that the relay has
     /// something that the sender lacks.

@@ -22,7 +22,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use bound_domain::{DeviceId, DropId, EntryHash, Outcome, PART_BYTES, Sender, TransferId};
-use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, Refusal, Relay, Saved, Session, Side};
+use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, ROOM_SECONDS, Refusal, Relay, Saved, Session, Side};
 use bound_wire::{MAX_FIRST_PART_BYTES, encode_batches, encode_inbox, encode_people_inbox, encode_relay_status, encode_relay_use, read_header};
 use futures_util::{StreamExt as _, stream};
 use serde_json::json;
@@ -33,6 +33,7 @@ use tokio::{
 };
 
 use crate::{
+    bodies::{Bodies, NotRead, SMALL_BODY, Source},
     client_ip::{client_ip, looks_like_unlisted_proxy, shorten},
     config::Config,
     gate::{Crowd, Gate, client},
@@ -59,30 +60,29 @@ pub const FETCH: HeaderName = HeaderName::from_static("bound-fetch");
 /// Who has a drop's key, and the signature. The device stays unknown.
 pub const DROP: HeaderName = HeaderName::from_static("bound-drop");
 
-/// How long a part may stand still, and how fast it must be on the whole, in bytes per second.
+/// How long a part may stand still. How long it may take, plus what it needs at this speed, in bytes
+/// per second.
 const IDLE_PART: Duration = Duration::from_secs(120);
+const LONGEST_PART: Duration = Duration::from_secs(60);
 const SLOWEST_PART: u64 = 16 * 1024;
-/// How long any other body may take.
-const LONGEST_BODY: Duration = Duration::from_secs(60);
+// Otherwise an upload could be forgotten while its first part arrives.
+const _: () = assert!(LONGEST_PART.as_secs() + PART_BYTES.get() / SLOWEST_PART < ROOM_SECONDS);
 /// How long a body may stand still, and how long it may take, that the relay reads only so that the
 /// device gets its answer.
 const IDLE_REST: Duration = Duration::from_secs(10);
 const LONGEST_REST: Duration = Duration::from_secs(600);
 /// How long a request may still send that was refused at the door.
 const LONGEST_REFUSED: Duration = Duration::from_secs(1);
-/// Other bodies to read at once: small ones, large ones such as logs, and those only read to be polite.
-const MAX_SMALL_BODIES: usize = 256;
-const MAX_LARGE_BODIES: usize = 8;
+/// How many bodies to read at once only to be polite, from all clients and from one.
 const MAX_RESTS: usize = 16;
-/// How many of those one client may send at once.
-const MAX_BODIES_EACH: usize = 4;
+const MAX_RESTS_EACH: usize = 4;
 /// How often a download checks that the device still has the transfer.
 const CHECK_CLAIM: Duration = Duration::from_secs(30);
 /// The longest that a request for the inbox waits.
 const LONGEST_WAIT: u64 = 60;
 /// The largest log, or part of one, in a request.
 const MAX_LOG_BODY: usize = MAX_LOG_BYTES + 1024;
-pub(crate) const MAX_BODY: usize = 64 * 1024;
+pub(crate) const MAX_BODY: usize = SMALL_BODY;
 /// How much of a file is read at once.
 const READ_BYTES: usize = 256 * 1024;
 
@@ -98,10 +98,9 @@ pub struct App {
     uploads_by_people: Semaphore,
     uploads_by_each: Crowd<DropId>,
     turns: Turns,
-    small_bodies: Semaphore,
-    large_bodies: Semaphore,
+    bodies: Bodies,
     rests: Semaphore,
-    bodies_each: Crowd<String>,
+    rests_each: Crowd<String>,
     gate: Gate,
     pub(crate) counters: Counters,
     /// Changes whenever a device could find something new.
@@ -144,10 +143,9 @@ impl App {
             uploads_by_people: Semaphore::new(config.max_concurrent.div_ceil(2)),
             uploads_by_each: Crowd::default(),
             turns: Turns::default(),
-            small_bodies: Semaphore::new(MAX_SMALL_BODIES),
-            large_bodies: Semaphore::new(MAX_LARGE_BODIES),
+            bodies: Bodies::default(),
             rests: Semaphore::new(MAX_RESTS),
-            bodies_each: Crowd::default(),
+            rests_each: Crowd::default(),
             config,
             relay: Mutex::new(relay),
             parts,
@@ -219,7 +217,7 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v1/people", get(read_people).put(replace_people))
         .route("/v1/drops/{id}", get(drop_status).put(make_drop).delete(delete_drop))
         .route("/v1/drops/{id}/notes/{slot}", get(read_note).put(leave_note))
-        // Addresses that keep failing don't get as far as the checks above.
+        // Addresses that keep failing get to the checks above only with a name that's known here.
         .route_layer(middleware::from_fn_with_state(app.clone(), hold_back))
         .route("/healthz", get(|| async { "ok" }))
         .layer(middleware::from_fn_with_state(app.clone(), record))
@@ -231,9 +229,15 @@ pub fn public(app: Arc<App>) -> Router {
 struct Refused(Refusal);
 #[derive(Clone, Copy)]
 struct By(DeviceId);
+/// The body stopped coming.
+#[derive(Clone, Copy)]
+struct Stalled;
 /// Goes along with a request: whom it comes from.
 #[derive(Clone, Copy)]
 struct From(IpAddr);
+/// The address has to wait, unless the signature is good.
+#[derive(Clone, Copy)]
+struct Held;
 
 pub(crate) fn refuse(refusal: Refusal) -> Response {
     use Refusal::*;
@@ -313,10 +317,13 @@ async fn record(State(app): Shared, mut request: Request, next: Next) -> Respons
         && let Some((event, reason)) = security_event(*refusal, &route)
     {
         app.security(event, reason, ip, &route, status, &id);
-        // A removed device is probably the owner's, at the owner's address.
-        if event != "device_removed" {
+        // A removed device or one with a wrong clock is probably the owner's, at the owner's address.
+        if event != "device_removed" && reason != "wrong_time" {
             app.gate.failed(ip);
         }
+    }
+    if response.extensions().get::<Stalled>().is_some() {
+        app.gate.stalled(ip);
     }
     if route != "/healthz" && app.config.logs_requests {
         let device = response.extensions().get().map(|By(device)| app.pseudonym(*device));
@@ -333,23 +340,38 @@ pub(crate) fn ip_from(request: &Request) -> IpAddr {
     request.extensions().get().map_or(IpAddr::from([0, 0, 0, 0]), |From(ip)| *ip)
 }
 
-async fn hold_back(State(app): Shared, request: Request, next: Next) -> Response {
+async fn hold_back(State(app): Shared, mut request: Request, next: Next) -> Response {
     let (ip, route) = (ip_from(&request), route_of(&request));
     // Anyone may use these. The others need a signature, whatever the headers say.
     let is_open = route == "/v1/recovery/{hash}" || route == "/v1/identities/{id}/log" && request.method() == Method::POST;
     if app.gate.is_closed(ip) || is_open && !app.gate.may_ask(ip) {
-        app.security("rate_limited", "too many requests", ip, &route, 429, "");
-        read_little(request.into_body()).await;
-        return refuse(Refusal::TooMany);
+        // Others can share the address, such as everybody on the same Wi-Fi.
+        if !app.names_somebody(request.headers()) {
+            app.security("rate_limited", "too many requests", ip, &route, 429, "");
+            read_little(request.into_body().into_data_stream()).await;
+            return refuse(Refusal::TooMany);
+        }
+        request.extensions_mut().insert(Held);
     }
     if app.is_stopping() {
-        read_little(request.into_body()).await;
+        read_little(request.into_body().into_data_stream()).await;
         return stopping();
     }
     next.run(request).await
 }
 
 impl App {
+    /// Whether a request says that it's from somebody who's known here. If that isn't true, the signature
+    /// is wrong, and nothing else happens.
+    fn names_somebody(&self, headers: &HeaderMap) -> bool {
+        let read = |name| proof(headers, name).ok();
+        self.relay(|relay| {
+            read(REQUEST).is_some_and(|proof| matches!(relay.may_call(&proof, now()), Ok(Some(_))))
+                || read(DROP).is_some_and(|proof| matches!(relay.may_visit(&proof, now()), Ok(Some(_))))
+                || [PART, FETCH].into_iter().filter_map(read).any(|proof| relay.may_move_parts(&proof) == Ok(true))
+        })
+    }
+
     fn security(&self, event: &'static str, reason: &str, ip: IpAddr, route: &str, status: u16, id: &str) {
         self.counters.security(event);
         let about = json!({"category": "security", "reason": reason, "client_ip": ip.to_string(), "route": route,
@@ -371,8 +393,15 @@ pub(crate) fn proof(headers: &HeaderMap, name: HeaderName) -> Result<Vec<u8>, Re
     value.to_str().ok().and_then(read_header).ok_or_else(|| refuse(Refusal::Malformed))
 }
 
-/// Reads the body of a request that isn't a part. Nobody has checked yet who sends it.
-pub(crate) async fn read_body(app: &App, ip: IpAddr, body: Body, most: usize) -> Result<Bytes, Response> {
+/// Reads the body of a request that isn't a part. `find` says whom it seems to be from, or refuses it
+/// right away.
+pub(crate) async fn read_body(
+    app: &App,
+    ip: IpAddr,
+    body: Body,
+    most: usize,
+    find: impl FnOnce(&Relay<SqliteStore, DiskParts>) -> Result<Source, Refusal>,
+) -> Result<Bytes, Response> {
     // Most requests have none, and they must work even if others keep the relay busy.
     if body.is_end_stream() {
         return Ok(Bytes::new());
@@ -380,14 +409,28 @@ pub(crate) async fn read_body(app: &App, ip: IpAddr, body: Body, most: usize) ->
     if most == 0 {
         return Err(refuse(Refusal::Malformed));
     }
-    let places = if most > MAX_BODY { &app.large_bodies } else { &app.small_bodies };
-    let (Some(_place), Ok(_permit)) = (app.bodies_each.enter(client(ip), MAX_BODIES_EACH), places.try_acquire()) else {
-        read_little(body).await;
-        return Err(refuse(Refusal::TooMany));
+    let source = match app.relay(|relay| find(relay)) {
+        Ok(source) => source,
+        Err(refusal) => {
+            read_little(body.into_data_stream()).await;
+            return Err(refuse(refusal));
+        }
     };
-    let read = tokio::time::timeout(LONGEST_BODY, axum::body::to_bytes(body, most)).await.map_err(|_| interrupted())?;
-    // Too long or broken off.
-    read.map_err(|_| refuse(Refusal::Malformed))
+    let mut body = body.into_data_stream();
+    match app.bodies.read(source, ip, &mut body, most).await {
+        Ok(bytes) => Ok(bytes),
+        Err(NotRead::TooLong) => Err(refuse(Refusal::Malformed)),
+        Err(NotRead::Busy) => {
+            read_little(body).await;
+            Err(refuse(Refusal::TooMany))
+        }
+        // The device can try again, as its network may be bad.
+        Err(NotRead::Stalled) => {
+            let mut response = refuse(Refusal::TooMany);
+            response.extensions_mut().insert(Stalled);
+            Err(response)
+        }
+    }
 }
 
 /// Reads a signed request, then has the relay check who made it and answer.
@@ -399,7 +442,8 @@ pub(crate) async fn signed<T>(
 ) -> Result<(Session, T), Response> {
     let (proof, ip) = (proof(request.headers(), REQUEST)?, ip_from(&request));
     let (head, body) = request.into_parts();
-    let body = read_body(app, ip, body, most).await?;
+    let find = |relay: &Relay<_, _>| Ok(relay.may_call(&proof, now())?.map_or(Source::Anyone, Source::Owner));
+    let body = read_body(app, ip, body, most, find).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
     app.relay(|relay| {
         let session = relay.check(&proof, head.method.as_str(), path, &body, now())?;
@@ -427,7 +471,13 @@ struct Start {
 async fn register(State(app): Shared, request: Request) -> Answer {
     let (proof, ip) = (proof(request.headers(), REQUEST)?, ip_from(&request));
     let (head, body) = request.into_parts();
-    let body = read_body(&app, ip, body, MAX_LOG_BODY).await?;
+    let find = |relay: &Relay<_, _>| match relay.may_call(&proof, now()) {
+        Ok(Some(identity)) => Ok(Source::Owner(identity)),
+        // It's probably new.
+        Ok(None) | Err(Refusal::Unauthorized) => Ok(Source::Anyone),
+        Err(refusal) => Err(refusal),
+    };
+    let body = read_body(&app, ip, body, MAX_LOG_BODY, find).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
     let session = app.relay(|relay| relay.register(&proof, path, &body, now())).map_err(refuse)?;
     Ok(by(&session, StatusCode::CREATED))
@@ -442,11 +492,17 @@ async fn read_log(State(app): Shared, Path(identity): Path<String>, Query(Start 
     Ok(by(&session, log))
 }
 
-/// Needs no signature, as the entries have their own.
+/// Needs no signature, as the entries have their own. Only an address that has to wait needs one.
 async fn add_entries(State(app): Shared, Path(identity): Path<String>, request: Request) -> Answer {
     let identity = EntryHash(id(&identity)?);
-    let ip = ip_from(&request);
-    let body = read_body(&app, ip, request.into_body(), MAX_LOG_BODY).await?;
+    let (ip, is_held) = (ip_from(&request), request.extensions().get::<Held>().is_some());
+    let (head, body) = request.into_parts();
+    let find = |relay: &Relay<_, _>| relay.has_identity(identity).map(|()| Source::Log(identity));
+    let body = read_body(&app, ip, body, MAX_LOG_BODY, find).await?;
+    if is_held {
+        let (proof, path) = (proof(&head.headers, REQUEST)?, head.uri.path_and_query().map_or("", |path| path.as_str()));
+        app.relay(|relay| relay.check(&proof, "POST", path, &body, now())).map_err(refuse)?;
+    }
     if app.relay(|relay| relay.add_entries(identity, &body)).map_err(refuse)? {
         app.tell();
     }
@@ -581,9 +637,8 @@ async fn upload(State(app): Shared, Path((transfer, number)): Path<(String, u64)
 
 /// The same as [`read_rest`] for a request that was refused at the door. It's too short to need a
 /// place, so it also works when the relay is busy.
-pub(crate) async fn read_little(body: Body) {
+pub(crate) async fn read_little(mut body: BodyDataStream) {
     let mut left = MAX_LOG_BODY;
-    let mut body = body.into_data_stream();
     let read = async {
         while let Some(Ok(bytes)) = body.next().await {
             let Some(less) = left.checked_sub(bytes.len()) else { break };
@@ -596,7 +651,7 @@ pub(crate) async fn read_little(body: Body) {
 /// Closing the connection while a device still sends can keep the answer from it. It would then
 /// send the same part again and again.
 async fn read_rest(app: &App, ip: IpAddr, body: &mut BodyDataStream) {
-    let (Some(_place), Ok(_permit)) = (app.bodies_each.enter(client(ip), MAX_BODIES_EACH), app.rests.try_acquire()) else { return };
+    let (Some(_place), Ok(_permit)) = (app.rests_each.enter(client(ip), MAX_RESTS_EACH), app.rests.try_acquire()) else { return };
     let mut left = PART_BYTES.get();
     let read = async {
         while let Ok(Some(Ok(bytes))) = tokio::time::timeout(IDLE_REST, body.next()).await {
@@ -665,7 +720,7 @@ async fn receive(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> R
     };
     let mut first = (ticket.part.number == 0 && ticket.part.bytes <= MAX_FIRST_PART_BYTES).then(Vec::new);
     let mut file = app.parts.write(ticket).await.map_err(refuse_part)?;
-    let end = tokio::time::Instant::now() + LONGEST_BODY + Duration::from_secs(ticket.part.bytes / SLOWEST_PART);
+    let end = tokio::time::Instant::now() + LONGEST_PART + Duration::from_secs(ticket.part.bytes / SLOWEST_PART);
     while let Some(bytes) = tokio::time::timeout_at(end.min(tokio::time::Instant::now() + IDLE_PART), body.next()).await.map_err(|_| interrupted())? {
         let bytes = bytes.map_err(|_| interrupted())?;
         file.add(&bytes).await.map_err(refuse_part)?;
