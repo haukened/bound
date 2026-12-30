@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 
 use bound_domain::{DeviceId, Preamble, PrekeyId, PublicKey, Signature, WrappedKey, is_signed_by};
-use bound_wire::{PrekeysLeft, UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys, prekeys_to_sign};
+use bound_wire::{PrekeysLeft, SignedPrekeys, UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys, prekeys_to_sign};
 use hpke::{Deserializable, Kem as _, Serializable, kem::DhP256HkdfSha256};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -24,6 +24,8 @@ const FALLBACK_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// How many one-time prekeys a batch has.
 pub const BATCH_PREKEYS: usize = 100;
+/// How many one-time prekeys each device of another person gets with a note.
+pub const BATCH_PREKEYS_FOR_PERSON: usize = 20;
 /// The HPKE `info` for the inner seal.
 pub const PREKEY_INFO: &[u8] = b"bound/v1/transfer/prekey";
 /// The HPKE `info` for the outer seal, which the device's hardware key opens. The associated data
@@ -51,6 +53,11 @@ impl Prekey {
 pub struct PrekeySecret(pub [u8; 32]);
 
 impl PrekeySecret {
+    /// Makes one.
+    pub fn new(rng: &mut impl CryptoRng) -> Self {
+        Self(DhP256HkdfSha256::derive_keypair(&random::<32>(rng)).0.to_bytes().into())
+    }
+
     /// The public half.
     pub fn public(&self) -> Result<Prekey, Refused> {
         let key = DhP256HkdfSha256::sk_to_pk(&self.key()?);
@@ -94,13 +101,18 @@ impl NewPrekeys {
         Self::new(me, sender, time, false, BATCH_PREKEYS, rng)
     }
 
+    /// Makes one-time prekeys of device `me`, for one device of another person.
+    pub fn for_person(me: DeviceId, sender: DeviceId, time: u64, rng: &mut impl CryptoRng) -> Result<Self, Refused> {
+        Self::new(me, sender, time, false, BATCH_PREKEYS_FOR_PERSON, rng)
+    }
+
     /// Makes a fallback, for when the one-time prekeys run out.
     pub fn fallback(me: DeviceId, sender: DeviceId, time: u64, rng: &mut impl CryptoRng) -> Result<Self, Refused> {
         Self::new(me, sender, time, true, 1, rng)
     }
 
     fn new(device: DeviceId, sender: DeviceId, time: u64, is_fallback: bool, count: usize, rng: &mut impl CryptoRng) -> Result<Self, Refused> {
-        let secrets: Vec<_> = (0..count).map(|_| PrekeySecret(DhP256HkdfSha256::derive_keypair(&random::<32>(rng)).0.to_bytes().into())).collect();
+        let secrets: Vec<_> = (0..count).map(|_| PrekeySecret::new(rng)).collect();
         let keys = secrets.iter().map(|secret| Ok(secret.public()?.0)).collect::<Result<_, Refused>>()?;
         Ok(Self { batch: UnsignedPrekeys { device, sender, time, is_fallback, keys }, secrets })
     }
@@ -118,6 +130,11 @@ impl NewPrekeys {
     /// What to sign with the device's signing key.
     pub fn to_sign(&self) -> Vec<u8> {
         prekeys_to_sign(&encode_prekeys(&self.batch))
+    }
+
+    /// The batch, for a note.
+    pub fn signed(&self, signature: Signature) -> SignedPrekeys {
+        SignedPrekeys { batch: self.batch.clone(), signature }
     }
 
     /// The batch to publish.

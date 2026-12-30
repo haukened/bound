@@ -13,6 +13,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `pairing-channel.json` | The channel after a QR code. `binding` is only for people |
 | `typed-code.json` | The channel after a typed code. `binding` is only for people |
 | `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
+| `person-note.json` | A drop's ID, fallbacks, notes and sealed notes. See below |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
@@ -30,6 +31,10 @@ Byte `i` of each file is `i` modulo 251.
 4. Encrypt the file with `file_key`. `chunk_hashes` has the SHA-256 of each encrypted chunk with its tag. If there's only one, `payload` is the chunk itself.
 
 In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arrive, in this order. `refused_at` is the step that must fail: `offer`, `wrapped key`, `manifest` or `chunks`. A file that ends early fails at `chunks`.
+
+## Notes
+
+`note` is `[contents, signature]`. Read it as the identity `reader` that knows `known_log` of the writer. `log_head` is the newest entry known afterwards. A `sealed_note` was left at `drop`. Each of the `agreement_private_keys` opens it and gives `note`.
 
 ## Requests to a relay
 

@@ -485,28 +485,37 @@ contents  = [1, device ID, number, time, name, log or null, drop, [nearby number
              [[batch, signature], ...], [[fallback, signature], ...], seen]
 drop      = [relay address or null, drop seed]
 fallback  = [2, device ID, identity ID of the reader, time, prekey]
-seen      = [head of the reader's log, number of the reader's nearby key]
+seen      = [log_head of the reader's log, number of the reader's nearby key, or 0 if none has arrived]
 signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of the reader, contents]
 ```
 
-- `number` goes up with every note of a device. Older ones are ignored. `time` is only for display.
-- **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key.
-- **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback`, and replaced and destroyed like the others.
+- Contents, log, batches, fallbacks and `log_head` are byte strings with their own encoding, as strict as that of the [identity log](#identity-log). A relay address starts with `https://` and has at most 255 bytes.
+- `number` goes up with every note of a device. Older ones are ignored. `time` is only for display. The nearby number is one of [these](#numbers).
+- **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key in its 33-byte form.
+- **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback` and their bytes, and replaced and destroyed like the others.
+- A note has at most one batch for each device of the reader and one fallback for each device of the writer, both in order of the devices' IDs and at most 32. The batches are of the device that wrote the note. A fallback of a device that was removed is ignored, and one with a wrong signature or for another reader spoils the note.
 - `seen` tells the reader which of its removals and new keys have arrived.
 - A log of over 512 KiB is left out. It then only travels directly, in `log_entries` runs before the note.
-- A reader accepts a note only from a device that's active in the writer's log, including the entries the note brings. The [log rules](#identity-log) decide about those.
+- A reader accepts a note only from a device that's active in the writer's log, including the entries the note brings. The [log rules](#identity-log) decide about those. If the log then has two histories, that's all the note is good for.
+- Contents have at most 1,040,256 bytes, so that a sealed note always fits in 1 MiB.
 
-**Sealed for a relay,** a note is encrypted once with AES-256-GCM, under a random 32-byte key that's used for nothing else, with an all-zero nonce. That key is sealed for each of the reader's active devices with HPKE, as for [owner secrets](#identity-log), with `info` `bound/v1/person/note` and the drop's ID as associated data.
+**Sealed for a relay,** a note is encrypted once with AES-256-GCM, under a random 32-byte key that's used for nothing else, with an all-zero nonce. What's encrypted is `[contents, signature]`. That key is sealed for each of the reader's active devices with HPKE, as for [owner secrets](#identity-log), with `info` `bound/v1/person/note` and the drop's ID as associated data.
 
 ```text
 sealed note = [1, [sealed key, ...], ciphertext]
 ```
 
-The sealed keys don't name their devices and come in random order. Random ones fill the list up to a multiple of 4. A device tries each. Before encryption, the note is padded with zeros to a multiple of 4,096 bytes, after 4 bytes with its length. Notes use no prekeys, so someone who takes over a device's hardware key could still read old ones. They hold no files.
+The sealed keys don't name their devices and come in random order. Others fill the list up to a multiple of 4. They're sealed the same way, but for a new key pair that's thrown away, because random bytes aren't a valid key share and would stand out. A device tries each. There are at most 32. Before encryption, the note is padded with zeros to a multiple of 4,096 bytes, after 4 bytes with its length. Notes use no prekeys, so someone who takes over a device's hardware key could still read old ones. They hold no files.
 
 **A device writes a new note** when its log, name, relay, drop or nearby key changed, when the other person's devices have fewer than 5 of its prekeys or a fallback is a week old, and after reading a note that lacks something. It leaves notes at its own relay, or at the other person's if its owner has none.
 
 **When the owner changes or removes their relay,** the new address, or none, goes into a note for each person. A device leaves it at the old relay, and at the other person's relay if there's one. The first device that can reach them does so, also if the owner's relay is already gone. The owner's identity and drops stay at the old relay for 30 days, only so that people can read the note. It refuses new files there with `410` and `moved`, and the app reads the notes then. Files that were waiting can still be fetched.
+
+### Numbers
+
+A number says which of two versions is newer. It's the count of devices that the owner had removed by then, times 2^32, plus a count that starts at 1. The next one takes the current count of removals and adds 1 to the lower half. After a removal, a lower half above 2^31 becomes 2^31 first.
+
+Whoever reads a number refuses it if the owner's log has fewer removals. So a stolen device can use up only the numbers until it's removed. Otherwise it could take the highest one there is, and nobody could ever change that person or key again.
 
 ### The list of people
 

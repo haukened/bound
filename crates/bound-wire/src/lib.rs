@@ -12,6 +12,8 @@ mod enrollment;
 mod frame;
 mod header;
 mod log;
+mod note;
+mod padding;
 mod pairing;
 mod person;
 mod prekeys;
@@ -26,6 +28,11 @@ pub use enrollment::{EnrollmentMessage, MAX_ENROLLMENT_BYTES, decode_enrollment,
 pub use frame::{Frame, FrameReader, TooLong, write_frame};
 pub use header::{read_header, write_header};
 pub use log::{MAX_ENTRY_BYTES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
+pub use note::{
+    MAX_NOTE_BYTES, MAX_NOTE_CONTENTS_BYTES, MAX_NOTE_LOG_BYTES, NoteContents, SealedNote, SignedPrekeys, decode_note_contents, decode_sealed_note,
+    decode_signed_note, encode_note_contents, encode_sealed_note, encode_signed_note, fallback_to_sign, log_for_note, note_to_sign, pad_note,
+    unpad_note,
+};
 pub use pairing::{
     MAX_CODE_CHARACTERS, UnreadableCode, read_device_code, read_person_code, read_relay_code, write_device_code, write_person_code, write_relay_code,
 };

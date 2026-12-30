@@ -13,6 +13,7 @@ mod discovery;
 mod enrollment;
 mod file_names;
 mod identity;
+mod notes;
 mod pairing;
 mod prekeys;
 mod receiving;
@@ -30,9 +31,10 @@ mod typed_code;
 
 pub use adding::{check_person, prove_to_person};
 pub use bound_wire::{
-    Inbox, Invite, MAX_PUSH_TOKEN_BYTES, Offer, PrekeysLeft, RelayStatus, RelayUse, UnreadableCode, decode_batches, decode_inbox, decode_offer,
-    decode_relay_status, decode_relay_use, decode_signed_prekeys, encode_offer, encode_push_token, encode_signed_prekeys, encode_signed_receipt,
-    read_device_code, read_relay_code,
+    Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, NoteContents, Offer, PrekeysLeft, RelayStatus, RelayUse, SealedNote, SignedPrekeys, UnreadableCode,
+    decode_batches, decode_inbox, decode_offer, decode_relay_status, decode_relay_use, decode_sealed_note, decode_signed_prekeys,
+    encode_note_contents, encode_offer, encode_push_token, encode_signed_note, encode_signed_prekeys, encode_signed_receipt, log_for_note,
+    note_to_sign, read_device_code, read_relay_code,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -40,9 +42,11 @@ pub use discovery::{Advertisement, Greeting, PERIOD_SECONDS, recognize};
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use file_names::{numbered_file_name, safe_file_name};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
+pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
 pub use prekeys::{
-    BATCH_PREKEYS, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up, unwrap_key, wrap_key,
+    BATCH_PREKEYS, BATCH_PREKEYS_FOR_PERSON, FEW_PREKEYS, NewPrekeys, PREKEY_INFO, Prekey, PrekeyBatch, PrekeySecret, WRAPPING_INFO, top_up,
+    unwrap_key, wrap_key,
 };
 pub use receiving::{
     OnOffer, Opened, Unsealing, can_retry, has_expired, offer_hash, on_offer, read_receipt, wrapped_for, wrapping_context, write_receipt,
