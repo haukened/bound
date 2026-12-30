@@ -15,7 +15,9 @@ struct NoticeTrial: View {
         Text(isDone ? "Shown" : "Asking")
             .task {
                 let content = UNMutableNotificationContent()
-                (content.body, content.userInfo) = ("A file is waiting", ["t": Self.transfer ?? ""])
+                // None of this may be seen, except the transfer.
+                (content.title, content.subtitle, content.body) = ("Foreign title", "Foreign subtitle", "Foreign text")
+                (content.categoryIdentifier, content.userInfo) = ("waiting", ["t": Self.transfer ?? ""])
                 let request = UNNotificationRequest(identifier: Self.transfer ?? "", content: content, trigger: nil)
                 let center = UNUserNotificationCenter.current()
                 center.delegate = Self.shows
