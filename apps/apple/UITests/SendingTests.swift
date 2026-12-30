@@ -93,9 +93,7 @@ final class SendingTests: AppTestCase {
         if photos.buttons["Continue"].waitForExistence(timeout: 5) { photos.buttons["Continue"].tap() }
         XCTAssertTrue(photos.buttons["Select"].waitForExistence(timeout: 30))
         photos.buttons["Select"].tap()
-        let pictures = photos.images.matching(identifier: "PXGGridLayout-Info")
-        pictures.element(boundBy: 0).tap()
-        pictures.element(boundBy: 1).tap()
+        tapPhotos(2, in: photos)
         photos.buttons["Share"].firstMatch.tap()
         let bound = photos.cells["Bound"].firstMatch
         XCTAssertTrue(bound.waitForExistence(timeout: 30))
