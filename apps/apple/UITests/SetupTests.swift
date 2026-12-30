@@ -13,7 +13,7 @@ final class SetupTests: AppTestCase {
         capture("4-check")
         let asked = (0..<3).map { Int(fields.element(boundBy: $0).label.dropFirst("Word ".count))! }
 
-        fill([words[asked[0] - 1], "wrong", words[asked[2] - 1]])
+        fill([words[asked[0] - 1], other(than: words[asked[1] - 1]), words[asked[2] - 1]])
         app.buttons["Continue"].tap()
         XCTAssertTrue(app.staticTexts["Wrong word"].waitForExistence(timeout: 30))
         capture("5-wrong")
@@ -39,7 +39,7 @@ final class SetupTests: AppTestCase {
         // Very large text pushes the field below the button.
         if current.frame.midY > app.buttons["Replace"].frame.minY { app.swipeUp() }
         current.tap()
-        enter(["wrong"] + words.dropFirst(), into: "Current 24 words")
+        enter([other(than: words[0])] + words.dropFirst(), into: "Current 24 words")
         app.buttons["Replace"].tap()
         confirmIfAsked()
         XCTAssertTrue(app.staticTexts["Wrong words"].waitForExistence(timeout: 30))
