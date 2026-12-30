@@ -245,6 +245,15 @@ pub trait RelayStore {
     /// Forgets tokens that were saved before `saved`, and pushes that were sent before `sent`.
     fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError>;
 
+    /// The SHA-256 of an identity's encrypted list of people, if it has one.
+    fn people_hash(&self, identity: EntryHash) -> Result<Option<[u8; 32]>, StoreError>;
+
+    /// An identity's encrypted list of people.
+    fn people(&self, identity: EntryHash) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Keeps a list, which has this hash, instead of the one before.
+    fn save_people(&mut self, identity: EntryHash, hash: [u8; 32], list: &[u8]) -> Result<(), StoreError>;
+
     /// A drop, deleted or not.
     fn drop_box(&self, id: DropId) -> Result<Option<DropBox>, StoreError>;
 

@@ -1,11 +1,13 @@
-//! What other people can reach: a drop for each of them, with notes in both directions.
+//! What other people can reach: a drop for each of them, with notes in both directions. And the
+//! owner's encrypted list of them.
 use alloc::vec::Vec;
 
 use bound_domain::{DropId, EntryHash, Outcome, Sender};
 use bound_wire::{
-    DropStatus, Fate, Inbox, MAX_DROPS, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, MAX_SETTLED, NoteSlot, PeopleInbox, Settled, decode_new_drop,
-    decode_receipt, decode_signed_receipt,
+    DropStatus, Fate, Inbox, MAX_DROPS, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, MAX_SETTLED, Malformed, NoteSlot, PeopleInbox, Settled, decode_new_drop,
+    decode_people_update, decode_receipt, decode_signed_receipt,
 };
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     DropBox, End, How, Note, PartStore, Refusal, Relay, RelayStore, Session, Side, StoreError, Visitor,
@@ -13,6 +15,31 @@ use crate::{
 };
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
+    /// `GET /v1/people`. The encrypted list of the caller's identity, if there's one.
+    pub fn people(&self, session: &Session) -> Result<Option<Vec<u8>>, Refusal> {
+        self.log_of(session)?;
+        Ok(self.store.people(session.identity)?)
+    }
+
+    /// `PUT /v1/people`. Only works for a device that knows the list it replaces, so that nothing
+    /// gets lost.
+    pub fn replace_people(&mut self, session: &Session, body: &[u8]) -> Result<(), Refusal> {
+        self.log_of(session)?;
+        let update = decode_people_update(body).map_err(|error| match error {
+            Malformed::TooLarge => Refusal::TooLarge,
+            _ => Refusal::Malformed,
+        })?;
+        let (hash, known) = (Sha256::digest(&update.list).into(), self.store.people_hash(session.identity)?);
+        // The first answer may be lost.
+        if known == Some(hash) {
+            return Ok(());
+        }
+        if known != update.previous {
+            return Err(Refusal::Conflict);
+        }
+        Ok(self.store.save_people(session.identity, hash, &update.list)?)
+    }
+
     /// `PUT /v1/drops/{id}`. Lets whoever gets this key leave files and notes for the caller's
     /// identity. Works again for the same key, as the first answer may be lost.
     pub fn make_drop(&mut self, session: &Session, id: DropId, body: &[u8]) -> Result<(), Refusal> {
@@ -104,7 +131,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             let theirs = self.store.notes(known.id)?.into_iter().filter(|note| !note.is_owners);
             notes.extend(theirs.map(|note| note.number).max().map(|number| (known.id, number)));
         }
-        Ok((inbox, PeopleInbox { list: None, notes, settled: self.settled(session.identity, now)? }))
+        Ok((inbox, PeopleInbox { list: self.store.people_hash(session.identity)?, notes, settled: self.settled(session.identity, now)? }))
     }
 
     /// What the identity's devices did with files from people: first those they're getting now, then

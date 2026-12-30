@@ -279,6 +279,41 @@ fn drops_need_the_right_key_and_there_are_only_so_many() {
 }
 
 #[test]
+fn nobody_replaces_a_list_they_havent_seen() {
+    let (mut relay, _, log, [one, two, _]) = with_people(limits());
+    let put = |relay: &mut Tested, session, previous: Option<&[u8]>, list: &[u8]| {
+        let previous = previous.map(|list| Sha256::digest(list).into());
+        relay.replace_people(session, &encode_people_update(&PeopleUpdate { previous, list: list.into() }))
+    };
+    assert_eq!(relay.people(&one), Ok(None));
+    assert_eq!(relay.inbox_with_people(&one, 0, NOW).unwrap().1.list, None);
+    assert_eq!(put(&mut relay, &one, Some(b"x"), b"first"), Err(Refusal::Conflict));
+    put(&mut relay, &one, None, b"first").unwrap();
+    assert_eq!(put(&mut relay, &two, None, b"other"), Err(Refusal::Conflict), "it didn't know");
+    put(&mut relay, &two, Some(b"first"), b"second").unwrap();
+    assert_eq!(put(&mut relay, &one, Some(b"first"), b"third"), Err(Refusal::Conflict));
+    assert_eq!(put(&mut relay, &two, Some(b"first"), b"second"), Ok(()), "the first answer may be lost");
+    assert_eq!(relay.people(&one).unwrap().unwrap(), b"second");
+    assert_eq!(relay.inbox_with_people(&one, 0, NOW).unwrap().1.list, Some(Sha256::digest(b"second").into()));
+
+    let most = vec![1; MAX_PEOPLE_BYTES + 1];
+    assert_eq!(put(&mut relay, &one, Some(b"second"), &most), Err(Refusal::TooLarge));
+    assert_eq!(put(&mut relay, &one, Some(b"second"), b""), Err(Refusal::Malformed));
+    assert_eq!(relay.replace_people(&one, b"x"), Err(Refusal::Malformed));
+    put(&mut relay, &one, Some(b"second"), &most[1..]).unwrap();
+
+    // Another identity has another list, and a removed device has none.
+    relay.invite(&[2; 16], NOW).unwrap();
+    let stranger = register(&mut relay, &started(9), 9, [2; 16], 1).unwrap();
+    assert_eq!(relay.people(&stranger), Ok(None));
+    put(&mut relay, &stranger, None, b"a stranger's").unwrap();
+    assert_eq!(relay.people(&two).unwrap().unwrap(), &most[1..]);
+    relay.add_entries(log.id(), &entries(&revoke(&log, 2, Some(1)), log.entries().len())).unwrap();
+    assert_eq!(relay.people(&two), Err(Refusal::Removed));
+    assert_eq!(put(&mut relay, &two, Some(&most[1..]), b"x"), Err(Refusal::Removed));
+}
+
+#[test]
 fn an_operator_can_turn_people_off() {
     let log = two_devices();
     let (mut relay, disk, one, _) = with_identity(&log, Limits { allows_people: false, ..limits() });

@@ -14,10 +14,7 @@ mod push;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering::Relaxed},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -31,7 +28,7 @@ use bound_relay::{
     store::SqliteStore,
 };
 use bound_wire::*;
-use common::{ADDRESS, Upload, enroll, proof, sign_with, two_devices};
+use common::{ADDRESS, Upload, enroll, long_proof, sign_with, two_devices};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -102,9 +99,10 @@ async fn ask(to: SocketAddr, method: &str, path: &str, headers: &[(&str, String)
     Reply { status: head[9..12].parse().unwrap(), head, body: reply[end + 4..].into() }
 }
 
-fn nonce() -> u8 {
-    static NEXT: AtomicU8 = AtomicU8::new(1);
-    NEXT.fetch_add(1, Relaxed)
+fn nonce() -> [u8; 16] {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    nonce
 }
 
 async fn start(folder: &Path) -> Server {
@@ -137,7 +135,7 @@ impl Server {
     }
 
     async fn signed_with(&self, log: &IdentityLog, by: u8, method: &str, path: &str, body: &[u8], mut more: Vec<(&str, String)>) -> Reply {
-        more.push(("Bound-Request", write_header(&proof(log.id(), by, now(), nonce(), (method, path, body)))));
+        more.push(("Bound-Request", write_header(&long_proof(log.id(), by, now(), nonce(), (method, path, body)))));
         ask(self.outside, method, path, &more, body).await
     }
 
@@ -354,7 +352,7 @@ async fn only_invited_people_get_in() {
     ask(server.outside, "GET", &path, &[], b"").await.is(401, "unauthorized");
 
     // The same request twice, and one for another path.
-    let sign = |path: &str| write_header(&proof(log.id(), 2, now(), nonce(), ("GET", path, b"")));
+    let sign = |path: &str| write_header(&long_proof(log.id(), 2, now(), nonce(), ("GET", path, b"")));
     let header = [("Bound-Request", sign("/v1/inbox"))];
     assert_eq!(ask(server.outside, "GET", "/v1/inbox", &header, b"").await.status, 200);
     ask(server.outside, "GET", "/v1/inbox", &header, b"").await.is(401, "replayed");
@@ -550,7 +548,7 @@ async fn a_database_of_the_first_version_keeps_everything() {
     // What later versions added. A test in `store.rs` watches that the first stays as it was.
     let path = folder.0.join("relay.sqlite");
     let records = rusqlite::Connection::open(&path).unwrap();
-    let undo = "DROP INDEX answered_from_person; ALTER TABLE transfer DROP COLUMN person_to; DROP TABLE note; DROP TABLE drop_box;
+    let undo = "DROP INDEX answered_from_person; ALTER TABLE transfer DROP COLUMN person_to; DROP TABLE note; DROP TABLE drop_box; DROP TABLE people;
         DROP TABLE push; DROP TABLE push_token; PRAGMA user_version = 1;";
     records.execute_batch(undo).unwrap();
     let rows = |records: &rusqlite::Connection| {

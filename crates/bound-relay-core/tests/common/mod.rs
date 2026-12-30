@@ -19,6 +19,7 @@ pub struct Memory {
     prekeys: BTreeMap<PrekeysOf, Prekeys>,
     tokens: BTreeMap<(EntryHash, DeviceId), PushToken>,
     pushes: BTreeMap<(TransferId, DeviceId), Push>,
+    people: BTreeMap<EntryHash, ([u8; 32], Vec<u8>)>,
     drops: BTreeMap<DropId, DropBox>,
     notes: BTreeMap<(DropId, bool, NoteSlot), (Note, Vec<u8>)>,
     number: u64,
@@ -130,6 +131,16 @@ impl RelayStore for Memory {
     fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError> {
         self.tokens.retain(|_, token| token.saved_at >= saved);
         self.pushes.retain(|_, push| push.sent_at.is_none_or(|at| at >= sent));
+        Ok(())
+    }
+    fn people_hash(&self, identity: EntryHash) -> Result<Option<[u8; 32]>, StoreError> {
+        Ok(self.people.get(&identity).map(|(hash, _)| *hash))
+    }
+    fn people(&self, identity: EntryHash) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.people.get(&identity).map(|(_, list)| list.clone()))
+    }
+    fn save_people(&mut self, identity: EntryHash, hash: [u8; 32], list: &[u8]) -> Result<(), StoreError> {
+        self.people.insert(identity, (hash, list.into()));
         Ok(())
     }
     fn drop_box(&self, id: DropId) -> Result<Option<DropBox>, StoreError> {
@@ -275,7 +286,11 @@ pub fn relay_with(limits: Limits) -> (Tested, Disk) {
 }
 
 pub fn proof(identity: EntryHash, n: u8, time: u64, nonce: u8, request: (&str, &str, &[u8])) -> Vec<u8> {
-    let caller = Caller { identity, device: id(n), time, nonce: [nonce; 16] };
+    long_proof(identity, n, time, [nonce; 16], request)
+}
+/// The same with a whole nonce.
+pub fn long_proof(identity: EntryHash, n: u8, time: u64, nonce: [u8; 16], request: (&str, &str, &[u8])) -> Vec<u8> {
+    let caller = Caller { identity, device: id(n), time, nonce };
     let request = Request { relay: ADDRESS, method: request.0, path: request.1, body: Sha256::digest(request.2).into() };
     encode_caller(&caller, &sign_with(3 * n, &request_to_sign(&request, &caller)))
 }

@@ -109,6 +109,11 @@ const UPGRADES: &[&str] = &[
         sealed BLOB NOT NULL,
         PRIMARY KEY (drop_id, is_owners, slot)
     ) STRICT;
+    CREATE TABLE people (
+        identity BLOB PRIMARY KEY REFERENCES identity (id) ON DELETE CASCADE,
+        hash BLOB NOT NULL CHECK (length(hash) = 32),
+        list BLOB NOT NULL
+    ) STRICT;
     -- The identity that a file from a person is for. Files between own devices have none.
     ALTER TABLE transfer ADD COLUMN person_to BLOB;
     CREATE INDEX answered_from_person ON transfer (person_to, ended_at) WHERE person_to IS NOT NULL AND ending = 2;
@@ -521,6 +526,20 @@ impl RelayStore for SqliteStore {
     fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError> {
         self.db.execute("DELETE FROM push_token WHERE saved_at < ?1", [signed(saved)]).map_err(failed)?;
         self.db.execute("DELETE FROM push WHERE sent_at < ?1", [signed(sent)]).map_err(failed)?;
+        Ok(())
+    }
+
+    fn people_hash(&self, identity: EntryHash) -> Result<Option<[u8; 32]>, StoreError> {
+        self.db.query_row("SELECT hash FROM people WHERE identity = ?1", [identity.0], |row| row.get(0)).optional().map_err(failed)
+    }
+
+    fn people(&self, identity: EntryHash) -> Result<Option<Vec<u8>>, StoreError> {
+        self.db.query_row("SELECT list FROM people WHERE identity = ?1", [identity.0], |row| row.get(0)).optional().map_err(failed)
+    }
+
+    fn save_people(&mut self, identity: EntryHash, hash: [u8; 32], list: &[u8]) -> Result<(), StoreError> {
+        let sql = "INSERT OR REPLACE INTO people (identity, hash, list) VALUES (?1, ?2, ?3)";
+        self.db.execute(sql, params![identity.0, hash, list]).map_err(failed)?;
         Ok(())
     }
 

@@ -1,5 +1,12 @@
 //! A relay that tells phones about files, and a server that plays Apple's.
-use std::{collections::VecDeque, process::Command, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, Ordering::Relaxed},
+    },
+};
 
 use axum::body::Bytes;
 use bound_relay::{apns::Apple, config::PushConfig};
@@ -374,7 +381,7 @@ async fn only_a_device_itself_says_where_it_gets_pushes() {
     assert_eq!(server.signed(&other, 3, "POST", "/v1/identities", &registration).await.status, 201);
     refused(&other, 3, 403, "forbidden").await;
     // A signature for another token.
-    let header = write_header(&proof(log.id(), 2, now(), nonce(), ("PUT", &path, &encode_push_token(&TOKEN))));
+    let header = write_header(&long_proof(log.id(), 2, now(), nonce(), ("PUT", &path, &encode_push_token(&TOKEN))));
     ask(server.outside, "PUT", &path, &[("Bound-Request", header)], &body).await.is(401, "unauthorized");
     server.signed(&log, 2, "PUT", &path, b"\x82\x01\x40").await.is(400, "malformed");
 

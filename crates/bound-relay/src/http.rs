@@ -37,7 +37,7 @@ use crate::{
     hex, log,
     metrics::Counters,
     parts::{DiskParts, NotSaved},
-    people::{delete_drop, drop_status, leave_note, make_drop, read_note, signed_by_side},
+    people::{delete_drop, drop_status, leave_note, make_drop, read_note, read_people, replace_people, signed_by_side},
     push::Listening,
     store::SqliteStore,
     turns::Turns,
@@ -206,6 +206,7 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v1/transfers/{id}/receipt", post(answer))
         .route("/v1/transfers/{id}/status", get(status))
         .route("/v1/transfers/{id}", delete(cancel))
+        .route("/v1/people", get(read_people).put(replace_people))
         .route("/v1/drops/{id}", get(drop_status).put(make_drop).delete(delete_drop))
         .route("/v1/drops/{id}/notes/{slot}", get(read_note).put(leave_note))
         // Addresses that keep failing don't get as far as the checks above.

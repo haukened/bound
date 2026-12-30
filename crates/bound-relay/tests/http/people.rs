@@ -15,13 +15,8 @@ fn drop_path(drop: u8) -> String {
 fn note_path(drop: u8, slot: u8) -> String {
     format!("{}/notes/{}", drop_path(drop), hex(&[slot; 16]))
 }
-fn new_nonce() -> [u8; 16] {
-    let mut nonce = [0; 16];
-    getrandom::fill(&mut nonce).unwrap();
-    nonce
-}
 fn visit_header(drop: u8, method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
-    ("Bound-Drop", write_header(&drop_proof(drop, now(), new_nonce(), (method, path, body))))
+    ("Bound-Drop", write_header(&drop_proof(drop, now(), nonce(), (method, path, body))))
 }
 
 impl Server {
@@ -130,6 +125,8 @@ async fn a_drops_key_opens_nothing_else() {
     for (method, path) in [
         ("GET", "/v1/inbox?people=1".into()),
         ("GET", "/v1/usage".into()),
+        ("GET", "/v1/people".into()),
+        ("PUT", "/v1/people".into()),
         ("GET", format!("/v1/identities/{id}/log")),
         ("GET", format!("/v1/devices/{device}/prekeys")),
         ("PUT", format!("/v1/devices/{device}/push")),
@@ -163,7 +160,7 @@ async fn a_drops_key_opens_nothing_else() {
     let header = visit_header(ANA, "GET", &drop_path(ANA), b"");
     assert_eq!(ask(server.outside, "GET", &drop_path(ANA), std::slice::from_ref(&header), b"").await.status, 200);
     ask(server.outside, "GET", &drop_path(ANA), &[header], b"").await.is(401, "replayed");
-    let old = ("Bound-Drop", write_header(&drop_proof(ANA, now() - 400, new_nonce(), ("GET", &drop_path(ANA), b""))));
+    let old = ("Bound-Drop", write_header(&drop_proof(ANA, now() - 400, nonce(), ("GET", &drop_path(ANA), b""))));
     ask(server.outside, "GET", &drop_path(ANA), &[old], b"").await.is(401, "wrong_time");
     let query = format!("{}?wait=5", drop_path(ANA));
     ask(server.outside, "GET", &query, &[visit_header(ANA, "GET", &drop_path(ANA), b"")], b"").await.is(401, "unauthorized");
@@ -271,13 +268,65 @@ fn logs_say_nothing_about_people() {
     }
 }
 
+fn update(previous: Option<&[u8]>, list: &[u8]) -> Vec<u8> {
+    encode_people_update(&PeopleUpdate { previous: previous.map(|list| Sha256::digest(list).into()), list: list.into() })
+}
+
+/// The app merges two lists. For the relay, adding a line does the same.
+async fn add_to_list(server: &Server, log: &IdentityLog, by: u8, line: &str) -> u32 {
+    for tries in 1.. {
+        let before = decode_people_answer(&server.signed(log, by, "GET", "/v1/people", b"").await.body).unwrap();
+        let list = [before.as_deref().unwrap_or_default(), line.as_bytes()].concat();
+        match server.signed(log, by, "PUT", "/v1/people", &update(before.as_deref(), &list)).await.status {
+            204 => return tries,
+            status => assert_eq!(status, 409),
+        }
+    }
+    unreachable!()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn drops_are_in_backups_and_gone_with_their_owner() {
+async fn two_devices_change_the_list_and_nothing_is_lost() {
+    let folder = Folder::new("person-list");
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let (_, before) = server.people_inbox(&log, 3, 0, 0).await;
+    assert_eq!(before.list, None);
+    // Device 3 hears of it while it waits.
+    let ((_, after), _) = tokio::join!(server.people_inbox(&log, 3, 0, 30), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        add_to_list(&server, &log, 1, "start;").await
+    });
+    assert_eq!(after.list, Some(Sha256::digest(b"start;").into()));
+
+    let both = [update(Some(b"start;"), b"start;one;"), update(Some(b"start;"), b"start;two;")];
+    let (one, two) = tokio::join!(server.signed(&log, 1, "PUT", "/v1/people", &both[0]), server.signed(&log, 2, "PUT", "/v1/people", &both[1]));
+    assert_eq!((one.status.min(two.status), one.status.max(two.status)), (204, 409));
+    let (loser, line) = if one.status == 409 { (1, "one;") } else { (2, "two;") };
+    assert_eq!(add_to_list(&server, &log, loser, line).await, 1);
+    for n in 0..5 {
+        let lines = [1, 2].map(|by| format!("{by}-{n};"));
+        tokio::join!(add_to_list(&server, &log, 1, &lines[0]), add_to_list(&server, &log, 2, &lines[1]));
+    }
+    server.app.stop();
+    let server = start_with(&folder.0, |name| (name == "BOUND_PEOPLE").then(|| "off".into())).await;
+    let list = decode_people_answer(&server.signed(&log, 3, "GET", "/v1/people", b"").await.body).unwrap().unwrap();
+    let list = String::from_utf8(list).unwrap();
+    let mut lines: Vec<_> = list.split_terminator(';').collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["1-0", "1-1", "1-2", "1-3", "1-4", "2-0", "2-1", "2-2", "2-3", "2-4", "one", "start", "two"]);
+
+    let too_large = update(Some(list.as_bytes()), &vec![1; MAX_PEOPLE_BYTES + 1]);
+    server.signed(&log, 1, "PUT", "/v1/people", &too_large).await.is(413, "too_large");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drops_and_lists_are_in_backups_and_gone_with_their_owner() {
     let (folder, elsewhere) = (Folder::new("person-backup"), Folder::new("person-restored"));
     let (server, log) = with_people(&folder.0, |_| None).await;
     server.signed(&log, 1, "DELETE", &drop_path(BEN), b"").await.is(204, "");
     server.visit(ANA, "PUT", &note_path(ANA, 1), b"a note from Ana").await.is(204, "");
     server.send_from(ANA, &file_from(&log, ANA, 7, 1000, &[2])).await;
+    server.signed(&log, 1, "PUT", "/v1/people", &update(None, b"an encrypted list")).await.is(204, "");
     let newest = server.drop_status(ANA, "").await.newest;
     let mut backup = Vec::new();
     care::back_up(&folder.0, &mut backup).unwrap();
@@ -286,7 +335,10 @@ async fn drops_are_in_backups_and_gone_with_their_owner() {
 
     care::restore(&elsewhere.0, &mut &backup[..]).unwrap();
     let restored = start(&elsewhere.0).await;
-    assert_eq!(restored.people_inbox(&log, 2, 0, 0).await.1.notes, []);
+    let (_, people) = restored.people_inbox(&log, 2, 0, 0).await;
+    assert_eq!((people.list, people.notes), (Some(Sha256::digest(b"an encrypted list").into()), vec![]));
+    let list = restored.signed(&log, 2, "GET", "/v1/people", b"").await;
+    assert_eq!(decode_people_answer(&list.body).unwrap().unwrap(), b"an encrypted list");
     restored.visit(BEN, "GET", &drop_path(BEN), b"").await.is(401, "removed");
     tokio::time::sleep(Duration::from_secs(1)).await;
     restored.visit(ANA, "PUT", &note_path(ANA, 1), b"again").await.is(204, "");
@@ -296,5 +348,6 @@ async fn drops_are_in_backups_and_gone_with_their_owner() {
     server.visit(ANA, "GET", &drop_path(ANA), b"").await.is(401, "unauthorized");
     assert_eq!(folder.files(), 0);
     let records = std::fs::read(folder.0.join("relay.sqlite")).unwrap();
+    assert!(!has(&records, b"an encrypted list"));
     assert!(!has(&records, b"a note from Ana") && !has(&records, &drop_id(ANA).0) && !has(&records, &drop_id(BEN).0));
 }

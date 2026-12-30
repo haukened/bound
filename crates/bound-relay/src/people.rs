@@ -5,7 +5,7 @@ use axum::{
 };
 use bound_domain::DropId;
 use bound_relay_core::{Refusal, Relay, Session, Side};
-use bound_wire::{MAX_NOTE_BYTES, NoteSlot, encode_drop_status};
+use bound_wire::{MAX_NOTE_BYTES, MAX_PEOPLE_BYTES, NoteSlot, encode_drop_status, encode_people_answer};
 
 use crate::{
     http::{Answer, App, Changes, DROP, MAX_BODY, Shared, Waiting, by, id, ip_from, now, proof, read_body, read_little, refuse, signed},
@@ -40,6 +40,18 @@ pub(crate) async fn signed_by_side<T>(
         Ok((side, result))
     })
     .map_err(refuse)
+}
+
+pub(crate) async fn read_people(State(app): Shared, request: Request) -> Answer {
+    let (session, list) = signed(&app, request, 0, |relay, session, _| relay.people(session)).await?;
+    Ok(by(&session, encode_people_answer(list.as_deref())))
+}
+
+pub(crate) async fn replace_people(State(app): Shared, request: Request) -> Answer {
+    // A little more, so that it's the relay's rules that say it's too large. The same goes for notes.
+    let (session, ()) = signed(&app, request, MAX_PEOPLE_BYTES + 1024, Relay::replace_people).await?;
+    app.tell();
+    Ok(by(&session, StatusCode::NO_CONTENT))
 }
 
 pub(crate) async fn make_drop(State(app): Shared, Path(drop): Path<String>, request: Request) -> Answer {
@@ -81,7 +93,6 @@ pub(crate) async fn read_note(State(app): Shared, Path((drop, slot)): Path<(Stri
 pub(crate) async fn leave_note(State(app): Shared, Path((drop, slot)): Path<(String, String)>, request: Request) -> Answer {
     let (drop, slot) = (DropId(id(&drop)?), NoteSlot(id(&slot)?));
     let leave = |relay: &mut Relay<_, _>, side: &Side, body: &[u8]| relay.leave_note(side, drop, slot, body, now());
-    // A little more, so that it's the relay's rules that say it's too large.
     let (side, ()) = signed_by_side(&app, request, MAX_NOTE_BYTES + 1024, leave).await?;
     app.tell();
     Ok(by(side, StatusCode::NO_CONTENT))
