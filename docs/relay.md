@@ -57,6 +57,41 @@ IP addresses, device and identity IDs, file sizes, timing, lifetimes, the number
 
 Device names in the log are encrypted for the owner's devices, so the relay sees only opaque IDs.
 
+### What the relay learns about people
+
+> **Proposed for v0.3, not approved.** Nothing here is built, and it changes nothing for v0.1 and v0.2.
+
+A relay keeps a **drop** for each person its owner receives from ([decision 0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)). Its operator is often the owner, or somebody the owner trusts, but doesn't have to be.
+
+| | The recipient's relay | The sender's relay |
+|---|---|---|
+| That a file was sent | Yes: size, times, result, and which of the owner's devices took it | No |
+| Who sent it | Only that it came through the same drop as others | - |
+| Roughly how many people the owner has | Yes: the number of drops, and in steps the size of the list | The same, for its own owner |
+| Network addresses | The sender's and the recipient's | Its own owner's |
+| How many devices the sender has | Roughly, from the notes left at the drop | - |
+| Names, device lists and identities of other people | No | No |
+| File names, types, previews, contents | No | No |
+
+- If both people use the same relay, its operator can compare addresses and times, and so work out who knows whom. Bound can't prevent that. Hiding addresses would take a second operator in between, as with Oblivious HTTP ([RFC 9458](https://www.rfc-editor.org/rfc/rfc9458)).
+- Logs and metrics never have a drop's ID. Requests with one count as `POST /v1/drops/{id}` and so on, like today's.
+- The sender's address is in the same places as every other client's: shortened in ordinary logs, in full only in security events.
+
+### Settings for people
+
+| Setting | Default |
+|---|---|
+| `BOUND_PEOPLE` | `on`. With `off`, nobody can make a drop, and only owners' devices can upload |
+| `BOUND_PERSON_QUOTA` | 5 GB, plus what encryption adds to a file of that size |
+| `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA` |
+
+- An upload through a drop is refused from its headers, before the body is read, if the signature is wrong, a limit is reached or the drop is gone.
+- Requests are limited for each drop as they are for each identity, so one person can't use up another's.
+- A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one.
+- `bound-relay backup` includes the lists of people, because recovery needs them, and drops, but no notes. `bound-relay remove` deletes all of them.
+- A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, up to 10 an hour each. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
+- New metrics: `bound_drops`, and `source` (`own` or `person`) on `bound_transfers` and `bound_stored_bytes`. Totals only.
+
 ## Logging
 
 The relay writes one JSON object per line and never writes log files itself.

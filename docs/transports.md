@@ -25,6 +25,18 @@ The same is true the other way round. A Mac can send directly only while Bound i
 
 A blocked transfer must never move to another route. Policy is checked again before every route change and by the receiver.
 
+### Routes to a person
+
+> **Proposed for v0.3, not approved.** Nothing here is built, and it changes nothing for v0.1 and v0.2.
+
+The order is the same: policy, then direct, then relay, then the outbox. The differences:
+
+- "The destination" is any device of that person. If several are near, the file is offered to all, and the first to accept gets it.
+- The relay is the recipient's. The policy for relay use counts on both sides.
+- Without a relay on the recipient's side, both apps must be open near each other. On a Mac, Bound is always open.
+- Two iPhones that aren't on the same Wi-Fi should reach each other as an iPhone and a Mac do. **That's unproven** (P16 in [plan.md](plan.md#v03-prototypes)).
+- If a device is near but its owner doesn't answer, the upload to the relay still starts after 2 minutes.
+
 ## Later: offline without a shared network
 
 Only the iPhone ↔ Mac row is in v0.1. The iPhone ↔ Android row is prototyped in M0 so the protocol doesn't become Apple-only.
