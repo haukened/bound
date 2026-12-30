@@ -12,8 +12,14 @@ class AppTestCase: XCTestCase {
         app.resetAuthorizationStatus(for: .camera)
     }
 
+    private var isDescribing = false
+
     /// Says what was on screen, since a build server keeps no pictures.
     override func record(_ issue: XCTIssue) {
+        // Reading the screen can fail too, and would end up here again.
+        guard !isDescribing else { return super.record(issue) }
+        isDescribing = true
+        defer { isDescribing = false }
         var issue = issue
         let texts = app.state == .runningForeground ? app.staticTexts.allElementsBoundByIndex.prefix(12).map { $0.label } : ["(not in front)"]
         let alerts = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.allElementsBoundByIndex.map { $0.label }
