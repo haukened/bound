@@ -268,6 +268,34 @@ fn logs_say_nothing_about_people() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_two_claims_at_once_wins_1000_times() {
+    let folder = Folder::new("person-claims");
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let file = file_from(&log, ANA, 7, 1000, &[2, 3]);
+    server.send_from(ANA, &file).await;
+    let claim = format!("{}/claim", file.path());
+    let mut wins = [0; 2];
+    for round in 0..1000 {
+        let ask = |by| server.signed(&log, by, "POST", &claim, b"");
+        let (two, three) = tokio::join!(ask(2), ask(3));
+        let winner = match (two.status, three.status) {
+            (200, 409) => 0,
+            (409, 200) => 1,
+            both => panic!("{both:?}"),
+        };
+        wins[winner] += 1;
+        if round % 100 == 0 {
+            // Only the one that has it can fetch it.
+            let payload = format!("{}/payload", file.path());
+            assert_eq!(server.signed(&log, 3 - winner as u8, "GET", &payload, b"").await.status, 409);
+            assert_eq!(server.signed(&log, 2 + winner as u8, "GET", &payload, b"").await.status, 200);
+        }
+        assert_eq!(server.signed(&log, 2 + winner as u8, "DELETE", &claim, b"").await.status, 204);
+    }
+    println!("device 2 won {} times and device 3 {}", wins[0], wins[1]);
+}
+
 /// Starts five uploads from each of these people at the same moment, and returns how many the relay
 /// took.
 async fn rush(server: &Server, log: &IdentityLog, drops: std::ops::Range<u8>, first: u8) -> usize {

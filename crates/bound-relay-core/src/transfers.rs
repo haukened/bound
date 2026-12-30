@@ -411,10 +411,18 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
                 Some(outcome) if outcome == receipt.outcome => return Ok(None),
                 // It can have come another way after all.
                 Some(Outcome::Failed(_)) => {}
+                // Another of the owner's devices declined it, but this one has it.
+                Some(Outcome::Declined) if is_from_person(&transfer) && receipt.outcome == Outcome::Delivered => {}
                 _ => return Err(Refusal::Conflict),
             }
         } else if transfer.end.is_some() && receipt.outcome != Outcome::Delivered {
             return Err(Refusal::Gone);
+        } else if is_from_person(&transfer)
+            && receipt.outcome != Outcome::Delivered
+            && transfer.claimed_at(now).is_some_and(|device| device != session.device)
+        {
+            // The device that's getting it decides.
+            return Err(Refusal::Conflict);
         }
         let is_first = transfer.end.is_none();
         transfer.end = Some(End { at: now, how: How::Answered(body.into()) });

@@ -401,6 +401,57 @@ fn one_person_has_only_so_many_files() {
 }
 
 #[test]
+fn one_device_takes_a_file_and_the_others_leave_it_alone() {
+    let (mut relay, disk, log, [_, two, three]) = with_people(limits());
+    let send = |relay: &mut Tested, n| {
+        let file = Upload::from_person(&log, n, MIB, ANA, &[2, 3]);
+        file.send_all(relay, &disk);
+        file
+    };
+    let settled = |relay: &Tested, now| relay.inbox_with_people(&three, 0, now).unwrap().1.settled;
+    let failed = Outcome::Failed(Problem::NoSpace);
+
+    let file = send(&mut relay, 7);
+    relay.claim(&two, file.id(), false, NOW).unwrap();
+    assert_eq!(settled(&relay, NOW), [Settled { transfer: file.id(), device: id(2), fate: Fate::Claimed }]);
+    assert_eq!(relay.claim(&three, file.id(), false, NOW), Err(Refusal::Conflict));
+    for outcome in [Outcome::Declined, failed] {
+        assert_eq!(relay.answer(&three, file.id(), &file.receipt(outcome, 3), NOW), Err(Refusal::Conflict));
+    }
+    assert!(relay.payload(&two, file.id(), NOW).is_ok(), "the download goes on");
+    // Its claim lapsed, so another can have it. The first one then can't decline either.
+    let later = NOW + 600;
+    assert_eq!(settled(&relay, later), []);
+    relay.claim(&three, file.id(), false, later).unwrap();
+    assert_eq!(relay.answer(&two, file.id(), &file.receipt(Outcome::Declined, 2), later), Err(Refusal::Conflict));
+    assert_eq!(relay.answer(&three, file.id(), &file.receipt(Outcome::Delivered, 3), later), Ok(Some(Outcome::Delivered)));
+    // Device 2 got it directly at the same time. The sender's answer stays the first one.
+    assert_eq!(relay.answer(&two, file.id(), &file.receipt(Outcome::Delivered, 2), later), Ok(None));
+    assert_eq!(relay.answer(&two, file.id(), &file.receipt(Outcome::Declined, 2), later), Err(Refusal::Conflict));
+    assert_eq!(relay.status(&visitor(ANA), file.id(), later), Ok(RelayStatus::Answered(file.receipt(Outcome::Delivered, 3))));
+
+    // Nobody has it, so one decline is enough for all. A device that has the file after all wins.
+    let file = send(&mut relay, 8);
+    assert_eq!(relay.answer(&two, file.id(), &file.receipt(Outcome::Declined, 2), NOW), Ok(Some(Outcome::Declined)));
+    assert_eq!(relay.offer(&three, file.id(), NOW), Err(Refusal::Gone));
+    assert_eq!(settled(&relay, NOW)[1], Settled { transfer: file.id(), device: id(2), fate: Fate::Declined });
+    assert_eq!(relay.answer(&three, file.id(), &file.receipt(Outcome::Delivered, 3), NOW + 1), Ok(None));
+    assert_eq!(relay.status(&visitor(ANA), file.id(), NOW + 1), Ok(RelayStatus::Answered(file.receipt(Outcome::Delivered, 3))));
+
+    // The one that's getting it can change its mind.
+    let file = send(&mut relay, 9);
+    relay.claim(&two, file.id(), false, NOW).unwrap();
+    assert_eq!(relay.answer(&two, file.id(), &file.receipt(Outcome::Declined, 2), NOW), Ok(Some(Outcome::Declined)));
+
+    // Between own devices, everything is as it was.
+    let own = Upload::with_keys(Upload::new(&log, 10, MIB).preamble, &[2, 3]);
+    own.send_all(&mut relay, &disk);
+    relay.claim(&two, own.id(), false, NOW).unwrap();
+    assert_eq!(relay.answer(&three, own.id(), &own.receipt(Outcome::Declined, 3), NOW), Ok(Some(Outcome::Declined)));
+    assert_eq!(relay.answer(&two, own.id(), &own.receipt(Outcome::Delivered, 2), NOW), Err(Refusal::Conflict));
+}
+
+#[test]
 fn an_operator_can_turn_people_off() {
     let log = two_devices();
     let (mut relay, disk, one, _) = with_identity(&log, Limits { allows_people: false, ..limits() });

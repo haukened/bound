@@ -782,12 +782,15 @@ async fn claim(State(app): Shared, Path(transfer): Path<String>, Query(claiming)
     };
     let start = now();
     let (session, until) = signed(&app, request, 0, |relay, session, _| relay.claim(session, transfer, in_background, start)).await?;
+    // The owner's other devices say who's getting it.
+    app.tell();
     Ok(by(&session, until.saturating_sub(start).to_string()))
 }
 
 async fn release(State(app): Shared, Path(transfer): Path<String>, request: Request) -> Answer {
     let transfer = TransferId(id(&transfer)?);
     let (session, ()) = signed(&app, request, 0, |relay, session, _| relay.release(session, transfer)).await?;
+    app.tell();
     Ok(by(&session, StatusCode::NO_CONTENT))
 }
 

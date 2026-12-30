@@ -599,7 +599,7 @@ manifest = [name, media type, size, SHA-256, thumbnail or null, sender identity 
 - Receipts don't change. The sender checks the signature against the recipient's log. `delivered` from any device counts, also after a `declined` from another.
 - While a file waits, at most 50 from one person are kept. More are ignored directly, and refused by the relay.
 
-**Claims.** A relay takes a `declined` only while no other device has the claim, and answers `409` otherwise. Directly, the sending device answers the first `accept`, and sends `taken` to every other. If the first connection is lost, the file can be accepted anywhere again after 60 seconds. If the sending device can reach the relay, it asks for the status first and gives nothing away directly while the file is claimed there.
+**Claims.** A relay takes a `declined` or `failed` only while no other device has the claim, and answers `409` otherwise. A `delivered` replaces a `declined`. Directly, the sending device answers the first `accept`, and sends `taken` to every other. If the first connection is lost, the file can be accepted anywhere again after 60 seconds. If the sending device can reach the relay, it asks for the status first and gives nothing away directly while the file is claimed there.
 
 ### Relay API for people
 
