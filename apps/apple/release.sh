@@ -386,7 +386,8 @@ case "$1" in
     new=$(gh api "$uploads/$lists/assets?name=appcast-new.xml" -H 'Content-Type: application/xml' --input "$out/mac/appcast.xml" --jq .id)
     while read -r id name; do [ "$name" != appcast.xml ] || gh api -X DELETE "$api/releases/assets/$id" --silent; done <<< "$assets"
     gh api -X PATCH "$api/releases/assets/$new" -f name=appcast.xml --silent
-    for wait in 0 5 15 30; do
+    # GitHub can go on showing the old one for some minutes.
+    for wait in 0 5 15 30 60 120 120; do
       sleep $wait
       if get_list "$list" "$work/now.xml" && cmp -s "$work/now.xml" "$out/mac/appcast.xml"; then
         echo "Published $version ($BOUND_BUILD). Macs find it within a day"
