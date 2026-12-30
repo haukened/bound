@@ -29,6 +29,9 @@ M12 · Size S · Depends on: E14-04 · Spec: [people](../identity.md#people-in-v
 M12 · Size S · Depends on: E16-02 · Spec: [people](../identity.md#people-in-v03)
 
 - Given a person changes relays, when my app hears of it, then new files go to the new one.
+- Given their old relay still runs, then my app reads the new address there, also if I have no relay and we don't meet.
+- Given their old relay is gone and I have a relay, then their app leaves the new address at mine.
+- Given a person stops using a relay, then I see "Only nearby", and my files go when we're near each other.
 - Given a file is still at the old one, then it stays there until it's fetched or expires, and I see its true state.
 - Given it hears nothing, then I see "Not sent, no longer available" or that their relay is offline, and no file is lost here before it expires.
 
