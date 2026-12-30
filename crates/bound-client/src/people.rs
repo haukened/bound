@@ -754,7 +754,13 @@ pub(crate) fn learn(details: &mut Details, note: &NoteContents, log: &IdentityLo
     // A new drop always comes with a new nearby key, so that key's number also says which drop is newer.
     let known = details.their_nearby.last().map(|key| key.number);
     let is_newest = known < Some(note.nearby.number) || (known == Some(note.nearby.number) && latest.is_none_or(|latest| note.time >= latest));
-    if is_newest {
+    // What's known may come from an own device that was stolen, with a number that nobody reaches. Its removal
+    // led to a new nearby key, so the first note from somebody who has that counts in any case. If one of
+    // their devices was behind, their next note puts it right.
+    let is_first_answer = details.nearby.last().is_some_and(|made| !made.confirmed && Some(made.key.number) == note.seen_nearby);
+    // A device with a limit can't make either, so it doesn't get to say which count.
+    let may_say = log.active(&note.device).is_some_and(|device| !device.policy.is_restricted());
+    if may_say && (is_newest || is_first_answer) {
         details.their_drop = note.drop.clone();
         let before = details.their_nearby.iter().rfind(|key| key.number < note.nearby.number).cloned();
         details.their_nearby = before.into_iter().chain([note.nearby.clone()]).collect();

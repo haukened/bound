@@ -236,11 +236,17 @@ impl UncheckedPeople {
 
     /// Leaves out what wasn't signed by a device that may change the list, going by the owner's log.
     /// Adding somebody takes the admin key, so that it needs the owner's presence.
+    ///
+    /// The numbers of the owner's nearby keys count like that of the part they're in. With one from the
+    /// future, the next key would get a lower one, and nobody could read the list any more.
     pub fn check(self, log: &IdentityLog) -> People {
         let People { own_name, mut people } = self.0;
         people.retain(|_, person| person.standing.counts(log, person.standing.content.added));
         for person in people.values_mut() {
-            person.details = person.details.take().filter(|known| known.details.counts(log, false));
+            person.details = person.details.take().filter(|known| {
+                let has_possible_keys = known.details.content.nearby.iter().all(|made| made.key.number.fits(log));
+                has_possible_keys && known.details.counts(log, false)
+            });
         }
         People { own_name: own_name.filter(|part| part.counts(log, false)), people }
     }

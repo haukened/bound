@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bound_domain::{DeviceId, OwnerSecret, PublicKey, Signature};
+use bound_domain::{DeviceId, NearbyKey, OwnerSecret, PublicKey, Signature};
 use bound_lan::*;
 use p256::ecdsa::{SigningKey as Key, signature::Signer};
 use rand_core::UnwrapErr;
@@ -107,6 +107,43 @@ fn a_stranger_sees_no_key() {
     for n in [1, 2] {
         let public = key(n).public().to_uncompressed();
         assert!(!wire.windows(32).any(|w| w == &public[1..33]));
+    }
+}
+
+/// Somebody in between can pass the proofs on, but can't make any.
+#[test]
+fn nobody_in_between_can_speak_tls_with_either_side() {
+    for (role, people) in [(Role::Connecting(0), false), (Role::ToPerson(0), true)] {
+        let secrets = || Secrets { own: if people { vec![] } else { vec![OLD] }, people: if people { vec![NearbyKey([7; 32])] } else { vec![] } };
+        let side = |role, n| Connection::new(role, secrets(), key(n), &mut UnwrapErr(getrandom::SysRng));
+        let bytes = |events: Vec<Event>| -> Vec<Vec<u8>> {
+            events.into_iter().map(|event| if let Event::Send(bytes) = event { bytes } else { panic!("{event:?}") }).collect()
+        };
+
+        // Proofs that are passed on lead to an envelope that only the two can open.
+        let ((mut phone, hello), (mut mac, answer)) = (side(role, 1), side(Role::Listening, 2));
+        let proof = bytes(phone.received(&bytes(answer)[0]).unwrap());
+        assert_eq!(mac.received(&bytes(hello)[0]), Ok(vec![]));
+        let proof = bytes(mac.received(&proof[0]).unwrap());
+        let sent = bytes(phone.received(&proof[0]).unwrap());
+        assert_eq!(sent.len(), 1);
+        assert_ne!(sent[0][2..4], [0x16, 3], "bare TLS");
+        assert!(!sent[0].windows(7).any(|part| part == b"bound/2" || part == b"bound-p"));
+        // The start of TLS, and enough after it that it would be a whole record.
+        let own_hello = [&[0x16, 3, 1][..], &[0; 6000]].concat();
+        assert_eq!(phone.received(&own_hello), Err(Broken));
+        assert_eq!(mac.received(&own_hello), Err(Broken));
+
+        // Making both sides look like an older version spoils the proofs.
+        let ((mut phone, hello), (mut mac, answer)) = (side(role, 1), side(Role::Listening, 2));
+        let older = |events| {
+            let mut hello = bytes(events).remove(0);
+            *hello.last_mut().unwrap() ^= 1;
+            hello
+        };
+        let proof = bytes(phone.received(&older(answer)).unwrap());
+        mac.received(&older(hello)).unwrap();
+        assert_eq!(mac.received(&proof[0]), Err(Broken));
     }
 }
 

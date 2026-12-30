@@ -38,6 +38,7 @@ Status: draft, not independently reviewed
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
 | Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys | E3-01 |
+| Somebody between two devices on a local network | From v0.3, everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
 | Harmful filename or content | Safe names, verification, quarantine mark, never auto-open | E5-04, E5-05 |
@@ -76,6 +77,9 @@ What stays possible, and joins the known limits if this is approved:
 - After removing a person, the owner's other devices go on showing up for them until they've heard of it.
 - A recorded advertisement, played back within about 45 minutes, shows whether somebody who knows its sender is there.
 - A thief with one of a person's devices can send in that person's name until the owner's app hears of the removal.
+- A device that the owner removed can recognize the owner's other devices nearby until each person has confirmed their new key, for at most 90 days. For 30 days it can use up space in the old drops.
+- After recovery, a relay can hand out an older list of people, with somebody who was removed since. Any other device of the owner that's left corrects it.
+- Notes have no forward secrecy: whoever takes over a device's hardware key can read recorded ones, with names, device lists, drops and nearby keys. They hold no files.
 - A person can keep and pass on everything they received, including the owner's name and device list.
 - Two devices of a person can both save the same file, if they accept it over different routes while the sender is offline.
 
@@ -88,6 +92,7 @@ What stays possible, and joins the known limits if this is approved:
 - Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.
 - A thief who has a device and knows its passcode can add and remove devices until the owner removes that device, or overrules it with the recovery key. This can also pause sending.
 - If the recovery key was replaced in one version of a conflict, a relay that has the other version can't be brought to the owner's choice. Its operator has to remove the identity, and the owner adds the relay again.
+- If one of two own devices has a version before 0.3, somebody between them on a local network can learn their public keys, but no files.
 - Expiry removes the relay's copy. It cannot erase a file already saved.
 - A compromised operating system on either end defeats the protections there.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
