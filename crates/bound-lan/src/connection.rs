@@ -67,6 +67,9 @@ pub struct Connection {
     role: Role,
     secrets: Vec<OwnerSecret>,
     key: Arc<dyn SigningKey>,
+    /// What this side offers.
+    protocols: &'static [&'static [u8]],
+    version: u8,
     stage: Stage,
 }
 
@@ -75,7 +78,19 @@ impl Connection {
     pub fn new(role: Role, secrets: Vec<OwnerSecret>, key: Arc<dyn SigningKey>, rng: &mut impl CryptoRng) -> (Self, Vec<Event>) {
         let greeting = Greeting::new(role != Role::Listening, rng);
         let hello = Event::Send(write_frame(NONCE, greeting.nonce()));
-        (Self { role, secrets, key, stage: Stage::Greeting { greeting, reader: FrameReader::default() } }, vec![hello])
+        let stage = Stage::Greeting { greeting, reader: FrameReader::default() };
+        (Self { role, secrets, key, protocols: tls::PROTOCOLS, version: 1, stage }, vec![hello])
+    }
+
+    /// The version of the protocol. It counts once the channel is open.
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    /// Makes this side like one from before version 2.
+    #[cfg(test)]
+    pub(crate) fn be_old(&mut self) {
+        self.protocols = &[b"bound/1"];
     }
 
     /// Bytes arrived. After an error, send nothing more and close.
@@ -138,9 +153,7 @@ impl Connection {
         }
         if !*open && !tls.is_handshaking() {
             let key = peer.key().filter(|key| *key != self.key.public()).ok_or(Broken)?;
-            if !tls::speaks_bound(tls) {
-                return Err(Broken);
-            }
+            self.version = tls::version(tls).ok_or(Broken)?;
             *open = true;
             events.push(Event::Open(DeviceId::of(&key)));
         }
@@ -171,9 +184,9 @@ impl Connection {
                     Role::Listening => {
                         let secret = self.secrets.get(known).ok_or(Broken)?;
                         events.push(Event::Send(write_frame(PROOF, &greeting.proof(secret).map_err(|_| Broken)?)));
-                        tls::listen(self.key.clone())?
+                        tls::listen(self.key.clone(), self.protocols)?
                     }
-                    Role::Connecting(number) if number == known => tls::connect(self.key.clone())?,
+                    Role::Connecting(number) if number == known => tls::connect(self.key.clone(), self.protocols)?,
                     Role::Connecting(_) => return Err(Broken),
                 };
                 let mut out = Vec::new();
