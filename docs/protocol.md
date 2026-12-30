@@ -244,7 +244,9 @@ If a transfer still can't be opened, the receiver returns a `failed` receipt so 
 
 The tag is HMAC-SHA-256 under the discovery key, over `bound/v1/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
 
-The discovery key comes from the newest owner secret, so it's replaced whenever a device is removed. Devices advertise with the newest, but recognize names made with any earlier one too. That way a device that missed a removal, or was itself removed, can still be found and told.
+The discovery key comes from the newest owner secret, so it's replaced whenever a device is removed. Devices advertise with the newest, but also recognize names made with an earlier one for 90 days. That way a device that missed a removal, or was itself removed, can still be found and told. The same goes for the proof of the discovery key and the envelope [before TLS](#lan).
+
+The 90 days begin when this device learns of the removal that replaced the secret, by its own clock, and the time in the entry doesn't count. If the noted time turns out to be in the future, because the clock was ahead, it becomes the current time. A device that joined after a removal uses the time in the entry if that's earlier. After the 90 days, an own device that still hasn't heard of the removal hears of it from the relay. Without a relay, it finds only devices that haven't heard either, so the owner removes it and adds it again.
 
 Both devices connect to each name they recognize, because only the side that connects learns which name belongs to which device.
 
@@ -676,6 +678,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 
 - **On the wire,** the version is told by the preamble's first field, the end of the nonce before TLS, TLS's application protocol, new paths and headers, and `people=1`. The version of logs, codes, receipts and requests stays 1.
 - **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v1/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them. With each file for a person, the database keeps the drop that it's for, because the list may have a newer one by the time it's uploaded: `drop seed || relay address`, encrypted the same way with the label `bound/v1/person/sent-to` and the transfer's ID as associated data. Of the drops at relays it keeps in the clear only their IDs, whose they are, the hash of the relay's address, and what was last read and left there.
+  A later step notes when this device learned of each removal, for the [90 days](#lan) that an old secret still counts.
 - **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
 
 ## Compatibility

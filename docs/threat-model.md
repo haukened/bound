@@ -37,7 +37,7 @@ Status: draft, not independently reviewed
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
-| Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys | E3-01 |
+| Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys; keys from before a removal count for 90 days | E3-01 |
 | Somebody between two devices on a local network | From v0.3, everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
@@ -88,6 +88,7 @@ What stays possible, and joins the known limits if this is approved:
 - "Zero knowledge" is not an accurate description of the relay. Say **end-to-end encrypted: the relay can't read your files**.
 - Someone who photographs a QR code, connects first **and** blocks the owner's own device from connecting is added if the owner approves anyway. The owner's device never shows that it's waiting for approval, which is the only sign.
 - Removing a device isn't immediate for devices that are offline or served by a dishonest relay.
+- A removed device can recognize the owner's other devices nearby for up to 90 days after each of them learned of the removal, which is also how it hears that it was removed. A device that hasn't learned of it goes on answering.
 - A removed device keeps files it already saved, and could open waiting files that were already wrapped for it if it obtained them.
 - Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.
 - A thief who has a device and knows its passcode can add and remove devices until the owner removes that device, or overrules it with the recovery key. This can also pause sending.

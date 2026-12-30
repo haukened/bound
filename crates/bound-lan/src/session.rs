@@ -109,7 +109,7 @@ pub struct Me {
     pub id: DeviceId,
     /// Its log.
     pub log: IdentityLog,
-    /// The owner's secrets, oldest first.
+    /// The owner's secrets that still count nearby, oldest first.
     pub secrets: Vec<OwnerSecret>,
     /// The nearby keys that this side may prove. See [`Secrets::people`].
     pub people: Vec<NearbyKey>,

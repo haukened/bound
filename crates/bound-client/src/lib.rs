@@ -73,8 +73,8 @@ pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, IdentityStore, LastNote, ListAtRelay, LoadError, Other, PeopleStore,
-    PersonChange, PrekeyStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore, load_conflicting,
-    load_identity, may_miss_a_removal, save_conflicting, save_identity,
+    PersonChange, PrekeyStore, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore,
+    load_conflicting, load_identity, may_miss_a_removal, oldest_secret, save_conflicting, save_identity, secrets_replaced,
 };
 pub use sync::{LogSync, SyncStep, Synced};
 pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, open_person_manifest, seal_manifest, sealed_manifest_bytes};

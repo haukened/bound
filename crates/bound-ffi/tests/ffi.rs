@@ -112,6 +112,54 @@ fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     assert!(mac.store.identity(keys(4), mac.secrets.clone()).unwrap().unwrap().is_removed());
 }
 
+/// The Mac knows of the removal for 90 days before it takes the tablet for a stranger's device. Until then,
+/// it also tells an own device that was away.
+#[test]
+fn a_removed_device_is_a_stranger_after_90_days() {
+    let (phones, _) = store("limit-phone");
+    let (macs, path) = store("limit-mac");
+    let (tablets, _) = store("limit-tablet");
+    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let secret = new.change.new_secret().unwrap().bytes;
+    new.change.finish(&phones, sign(1, &new.change)).unwrap();
+    let mut phone = App::new(1, phones, vec![secret]);
+    let (mut mac, mut tablet) = (App::new(4, macs, vec![]), App::new(7, tablets, vec![]));
+    pair(&mut phone, &mut tablet, "Tablet");
+    pair(&mut phone, &mut mac, "My Mac");
+    let id = tablet.identity().devices().remove(0).id;
+    let removal = mac.identity().remove_device(id, now()).unwrap();
+    mac.secrets.push(removal.new_secret().unwrap().bytes);
+    let known_since_now = removal.finish(&mac.store, sign(4, &removal)).unwrap();
+
+    const DAY: u64 = 24 * 60 * 60;
+    let name = |later| tablet.identity().advertised_name(now() + later).unwrap();
+    assert_eq!(known_since_now.recognize(&name(0), now()), Some(0));
+    assert_eq!(known_since_now.recognize(&name(89 * DAY), now() + 89 * DAY), Some(0));
+    assert_eq!(known_since_now.recognize(&name(90 * DAY), now() + 90 * DAY), None);
+    let own = known_since_now.advertised_name(now()).unwrap();
+    assert_eq!(known_since_now.recognize(&own, now()), Some(1));
+
+    let connect = |to: &Identity| {
+        let signer = |first| Arc::new(TestSigner(first));
+        let secret = tablet.identity().recognize(&name(0), now()).unwrap();
+        let from = NearbyConnection::connecting(&tablet.identity(), signer(7), secret, no_transfers(&tablet.store)).unwrap();
+        let to = NearbyConnection::accepting(to, signer(4), no_transfers(&mac.store), None).unwrap();
+        let sent = |steps: Vec<NearbyStep>| -> Vec<u8> {
+            steps.into_iter().flat_map(|step| if let NearbyStep::Send { bytes } = step { bytes } else { vec![] }).collect()
+        };
+        let proof = sent(from.received(&sent(to.opened())));
+        to.received(&[sent(from.opened()), proof].concat())
+    };
+    assert!(matches!(connect(&known_since_now)[..], [NearbyStep::Send { .. }]));
+    let data = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(data.execute("UPDATE removal_learned SET time = time - ?1", [90 * DAY as i64]), Ok(1));
+    assert_eq!(connect(&mac.identity()), [NearbyStep::Close]);
+    assert!(
+        NearbyConnection::connecting(&mac.identity(), Arc::new(TestSigner(4)), 0, no_transfers(&mac.store))
+            .is_err_and(|error| error == BoundError::Changed)
+    );
+}
+
 #[test]
 fn the_recovery_key_can_be_replaced_with_its_words() {
     let (store, _) = store("replace");

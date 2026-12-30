@@ -168,7 +168,15 @@ impl Identity {
 
     /// Whether one of the owner's devices advertises this name. Returns the number to connect with.
     pub fn recognize(&self, name: &str, now: u64) -> Option<u32> {
-        bound_client::recognize(name, &self.secrets, now).map(number)
+        let oldest = self.oldest_secret(now);
+        bound_client::recognize(name, self.secrets.get(oldest..)?, now).map(|place| number(oldest + place))
+    }
+}
+
+impl Identity {
+    /// The first secret that still counts nearby.
+    fn oldest_secret(&self, now: u64) -> usize {
+        bound_client::oldest_secret(&self.replaced, now)
     }
 }
 
@@ -433,11 +441,17 @@ impl NearbyConnection {
                 return Err(BoundError::Changed);
             }
         }
+        // A secret may have stopped counting since the name was recognized.
+        let oldest = identity.oldest_secret(unix_now());
+        let role = match role {
+            Role::Connecting(secret) => Role::Connecting(secret.checked_sub(oldest).ok_or(BoundError::Changed)?),
+            role => role,
+        };
         let public = identity.log.active(&identity.me).ok_or(BoundError::Invalid)?.device.signing_key;
         let me = Me {
             id: identity.me,
             log: identity.log.clone(),
-            secrets: identity.secrets.clone(),
+            secrets: identity.secrets.get(oldest..).unwrap_or_default().to_vec(),
             people: people.iter().map(|(_, key)| key.clone()).collect(),
             key: Arc::new(ForeignKey { public, signer: signer.clone() }),
         };
