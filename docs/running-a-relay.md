@@ -102,6 +102,8 @@ The relay speaks plain HTTP on port 8080 and needs a proxy in front of it for HT
 
 Proxies usually log addresses and paths. Bound puts no names or secrets in paths, but they contain device, transfer and drop IDs, so turn that log off or keep it short. The example doesn't write one.
 
+The relay itself logs a client's address only when it refuses a request as a [security event](relay.md#security-events). To find a fault, set `BOUND_LOG_LEVEL: info` for the relay for a while. It then logs every request, with a shortened address.
+
 All settings are in [relay.md](relay.md#deployment).
 
 ## Push

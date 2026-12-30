@@ -23,7 +23,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// How many requests with bodies are read at once.
     pub max_concurrent: usize,
-    /// Whether ordinary requests are logged.
+    /// Whether every request is logged, and not only security events. For finding faults.
     pub logs_requests: bool,
     /// What may be kept.
     pub limits: Limits,
@@ -71,8 +71,8 @@ impl Config {
             data_dir: data_dir(&get),
             max_concurrent: usize::try_from(number("BOUND_MAX_CONCURRENT", 32)?).unwrap_or(usize::MAX).min(10_000),
             logs_requests: match get("BOUND_LOG_LEVEL").as_deref().map(str::trim) {
-                None | Some("info") => true,
-                Some("warn") => false,
+                None | Some("warn") => false,
+                Some("info") => true,
                 Some(_) => return Err("BOUND_LOG_LEVEL must be info or warn".into()),
             },
             limits: Limits {
@@ -183,6 +183,7 @@ mod tests {
         assert_eq!((config.public_url.as_str(), config.trusted_proxies.len()), ("https://relay.example", 3));
         assert_eq!((config.limits.file_bytes, config.limits.total_bytes, config.limits.lifetime), (5 * GB, None, 30 * DAY));
         assert!(config.limits.allows_people);
+        assert!(!config.logs_requests);
         assert_eq!((config.limits.person_bytes, config.limits.people_bytes), (5 * GB, 10 * GB));
         let limits = |setting| load(&[URL, PROXY, setting]).unwrap().limits;
         assert_eq!(limits(("BOUND_IDENTITY_QUOTA", "8GB")).people_bytes, 4 * GB);
@@ -232,6 +233,9 @@ mod tests {
         }
         assert!(!load(&[URL, PROXY, ("BOUND_PEOPLE", "off")]).unwrap().limits.allows_people);
         assert_eq!(load(&[URL, PROXY, ("BOUND_PEOPLE", "no")]).unwrap_err(), "BOUND_PEOPLE must be on or off");
+        let logs = |level| load(&[URL, PROXY, ("BOUND_LOG_LEVEL", level)]).map(|config| config.logs_requests);
+        assert_eq!((logs("info"), logs("warn")), (Ok(true), Ok(false)));
+        assert_eq!(logs("debug").unwrap_err(), "BOUND_LOG_LEVEL must be info or warn");
         for bad in ["0", "-1", "5 GiB", "GB", "99999999999TB"] {
             assert!(load(&[URL, PROXY, ("BOUND_MAX_STORAGE", bad)]).is_err(), "{bad}");
         }
