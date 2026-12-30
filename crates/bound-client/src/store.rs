@@ -33,6 +33,11 @@ pub trait IdentityStore {
     /// The saved log, or `None` on a device that isn't set up.
     fn load(&self) -> Result<Option<SavedLog>, StoreError>;
 
+    /// Only the hash of the newest entry.
+    fn head(&self) -> Result<Option<EntryHash>, StoreError> {
+        Ok(self.load()?.map(|saved| saved.head))
+    }
+
     /// Replaces the saved log if its head is still `expected`, or if there is none and `expected`
     /// is `None`. Otherwise changes nothing and returns [`StoreError::Changed`]. Once this returns,
     /// the log survives a crash or power loss.
@@ -96,6 +101,38 @@ pub enum AtRelay {
     Over,
 }
 
+/// Who is on the other side of a transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Other {
+    /// Another of the owner's devices.
+    Device(DeviceId),
+    /// Another person.
+    Person {
+        /// Their identity.
+        person: EntryHash,
+        /// Which of their devices sends it. `None` if it goes to them, as any of their devices may take it.
+        device: Option<DeviceId>,
+    },
+}
+
+impl Other {
+    /// The owner's device, unless it's a person.
+    pub fn device(self) -> Option<DeviceId> {
+        match self {
+            Self::Device(device) => Some(device),
+            Self::Person { .. } => None,
+        }
+    }
+
+    /// The person, unless it's one of the owner's devices.
+    pub fn person(self) -> Option<EntryHash> {
+        match self {
+            Self::Device(_) => None,
+            Self::Person { person, .. } => Some(person),
+        }
+    }
+}
+
 /// A transfer as its owner sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
@@ -104,8 +141,8 @@ pub struct Transfer {
     pub id: TransferId,
     /// Whether this device sends it.
     pub direction: Direction,
-    /// The device on the other side.
-    pub other: DeviceId,
+    /// Who is on the other side.
+    pub other: Other,
     /// The file's name, as the sender had it.
     pub name: String,
     /// The file's media type.
@@ -120,6 +157,8 @@ pub struct Transfer {
     pub state: TransferState,
     /// What the relay has of it.
     pub at_relay: AtRelay,
+    /// Whether a person's file went to another of the owner's devices first.
+    pub is_taken: bool,
 }
 
 /// Remembers transfers. The files themselves are kept elsewhere.
@@ -154,6 +193,9 @@ pub trait TransferStore {
 
     /// Notes what the relay has of it.
     fn note_at_relay(&mut self, direction: Direction, id: TransferId, at_relay: AtRelay) -> Result<(), StoreError>;
+
+    /// Notes whether a file that this device could receive went to another of the owner's devices.
+    fn note_taken(&mut self, id: TransferId, is_taken: bool) -> Result<(), StoreError>;
 
     /// Drops the offer of one that's over, once nothing needs it.
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError>;
@@ -220,11 +262,9 @@ pub struct SealedPrekey {
 pub struct PersonChange {
     /// The person.
     pub person: EntryHash,
-    /// The note that arrived.
-    pub note: LastNote,
-    /// The prekeys in it for this device.
-    pub prekeys: Option<PrekeyBatch>,
-    /// The number of this device's own note to them.
+    /// The note that arrived, if one did, and the prekeys in it for this device.
+    pub heard: Option<(LastNote, Option<PrekeyBatch>)>,
+    /// The number of this device's newest note to them.
     pub sent: u64,
     /// The prekeys that this device's note brought them.
     pub own_prekeys: Vec<SealedPrekey>,
@@ -238,6 +278,9 @@ pub type Removals = Vec<(EntryHash, Number)>;
 pub trait PeopleStore {
     /// The list and its version, or `None` before anything was saved.
     fn people(&self) -> Result<Option<(u64, SavedPeople)>, StoreError>;
+
+    /// Only the version of the list, which changes with every change to anybody.
+    fn people_version(&self) -> Result<Option<u64>, StoreError>;
 
     /// Replaces the list, if its version is still `expected`, and returns the new version. In the
     /// same step it takes in `change`, and forgets everything else about the people in `removed`,
@@ -260,6 +303,16 @@ pub trait PeopleStore {
 
     /// The private half of a prekey that was made for this person.
     fn person_prekey(&self, person: EntryHash, id: PrekeyId) -> Result<Option<SealedPrekey>, StoreError>;
+
+    /// The private halves of every prekey that was made for this person, in any order.
+    fn person_prekeys(&self, person: EntryHash) -> Result<Vec<SealedPrekey>, StoreError>;
+
+    /// Destroys a prekey that has done its work, unless it's a fallback.
+    fn destroy_person_prekey(&mut self, person: EntryHash, id: PrekeyId) -> Result<(), StoreError>;
+
+    /// Destroys every one-time prekey that was made before `one_time`, and every fallback that a newer one
+    /// for the same person replaced before `replaced`.
+    fn destroy_old_person_prekeys(&mut self, one_time: u64, replaced: u64) -> Result<(), StoreError>;
 
     /// The removals that each of the owner's other devices knew of when it last sent its list.
     fn known_removals(&self) -> Result<Vec<(DeviceId, Removals)>, StoreError>;

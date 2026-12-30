@@ -19,8 +19,15 @@ use crate::{
 
 /// A device with fewer of another's one-time prekeys than this gets more.
 pub const FEW_PREKEYS: u64 = 50;
+/// A person's device with fewer one-time prekeys of this one than this gets more.
+pub(crate) const FEW_PREKEYS_FOR_PERSON: usize = 5;
+/// How long a one-time prekey is used. The device that made it destroys the private half after
+/// [`PREKEY_KEPT`], when nothing that was sent with it can still be on its way.
+pub const PREKEY_SECONDS: u64 = 30 * 24 * 60 * 60;
+/// How long the private half of a one-time prekey is kept at most.
+pub const PREKEY_KEPT: u64 = 90 * 24 * 60 * 60;
 /// How long a fallback is given out before a new one replaces it.
-const FALLBACK_SECONDS: u64 = 7 * 24 * 60 * 60;
+pub(crate) const FALLBACK_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// How many one-time prekeys a batch has.
 pub const BATCH_PREKEYS: usize = 100;

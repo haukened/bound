@@ -6,8 +6,8 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use bound_domain::{DeviceId, DeviceName, EntryHash, Number, PrekeyId, Problem, TransferId, TransferState};
 
 use crate::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LogHead, PeopleStore, PersonChange, Prekey, PrekeyBatch,
-    PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, IdentityStore, LastNote, LogHead, Other, PeopleStore, PersonChange, Prekey,
+    PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, StoreError, Transfer, TransferStore,
 };
 
 /// Keeps data only as long as the program runs.
@@ -103,6 +103,10 @@ impl PeopleStore for MemoryStore {
         Ok(self.5.list.clone())
     }
 
+    fn people_version(&self) -> Result<Option<u64>, StoreError> {
+        Ok(self.5.list.as_ref().map(|(version, _)| *version))
+    }
+
     fn save_people(
         &mut self,
         expected: Option<u64>,
@@ -113,9 +117,11 @@ impl PeopleStore for MemoryStore {
         if self.5.list.as_ref().map(|(version, _)| *version) != expected {
             return Err(StoreError::Changed);
         }
-        if let Some(PersonChange { person, note, prekeys, sent, own_prekeys }) = change {
-            prekeys.iter().try_for_each(|batch| self.keep_prekeys(note.device, batch))?;
-            self.5.notes.insert((*person, note.device), note.clone());
+        if let Some(PersonChange { person, heard, sent, own_prekeys }) = change {
+            if let Some((note, prekeys)) = heard {
+                prekeys.iter().try_for_each(|batch| self.keep_prekeys(note.device, batch))?;
+                self.5.notes.insert((*person, note.device), note.clone());
+            }
             let before = self.5.sent.entry(*person).or_default();
             *before = (*before).max(*sent);
             self.5.prekeys.extend(own_prekeys.iter().map(|prekey| (*person, prekey.clone())));
@@ -138,6 +144,24 @@ impl PeopleStore for MemoryStore {
 
     fn person_prekey(&self, person: EntryHash, id: PrekeyId) -> Result<Option<SealedPrekey>, StoreError> {
         Ok(self.5.prekeys.iter().find(|(other, prekey)| *other == person && prekey.id == id).map(|(_, prekey)| prekey.clone()))
+    }
+
+    fn person_prekeys(&self, person: EntryHash) -> Result<Vec<SealedPrekey>, StoreError> {
+        Ok(self.5.prekeys.iter().filter(|(other, _)| *other == person).map(|(_, prekey)| prekey.clone()).collect())
+    }
+
+    fn destroy_person_prekey(&mut self, person: EntryHash, id: PrekeyId) -> Result<(), StoreError> {
+        self.5.prekeys.retain(|(other, prekey)| *other != person || prekey.id != id || prekey.sender.is_none());
+        Ok(())
+    }
+
+    fn destroy_old_person_prekeys(&mut self, one_time: u64, replaced: u64) -> Result<(), StoreError> {
+        let all = self.5.prekeys.clone();
+        let is_replaced = |person: &EntryHash, old: &SealedPrekey| {
+            all.iter().any(|(other, new)| other == person && new.sender.is_none() && new.time > old.time && new.time < replaced)
+        };
+        self.5.prekeys.retain(|(person, prekey)| if prekey.sender.is_some() { prekey.time >= one_time } else { !is_replaced(person, prekey) });
+        Ok(())
     }
 
     fn known_removals(&self) -> Result<Vec<(DeviceId, Removals)>, StoreError> {
@@ -171,8 +195,7 @@ pub fn check_people(store: &mut (impl PeopleStore + PrekeyStore), prekey: Prekey
     let own = |n: u8, sender| SealedPrekey { id: PrekeyId([n; 16]), sender, time: 300, secret: 1, sealed: vec![n; 60] };
     let change = |person, note, sent, own_prekeys| PersonChange {
         person,
-        note,
-        prekeys: Some(PrekeyBatch { time: 100, is_fallback: false, prekeys: vec![prekey] }),
+        heard: Some((note, Some(PrekeyBatch { time: 100, is_fallback: false, prekeys: vec![prekey] }))),
         sent,
         own_prekeys,
     };
@@ -183,7 +206,7 @@ pub fn check_people(store: &mut (impl PeopleStore + PrekeyStore), prekey: Prekey
     assert_eq!(store.prekeys_left(mac).unwrap().one_time, 0);
     let second = store.save_people(Some(first), &list(2), &[], Some(&sams)).unwrap();
     assert_eq!(store.save_people(Some(first), &list(3), &[], None), Err(StoreError::Changed), "from an older copy");
-    assert_eq!(store.people(), Ok(Some((second, list(2)))));
+    assert_eq!((store.people(), store.people_version()), (Ok(Some((second, list(2)))), Ok(Some(second))));
     assert_eq!(store.prekeys_left(mac).unwrap().one_time, 1);
 
     let third = store.save_people(Some(second), &list(3), &[], Some(&change(sam, note(phone, 2, "Samuel"), 2, vec![own(3, Some(phone))]))).unwrap();
@@ -194,12 +217,32 @@ pub fn check_people(store: &mut (impl PeopleStore + PrekeyStore), prekey: Prekey
     assert_eq!(store.person_prekey(kim, own(1, None).id), Ok(Some(own(1, None))));
     assert_eq!(store.person_prekey(kim, own(2, None).id), Ok(None), "another person's");
 
+    // A note that only goes out leaves what was heard alone.
+    let made = |n, sender, time| SealedPrekey { time, ..own(n, sender) };
+    let only_sent = PersonChange { person: sam, heard: None, sent: 3, own_prekeys: vec![made(4, Some(phone), 500), made(5, None, 600)] };
+    let fourth = store.save_people(Some(fourth), &list(4), &[], Some(&only_sent)).unwrap();
+    assert_eq!((store.last_notes(sam).unwrap().len(), store.notes_sent()), (2, Ok(vec![(sam, 3), (kim, 7)])));
+    let left = |store: &mut dyn PeopleStore| {
+        let mut left: Vec<_> = store.person_prekeys(sam).unwrap().iter().map(|prekey| prekey.id.0[0]).collect();
+        left.sort_unstable();
+        left
+    };
+    assert_eq!(left(store), [1, 2, 3, 4, 5]);
+    store.destroy_person_prekey(sam, own(1, None).id).unwrap();
+    store.destroy_person_prekey(sam, own(2, None).id).unwrap();
+    assert_eq!(left(store), [2, 3, 4, 5], "a fallback stays");
+    store.destroy_old_person_prekeys(300, 600).unwrap();
+    assert_eq!(left(store), [2, 3, 4, 5]);
+    store.destroy_old_person_prekeys(301, 601).unwrap();
+    assert_eq!(left(store), [4, 5]);
+    assert_eq!(store.person_prekeys(kim).unwrap().len(), 1, "nothing replaced it");
+
     // Whoever is removed leaves nothing but the number of the last note.
     let fifth = store.save_people(Some(fourth), &list(5), &[sam], None).unwrap();
-    assert_eq!((store.last_notes(sam), store.person_prekey(sam, own(1, None).id)), (Ok(vec![]), Ok(None)));
+    assert_eq!((store.last_notes(sam), store.person_prekeys(sam)), (Ok(vec![]), Ok(vec![])));
     assert_eq!(store.prekeys_left(mac).unwrap().one_time, 0);
     assert_eq!(store.last_notes(kim).unwrap().len(), 1);
-    assert_eq!(store.notes_sent(), Ok(vec![(sam, 2), (kim, 7)]));
+    assert_eq!(store.notes_sent(), Ok(vec![(sam, 3), (kim, 7)]));
     assert_eq!(store.people(), Ok(Some((fifth, list(5)))));
 
     let number = |n| Number::new(n).unwrap();
@@ -300,6 +343,14 @@ impl TransferStore for MemoryStore {
         }
         Ok(())
     }
+    fn note_taken(&mut self, id: TransferId, is_taken: bool) -> Result<(), StoreError> {
+        for (transfer, ..) in &mut self.4 {
+            if (transfer.direction, transfer.id) == (Direction::Receiving, id) {
+                transfer.is_taken = is_taken;
+            }
+        }
+        Ok(())
+    }
     fn drop_offer(&mut self, direction: Direction, id: TransferId) -> Result<(), StoreError> {
         for (transfer, offer, _) in &mut self.4 {
             if (transfer.direction, transfer.id) == (direction, id) && transfer.state.is_over() {
@@ -321,7 +372,11 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     let make = |n: u8, direction, created_at| Transfer {
         id: TransferId([n; 16]),
         direction,
-        other: DeviceId([2; 32]),
+        other: match (n, direction) {
+            (1, Sending) => Other::Device(DeviceId([2; 32])),
+            (_, Sending) => Other::Person { person: EntryHash([2; 32]), device: None },
+            (_, Receiving) => Other::Person { person: EntryHash([2; 32]), device: Some(DeviceId([3; 32])) },
+        },
         name: "Ünï.HEIC".into(),
         media_type: "image/heic".into(),
         size: u64::from(n) << 40,
@@ -329,6 +384,7 @@ pub fn check_transfers(store: &mut impl TransferStore) {
         expires_at: 900,
         state: Waiting,
         at_relay: AtRelay::Nothing,
+        is_taken: false,
     };
     let (one, two, three) = (make(1, Sending, 100), make(1, Receiving, 300), make(3, Sending, 200));
     assert_eq!(store.transfers(), Ok(vec![]));
@@ -362,6 +418,12 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     }
     assert_eq!(store.transfer(Receiving, two.id).unwrap().unwrap().at_relay, AtRelay::Nothing);
 
+    for is_taken in [true, false, true] {
+        store.note_taken(two.id, is_taken).unwrap();
+        assert_eq!(store.transfer(Receiving, two.id).unwrap().unwrap().is_taken, is_taken);
+    }
+    assert!(!store.transfer(Sending, one.id).unwrap().unwrap().is_taken);
+
     // A receipt can come after the end.
     store.move_transfer(Sending, one.id, Waiting, Expired, None).unwrap();
     assert_eq!((store.offer(Sending, one.id), store.receipt(Sending, one.id)), (Ok(Some(vec![7, 8])), Ok(None)));
@@ -372,6 +434,7 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     assert_eq!(store.transfer(Sending, one.id), Ok(None));
     assert_eq!(store.transfer(Sending, three.id), Ok(Some(three.clone())), "it isn't over");
     store.move_transfer(Sending, three.id, Waiting, Declined, None).unwrap();
+    store.move_transfer(Sending, three.id, Declined, Delivered, None).unwrap();
 }
 
 /// Runs every check on conflicts, on an empty store.

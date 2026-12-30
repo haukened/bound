@@ -67,7 +67,11 @@ pub struct NewFallback {
 impl NewFallback {
     /// Makes one of device `me`, for the devices of the identity `reader`.
     pub fn new(me: DeviceId, reader: EntryHash, time: u64, rng: &mut impl CryptoRng) -> Result<Self, Refused> {
-        let secret = PrekeySecret::new(rng);
+        Self::again(me, reader, time, PrekeySecret::new(rng))
+    }
+
+    /// The one that this person's devices have already, for another note.
+    pub(crate) fn again(me: DeviceId, reader: EntryHash, time: u64, secret: PrekeySecret) -> Result<Self, Refused> {
         Ok(Self { fallback: Fallback { device: me, reader, time, key: secret.public()?.0 }, secret })
     }
 
