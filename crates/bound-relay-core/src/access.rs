@@ -4,15 +4,15 @@ use alloc::{
     sync::Arc,
 };
 
-use bound_domain::{DeviceId, DeviceRecord, EntryHash, IdentityLog, Signature, is_signed_by};
-use bound_wire::{Caller, Request, decode_caller, request_to_sign};
+use bound_domain::{DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, Signature, is_signed_by};
+use bound_wire::{Caller, Request, decode_caller, decode_drop_caller, drop_request_to_sign, request_to_sign};
 use sha2::{Digest, Sha256};
 
-use crate::{PartStore, Refusal, Relay, RelayStore};
+use crate::{DropBox, PartStore, Refusal, Relay, RelayStore};
 
 /// How far a device's clock may differ from the relay's.
 pub(crate) const CLOCK_SECONDS: u64 = 5 * 60;
-/// The most requests to remember for one identity, and for all. They stay for at most twice
+/// The most requests to remember for one identity or drop, and for all of either sort. They stay for at most twice
 /// `CLOCK_SECONDS`, so this is about 8 each second.
 const MAX_NONCES_EACH: usize = 5_000;
 const MAX_NONCES: usize = 200_000;
@@ -26,29 +26,63 @@ pub struct Session {
     pub device: DeviceId,
 }
 
-type Known = (EntryHash, DeviceId, [u8; 16]);
+/// Somebody who proved that they have a drop's key: the other person, on any of their devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visitor {
+    /// The only drop that they can reach.
+    pub drop: DropId,
+}
+
+/// Either side of a drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// One of the devices of the identity that made it.
+    Owner(Session),
+    /// The person it was given to.
+    Visitor(Visitor),
+}
+
+impl From<&Session> for Side {
+    fn from(session: &Session) -> Self {
+        Self::Owner(*session)
+    }
+}
+impl From<&Visitor> for Side {
+    fn from(visitor: &Visitor) -> Self {
+        Self::Visitor(*visitor)
+    }
+}
+impl From<&Side> for Side {
+    fn from(side: &Side) -> Self {
+        *side
+    }
+}
+
+/// Whose request it was, the device if that's known, and the nonce.
+type Known = ([u8; 32], Option<DeviceId>, [u8; 16]);
 
 /// The requests that could still be repeated, by when they were made, and how many each identity
-/// has. A restart forgets them.
+/// or drop has. A restart forgets them.
 #[derive(Default)]
-pub(crate) struct Nonces(BTreeMap<u64, BTreeSet<Known>>, BTreeMap<EntryHash, usize>);
+pub(crate) struct Nonces(BTreeMap<u64, BTreeSet<Known>>, BTreeMap<[u8; 32], usize>);
 
 impl Nonces {
-    fn add(&mut self, caller: &Caller, now: u64) -> Result<(), Refusal> {
+    fn add(&mut self, request: Known, time: u64, now: u64) -> Result<(), Refusal> {
         let kept = self.0.split_off(&now.saturating_sub(CLOCK_SECONDS));
-        for (identity, ..) in core::mem::replace(&mut self.0, kept).into_values().flatten() {
-            if let Some(count) = self.1.get_mut(&identity) {
+        for (whose, ..) in core::mem::replace(&mut self.0, kept).into_values().flatten() {
+            if let Some(count) = self.1.get_mut(&whose) {
                 *count -= 1;
             }
         }
         self.1.retain(|_, count| *count > 0);
-        if self.1.get(&caller.identity).is_some_and(|count| *count >= MAX_NONCES_EACH) || self.1.values().sum::<usize>() >= MAX_NONCES {
+        let (whose, ..) = request;
+        if self.1.get(&whose).is_some_and(|count| *count >= MAX_NONCES_EACH) || self.1.values().sum::<usize>() >= MAX_NONCES {
             return Err(Refusal::TooMany);
         }
-        if !self.0.entry(caller.time).or_default().insert((caller.identity, caller.device, caller.nonce)) {
+        if !self.0.entry(time).or_default().insert(request) {
             return Err(Refusal::Replayed);
         }
-        *self.1.entry(caller.identity).or_default() += 1;
+        *self.1.entry(whose).or_default() += 1;
         Ok(())
     }
 }
@@ -78,8 +112,43 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if caller.time.abs_diff(now) > CLOCK_SECONDS {
             return Err(Refusal::WrongTime);
         }
-        self.nonces.add(caller, now)?;
+        self.nonces.add((caller.identity.0, Some(caller.device), caller.nonce), caller.time, now)?;
         Ok(Session { identity: caller.identity, device: caller.device })
+    }
+
+    /// Checks who makes a request, given its decoded `Bound-Drop` header.
+    pub fn check_visitor(&mut self, proof: &[u8], method: &str, path: &str, body: &[u8], now: u64) -> Result<Visitor, Refusal> {
+        let (caller, signature) = decode_drop_caller(proof).map_err(|_| Refusal::Malformed)?;
+        let request = Request { relay: &self.address, method, path, body: Sha256::digest(body).into() };
+        self.signed_by_drop(caller.drop, &drop_request_to_sign(&request, &caller), &signature)?;
+        if caller.time.abs_diff(now) > CLOCK_SECONDS {
+            return Err(Refusal::WrongTime);
+        }
+        // Apart from the owners' ones, so that visitors can't keep those out.
+        self.visits.add((caller.drop.0, None, caller.nonce), caller.time, now)?;
+        Ok(Visitor { drop: caller.drop })
+    }
+
+    /// Whether a request with this `Bound-Drop` header is worth reading. Its signature covers the
+    /// body, so it's checked only after that.
+    pub fn may_visit(&self, proof: &[u8]) -> Result<(), Refusal> {
+        let (caller, _) = decode_drop_caller(proof).map_err(|_| Refusal::Malformed)?;
+        self.open_drop(caller.drop).map(drop)
+    }
+
+    /// Finds a drop by its ID and checks that its key signed this.
+    pub(crate) fn signed_by_drop(&self, id: DropId, message: &[u8], signature: &Signature) -> Result<DropBox, Refusal> {
+        let found = self.store.drop_box(id)?.ok_or(Refusal::Unauthorized)?;
+        if !is_signed_by(&found.key, message, signature) {
+            return Err(Refusal::Unauthorized);
+        }
+        if found.deleted_at.is_none() { Ok(found) } else { Err(Refusal::Removed) }
+    }
+
+    /// A drop that wasn't deleted.
+    pub(crate) fn open_drop(&self, id: DropId) -> Result<DropBox, Refusal> {
+        let found = self.store.drop_box(id)?.ok_or(Refusal::Unauthorized)?;
+        if found.deleted_at.is_none() { Ok(found) } else { Err(Refusal::Removed) }
     }
 
     /// The caller's log, if the caller is still in it. It can be a while since the check.
@@ -110,14 +179,15 @@ mod tests {
         let caller = |identity: u8, time, n: u32| {
             let mut nonce = [0; 16];
             nonce[..4].copy_from_slice(&n.to_be_bytes());
-            Caller { identity: EntryHash([identity; 32]), device: DeviceId([1; 32]), time, nonce }
+            (([identity; 32], Some(DeviceId([1; 32])), nonce), time)
         };
-        (0..MAX_NONCES_EACH as u32).for_each(|n| nonces.add(&caller(1, 1000, n), 1000).unwrap());
-        assert_eq!(nonces.add(&caller(1, 1000, 99_999), 1000), Err(Refusal::TooMany));
-        assert_eq!(nonces.add(&caller(2, 1000, 1), 1000), Ok(()));
-        assert_eq!(nonces.add(&caller(2, 1000, 1), 1000), Err(Refusal::Replayed));
+        let add = |nonces: &mut Nonces, (request, time): (Known, u64), now| nonces.add(request, time, now);
+        (0..MAX_NONCES_EACH as u32).for_each(|n| add(&mut nonces, caller(1, 1000, n), 1000).unwrap());
+        assert_eq!(add(&mut nonces, caller(1, 1000, 99_999), 1000), Err(Refusal::TooMany));
+        assert_eq!(add(&mut nonces, caller(2, 1000, 1), 1000), Ok(()));
+        assert_eq!(add(&mut nonces, caller(2, 1000, 1), 1000), Err(Refusal::Replayed));
         // Once they're too old to be repeated, there's room again.
-        assert_eq!(nonces.add(&caller(1, 1301, 1), 1301), Ok(()));
+        assert_eq!(add(&mut nonces, caller(1, 1301, 1), 1301), Ok(()));
         assert_eq!(nonces.1.values().sum::<usize>(), 1);
     }
 }

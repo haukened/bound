@@ -1,7 +1,8 @@
 //! What the relay needs from the place where it keeps its data.
 use alloc::{sync::Arc, vec::Vec};
 
-use bound_domain::{DeviceId, EntryHash, IdentityLog, Preamble, TransferId};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Preamble, PublicKey, Sender, TransferId};
+use bound_wire::NoteSlot;
 
 /// The data can't be read or saved. The operator has to look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +129,35 @@ pub struct Push {
     pub sent_at: Option<u64>,
 }
 
+/// A place where one other person can leave files and notes for an identity. What the relay knows of
+/// them is the key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropBox {
+    /// Its name, which follows from the key.
+    pub id: DropId,
+    /// The identity that made it.
+    pub owner: EntryHash,
+    /// What the other person signs with.
+    pub key: PublicKey,
+    /// Goes up when a note is left, or a file that was sent here ends.
+    pub newest: u64,
+    /// When the owner deleted it. It's remembered for a while, to tell the other person's app.
+    pub deleted_at: Option<u64>,
+}
+
+/// What the relay knows about an encrypted note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// Whether the drop's owner left it, or else the other person.
+    pub is_owners: bool,
+    /// Which device left it, without saying more about it.
+    pub slot: NoteSlot,
+    /// Higher than that of any note left at the drop before.
+    pub number: u64,
+    /// Its length.
+    pub bytes: u64,
+}
+
 /// Keeps the relay's records. Each call either happens as a whole and survives a power loss, or
 /// changes nothing.
 pub trait RelayStore {
@@ -157,8 +187,12 @@ pub trait RelayStore {
     /// Every transfer that isn't over.
     fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError>;
 
+    /// The transfers from people to this identity that were answered after this time. The last ones
+    /// first, and at most this many.
+    fn answered_from_people(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError>;
+
     /// How many transfers of this sender are over and not forgotten yet.
-    fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError>;
+    fn ended_of(&self, sender: Sender) -> Result<u64, StoreError>;
 
     /// Forgets a transfer at once.
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError>;
@@ -169,8 +203,8 @@ pub trait RelayStore {
     /// A number larger than any before.
     fn next_number(&mut self) -> Result<u64, StoreError>;
 
-    /// Forgets transfers that ended before `ended`, if their own time was up before `now`, and
-    /// invites that no longer work.
+    /// Forgets transfers that ended before `ended`, if their own time was up before `now`, drops
+    /// that were deleted before `ended`, and invites that no longer work.
     fn forget(&mut self, ended: u64, now: u64) -> Result<(), StoreError>;
 
     /// Keeps a batch from one device for another, instead of the one before. Both belong to this
@@ -205,11 +239,44 @@ pub trait RelayStore {
     /// How many were sent to a device after this time.
     fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError>;
 
+    /// For how many of this sender's transfers, apart from one, a push was sent after this time.
+    fn transfers_pushed(&self, sender: Sender, except: TransferId, after: u64) -> Result<u64, StoreError>;
+
     /// Deletes a push, if there is one.
     fn remove_push(&mut self, transfer: TransferId, device: DeviceId) -> Result<(), StoreError>;
 
     /// Forgets tokens that were saved before `saved`, and pushes that were sent before `sent`.
     fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError>;
+
+    /// The SHA-256 of an identity's encrypted list of people, if it has one.
+    fn people_hash(&self, identity: EntryHash) -> Result<Option<[u8; 32]>, StoreError>;
+
+    /// An identity's encrypted list of people.
+    fn people(&self, identity: EntryHash) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Keeps a list, which has this hash, instead of the one before.
+    fn save_people(&mut self, identity: EntryHash, hash: [u8; 32], list: &[u8]) -> Result<(), StoreError>;
+
+    /// A drop, deleted or not.
+    fn drop_box(&self, id: DropId) -> Result<Option<DropBox>, StoreError>;
+
+    /// Every drop of an identity that isn't deleted, in order of their IDs.
+    fn drops_of(&self, identity: EntryHash) -> Result<Vec<DropBox>, StoreError>;
+
+    /// Adds or replaces a drop. If it's now deleted, its notes go as well.
+    fn save_drop(&mut self, drop: &DropBox) -> Result<(), StoreError>;
+
+    /// The notes at a drop from both sides, in order of their slots.
+    fn notes(&self, drop: DropId) -> Result<Vec<Note>, StoreError>;
+
+    /// How much the notes take at each drop that has some, and whose drop it is.
+    fn note_bytes(&self) -> Result<Vec<(EntryHash, DropId, u64)>, StoreError>;
+
+    /// The encrypted note that one side left in this slot.
+    fn note(&self, drop: DropId, is_owners: bool, slot: NoteSlot) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Keeps a note instead of the one before in its slot. Its number is now the drop's newest.
+    fn save_note(&mut self, drop: DropId, note: &Note, sealed: &[u8]) -> Result<(), StoreError>;
 }
 
 /// Keeps the parts. Writing and reading them is up to the adapters, as they're too large to pass

@@ -1,5 +1,12 @@
 //! A relay that tells phones about files, and a server that plays Apple's.
-use std::{collections::VecDeque, process::Command, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, Ordering::Relaxed},
+    },
+};
 
 use axum::body::Bytes;
 use bound_relay::{apns::Apple, config::PushConfig};
@@ -246,6 +253,30 @@ async fn apple_hears_about_a_complete_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_push_for_a_file_from_a_person_says_nothing_about_them() {
+    let folder = Folder::new("push-person");
+    let apple = FakeApple::new(&[]).await;
+    let (server, log) = start_push(&folder, apple.port, &apple.roots).await.and_token(&folder).await;
+    let (id, name) = (common::drop_id(100), format!("/v1/drops/{}", hex(&common::drop_id(100).0)));
+    server.signed(&log, 1, "PUT", &name, &encode_new_drop(&common::public(100))).await.is(204, "");
+    let mut file = File::new(&log, 7, 1000);
+    file.upload = Upload::with(Preamble { sender: Sender::Drop(id), ..file.upload.preamble }, 2);
+    for (number, status) in [(0, 202), (1, 201)] {
+        let header = write_header(&Upload::person_header(&file.part(number), 100));
+        let path = format!("{}/parts/{number}", file.path());
+        ask(server.outside, "PUT", &path, &[("Bound-Part", header)], file.body(number)).await.is(status, "");
+    }
+    apple.soon_has(1).await;
+    let got = apple.got.lock().unwrap();
+    // The same as for a file from an own device, so there's no place for more.
+    let transfer = write_header(&file.upload.id().0);
+    assert_eq!(got[0].body, json!({"aps": {"alert": "A file is waiting", "mutable-content": 1}, "t": transfer}));
+    assert_eq!(got[0].headers.len(), 6);
+    let all = format!("{} {:?}", got[0].path, got[0].headers);
+    assert!(!all.contains(&hex(&id.0)) && !all.contains(&write_header(&id.0)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn uploads_go_on_without_apple_and_a_restart_loses_nothing() {
     let folder = Folder::new("push-down");
     let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
@@ -374,7 +405,7 @@ async fn only_a_device_itself_says_where_it_gets_pushes() {
     assert_eq!(server.signed(&other, 3, "POST", "/v1/identities", &registration).await.status, 201);
     refused(&other, 3, 403, "forbidden").await;
     // A signature for another token.
-    let header = write_header(&proof(log.id(), 2, now(), nonce(), ("PUT", &path, &encode_push_token(&TOKEN))));
+    let header = write_header(&long_proof(log.id(), 2, now(), nonce(), ("PUT", &path, &encode_push_token(&TOKEN))));
     ask(server.outside, "PUT", &path, &[("Bound-Request", header)], &body).await.is(401, "unauthorized");
     server.signed(&log, 2, "PUT", &path, b"\x82\x01\x40").await.is(400, "malformed");
 

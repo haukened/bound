@@ -1,14 +1,14 @@
 //! Encrypted files on their way.
 use alloc::{vec, vec::Vec};
 
-use bound_domain::{DeviceId, DeviceRecord, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, TransferId, encrypted_bytes};
+use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, Sender, TransferId, encrypted_bytes};
 use bound_wire::{
-    Inbox, MAX_FIRST_PART_BYTES, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer, decode_receipt, decode_signed_receipt,
-    decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
+    Inbox, MAX_FIRST_PART_BYTES, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer,
+    decode_person_offer, decode_person_part, decode_receipt, decode_signed_receipt, decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
 };
 
 use crate::{
-    Claim, End, How, Part, PartStore, Refusal, Relay, RelayStore, Session, StoreError, Transfer,
+    Claim, DropBox, End, How, Part, PartStore, Refusal, Relay, RelayStore, Session, Side, StoreError, Transfer, Visitor,
     access::{CLOCK_SECONDS, signed_by_active},
     identities::head,
 };
@@ -18,10 +18,15 @@ const LEASE_SECONDS: u64 = 10 * 60;
 /// The same for a phone that downloads while its app is closed.
 const BACKGROUND_SECONDS: u64 = 24 * 60 * 60;
 /// How long the end of a transfer is remembered.
-const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
+pub(crate) const REMEMBER_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// How far ahead a sender may set the end: 30 days, and one for clocks that differ. The end is
 /// remembered until then at least, so without a limit that could be forever.
 const LONGEST_AHEAD: u64 = 31 * 24 * 60 * 60;
+/// How many files one person can have here at once, and how many of those unfinished.
+const MAX_FROM_PERSON: usize = 50;
+const MAX_UNFINISHED_FROM_PERSON: usize = 5;
+/// The most that the notes at a drop can take, from both sides.
+const NOTES_AT_DROP: u64 = 2 * (MAX_NOTES_AT_DROP * MAX_NOTE_BYTES) as u64;
 
 /// Permission to upload one part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +35,8 @@ pub struct PartTicket {
     pub transfer: TransferId,
     /// Whose transfer it is.
     pub identity: EntryHash,
+    /// Who sends it.
+    pub sender: Sender,
     /// What to expect. Refuse anything longer or shorter, or with another hash.
     pub part: Part,
 }
@@ -52,16 +59,25 @@ pub enum Saved {
     Stored,
 }
 
-/// What's on the relay. Without anything that names a device or a transfer.
+/// Transfers from one sort of sender.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Totals {
+pub struct Kept {
     /// Transfers with missing parts, and the bytes that are here.
     pub uploading: (u64, u64),
     /// Complete transfers, and their bytes.
     pub stored: (u64, u64),
     /// Transfers that a device is getting now, and their bytes.
     pub claimed: (u64, u64),
-    /// The room set aside for all of them.
+}
+
+/// What's on the relay. Without anything that names a device, a drop or a transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// From the owners' own devices.
+    pub own: Kept,
+    /// From other people.
+    pub people: Kept,
+    /// The room set aside for all of them, and what notes take.
     pub reserved_bytes: u64,
     /// When the next one ends.
     pub next_expiry: Option<u64>,
@@ -77,7 +93,7 @@ impl Transfer {
         self.parts.iter().map(|part| part.bytes).sum()
     }
 
-    fn claimed_at(&self, now: u64) -> Option<DeviceId> {
+    pub(crate) fn claimed_at(&self, now: u64) -> Option<DeviceId> {
         self.claim.filter(|claim| claim.until > now).map(|claim| claim.device)
     }
 
@@ -94,20 +110,26 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `PUT /v1/transfers/{id}/parts/{n}`, before the body is read. Takes the decoded `Bound-Part`
     /// header.
     pub fn part_arrives(&mut self, id: TransferId, number: u64, header: &[u8], now: u64) -> Result<Arrival, Refusal> {
-        let (part, signature) = decode_upload_part(header).map_err(|_| Refusal::Malformed)?;
+        let (part, signature) = decode_upload_part(header).or_else(|_| decode_person_part(header)).map_err(|_| Refusal::Malformed)?;
         let preamble = &part.preamble;
         if (preamble.transfer, part.number) != (id, number) {
             return Err(Refusal::Malformed);
         }
-        // For now, people only send to their own devices.
-        let sender = preamble.sender.device().ok_or(Refusal::Malformed)?;
-        let log = self.store.log(preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
-        let sender = signed_by_active(&log, sender, &part_to_sign(&part), &signature)?;
-        if !may_send(sender.policy) {
+        let is_allowed = match preamble.sender {
+            Sender::Device(device) => {
+                let log = self.store.log(preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
+                may_send(signed_by_active(&log, device, &part_to_sign(&part), &signature)?.policy)
+            }
+            Sender::Drop(drop) => {
+                let drop = self.signed_by_drop(drop, &part_to_sign(&part), &signature)?;
+                self.limits.allows_people && drop.owner == preamble.recipient
+            }
+        };
+        if !is_allowed {
             return Err(Refusal::Forbidden);
         }
         let new = Part { number, bytes: part.bytes, hash: part.hash };
-        let read = Arrival::Read(PartTicket { transfer: id, identity: preamble.recipient, part: new });
+        let read = Arrival::Read(PartTicket { transfer: id, identity: preamble.recipient, sender: preamble.sender, part: new });
         if let Some(transfer) = self.store.transfer(id)? {
             if transfer.preamble != *preamble {
                 return Err(Refusal::Conflict);
@@ -142,20 +164,78 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let transfer = Transfer { preamble, expires_at, recipients: vec![], parts: vec![], stored: None, claim: None, end: None };
 
         let all = self.store.open_transfers()?;
-        let ours = || all.iter().filter(|t| t.preamble.recipient == transfer.preamble.recipient);
-        if ours().filter(|t| t.stored.is_none()).count() >= self.limits.unfinished {
+        let (recipient, sender) = (transfer.preamble.recipient, transfer.preamble.sender);
+        let alike = |t: &&Transfer| match sender {
+            Sender::Device(_) => t.preamble.recipient == recipient && !is_from_person(t),
+            Sender::Drop(_) => t.preamble.sender == sender,
+        };
+        let most = if is_from_person(&transfer) { MAX_UNFINISHED_FROM_PERSON } else { self.limits.unfinished };
+        if all.iter().filter(alike).filter(|t| t.stored.is_none()).count() >= most {
             return Err(Refusal::TooMany);
         }
-        let new = transfer.reserved();
-        let fits = |used: u64, most: u64| used.saturating_add(new) <= most;
-        let to_come: u64 = all.iter().filter(|t| t.stored.is_none()).map(|t| t.reserved().saturating_sub(t.arrived())).sum();
-        if !fits(ours().map(Transfer::reserved).sum(), self.limits.identity_bytes)
-            || self.limits.total_bytes.is_some_and(|most| !fits(all.iter().map(Transfer::reserved).sum(), most))
-            || !fits(to_come.saturating_add(self.limits.free_bytes), self.parts.free_bytes()?)
-        {
+        if is_from_person(&transfer) && all.iter().filter(alike).count() >= MAX_FROM_PERSON {
             return Err(Refusal::Full);
         }
+        self.check_fits(&self.taken(&all, recipient, sender)?, sender, transfer.reserved())?;
         Ok(transfer)
+    }
+
+    /// Adds up what these transfers, which aren't over, and all notes may take: together, for this
+    /// identity and for this sender.
+    fn taken(&self, all: &[Transfer], identity: EntryHash, sender: Sender) -> Result<Taken, StoreError> {
+        let mut taken = Taken::default();
+        let mut add = |owner: EntryHash, from: Sender, bytes: u64| {
+            taken.all += bytes;
+            if owner == identity {
+                taken.identity += bytes;
+                taken.people += if from.device().is_none() { bytes } else { 0 };
+                taken.sender += if from == sender { bytes } else { 0 };
+            }
+        };
+        let mut to_come = 0;
+        for transfer in all {
+            add(transfer.preamble.recipient, transfer.preamble.sender, transfer.reserved());
+            if transfer.stored.is_none() {
+                to_come += transfer.reserved().saturating_sub(transfer.arrived());
+            }
+        }
+        for (owner, drop, bytes) in self.store.note_bytes()? {
+            add(owner, Sender::Drop(drop), bytes);
+        }
+        Ok(Taken { to_come, ..taken })
+    }
+
+    /// What an identity still has for this sender. Own devices can use what people don't, but not the
+    /// other way round.
+    fn left(&self, taken: &Taken, sender: Sender) -> u64 {
+        let left = self.limits.identity_bytes.saturating_sub(taken.identity);
+        if sender.device().is_some() {
+            return left;
+        }
+        let files = encrypted_bytes(self.limits.person_bytes.max(self.limits.file_bytes)).unwrap_or(u64::MAX);
+        let person = files.saturating_add(MAX_FIRST_PART_BYTES + NOTES_AT_DROP);
+        left.min(self.limits.people_bytes.saturating_sub(taken.people)).min(person.saturating_sub(taken.sender))
+    }
+
+    fn check_fits(&self, taken: &Taken, sender: Sender, new: u64) -> Result<(), Refusal> {
+        let fits = |used: u64, most: u64| used.saturating_add(new) <= most;
+        let is_good = new <= self.left(taken, sender)
+            && self.limits.total_bytes.is_none_or(|most| fits(taken.all, most))
+            && fits(taken.to_come.saturating_add(self.limits.free_bytes), self.parts.free_bytes()?);
+        if is_good { Ok(()) } else { Err(Refusal::Full) }
+    }
+
+    /// Checks a note that takes this much more room at a drop.
+    pub(crate) fn check_note_fits(&self, drop: &DropBox, new: u64) -> Result<(), Refusal> {
+        let sender = Sender::Drop(drop.id);
+        self.check_fits(&self.taken(&self.store.open_transfers()?, drop.owner, sender)?, sender, new)
+    }
+
+    /// The largest encrypted file that still fits, as far as that's about the drop and its owner.
+    pub(crate) fn room_left(&self, drop: &DropBox) -> Result<u64, StoreError> {
+        let sender = Sender::Drop(drop.id);
+        let taken = self.taken(&self.store.open_transfers()?, drop.owner, sender)?;
+        Ok(self.left(&taken, sender).saturating_sub(MAX_FIRST_PART_BYTES))
     }
 
     /// A part is safely saved, and is what the ticket says. Part 0 is also needed here. If this
@@ -175,18 +255,25 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
         // Things can have changed during a long upload.
         let log = self.store.log(transfer.preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
-        if !may_send(sender_in(&log, &transfer).ok_or(Refusal::Removed)?.policy) {
+        let is_allowed = match transfer.preamble.sender {
+            Sender::Device(device) => may_send(log.active(&device).ok_or(Refusal::Removed)?.policy),
+            Sender::Drop(drop) => self.open_drop(drop).map(|_| self.limits.allows_people)?,
+        };
+        if !is_allowed {
             return Err(Refusal::Forbidden);
         }
         if ticket.part.number == 0 {
-            let offer = decode_offer(first.ok_or(Refusal::Malformed)?).map_err(|_| Refusal::Malformed)?;
-            if offer.preamble != transfer.preamble {
-                return Err(Refusal::Malformed);
-            }
-            transfer.recipients = offer.keys.iter().map(|key| key.device).collect();
-            if !transfer.recipients.iter().all(|id| may_receive(&log, id)) {
+            let first = first.ok_or(Refusal::Malformed)?;
+            let offer = if is_from_person(&transfer) { decode_person_offer(first) } else { decode_offer(first) };
+            let offer = offer.ok().filter(|offer| offer.preamble == transfer.preamble).ok_or(Refusal::Malformed)?;
+            let mut recipients: Vec<_> = offer.keys.iter().map(|key| key.device).collect();
+            let count = recipients.len();
+            recipients.retain(|id| may_receive(&log, id));
+            // Another person may not have heard yet which devices are left.
+            if recipients.is_empty() || !is_from_person(&transfer) && recipients.len() < count {
                 return Err(Refusal::Forbidden);
             }
+            transfer.recipients = recipients;
         }
         transfer.parts.push(ticket.part);
         transfer.parts.sort_unstable_by_key(|part| part.number);
@@ -202,24 +289,28 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `GET /v1/inbox?after=&wait=`. The caller waits, and asks again, while there's nothing newer
     /// than `after`.
     pub fn inbox(&self, session: &Session, after: u64, now: u64) -> Result<Inbox, Refusal> {
+        // Whoever doesn't ask about people is too old to read their files.
+        self.inbox_of(session, after, false, now)
+    }
+
+    pub(crate) fn inbox_of(&self, session: &Session, after: u64, with_people: bool, now: u64) -> Result<Inbox, Refusal> {
         let log = self.log_of(session)?;
         let mut waiting: Vec<_> = match may_receive(&log, &session.device) {
             true => self.store.open_transfers()?.into_iter().filter(|t| is_for(t, session) && !is_over(t, now)).collect(),
             false => vec![],
         };
-        waiting.retain(|t| t.stored.is_some());
+        waiting.retain(|t| t.stored.is_some() && (with_people || !is_from_person(t)));
         waiting.sort_unstable_by_key(|t| t.stored);
         let newest = waiting.last().and_then(|t| t.stored).unwrap_or(0).max(after);
         let waiting = waiting.into_iter().map(|t| t.preamble.transfer).collect();
-        let over = self.store.ended_of(session.device)?;
+        let over = self.store.ended_of(session.device.into())?;
         Ok(Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)?, over })
     }
 
     /// `GET /v1/usage`. What the caller's identity uses.
     pub fn usage(&self, session: &Session) -> Result<RelayUse, Refusal> {
         self.log_of(session)?;
-        let ours = self.store.open_transfers()?.into_iter().filter(|t| t.preamble.recipient == session.identity);
-        let used = ours.map(|t| t.reserved()).sum();
+        let used = self.taken(&self.store.open_transfers()?, session.identity, session.device.into())?.identity;
         Ok(RelayUse { used, allowed: self.limits.identity_bytes, largest_file: self.limits.file_bytes })
     }
 
@@ -320,10 +411,18 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
                 Some(outcome) if outcome == receipt.outcome => return Ok(None),
                 // It can have come another way after all.
                 Some(Outcome::Failed(_)) => {}
+                // Another of the owner's devices declined it, but this one has it.
+                Some(Outcome::Declined) if is_from_person(&transfer) && receipt.outcome == Outcome::Delivered => {}
                 _ => return Err(Refusal::Conflict),
             }
         } else if transfer.end.is_some() && receipt.outcome != Outcome::Delivered {
             return Err(Refusal::Gone);
+        } else if is_from_person(&transfer)
+            && receipt.outcome != Outcome::Delivered
+            && transfer.claimed_at(now).is_some_and(|device| device != session.device)
+        {
+            // The device that's getting it decides.
+            return Err(Refusal::Conflict);
         }
         let is_first = transfer.end.is_none();
         transfer.end = Some(End { at: now, how: How::Answered(body.into()) });
@@ -332,8 +431,8 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     }
 
     /// `GET /v1/transfers/{id}/status`, for the sender.
-    pub fn status(&self, session: &Session, id: TransferId, now: u64) -> Result<RelayStatus, Refusal> {
-        let transfer = self.sent_by(session, id)?;
+    pub fn status(&self, by: impl Into<Side>, id: TransferId, now: u64) -> Result<RelayStatus, Refusal> {
+        let transfer = self.sent_by(by.into(), id)?;
         Ok(match &transfer.end {
             Some(End { how: How::Answered(receipt), .. }) => RelayStatus::Answered(receipt.clone()),
             Some(End { how: How::Cancelled, .. }) => RelayStatus::Cancelled,
@@ -346,8 +445,8 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     }
 
     /// `DELETE /v1/transfers/{id}`, for the sender. Returns whether this ended it.
-    pub fn cancel(&mut self, session: &Session, id: TransferId, now: u64) -> Result<bool, Refusal> {
-        let mut transfer = self.sent_by(session, id)?;
+    pub fn cancel(&mut self, by: impl Into<Side>, id: TransferId, now: u64) -> Result<bool, Refusal> {
+        let mut transfer = self.sent_by(by.into(), id)?;
         match &transfer.end {
             Some(End { how: How::Answered(_), .. }) => return Err(Refusal::Conflict),
             Some(_) => return Ok(false),
@@ -368,8 +467,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
                 transfer.end = Some(End { at: now, how: How::Expired });
                 self.finish(transfer).map_err(|_| StoreError)?;
                 expired += 1;
-            } else if transfer.stored.is_none() && !self.is_active(&transfer)? {
-                // A removed device can't finish or cancel it, and it would keep its room.
+            } else if (transfer.stored.is_none() || is_from_person(&transfer)) && !self.is_active(&transfer)? {
+                // A removed device can't finish or cancel it, and it would keep its room. A drop is
+                // deleted with everything in it, even if a crash got in between.
                 transfer.end = Some(End { at: now, how: How::Cancelled });
                 self.finish(transfer).map_err(|_| StoreError)?;
             }
@@ -379,10 +479,12 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(expired)
     }
 
-    /// Whether the sender is still one of its owner's devices.
+    /// Whether the sender is still one of its owner's devices, or its drop is still there.
     fn is_active(&self, transfer: &Transfer) -> Result<bool, StoreError> {
-        let log = self.store.log(transfer.preamble.recipient)?;
-        Ok(log.is_some_and(|log| sender_in(&log, transfer).is_some()))
+        Ok(match transfer.preamble.sender {
+            Sender::Device(device) => self.store.log(transfer.preamble.recipient)?.is_some_and(|log| log.active(&device).is_some()),
+            Sender::Drop(drop) => self.store.drop_box(drop)?.is_some_and(|drop| drop.deleted_at.is_none()),
+        })
     }
 
     /// Deletes parts that a crash left behind, and forgets transfers whose parts are gone, as after
@@ -412,23 +514,28 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     pub fn totals(&self, now: u64) -> Result<Totals, StoreError> {
         let mut totals = Totals::default();
         for transfer in self.store.open_transfers()? {
+            let kept = if is_from_person(&transfer) { &mut totals.people } else { &mut totals.own };
             let group = match transfer.stored {
-                None => &mut totals.uploading,
-                Some(_) if transfer.claimed_at(now).is_some() => &mut totals.claimed,
-                Some(_) => &mut totals.stored,
+                None => &mut kept.uploading,
+                Some(_) if transfer.claimed_at(now).is_some() => &mut kept.claimed,
+                Some(_) => &mut kept.stored,
             };
             group.0 += 1;
             group.1 += transfer.arrived();
             totals.reserved_bytes += transfer.reserved();
             totals.next_expiry = Some(totals.next_expiry.map_or(transfer.expires_at, |next| next.min(transfer.expires_at)));
         }
+        totals.reserved_bytes += self.store.note_bytes()?.iter().map(|(.., bytes)| bytes).sum::<u64>();
         Ok(totals)
     }
 
     /// Records the end first. If deleting the parts fails, or never happens, the next start does it.
-    fn finish(&mut self, mut transfer: Transfer) -> Result<(), Refusal> {
+    pub(crate) fn finish(&mut self, mut transfer: Transfer) -> Result<(), Refusal> {
         transfer.claim = None;
         self.store.save_transfer(&transfer)?;
+        if let (Sender::Drop(drop), Some(end)) = (transfer.preamble.sender, &transfer.end) {
+            self.tell_drop(drop, end.at)?;
+        }
         Ok(self.parts.remove(transfer.preamble.transfer)?)
     }
 
@@ -442,15 +549,33 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if transfer.end.is_some() { Err(Refusal::Gone) } else { Ok(transfer) }
     }
 
-    fn sent_by(&self, session: &Session, id: TransferId) -> Result<Transfer, Refusal> {
-        self.log_of(session)?;
-        self.store.transfer(id)?.filter(|t| t.preamble.sender == session.device.into()).ok_or(Refusal::NotFound)
+    fn sent_by(&self, by: Side, id: TransferId) -> Result<Transfer, Refusal> {
+        let sender = match by {
+            Side::Owner(session) => self.log_of(&session).map(|_| Sender::Device(session.device))?,
+            Side::Visitor(Visitor { drop }) => self.open_drop(drop).map(|_| Sender::Drop(drop))?,
+        };
+        self.store.transfer(id)?.filter(|t| t.preamble.sender == sender).ok_or(Refusal::NotFound)
     }
 }
 
-/// The device that sends it, if it's still one of its owner's.
-fn sender_in<'a>(log: &'a IdentityLog, transfer: &Transfer) -> Option<&'a DeviceRecord> {
-    log.active(&transfer.preamble.sender.device()?)
+/// Room that's in use, or promised to a file that isn't complete.
+#[derive(Default)]
+struct Taken {
+    /// By everybody.
+    all: u64,
+    /// What part of that isn't on the disk yet.
+    to_come: u64,
+    /// For one identity.
+    identity: u64,
+    /// What of that is from people, or about them.
+    people: u64,
+    /// What of that is from the sender in question. Notes from both sides count for a drop.
+    sender: u64,
+}
+
+/// Whether it came through a drop, and not from one of the owner's devices.
+pub(crate) fn is_from_person(transfer: &Transfer) -> bool {
+    matches!(transfer.preamble.sender, Sender::Drop(_))
 }
 
 /// Whether its time is up. A device that's getting it may finish until its claim lapses.

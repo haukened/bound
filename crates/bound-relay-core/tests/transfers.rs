@@ -252,7 +252,7 @@ fn a_removed_device_leaves_no_unfinished_uploads() {
     assert_eq!(relay.clean_up(NOW), Ok(0));
     assert_eq!(disk.0.borrow().1, [stored.id(); 2], "what it sent before still arrives");
     let totals = relay.totals(NOW).unwrap();
-    assert_eq!((totals.uploading.0, totals.stored.0), (0, 1));
+    assert_eq!((totals.own.uploading.0, totals.own.stored.0), (0, 1));
 }
 
 #[test]

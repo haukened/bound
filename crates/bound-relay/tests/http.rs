@@ -5,6 +5,8 @@
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../bound-relay-core/tests/common/mod.rs"]
 mod common;
+#[path = "http/people.rs"]
+mod people;
 #[cfg(debug_assertions)]
 #[path = "http/push.rs"]
 mod push;
@@ -12,10 +14,7 @@ mod push;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering::Relaxed},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -29,7 +28,7 @@ use bound_relay::{
     store::SqliteStore,
 };
 use bound_wire::*;
-use common::{ADDRESS, Upload, enroll, proof, sign_with, two_devices};
+use common::{ADDRESS, Upload, enroll, long_proof, sign_with, two_devices};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -100,9 +99,10 @@ async fn ask(to: SocketAddr, method: &str, path: &str, headers: &[(&str, String)
     Reply { status: head[9..12].parse().unwrap(), head, body: reply[end + 4..].into() }
 }
 
-fn nonce() -> u8 {
-    static NEXT: AtomicU8 = AtomicU8::new(1);
-    NEXT.fetch_add(1, Relaxed)
+fn nonce() -> [u8; 16] {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    nonce
 }
 
 async fn start(folder: &Path) -> Server {
@@ -135,7 +135,7 @@ impl Server {
     }
 
     async fn signed_with(&self, log: &IdentityLog, by: u8, method: &str, path: &str, body: &[u8], mut more: Vec<(&str, String)>) -> Reply {
-        more.push(("Bound-Request", write_header(&proof(log.id(), by, now(), nonce(), (method, path, body)))));
+        more.push(("Bound-Request", write_header(&long_proof(log.id(), by, now(), nonce(), (method, path, body)))));
         ask(self.outside, method, path, &more, body).await
     }
 
@@ -352,7 +352,7 @@ async fn only_invited_people_get_in() {
     ask(server.outside, "GET", &path, &[], b"").await.is(401, "unauthorized");
 
     // The same request twice, and one for another path.
-    let sign = |path: &str| write_header(&proof(log.id(), 2, now(), nonce(), ("GET", path, b"")));
+    let sign = |path: &str| write_header(&long_proof(log.id(), 2, now(), nonce(), ("GET", path, b"")));
     let header = [("Bound-Request", sign("/v1/inbox"))];
     assert_eq!(ask(server.outside, "GET", "/v1/inbox", &header, b"").await.status, 200);
     ask(server.outside, "GET", "/v1/inbox", &header, b"").await.is(401, "replayed");
@@ -545,10 +545,12 @@ async fn a_database_of_the_first_version_keeps_everything() {
         server.put(&file, number, file.body(number)).await;
     }
     server.app.stop();
-    // What the second version added. A test in `store.rs` watches that the first stays as it was.
+    // What later versions added. A test in `store.rs` watches that the first stays as it was.
     let path = folder.0.join("relay.sqlite");
     let records = rusqlite::Connection::open(&path).unwrap();
-    records.execute_batch("DROP TABLE push; DROP TABLE push_token; PRAGMA user_version = 1;").unwrap();
+    let undo = "DROP INDEX answered_from_person; ALTER TABLE transfer DROP COLUMN person_to; DROP TABLE note; DROP TABLE drop_box; DROP TABLE people;
+        DROP TABLE push; DROP TABLE push_token; PRAGMA user_version = 1;";
+    records.execute_batch(undo).unwrap();
     let rows = |records: &rusqlite::Connection| {
         let count = |table: &str| records.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u32>(0)).unwrap();
         ["identity", "transfer", "part", "prekeys", "invite"].map(count)
@@ -569,6 +571,64 @@ async fn a_database_of_the_first_version_keeps_everything() {
     // So does a backup from then.
     let other = Folder::new("upgrade-backup");
     assert_eq!(care::restore(&other.0, &mut backup.as_slice()), Ok(1));
+}
+
+/// The records of a relay of v0.2, with everything as it was except for the dates, and the files that they are about.
+fn records_of_v02(folder: &Path, log: &IdentityLog) -> (rusqlite::Connection, [File; 4]) {
+    let records = rusqlite::Connection::open(folder.join("relay.sqlite")).unwrap();
+    records.execute_batch(include_str!("v0.2.sql")).unwrap();
+    // Made once, because the dates are also in the preamble, and so in part 0.
+    let files = [7, 8, 9, 10].map(|n| File::new(log, n, 1000));
+    for file in &files {
+        let id = file.upload.id().0;
+        let preamble = encode_preamble(&file.upload.preamble);
+        let end = file.upload.preamble.expires_at as i64;
+        records.execute("UPDATE transfer SET preamble = ?2, their_expiry = ?3, expires_at = ?3 WHERE id = ?1", (id, preamble, end)).unwrap();
+        records.execute("UPDATE part SET hash = ?2 WHERE transfer = ?1 AND number = 0", (id, file.part(0).hash)).unwrap();
+    }
+    records.execute("UPDATE transfer SET ended_at = ?1 WHERE ended_at IS NOT NULL", [now() as i64]).unwrap();
+    (records, files)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_of_v02_keeps_everything() {
+    let (folder, log) = (Folder::new("upgrade-v02"), two_devices());
+    let (records, [stored, unfinished, cancelled, answered]) = records_of_v02(&folder.0, &log);
+    let rows = |records: &rusqlite::Connection| {
+        let tables = ["identity", "transfer", "part", "prekeys", "invite", "push_token", "push"];
+        tables.map(|table| records.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u32>(0)).unwrap())
+    };
+    let before = rows(&records);
+    assert_eq!(before, [1, 4, 6, 0, 0, 1, 0]);
+    // The parts on disk are the ones that v0.2 wrote.
+    for (file, number) in [(&stored, 0), (&stored, 1), (&unfinished, 1)] {
+        let place = folder.0.join("transfers").join(hex(&file.upload.id().0));
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join(format!("{number}-{}", hex(&file.part(number).hash))), file.body(number)).unwrap();
+    }
+
+    let server = start(&folder.0).await;
+    assert_eq!(rows(&records), before);
+    let copy = rusqlite::Connection::open(folder.0.join("before-upgrade.sqlite")).unwrap();
+    assert_eq!((rows(&copy), copy.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()), (before, 2));
+
+    // A v0.2 app goes on as if nothing had happened.
+    let reply = server.signed(&log, 2, "GET", "/v1/inbox?after=0&wait=0", b"").await;
+    let inbox = decode_inbox(&reply.body).unwrap();
+    assert_eq!((inbox.waiting.as_slice(), &reply.body), ([stored.upload.id()].as_slice(), &encode_inbox(&inbox)));
+    assert_eq!(server.status(&log, &unfinished).await, RelayStatus::Uploading(vec![0]));
+    assert_eq!(server.status(&log, &cancelled).await, RelayStatus::Cancelled);
+    assert!(matches!(server.status(&log, &answered).await, RelayStatus::Answered(_)));
+    server.put(&unfinished, 0, unfinished.body(0)).await.is(201, "");
+    for file in [&stored, &unfinished] {
+        assert_eq!(server.signed(&log, 2, "GET", &format!("{}/offer", file.path()), b"").await.body, file.upload.offer);
+        assert_eq!(server.signed(&log, 2, "POST", &format!("{}/claim", file.path()), b"").await.status, 200);
+        assert_eq!(server.signed(&log, 2, "GET", &format!("{}/payload", file.path()), b"").await.body, file.bytes);
+        let receipt = file.upload.receipt(Outcome::Delivered, 2);
+        server.signed(&log, 2, "POST", &format!("{}/receipt", file.path()), &receipt).await.is(204, "");
+    }
+    // And its owner can now have people.
+    server.signed(&log, 1, "PUT", &format!("/v1/drops/{}", hex(&common::drop_id(100).0)), &encode_new_drop(&common::public(100))).await.is(204, "");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -90,6 +90,37 @@ fn a_relay_answers_requests_as_the_vectors_say() {
 }
 
 #[test]
+fn a_relay_knows_a_drops_key_as_the_vectors_say() {
+    let cases = cases("person-relay");
+    let new = cases.iter().find(|case| case["name"] == "a new drop").unwrap();
+    let drop = DropId(bytes(new, "drop").try_into().unwrap());
+    let mut asked = 0;
+    for case in &cases {
+        // Its own relay for each, as they all have the same nonce.
+        let (mut relay, _, session, _) = common::with_identity(&common::two_devices(), limits());
+        relay.make_drop(&session, drop, &bytes(new, "bytes")).unwrap();
+        let header = |name: &str| read_header(text(case, name)).unwrap();
+        match text(case, "what") {
+            "request" => {
+                let (method, path, body) = (text(case, "method"), text(case, "path"), bytes(case, "body"));
+                let answer = relay.check_visitor(&header("Bound-Drop"), method, path, &body, case["time"].as_u64().unwrap());
+                let expected = if case["valid"] == true { Ok(Visitor { drop }) } else { Err(Refusal::Unauthorized) };
+                assert_eq!(answer, expected, "{}", case["name"]);
+            }
+            "part" => {
+                // The signature is right, but the drop belongs to another identity than the file is for.
+                let (part, _) = decode_person_part(&header("Bound-Part")).unwrap();
+                let answer = relay.part_arrives(part.preamble.transfer, part.number, &header("Bound-Part"), NOW);
+                assert_eq!(answer, Err(Refusal::Forbidden), "{}", case["name"]);
+            }
+            _ => continue,
+        }
+        asked += 1;
+    }
+    assert_eq!(asked, 5);
+}
+
+#[test]
 fn a_relay_accepts_the_same_logs() {
     for case in cases("identity-log") {
         let log = decode_log(&bytes(&case, "log")).ok().and_then(|entries| IdentityLog::from_entries(entries).ok());

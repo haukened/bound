@@ -13,7 +13,7 @@ The first plan was a small service run by the publisher, which every relay could
 `bound-relay` sends pushes itself if its operator gives it a key. Without one it works as before, and makes no outgoing connections.
 
 - The publisher's relay has the key. Other relays don't offer push, unless their operators build and publish an app of their own.
-- Nothing asks for a push. The relay sends one because a file for that device is completely stored, and only an active device of the same owner can bring that about.
+- Nothing asks for a push. The relay sends one because a file for that device is completely stored, and only an active device of the same owner can bring that about. From v0.3, people the owner added can as well, [for a few files an hour](../relay.md#settings-for-people).
 - The notification is visible and says only "A file is waiting". It carries the transfer's random ID, so that the app can ask the relay about it and show more. Silent notifications aren't reliable enough: Apple [doesn't guarantee them](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app).
 
 ## Consequences

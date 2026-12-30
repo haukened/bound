@@ -172,6 +172,17 @@ class AppTestCase: XCTestCase {
 }
 
 extension AppTestCase {
+    /// Photos starts at the newest ones, so with many the first is above the screen.
+    func tapPhotos(_ count: Int, in photos: XCUIApplication) {
+        let all = photos.images.matching(identifier: "PXGGridLayout-Info")
+        var shown: [XCUIElement] = []
+        wait(for: "photos to choose from") {
+            shown = all.allElementsBoundByIndex.filter(\.isHittable)
+            return shown.count >= count
+        }
+        for photo in shown.prefix(count) { photo.tap() }
+    }
+
     /// Home, below the sheet, has a button with the same name.
     func send() {
         app.buttons.matching(identifier: "Send").allElementsBoundByIndex.last { $0.isHittable }!.tap()

@@ -17,6 +17,8 @@ services:
       BOUND_TRUSTED_PROXIES: 172.30.30.2,fd30:30::2
       BOUND_IDENTITY_QUOTA: ${BOUND_IDENTITY_QUOTA:-20GB}
       BOUND_MIN_FREE_DISK: ${BOUND_MIN_FREE_DISK:-5GB}
+      # Whether other people can send you files through this relay. You add them in the app.
+      BOUND_PEOPLE: ${BOUND_PEOPLE:-on}
       # Push needs four more settings and a key from Apple. They go into compose.override.yaml, as
       # docs/running-a-relay.md says. Without them the relay connects to nothing.
     volumes: ["relay:/data"]
