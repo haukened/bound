@@ -90,7 +90,7 @@ fn policy_counts_at_both_ends() {
         let log = restricted(policy);
         let (mut relay, ..) = with_identity(&log, limits());
         let mut upload = Upload::to(&log, 7, 1, 3);
-        upload.preamble.sender = id(2);
+        upload.preamble.sender = id(2).into();
         let refused = relay.part_arrives(upload.id(), 0, &Upload::header(&upload.part(0), 2), NOW);
         assert_eq!(refused, Err(Refusal::Forbidden));
     }

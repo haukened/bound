@@ -184,7 +184,7 @@ fn one_busy_device_doesnt_hold_up_others() {
     relay.pushed(&push, PushAnswer::TooMany, NOW).unwrap();
     assert_eq!(waits(&mut relay, NOW), Some(NOW + 30));
     let mut preamble = Upload::to(&two_devices(), 8, MIB, 1).preamble;
-    preamble.sender = id(1);
+    preamble.sender = id(1).into();
     let upload = Upload::with(preamble, 1);
     upload.send(&mut relay, &disk, 0, NOW).unwrap();
     upload.send(&mut relay, &disk, 1, NOW).unwrap();

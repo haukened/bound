@@ -429,7 +429,7 @@ async fn slow_senders_cant_keep_the_relay_busy() {
 
     let file = File::new(&log, 7, 50_000);
     let mut theirs = file.part(1);
-    theirs.preamble.sender = common::id(2);
+    theirs.preamble.sender = common::id(2).into();
     let removed = write_header(&encode_upload_part(&theirs, &sign_with(6, &part_to_sign(&theirs))));
     let mut open = Vec::new();
     for _ in 0..40 {

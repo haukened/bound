@@ -2,7 +2,7 @@
 use alloc::{string::String, vec::Vec};
 use core::num::NonZeroU64;
 
-use crate::{DeviceId, EntryHash, PublicKey, Signature};
+use crate::{DeviceId, DropId, EntryHash, PublicKey, Signature};
 
 /// How much of the file each encrypted chunk holds. Only the last holds less.
 pub const CHUNK_BYTES: u64 = 1024 * 1024;
@@ -20,13 +20,54 @@ pub struct TransferId(pub [u8; 16]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PrekeyId(pub [u8; 16]);
 
+/// Who sends a transfer, as far as a relay may know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// Another of the owner's devices.
+    Device(DeviceId),
+    /// Whoever was given this drop, which is one other person. Only the manifest says which device.
+    Drop(DropId),
+}
+
+impl Sender {
+    /// The owner's device, unless it's another person.
+    pub fn device(self) -> Option<DeviceId> {
+        match self {
+            Self::Device(device) => Some(device),
+            Self::Drop(_) => None,
+        }
+    }
+
+    /// The ID, whichever it is.
+    pub fn bytes(self) -> [u8; 32] {
+        match self {
+            Self::Device(DeviceId(id)) | Self::Drop(DropId(id)) => id,
+        }
+    }
+}
+
+impl From<DeviceId> for Sender {
+    fn from(device: DeviceId) -> Self {
+        Self::Device(device)
+    }
+}
+
+/// Which device of which person sends a file. Only the recipient can read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SentBy {
+    /// The person's identity.
+    pub identity: EntryHash,
+    /// The device, which signs for it.
+    pub device: DeviceId,
+}
+
 /// The part of a transfer that a relay can read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preamble {
     /// The transfer.
     pub transfer: TransferId,
-    /// The device that sends it.
-    pub sender: DeviceId,
+    /// Who sends it.
+    pub sender: Sender,
     /// The identity it's for.
     pub recipient: EntryHash,
     /// When it ends, in seconds since 1970.

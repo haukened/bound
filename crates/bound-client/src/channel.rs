@@ -17,6 +17,7 @@ pub struct Channel {
     outgoing: Direction,
     incoming: Direction,
     sent: Vec<Vec<u8>>,
+    binding: [u8; 32],
 }
 
 /// Which end of the channel this device has.
@@ -46,11 +47,13 @@ impl Channel {
         };
         let from_showing = direction(b"bound/v1/pairing/showing/key", b"bound/v1/pairing/showing/nonce")?;
         let from_joining = direction(b"bound/v1/pairing/joining/key", b"bound/v1/pairing/joining/nonce")?;
+        let mut binding = [0; 32];
+        export(b"bound/v1/person/binding", &mut binding)?;
         let (outgoing, incoming) = match end {
             End::Showing => (from_showing, from_joining),
             End::Joining => (from_joining, from_showing),
         };
-        Ok(Self { outgoing, incoming, sent: Vec::new() })
+        Ok(Self { outgoing, incoming, sent: Vec::new(), binding })
     }
 
     /// Encrypts the next message. Keeps a copy in case it must be sent again.
@@ -78,6 +81,12 @@ impl Channel {
         }
         self.incoming.next = number.checked_add(1).ok_or(Refused)?;
         Ok(Some(message))
+    }
+
+    /// What only the two ends of this channel know, and no other channel has. A signature over it
+    /// can't be used anywhere else.
+    pub fn binding(&self) -> &[u8; 32] {
+        &self.binding
     }
 
     /// Everything sent so far, in order.

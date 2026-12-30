@@ -53,7 +53,17 @@ class TwoDevicesTestCase: XCTestCase {
         FolderInbox.settings.removePersistentDomain(forName: "us.hauken.bound.\(profile!)")
         try? FileManager.default.removeItem(at: FolderInbox.usual)
         let folders = try FileManager.default.contentsOfDirectory(at: .applicationSupportDirectory, includingPropertiesForKeys: nil)
-        for folder in folders where folder.lastPathComponent.hasPrefix("Bound-\(profile!)") { try FileManager.default.removeItem(at: folder) }
+        for folder in folders where folder.lastPathComponent.hasPrefix("Bound-\(profile!)") { try await remove(folder) }
+    }
+
+    /// What was going on ends soon after the app lets go of it. If a file is made meanwhile, macOS says
+    /// that the folder can't be removed.
+    private func remove(_ folder: URL) async throws {
+        for _ in 0..<50 {
+            if (try? FileManager.default.removeItem(at: folder)) != nil { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try FileManager.default.removeItem(at: folder)
     }
 
     @nonobjc func wait(for what: String, seconds: Int = 30, line: UInt = #line, _ isDone: () -> Bool) async throws {

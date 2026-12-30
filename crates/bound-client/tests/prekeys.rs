@@ -17,7 +17,7 @@ fn id(n: u8) -> DeviceId {
 fn preamble() -> Preamble {
     Preamble {
         transfer: TransferId([1; 16]),
-        sender: id(1),
+        sender: id(1).into(),
         recipient: EntryHash([2; 32]),
         expires_at: 1_800_000_000,
         payload_bytes: 16,

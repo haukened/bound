@@ -10,8 +10,14 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `identity-secrets.json` | Recovery words to keys, keys from an owner secret, sealed names and relay, and a secret sealed for a device's agreement key |
 | `enrollment.json` | Messages for adding a device |
 | `pairing-code.json` | QR codes |
-| `pairing-channel.json` | The channel after a QR code |
-| `typed-code.json` | The channel after a typed code |
+| `pairing-channel.json` | The channel after a QR code. `binding` is only for people |
+| `typed-code.json` | The channel after a typed code. `binding` is only for people |
+| `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
+| `person-note.json` | A drop's ID, fallbacks, notes and sealed notes. See below |
+| `person-list.json` | The list of people. See below |
+| `person-nearby.json` | Whether `txt`, next to the name `name_on_network`, is from the identity `advertiser` at the time `now`, with the `nearby_key` it made. And the proofs over that key before TLS |
+| `person-relay.json` | Requests with a drop's key, and what a relay and a device say about people. `what` says which body `bytes` is |
+| `person-lan.json` | Messages 12 to 15 on a direct connection. `what` is the type, and `bytes` the body |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
@@ -28,7 +34,19 @@ Byte `i` of each file is `i` modulo 251.
 3. Open the manifest, check its signature with `sender_signing_key`, and compare its fields.
 4. Encrypt the file with `file_key`. `chunk_hashes` has the SHA-256 of each encrypted chunk with its tag. If there's only one, `payload` is the chunk itself.
 
+A case called "for a person" is a file from another person, with version 2. It has the same steps, with these differences. `recipient` is the reader's identity, and `drop` is the one that it gave to the person whose log is `sender_log`. The signature is by `sender_device`, which must be active in that log. It's named in the manifest, after that person's identity.
+
 In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arrive, in this order. `refused_at` is the step that must fail: `offer`, `wrapped key`, `manifest` or `chunks`. A file that ends early fails at `chunks`.
+
+## Notes
+
+`note` is `[contents, signature]`. Read it as the identity `reader` that knows `known_log` of the writer. `log_head` is the newest entry known afterwards. A `sealed_note` was left at `drop`. Each of the `agreement_private_keys` opens it and gives `note`.
+
+## The list of people
+
+- With `sealed`: decrypt it with `owner_secret`, whose number is `secret_number`. That gives `list`, after the padding.
+- With `owner_log`: decode `list`, and check who signed its parts. `counts` is the list without those that don't count. Without `counts`, all do.
+- With `lists`: merge them in any order, which gives `merged`. Not every signature in them needs to be checked for that.
 
 ## Requests to a relay
 

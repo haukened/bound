@@ -22,6 +22,7 @@
      "answer": "04d840b9c027417c87719b6ee87cf528faec9fdb4c5241948f7889f819974314bcc8a221649b87a58ec94dc96d8e3f9f319dfef0ed2156ac02d5bd35fa15b1bf676017b4bb76550e23c88e43d23d1aee279a5cb7edd771f91200b1a8e56bda0ae2",
      "proof": "66012411b7c4cc0fe47e3ec5ecb2e5e38dce8a2d260c3a82b50e950c63c1acde",
      "typing_says": "6f6e65", "typing_sends": "00000000b9274df661206ad81877820af93bb433a2c933",
-     "showing_says": "74776f", "showing_sends": "0000000087cae93153c8bca86c5dca8bc4dac3f1aa4a56"}
+     "showing_says": "74776f", "showing_sends": "0000000087cae93153c8bca86c5dca8bc4dac3f1aa4a56",
+     "binding": "8260c11da4fa46f53845f70b9257f98e42975e00771a3541f0c2a691805cc2f7"}
   ]
 }

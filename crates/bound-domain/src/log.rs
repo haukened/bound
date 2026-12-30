@@ -260,6 +260,17 @@ impl IdentityLog {
         adopted
     }
 
+    /// Entries that both copies have can differ in their signatures. Takes the ones that rank higher,
+    /// the recovery key's first, so that both come out the same.
+    pub(crate) fn agree_on_signatures(&mut self, other: &Self) {
+        let rank = |entry: &Entry| (entry.overrules(), entry.signatures().iter().map(|s| (s.by, s.signature.0)).collect::<Vec<_>>());
+        for (ours, theirs) in self.entries.iter_mut().zip(&other.entries).take_while(|(a, b)| a.hash() == b.hash()) {
+            if rank(theirs) > rank(ours) {
+                *ours = theirs.clone();
+            }
+        }
+    }
+
     /// The identity's permanent ID.
     pub fn id(&self) -> EntryHash {
         self.entries.first().map_or(EntryHash::NONE, Entry::hash)

@@ -384,7 +384,7 @@ impl RelayStore for SqliteStore {
             end.as_ref().map(|end| signed(end.at)),
             ending,
             receipt,
-            preamble.sender.0,
+            preamble.sender.bytes(),
         ];
         change.execute(sql, values).map_err(failed)?;
         for part in parts {

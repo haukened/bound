@@ -271,7 +271,8 @@ impl Running {
             return Ok(Vec::new());
         }
         let state = known.as_ref().map(|known| known.state);
-        match (bound_client::on_offer(&self.log, self.me, offer.preamble.sender, &offer, state, unix_now()), known) {
+        let Some(sender) = offer.preamble.sender.device() else { return Ok(Vec::new()) };
+        match (bound_client::on_offer(&self.log, self.me, sender, &offer, state, unix_now()), known) {
             (OnOffer::Ignore, _) => Ok(Vec::new()),
             (OnOffer::Repeat, Some(known)) => self.repeat(&known),
             (answer, known) => {

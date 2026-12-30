@@ -2,12 +2,15 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 
-use bound_domain::{DeviceId, EntryHash, Manifest, Preamble, PrekeyId, Signature, TransferId, WrappedKey};
+use bound_domain::{DeviceId, DropId, EntryHash, Manifest, Preamble, PrekeyId, Sender, SentBy, Signature, TransferId, WrappedKey};
 use minicbor::Decoder;
 
 use crate::cbor::{Malformed, encode, exact, expect_array};
 
+/// Between devices of one owner.
 const VERSION: u8 = 1;
+/// From one person to another.
+const PERSON_VERSION: u8 = 2;
 /// HPKE with P-256, HKDF-SHA256 and AES-256-GCM, then AES-256-GCM chunks.
 const SUITE: u8 = 1;
 /// The recipient is one device. 1 is reserved for a key that all of a person's devices share.
@@ -25,18 +28,31 @@ const PADDING: usize = 1024;
 
 /// Encodes what comes first in a transfer.
 pub fn encode_preamble(preamble: &Preamble) -> Vec<u8> {
+    let (version, sender) = match &preamble.sender {
+        Sender::Device(device) => (VERSION, &device.0),
+        Sender::Drop(drop) => (PERSON_VERSION, &drop.0),
+    };
     encode(|e| {
-        e.array(9)?.u8(VERSION)?.u8(SUITE)?.bytes(&preamble.transfer.0)?.bytes(&preamble.sender.0)?;
+        e.array(9)?.u8(version)?.u8(SUITE)?.bytes(&preamble.transfer.0)?.bytes(sender)?;
         e.bytes(&preamble.recipient.0)?.u64(preamble.expires_at)?.u64(preamble.payload_bytes)?;
         e.u32(preamble.manifest_bytes)?.u64(preamble.part_bytes.get())?.ok()
     })
 }
 
-/// Decodes a preamble.
+/// Decodes the preamble of a transfer between an owner's devices.
 pub fn decode_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
+    read_preamble(bytes, VERSION, |sender| Sender::Device(DeviceId(sender)))
+}
+
+/// Decodes the preamble of a transfer from another person.
+pub fn decode_person_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
+    read_preamble(bytes, PERSON_VERSION, |sender| Sender::Drop(DropId(sender)))
+}
+
+fn read_preamble(bytes: &[u8], version: u8, sender: fn([u8; 32]) -> Sender) -> Result<Preamble, Malformed> {
     let d = &mut Decoder::new(bytes);
     let length = d.array()?;
-    if (d.u8()?, d.u8()?) != (VERSION, SUITE) {
+    if (d.u8()?, d.u8()?) != (version, SUITE) {
         return Err(Malformed::UnknownVersion);
     }
     if length != Some(9) {
@@ -44,7 +60,7 @@ pub fn decode_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
     }
     let preamble = Preamble {
         transfer: TransferId(exact(d.bytes()?)?),
-        sender: DeviceId(exact(d.bytes()?)?),
+        sender: sender(exact(d.bytes()?)?),
         recipient: EntryHash(exact(d.bytes()?)?),
         expires_at: d.u64()?,
         payload_bytes: d.u64()?,
@@ -86,6 +102,15 @@ pub fn decode_wrapped_keys(bytes: &[u8]) -> Result<Vec<WrappedKey>, Malformed> {
 
 /// Encodes what the sender signs about the file.
 pub fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, Malformed> {
+    write_manifest(manifest, None)
+}
+
+/// Encodes what the sender signs about a file for another person.
+pub fn encode_person_manifest(manifest: &Manifest, by: &SentBy) -> Result<Vec<u8>, Malformed> {
+    write_manifest(manifest, Some(by))
+}
+
+fn write_manifest(manifest: &Manifest, by: Option<&SentBy>) -> Result<Vec<u8>, Malformed> {
     let thumbnail = manifest.thumbnail.as_deref();
     if manifest.name.len() > MAX_FILE_NAME_BYTES
         || manifest.media_type.len() > MAX_MEDIA_TYPE_BYTES
@@ -94,11 +119,12 @@ pub fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, Malformed> {
         return Err(Malformed::TooLarge);
     }
     Ok(encode(|e| {
-        e.array(5)?.str(&manifest.name)?.str(&manifest.media_type)?.u64(manifest.size)?.bytes(&manifest.hash)?;
+        e.array(if by.is_some() { 7 } else { 5 })?.str(&manifest.name)?.str(&manifest.media_type)?.u64(manifest.size)?.bytes(&manifest.hash)?;
         match thumbnail {
-            Some(picture) => e.bytes(picture)?.ok(),
-            None => e.null()?.ok(),
-        }
+            Some(picture) => e.bytes(picture)?,
+            None => e.null()?,
+        };
+        by.map_or(Ok(()), |by| e.bytes(&by.identity.0)?.bytes(&by.device.0)?.ok())
     }))
 }
 
@@ -106,6 +132,20 @@ pub fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, Malformed> {
 pub fn decode_manifest(bytes: &[u8]) -> Result<Manifest, Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 5)?;
+    let manifest = read_manifest(d)?;
+    if encode_manifest(&manifest)? == bytes { Ok(manifest) } else { Err(Malformed::NotCanonical) }
+}
+
+/// Decodes what another person signed about a file.
+pub fn decode_person_manifest(bytes: &[u8]) -> Result<(Manifest, SentBy), Malformed> {
+    let d = &mut Decoder::new(bytes);
+    expect_array(d, 7)?;
+    let manifest = read_manifest(d)?;
+    let by = SentBy { identity: EntryHash(exact(d.bytes()?)?), device: DeviceId(exact(d.bytes()?)?) };
+    if encode_person_manifest(&manifest, &by)? == bytes { Ok((manifest, by)) } else { Err(Malformed::NotCanonical) }
+}
+
+fn read_manifest(d: &mut Decoder) -> Result<Manifest, Malformed> {
     let (name, media_type): (String, String) = (d.str()?.into(), d.str()?.into());
     let (size, hash) = (d.u64()?, exact(d.bytes()?)?);
     let thumbnail = if d.datatype()? == minicbor::data::Type::Null {
@@ -114,8 +154,7 @@ pub fn decode_manifest(bytes: &[u8]) -> Result<Manifest, Malformed> {
     } else {
         Some(d.bytes()?.into())
     };
-    let manifest = Manifest { name, media_type, size, hash, thumbnail };
-    if encode_manifest(&manifest)? == bytes { Ok(manifest) } else { Err(Malformed::NotCanonical) }
+    Ok(Manifest { name, media_type, size, hash, thumbnail })
 }
 
 /// How long a manifest is once it's signed and padded, given its encoded length.

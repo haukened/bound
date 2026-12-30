@@ -170,3 +170,41 @@ fn names_are_made_safe() {
     assert_eq!(numbered_file_name("Photo.heic", 2), "Photo (2).heic");
     assert_eq!(numbered_file_name("README", 3), "README (3)");
 }
+
+/// Sam sends to Ana, who has a phone and a tablet. The Mac may not receive.
+#[test]
+fn a_file_for_a_person_goes_to_every_device_that_can_open_it() {
+    use std::collections::BTreeMap;
+    let (sam, mut ana) = (common::log_of(&[31, 34], 9), start());
+    let policy = Policy { may_receive: false, ..Policy::UNRESTRICTED };
+    let limit = |log: &mut IdentityLog, by: u8, device: u8, policy| common::append(log, Change::SetPolicy { device: id(device), policy }, &[by]);
+    limit(&mut ana, PHONE, MAC, policy);
+    let drop = DropId([7; 32]);
+    let secret = prekey();
+    let some = |devices: &[u8]| -> BTreeMap<DeviceId, Prekey> { devices.iter().map(|one| (id(*one), secret.public().unwrap())).collect() };
+    let start = |sam: &IdentityLog, by: u8, ana: &IdentityLog, devices: &[u8]| {
+        Sealing::for_person(sam, id(by), (drop, ana), &some(devices), info(1), NOW, &mut rng()).map(|sealing| (sealing.transfer(), sealing))
+    };
+    let mut sealing = start(&sam, 31, &ana, &[PHONE, MAC, TABLET, 99]).unwrap().1;
+    sealing.seal(&[1]).unwrap();
+    let signature = sign(31, &sealing.to_sign().unwrap());
+    let offer = sealing.finish(&signature).unwrap();
+    let mut expected = vec![id(PHONE), id(TABLET)];
+    expected.sort();
+    assert_eq!(offer.keys.iter().map(|key| key.device).collect::<Vec<_>>(), expected);
+    assert_eq!(bound_wire::decode_person_offer(&encode_offer(&offer)), Ok(offer.clone()));
+    assert_eq!(on_offer(&ana, id(PHONE), id(31), &offer, None, NOW), OnOffer::Ignore, "it isn't from an own device");
+
+    // A receipt by any of her devices is checked against her log.
+    let (receipt, to_sign) = write_receipt(&offer, id(TABLET), Outcome::Delivered, NOW);
+    let signed = encode_signed_receipt(&receipt, &sign(TABLET, &to_sign));
+    assert!(read_receipt(&ana, &offer, &signed).is_ok() && read_receipt(&sam, &offer, &signed).is_err());
+
+    let refused = |result: Result<(TransferId, Sealing), CannotSend>| result.err().unwrap();
+    assert_eq!(refused(start(&sam, 31, &ana, &[MAC, 99])), CannotSend::NoPrekeys);
+    assert_eq!(refused(start(&sam, 99, &ana, &[PHONE])), CannotSend::NotAllowed);
+    assert_eq!(refused(start(&ana, PHONE, &ana, &[PHONE])), CannotSend::NotAllowed, "to herself");
+    let mut limited = sam.clone();
+    limit(&mut limited, 31, 34, Policy { may_send: false, ..Policy::UNRESTRICTED });
+    assert_eq!(refused(start(&limited, 34, &ana, &[PHONE])), CannotSend::NotAllowed);
+}

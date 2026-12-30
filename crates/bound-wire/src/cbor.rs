@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use core::convert::Infallible;
 
-use bound_domain::PublicKey;
+use bound_domain::{DeviceName, PublicKey};
 use minicbor::{Decoder, Encoder};
 
 /// The bytes aren't a valid value of the expected kind.
@@ -36,6 +36,10 @@ pub(crate) fn encode(write: impl FnOnce(&mut Writer) -> Written) -> Vec<u8> {
 
 pub(crate) fn read_key(d: &mut Decoder) -> Result<PublicKey, Malformed> {
     PublicKey::from_compressed(exact(d.bytes()?)?).map_err(|_| Malformed::Invalid)
+}
+
+pub(crate) fn read_name(d: &mut Decoder) -> Result<DeviceName, Malformed> {
+    DeviceName::new(d.str()?).ok_or(Malformed::Invalid)
 }
 
 pub(crate) fn expect_array(d: &mut Decoder, length: u64) -> Result<(), Malformed> {
