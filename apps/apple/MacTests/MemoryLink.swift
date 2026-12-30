@@ -8,6 +8,8 @@ final class MemoryNetwork {
     fileprivate var lastNumber: UInt64 = 0
     /// Loses what a device sends next, and soon breaks that connection. Then it's `false` again.
     var breaksNext = false
+    /// How long everything on a connection takes. Names are always known at once.
+    var delay: Duration = .zero
     /// Everything that was ever advertised, oldest first.
     fileprivate(set) var advertised: [AdvertisedName] = []
     var connections: Int { links.values.map(\.others.count).reduce(0, +) / 2 }
@@ -35,6 +37,10 @@ private final class MemoryLink: Link {
 
     /// Later, but in order, as a network would.
     func tell(_ event: NearbyLink.Event) {
+        if case .connection = event, network.delay > .zero {
+            let time = DispatchTime.now() + .milliseconds(Int(network.delay / .milliseconds(1)))
+            return DispatchQueue.main.asyncAfter(deadline: time) { MainActor.assumeIsolated { self.handle(event) } }
+        }
         DispatchQueue.main.async { MainActor.assumeIsolated { self.handle(event) } }
     }
 

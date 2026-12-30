@@ -407,7 +407,8 @@ final class Nearby {
 
     private func knows(_ other: OtherSide, on number: UInt64) {
         sessions[number]?.other = other
-        if let name = sessions[number]?.name { tried[name] = other }
+        // It can be gone from the network by now. Then nothing would take it out again.
+        if let name = sessions[number]?.name, names[name] != nil { tried[name] = other }
         update()
     }
 
