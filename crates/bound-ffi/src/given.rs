@@ -1,0 +1,94 @@
+//! Which device of a person gets a file that all of them were offered.
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use bound_domain::{DeviceId, TransferId};
+
+/// How long a file stays with the device that took it once their connection is lost.
+const HELD: Duration = Duration::from_secs(60);
+
+/// The devices that accepted first. Only while the app runs, because so do the connections.
+#[derive(Default)]
+pub(crate) struct Given {
+    holders: BTreeMap<TransferId, Holder>,
+    changes: u64,
+}
+
+struct Holder {
+    device: DeviceId,
+    /// The number of the connection.
+    connection: u64,
+    lost: Option<Instant>,
+}
+
+impl Given {
+    /// Gives the file to this device, unless another has it.
+    pub fn give(&mut self, id: TransferId, device: DeviceId, connection: u64, now: Instant) -> bool {
+        if self.is_with_another(id, device, now) {
+            return false;
+        }
+        self.holders.insert(id, Holder { device, connection, lost: None });
+        self.changes += 1;
+        true
+    }
+
+    /// Whether another device has the file, or may still come back for it.
+    pub fn is_with_another(&mut self, id: TransferId, device: DeviceId, now: Instant) -> bool {
+        self.let_go(now);
+        self.holders.get(&id).is_some_and(|holder| holder.device != device)
+    }
+
+    /// The file is over, or the device that had it can't save it.
+    pub fn release(&mut self, id: TransferId) {
+        self.holders.remove(&id);
+        self.changes += 1;
+    }
+
+    /// A connection ended.
+    pub fn lost(&mut self, connection: u64, now: Instant) {
+        for holder in self.holders.values_mut().filter(|holder| holder.connection == connection && holder.lost.is_none()) {
+            holder.lost = Some(now);
+        }
+    }
+
+    /// Goes up whenever a file came to a device or became free.
+    pub fn changes(&mut self, now: Instant) -> u64 {
+        self.let_go(now);
+        self.changes
+    }
+
+    fn let_go(&mut self, now: Instant) {
+        let before = self.holders.len();
+        self.holders.retain(|_, holder| holder.lost.is_none_or(|lost| now.saturating_duration_since(lost) < HELD));
+        self.changes += (before - self.holders.len()) as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_with_the_first_until_it_is_gone_for_a_minute() {
+        let (id, phone, mac, start) = (TransferId([1; 16]), DeviceId([1; 32]), DeviceId([2; 32]), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut given = Given::default();
+        assert!(given.give(id, phone, 1, at(0)));
+        assert!(!given.give(id, mac, 2, at(500)), "however long it takes");
+        assert!(given.give(id, phone, 3, at(500)), "over another connection");
+
+        given.lost(1, at(500));
+        given.lost(3, at(510));
+        given.lost(3, at(550));
+        let before = given.changes(at(569));
+        assert!(!given.give(id, mac, 2, at(569)));
+        assert!(given.changes(at(570)) > before);
+        assert!(given.give(id, mac, 2, at(570)));
+        assert!(!given.give(id, phone, 4, at(570)));
+
+        given.release(id);
+        assert!(given.give(id, phone, 4, at(571)));
+    }
+}

@@ -493,7 +493,7 @@ signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of
 - `number` goes up with every note of a device. Older ones are ignored. The nearby number is one of [these](#numbers).
 - **Notes from different devices** of a person can name different drops. A new drop always comes with a new nearby key, so the drop in the note with the highest nearby number counts. With the same number, the note with the later `time` does, because then only the relay's address can differ. Apart from that, `time` is only for display.
 - **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key in its 33-byte form.
-- **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback` and their bytes, and replaced and destroyed like the others.
+- **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. A note that goes over a direct connection, or to somebody who's being added, has at most the one for the device on the other side, because no other device gets to read it. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback` and their bytes, and replaced and destroyed like the others.
 - A note has at most one batch for each device of the reader and one fallback for each device of the writer, both in order of the devices' IDs and at most 32. The batches are of the device that wrote the note. A fallback of a device that was removed is ignored, and one with a wrong signature or for another reader spoils the note.
 - `seen` tells the reader which of its removals and new keys have arrived.
 - A log of over 512 KiB is left out. It then only travels directly, in `log_entries` runs before the note.
@@ -573,6 +573,8 @@ tag = the first 8 bytes of HMAC-SHA-256(nearby key,
 - A device that recognizes a tag connects, and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown.
 - TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.
+- A note has keys in it, so a device sends its own only once the other's device is in that log. If it isn't there yet, the device sends just its owner's log, as `log_entries` without a note, and the note as soon as the other's log or note shows that the device belongs to them. Otherwise two new devices would wait for each other. If the log says that the device was removed, the connection ends at once.
+- If the owner doesn't want to be seen by people nearby, a device advertises only random tags, accepts no proofs of nearby keys, and doesn't look for people either.
 
 **Messages.** `log_entries`, `offer`, `accept`, `chunk`, `receipt` and `cancel` are as in [LAN](#lan). New:
 

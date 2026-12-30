@@ -1,17 +1,20 @@
 //! Sending and receiving files on one connection.
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use bound_client::{AtRelay, Direction, Offer, OnOffer, Opened, PrekeySecret, Transfer, TransferStore};
-use bound_domain::{CHUNK_BYTES, DeviceId, Outcome, Problem, TransferId, TransferState, chunks};
+use bound_client::{AtRelay, Direction, Keeper, Offer, OnOffer, Opened, Other, PeopleStore, PrekeySecret, Transfer, TransferStore};
+use bound_domain::{CHUNK_BYTES, DeviceId, DropId, EntryHash, IdentityLog, Outcome, Problem, TransferId, TransferState, chunks};
 use bound_lan::{Session, Step};
 use bound_store::{FileError, PartialFile};
 
 use crate::{
-    BoundError, DeviceSigner, NearbyStep, Transfers,
+    BoundError, DeviceSigner, NearbyStep, OpenedFileKey, Transfers,
     transfers::{Claim, TakenIn, sealed_key, write_receipt},
 };
 
@@ -25,7 +28,7 @@ pub struct SealedFileKey {
     pub transfer: Vec<u8>,
     /// The device that sends it. Only its prekeys can fit.
     pub sender: Vec<u8>,
-    /// The ID of the prekey that's needed too, for `find_prekey`.
+    /// The ID of the prekey that's needed too, for `find_prekey`. Not if it's from a person.
     pub prekey: Vec<u8>,
     /// The HPKE key share, 65 bytes.
     pub encapsulated_key: Vec<u8>,
@@ -33,6 +36,10 @@ pub struct SealedFileKey {
     pub ciphertext: Vec<u8>,
     /// The HPKE associated data.
     pub context: Vec<u8>,
+    /// Whether another person sends it. Then the prekey isn't in the keychain: leave
+    /// `OpenedFileKey::prekey` empty, and Bound finds it.
+    #[uniffi(default = false)]
+    pub is_from_person: bool,
 }
 
 /// What came of putting a file where it belongs.
@@ -46,8 +53,27 @@ pub enum PlaceResult {
     Unavailable,
 }
 
+/// The person on the other side of a connection, once their device and note were checked.
+pub(crate) struct Friend {
+    pub id: EntryHash,
+    /// Their log.
+    pub log: IdentityLog,
+    /// The drops that only they were given.
+    pub drops: Vec<DropId>,
+    /// This device.
+    pub keeper: Keeper,
+}
+
+/// Tells connections apart, for [`crate::given::Given`].
+static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+
 /// What a connection knows about files.
 pub(crate) struct Exchange {
+    /// `None` if the other side is one of the owner's devices.
+    pub friend: Option<Friend>,
+    number: u64,
+    /// The news that this connection has passed on.
+    heard: Option<(u64, u64)>,
     transfers: Arc<Transfers>,
     signer: Arc<dyn DeviceSigner>,
     me: DeviceId,
@@ -82,6 +108,9 @@ struct Incoming {
 impl Exchange {
     pub fn new(transfers: Arc<Transfers>, signer: Arc<dyn DeviceSigner>, me: DeviceId) -> Self {
         Self {
+            friend: None,
+            number: CONNECTIONS.fetch_add(1, Ordering::Relaxed),
+            heard: None,
             transfers,
             signer,
             me,
@@ -102,6 +131,15 @@ impl Exchange {
         self.sending = None;
         self.arriving = None;
         self.queue.clear();
+        self.transfers.given().lost(self.number, Instant::now());
+    }
+
+    /// Tells a person's device what happened to files on other connections.
+    pub fn pass_on(&mut self, session: &mut Session, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
+        if self.friend.is_none() || !session.is_ready() || self.heard == Some(self.transfers.news()) {
+            return Ok(Vec::new());
+        }
+        self.update(session, now)
     }
 
     /// Says and asks for whatever is new since last time.
@@ -110,15 +148,27 @@ impl Exchange {
         if self.is_in_conflict(session)? {
             return Ok(Vec::new());
         }
-        let all = self.transfers.store.lock().transfers()?;
+        if self.friend.is_some() {
+            self.heard = Some(self.transfers.news());
+        }
+        let mut all = self.transfers.store.lock().transfers()?;
+        all.retain(|transfer| self.is_with(transfer, other));
         let mut steps = Vec::new();
         // Oldest first.
-        for transfer in all.iter().rev().filter(|transfer| transfer.other == other) {
+        for transfer in all.iter().rev() {
             let id = transfer.id;
             let is_late = bound_client::has_expired(transfer.expires_at, now);
+            if transfer.direction == Direction::Sending && self.friend.is_some() && !is_late {
+                steps.extend(self.tell_about_others(session, transfer, other)?);
+                if transfer.state == TransferState::Waiting && self.transfers.given().is_with_another(id, other, Instant::now()) {
+                    continue;
+                }
+            }
             match (transfer.direction, transfer.state) {
                 (Direction::Sending, TransferState::Waiting) if !is_late && !self.offered.contains(&id) => {
-                    if let Some(offer) = self.transfers.offer(transfer)? {
+                    // A device that a person added later has no key to this file.
+                    let is_for_it = |offer: &Offer| bound_client::wrapped_for(offer, other).is_some();
+                    if let Some(offer) = self.transfers.offer(transfer)?.filter(is_for_it) {
                         self.offered.insert(id);
                         steps.extend(session.offer(&offer).into_iter().filter_map(plain));
                     }
@@ -127,7 +177,7 @@ impl Exchange {
                     self.sending = self.sending.take().filter(|sending| sending.id != id);
                     steps.extend(session.cancel(id).into_iter().filter_map(plain));
                 }
-                (Direction::Receiving, TransferState::Accepted) if !is_late => steps.extend(self.open(id)),
+                (Direction::Receiving, TransferState::Accepted) if !is_late && !transfer.is_taken => steps.extend(self.open(id, other)),
                 (Direction::Receiving, TransferState::Declined) if self.offers.remove(&id).is_some() => {
                     let is_halfway = self.drop_incoming(id);
                     steps.extend(self.repeat_receipt(session, transfer, is_halfway)?);
@@ -137,6 +187,33 @@ impl Exchange {
         }
         steps.extend(self.start_next(session, now));
         Ok(steps)
+    }
+
+    /// Tells one of a person's devices what another one did with a file that this device sends.
+    fn tell_about_others(&mut self, session: &mut Session, transfer: &Transfer, other: DeviceId) -> Result<Vec<NearbyStep>, BoundError> {
+        let id = transfer.id;
+        let steps = match transfer.state {
+            // If it becomes free, it's offered again.
+            TransferState::Waiting if self.transfers.given().is_with_another(id, other, Instant::now()) => {
+                if self.offered.remove(&id) {
+                    session.taken(id)
+                } else {
+                    Vec::new()
+                }
+            }
+            TransferState::Delivered | TransferState::Declined => {
+                let receipt = self.transfers.store.lock().receipt(Direction::Sending, id)?;
+                let is_by_another = receipt.and_then(|receipt| bound_client::receipt_device(&receipt)).is_some_and(|device| device != other);
+                match transfer.state {
+                    _ if !is_by_another || !self.cancelled.insert(id) => Vec::new(),
+                    TransferState::Delivered => session.taken(id),
+                    // The file is gone here. A device that has saved it says so, and then it was delivered.
+                    _ => session.cancel(id),
+                }
+            }
+            _ => Vec::new(),
+        };
+        Ok(steps.into_iter().filter_map(plain).collect())
     }
 
     /// Something about a file arrived.
@@ -149,10 +226,24 @@ impl Exchange {
             Step::Accepted { transfer, first } => {
                 let known = self.known(Direction::Sending, transfer, other)?;
                 let Some(known) = known.filter(|known| known.state == TransferState::Waiting) else { return Ok(Vec::new()) };
+                if self.friend.is_some() && !self.transfers.given().give(transfer, other, self.number, Instant::now()) {
+                    self.offered.remove(&transfer);
+                    return Ok(session.taken(transfer).into_iter().filter_map(plain).collect());
+                }
                 self.sending = Some(Outgoing { id: transfer, size: known.size, next: first });
                 Ok(vec![NearbyStep::Started { transfer: transfer.0.into() }, NearbyStep::SendMore])
             }
             Step::Chunk { transfer, sealed } => self.chunk(session, transfer, &sealed, now),
+            Step::Taken(transfer) => {
+                let Some(known) = self.known(Direction::Receiving, transfer, other)? else { return Ok(Vec::new()) };
+                if known.state == TransferState::Delivered {
+                    return self.repeat_receipt(session, &known, false);
+                }
+                self.offers.remove(&transfer);
+                self.drop_incoming(transfer);
+                self.transfers.store.lock().note_taken(transfer, true)?;
+                Ok([vec![NearbyStep::TransfersChanged], self.start_next(session, now)].concat())
+            }
             Step::Receipt { transfer, signed } => self.receipt(session, other, transfer, &signed),
             Step::Cancelled(transfer) => {
                 self.offers.remove(&transfer);
@@ -203,14 +294,25 @@ impl Exchange {
         &mut self,
         session: &mut Session,
         id: TransferId,
-        found: Option<(&[u8], PrekeySecret)>,
+        found: Option<OpenedFileKey>,
         save_automatically: bool,
         now: u64,
     ) -> Result<Vec<NearbyStep>, BoundError> {
-        let (Some(_), true) = (session.other(), self.opening.remove(&id)) else { return Ok(Vec::new()) };
+        let (Some(other), true) = (session.other(), self.opening.remove(&id)) else { return Ok(Vec::new()) };
         let Some(offer) = self.offers.get(&id) else { return Ok(Vec::new()) };
-        let wanted = if save_automatically { TransferState::Accepted } else { TransferState::Waiting };
-        let (state, is_new, opened) = match self.transfers.take_in(session.log(), offer, found, wanted, now)? {
+        let taken = if let Some(friend) = &self.friend {
+            // The owner is always asked.
+            let from = Other::Person { person: friend.id, device: Some(other) };
+            let open = || found.and_then(|found| self.open_from(friend, other, offer, &found.inner));
+            self.transfers.take_in(offer, from, open, TransferState::Waiting, now)?
+        } else {
+            let prekey = |found: &OpenedFileKey| found.prekey.as_slice().try_into().map(PrekeySecret).map_err(|_| BoundError::Invalid);
+            let prekey = found.as_ref().map(prekey).transpose()?;
+            let open = || Opened::new(session.log(), offer, &found?.inner, &prekey?).ok();
+            let wanted = if save_automatically { TransferState::Accepted } else { TransferState::Waiting };
+            self.transfers.take_in(offer, Other::Device(other), open, wanted, now)?
+        };
+        let (state, is_new, opened) = match taken {
             TakenIn::Kept { state, is_new, opened } => (state, is_new, opened),
             TakenIn::CannotOpen(known) => return self.fail(session, id, known, Problem::CannotOpen, now),
             TakenIn::Over(answered) => {
@@ -227,6 +329,20 @@ impl Exchange {
             steps.extend(self.start_next(session, now));
         }
         Ok(steps)
+    }
+
+    /// Opens a person's offer with the prekey that this device made for them. The file must be from the
+    /// device that's connected, whatever it says.
+    fn open_from(&self, friend: &Friend, device: DeviceId, offer: &Offer, inner: &[u8]) -> Option<Opened> {
+        let (prekey, _) = bound_client::wrapped_for(offer, self.me)?;
+        let prekey = self.transfers.store.lock().person_prekey(friend.id, prekey).ok()??;
+        if prekey.sender.is_some_and(|sender| sender != device) {
+            return None;
+        }
+        let prekey = friend.keeper.open_prekey(friend.id, &prekey).ok()?;
+        let drop = friend.drops.iter().find(|drop| offer.preamble.sender.bytes() == drop.0)?;
+        let (opened, by) = Opened::from_person((*drop, &friend.log), friend.keeper.log.id(), offer, inner, &prekey).ok()?;
+        (by == device).then_some(opened)
     }
 
     /// The app put a file where it belongs, or couldn't.
@@ -255,7 +371,7 @@ impl Exchange {
         let id = offer.preamble.transfer;
         let known = self.transfers.store.lock().transfer(Direction::Receiving, id)?;
         if let Some(known) = &known
-            && (known.other != other || !self.transfers.is_same(known, &offer)?)
+            && (!self.is_with(known, other) || !self.transfers.is_same(known, &offer)?)
         {
             return Ok(Vec::new());
         }
@@ -268,7 +384,22 @@ impl Exchange {
             self.transfers.store.lock().note_at_relay(Direction::Receiving, id, AtRelay::Nothing)?;
             steps.push(NearbyStep::TransfersChanged);
         }
-        let answer = bound_client::on_offer(session.log(), self.me, other, &offer, known.as_ref().map(|known| known.state), now);
+        if known.as_ref().is_some_and(|known| known.is_taken) {
+            // The other device didn't finish.
+            self.transfers.store.lock().note_taken(id, false)?;
+            steps.push(NearbyStep::TransfersChanged);
+        }
+        let state = known.as_ref().map(|known| known.state);
+        let answer = match &self.friend {
+            Some(friend) => bound_client::on_person_offer(session.log(), self.me, (&friend.log, other), &friend.drops, &offer, state, now),
+            None => bound_client::on_offer(session.log(), self.me, other, &offer, state, now),
+        };
+        if let Some(friend) = &self.friend
+            && state.is_none()
+            && self.transfers.is_full(friend.id)?
+        {
+            return Ok(Vec::new());
+        }
         match (answer, known) {
             (OnOffer::Ignore, _) => Ok(Vec::new()),
             // Replacing one that's being opened would mix them up.
@@ -278,7 +409,7 @@ impl Exchange {
             (OnOffer::Repeat, Some(known)) => self.repeat_receipt(session, &known, false),
             (OnOffer::Open | OnOffer::Accept, _) => {
                 self.offers.insert(id, offer);
-                steps.extend(self.open(id));
+                steps.extend(self.open(id, other));
                 Ok(steps)
             }
             _ => {
@@ -289,10 +420,10 @@ impl Exchange {
     }
 
     /// Asks the app to open an offer, unless that's done or going on.
-    fn open(&mut self, id: TransferId) -> Option<NearbyStep> {
+    fn open(&mut self, id: TransferId, other: DeviceId) -> Option<NearbyStep> {
         let is_under_way = self.transfers.is_claimed(id) || self.queue.iter().any(|(queued, _)| *queued == id);
         let offer = self.offers.get(&id).filter(|_| !is_under_way)?;
-        let key = sealed_key(offer, self.me)?;
+        let key = sealed_key(offer, self.me, self.friend.is_some().then_some(other))?;
         self.opening.insert(id).then_some(NearbyStep::OpenFileKey { key })
     }
 
@@ -405,8 +536,15 @@ impl Exchange {
     fn receipt(&mut self, session: &mut Session, other: DeviceId, id: TransferId, signed: &[u8]) -> Result<Vec<NearbyStep>, BoundError> {
         let Some(known) = self.known(Direction::Sending, id, other)? else { return Ok(Vec::new()) };
         let Some(offer) = self.transfers.offer(&known)? else { return Ok(Vec::new()) };
-        let Ok(receipt) = bound_client::read_receipt(session.log(), &offer, signed) else { return Ok(Vec::new()) };
+        let log = self.friend.as_ref().map_or(session.log(), |friend| &friend.log);
+        let Ok(receipt) = bound_client::read_receipt(log, &offer, signed) else { return Ok(Vec::new()) };
         let state = TransferState::from(receipt.outcome);
+        // Whatever goes wrong on one of a person's devices doesn't matter while another has the file.
+        let is_with_another = || self.friend.is_some() && self.transfers.given().is_with_another(id, receipt.device, Instant::now());
+        if state != TransferState::Delivered && is_with_another() {
+            self.offered.remove(&id);
+            return Ok(Vec::new());
+        }
         if self.sending.as_ref().is_some_and(|sending| sending.id == id) {
             self.sending = None;
         }
@@ -442,7 +580,23 @@ impl Exchange {
     }
 
     fn known(&self, direction: Direction, id: TransferId, other: DeviceId) -> Result<Option<Transfer>, BoundError> {
-        Ok(self.transfers.store.lock().transfer(direction, id)?.filter(|known| known.other == other))
+        Ok(self.transfers.store.lock().transfer(direction, id)?.filter(|known| self.is_with(known, other)))
+    }
+
+    /// Whether a transfer is with this device. What goes to a person is with any of their devices, but what
+    /// comes from them only is with the one that sends it.
+    fn is_with(&self, transfer: &Transfer, device: DeviceId) -> bool {
+        transfer.other
+            == match &self.friend {
+                None => Other::Device(device),
+                Some(friend) => Other::Person { person: friend.id, device: (transfer.direction == Direction::Receiving).then_some(device) },
+            }
+    }
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        self.transfers.given().lost(self.number, Instant::now());
     }
 }
 

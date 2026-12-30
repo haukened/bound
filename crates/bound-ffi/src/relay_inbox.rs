@@ -5,7 +5,7 @@ use std::{
 };
 
 use bound_client::{
-    AtRelay, Direction, Inbox, Offer, OnOffer, Opened, PartToFetch, PrekeySecret, Transfer, TransferStore, decode_offer, transfer_path,
+    AtRelay, Direction, Inbox, Offer, OnOffer, Opened, Other, PartToFetch, PrekeySecret, Transfer, TransferStore, decode_offer, transfer_path,
 };
 use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, Outcome, PART_BYTES, Problem, TransferId, TransferState};
 use bound_store::{FileError, part_of, parts_folder};
@@ -142,7 +142,7 @@ impl Running {
         let Incoming { asked, later, .. } = &mut self.incoming;
         asked.retain(|id| inbox.waiting.contains(id) && !later.get(id).is_some_and(due));
         later.retain(|_, wait| !due(wait));
-        let all = self.incoming.transfers.store.lock().transfers().map_err(stored)?;
+        let all = self.incoming.transfers.with_devices().map_err(stored)?;
         let known = |id| all.iter().find(|transfer: &&Transfer| transfer.id == id && transfer.direction == Direction::Receiving);
         for id in &inbox.waiting {
             if self.incoming.asked.len() >= MAX_OFFERS || self.incoming.asked.contains(id) {
@@ -170,7 +170,7 @@ impl Running {
 
     /// Does whatever the owner decided meanwhile.
     pub fn work_on_incoming(&mut self) -> Steps {
-        let all = self.incoming.transfers.store.lock().transfers().map_err(stored)?;
+        let all = self.incoming.transfers.with_devices().map_err(stored)?;
         let mut steps = Vec::new();
         let is_wanted = |id: &TransferId| {
             all.iter().any(|other| other.id == *id && other.direction == Direction::Receiving && other.state == TransferState::Accepted)
@@ -303,7 +303,7 @@ impl Running {
     /// Asks the app to open an offer, unless that's done or going on.
     fn open_offer(&mut self, id: TransferId) -> Option<RelayStep> {
         let is_under_way = self.incoming.transfers.is_claimed(id) || self.incoming.queue.iter().any(|(queued, _)| *queued == id);
-        let key = sealed_key(self.incoming.offers.get(&id).filter(|_| !is_under_way)?, self.me)?;
+        let key = sealed_key(self.incoming.offers.get(&id).filter(|_| !is_under_way)?, self.me, None)?;
         self.incoming.opening.insert(id).then_some(RelayStep::OpenFileKey { key })
     }
 
@@ -313,7 +313,9 @@ impl Running {
             return Ok(Vec::new());
         }
         let Some(offer) = self.incoming.offers.get(&id) else { return Ok(Vec::new()) };
-        let taken = self.incoming.transfers.take_in(&self.log, offer, found, wanted, unix_now()).map_err(stored)?;
+        let Some(sender) = offer.preamble.sender.device() else { return Ok(Vec::new()) };
+        let open = || found.and_then(|(inner, prekey)| Opened::new(&self.log, offer, inner, &prekey).ok());
+        let taken = self.incoming.transfers.take_in(offer, Other::Device(sender), open, wanted, unix_now()).map_err(stored)?;
         let (state, is_new, opened) = match taken {
             TakenIn::Kept { state, is_new, opened } => (state, is_new, opened),
             TakenIn::CannotOpen(_) => return self.fail(id, Problem::CannotOpen),

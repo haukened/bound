@@ -65,6 +65,7 @@ fn keys_of(relay: &TestRelay, mac: &Mac, transfer: &[u8]) -> Vec<(String, Vec<u8
         encapsulated_key: sealed[..65].into(),
         ciphertext: sealed[65..].into(),
         context: encode_preamble(&offer.preamble),
+        is_from_person: false,
     };
     let opened = open_file_key(4, &mac.prekeys, &key).unwrap();
     let file_key = unwrap_key(&opened.inner, &offer.preamble, &PrekeySecret(opened.prekey.clone().try_into().unwrap())).unwrap();
