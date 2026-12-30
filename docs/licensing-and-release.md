@@ -110,11 +110,29 @@ From v0.2, the Mac app updates itself with [Sparkle](https://sparkle-project.org
 | The list of versions, `appcast.xml` | A GitHub release named `mac-updates`, which never moves. "Latest release" wouldn't do, because it skips pre-releases and the relay's releases are in the same repository |
 | The key that signs both | The keychain of the Mac that releases, and a backup. Never GitHub |
 
-- The app refuses an update or a list without a valid signature. Updates also have to be signed with the same Developer ID.
-- Bound asks once a day, and sends nothing about the owner or the Mac. GitHub sees the IP address and the time. With "Update automatically" off, it asks only when told to.
-- Test versions are marked `beta` in the list. Only Macs that already run a test version are offered them.
-- **If the signing key is lost,** Sparkle accepts a new one only in an update that's still signed with the same Developer ID. *Unconfirmed* together with a signed list, so keep the backup.
+- The app refuses an update or a list without a valid signature. The new app's own code signature has to be intact, but Sparkle doesn't insist on the same Developer ID if the update's signature is right. **Whoever has the signing key can therefore replace Bound on every Mac.**
+- Sparkle would normally accept an unsigned list once signatures have been wrong for 20 days, so that a developer who lost the key can start over. Bound turns that off, because the same would help someone who takes over the GitHub account.
+- Bound asks once a day. It sends its version and Sparkle's, and nothing about the owner or the Mac. GitHub also sees the IP address and the time. With "Update automatically" off, it asks only when told to.
+- A new version replaces Bound when no window is open, no file is moving or waits for an answer, and no device is being added. If the owner chose **Update**, only moving files and adding a device hold it back.
+- Every version has a higher build number than the last, and an older one is never offered. All test versions of 0.2.0 are called 0.2.0, so only the build number tells them apart.
+- **Test versions** are marked `beta` in the list, and only Macs that already run a test version are offered them. An app can't tell from its version number that it's one. `release.sh` therefore takes the tag before it builds, and puts "YES" or "NO" in the app as `BoundIsTestVersion`. A Mac with a test version also gets the next public one, and then no more test versions.
+- Debug builds never look for updates. Neither do release builds without a valid public key.
+- **If the signing key is lost,** no installed Bound accepts another update. Everyone has to download the next version by hand. Keep the backup.
 - **If the place has to change,** one last version at the old place names the new one.
+
+#### The key for updates
+
+The owner does this once, before the first version that updates itself, on the Mac that releases. In `apps/apple`:
+
+1. Get Sparkle's tools: `xcodebuild -resolvePackageDependencies -project Bound.xcodeproj -scheme BoundMac -clonedSourcePackagesDirPath Release/packages`
+2. Make the key: `Release/packages/artifacts/sparkle/Sparkle/bin/generate_keys --account bound`. The private half goes into the login keychain, as "Private key for signing Sparkle updates" with the account `bound`. The public half is printed.
+3. Replace `REPLACE-WITH-PUBLIC-KEY` with the public half in `Bound.xcodeproj/project.pbxproj`. It's there twice. Until then, `release.sh build-mac` stops.
+4. Back it up: `Release/packages/artifacts/sparkle/Sparkle/bin/generate_keys --account bound -x ~/bound-updates.key`. Put the content of that file in a password manager, and on paper or a drive that's kept elsewhere. Then delete the file. Never put it in the repository or on GitHub.
+5. Check the backup before the first release: save it to a file, and run `list-mac` with `BOUND_UPDATES_KEY` set to that file's path. It fails if the key isn't the app's. Delete the file again.
+
+On a new Mac, `generate_keys --account bound -f <file>` puts the key back into the keychain. The first time `list-mac` runs, macOS asks whether Sparkle's tool may use it.
+
+On GitHub, "immutable releases" has to stay off for this repository, because the list is replaced with each version.
 
 ### App privacy
 

@@ -17,9 +17,11 @@ struct BoundApp: App {
             guard case .ready(let identity) = model?.stage else { return }
             notices?.update { identity.name(of: $0) }
         }
+        let start = Date.now
         updates = Updates { [weak model] in
             UpdateRules.Activity(
-                hasWindow: NSApp.hasWindow(), isMoving: model?.files.isMoving == true,
+                // Right after Bound was opened, its window is still on the way.
+                hasWindow: NSApp.hasWindow() || start.timeIntervalSinceNow > -10, isMoving: model?.files.isMoving == true,
                 isWaitingForOwner: model?.files.waiting.isEmpty == false, isAddingDevice: model?.pairing != nil
             )
         }

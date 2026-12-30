@@ -102,12 +102,12 @@ archive_and_export() {
     -exportOptionsPlist "$options" "${access[@]}"
 }
 
-# Whether Xcode has the Mac app's profile, and it hasn't expired.
+# has_mac_profile <name>: whether Xcode has that profile, and it hasn't expired.
 has_mac_profile() {
   local file
   for file in "$profiles"/*.provisionprofile; do
     [ -f "$file" ] && security cms -D -i "$file" > "$work/profile.plist" 2>/dev/null || continue
-    [ "$(plist "$work/profile.plist" Name)" = "$mac_profile" ] || continue
+    [ "$(plist "$work/profile.plist" Name)" = "$1" ] || continue
     [ "$(plist "$work/profile.plist" TeamIdentifier.0)" = "$BOUND_TEAM_ID" ] || continue
     [[ $(plist "$work/profile.plist" ExpirationDate) > $(date -u +%Y-%m-%dT%H:%M:%SZ) ]] && return
   done
@@ -244,7 +244,7 @@ case "$1" in
     while read -r public; do updates_key "$public"; done < <(sed -n 's/.*BOUND_UPDATE_KEY = "\(.*\)";/\1/p' Bound.xcodeproj/project.pbxproj)
     security find-identity -v -p codesigning | grep -q "Developer ID Application: .*($BOUND_TEAM_ID)" \
       || fail "This Mac's keychain has no Developer ID Application certificate for your team"
-    has_mac_profile || fail "Xcode has no valid profile named $mac_profile for your team. docs/licensing-and-release.md says how to make it"
+    has_mac_profile "$mac_profile" || fail "Xcode has no valid profile named $mac_profile for your team. docs/licensing-and-release.md says how to make it"
     archive_and_export mac BoundMac macOS developer-id BOUND_TEST_VERSION="$is_test"
     app=$out/mac/export/Bound.app
     check_bundle "$app" "$app/Contents/Info.plist" "$app/Contents/Resources" "$bundle"
@@ -327,10 +327,10 @@ case "$1" in
     notarized
     [ -f "$out/mac/appcast.xml" ] || fail "Run list-mac first"
     check_list "$out/mac/appcast.xml" "$BOUND_BUILD" "$out/mac/$download" "$address" "$channel"
+    # If there's none, publishing may have stopped halfway, and the new list has all of the old one.
     if get_list "$list" "$work/now.xml"; then
+      ! cmp -s "$work/now.xml" "$out/mac/appcast.xml" || { echo "Already published"; exit; }
       cmp -s "$work/now.xml" "$out/mac/appcast-before.xml" || fail "The list on GitHub changed meanwhile. Run list-mac again"
-    else
-      [ ! -f "$out/mac/appcast-before.xml" ] || fail "The list on GitHub is gone"
     fi
     api=repos/$repository
     uploads=https://uploads.github.com/$api/releases
@@ -341,8 +341,11 @@ case "$1" in
       prerelease=false; [ -z "$channel" ] || prerelease=true
       release=$(gh api "$api/releases" -f tag_name="$tag" -f name="Bound ${tag#apple-v} for Mac" -F body="@$BOUND_NOTES" \
         -F draft=true -F prerelease=$prerelease --jq .id)
-      gh api "$uploads/$release/assets?name=$download" -H 'Content-Type: application/zip' --input "$out/mac/$download" --silent
-      gh api "$uploads/$release/assets?name=$download.sha256" -H 'Content-Type: text/plain' --input "$out/mac/$download.sha256" --silent
+      if ! gh api "$uploads/$release/assets?name=$download" -H 'Content-Type: application/zip' --input "$out/mac/$download" --silent \
+        || ! gh api "$uploads/$release/assets?name=$download.sha256" -H 'Content-Type: text/plain' --input "$out/mac/$download.sha256" --silent; then
+        gh api -X DELETE "$api/releases/$release" --silent || true
+        fail "The download wasn't uploaded. Nothing is public"
+      fi
       gh api -X PATCH "$api/releases/$release" -F draft=false --silent
     fi
     # Macs must find the download before the list names it.

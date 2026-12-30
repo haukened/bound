@@ -19,12 +19,13 @@ final class Updates: NSObject {
 
     private(set) var state = State.idle
     private(set) var isAutomatic = true
+    /// The owner chose **Update**, so a window or a waiting file is no reason to wait.
+    private(set) var isAsked = false
     /// Whether **Check for updates** can work. Debug builds never ask anyone.
     var canCheck: Bool { updater != nil }
 
     @ObservationIgnored private let activity: () -> UpdateRules.Activity
     @ObservationIgnored private var updater: SPUUpdater?
-    @ObservationIgnored private var isAsked = false
     @ObservationIgnored private var found: (name: String, build: String)?
     @ObservationIgnored private var size: (arrived: UInt64, all: UInt64) = (0, 0)
     @ObservationIgnored private var stopDownload: (() -> Void)?

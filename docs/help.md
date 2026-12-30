@@ -36,6 +36,16 @@ A removed device gets no new files. Files it already saved stay on it. **Not upd
 
 Two of your devices changed the device list while they were apart. If you didn't make both changes, one device may be in someone else's hands. Keep the version you recognize, and confirm with your recovery key.
 
+## Updates on the Mac
+
+Bound for Mac asks GitHub once a day whether there's a new version. It installs one when its window is closed and no file is moving or waits for you, and is back in the menu bar a moment later. Only versions signed by Bound's publisher are installed.
+
+GitHub sees your IP address, the time and the version you have. It learns nothing about you, your devices or your files.
+
+You can turn off **Update automatically** in Settings. Bound then contacts GitHub about updates only when you choose **Check for updates**. If macOS asks for your permission to install one and you refuse, Bound goes on as before and only offers that version in Settings.
+
+**Not updated, move Bound to Applications** means that macOS runs Bound from a temporary place. Quit it, move it to your Applications folder in Finder and open it again.
+
 ## What the relay can see
 
 The relay can't read your files or their names. It can see sizes, timing and network addresses.

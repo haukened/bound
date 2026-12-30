@@ -9,9 +9,10 @@ struct UpdatesCard: View {
         if let updates {
             Card {
                 SwitchRow(title: "Update automatically", isOn: Binding(get: { updates.isAutomatic }, set: updates.setAutomatic))
-                Row(title: "Bound \(version(updates.state))", detail: detail(updates.state, isAutomatic: updates.isAutomatic)) {
+                Row(title: "Bound \(version(updates.state))", detail: detail(updates.state, isAsked: updates.isAsked)) {
                     switch updates.state {
                     case .idle, .upToDate, .failed: Button("Check for updates", action: updates.check).buttonStyle(.boundSoft).disabled(!updates.canCheck)
+                    case .ready where updates.isAsked: EmptyView()
                     case .available, .ready: Button("Update", action: updates.install).buttonStyle(.boundSoft)
                     case .checking, .getting: ProgressView().controlSize(.small)
                     }
@@ -27,7 +28,7 @@ struct UpdatesCard: View {
         }
     }
 
-    private func detail(_ state: Updates.State, isAutomatic: Bool) -> String? {
+    private func detail(_ state: Updates.State, isAsked: Bool) -> String? {
         switch state {
         case .idle: nil
         case .checking: "Checking"
@@ -36,7 +37,7 @@ struct UpdatesCard: View {
         case .available: "New version"
         case .getting(_, let part?): "Downloading, \(part.formatted(.percent.precision(.fractionLength(0))))"
         case .getting(_, nil): "Downloading"
-        case .ready: isAutomatic ? "Installs once Bound's window is closed and no file is moving" : "Installs once no file is moving"
+        case .ready: isAsked ? "Installs when your files are done" : "Installs when you close this window"
         }
     }
 }
