@@ -504,6 +504,8 @@ The sealed keys don't name their devices and come in random order. Random ones f
 
 **A device writes a new note** when its log, name, relay, drop or nearby key changed, when the other person's devices have fewer than 5 of its prekeys or a fallback is a week old, and after reading a note that lacks something. It leaves notes at its own relay, or at the other person's if its owner has none.
 
+**When the owner changes or removes their relay,** the new address, or none, goes into a note for each person. A device leaves it at the old relay, and at the other person's relay if there's one. The first device that can reach them does so, also if the owner's relay is already gone. The owner's identity and drops stay at the old relay for 30 days, only so that people can read the note. It refuses new files there with `410` and `moved`, and the app reads the notes then. Files that were waiting can still be fetched.
+
 ### The list of people
 
 ```text
