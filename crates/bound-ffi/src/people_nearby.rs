@@ -62,6 +62,12 @@ impl NearbyPeople {
         let key = bound_client::recognize_person(name, &tags, &self.theirs, now)?;
         Some(FoundPerson { person: self.theirs.get(key)?.0.0.into(), key: number(key) })
     }
+
+    /// Whether the same people could recognize this device by both. If not, take a new name and new tags at
+    /// once. Otherwise keep them, as each new name makes the owner's other devices connect again.
+    pub fn advertises_same(&self, other: &NearbyPeople) -> bool {
+        self.ours == other.ours
+    }
 }
 
 #[uniffi::export]

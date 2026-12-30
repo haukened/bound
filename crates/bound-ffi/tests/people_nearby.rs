@@ -334,6 +334,7 @@ fn somebody_who_was_removed_is_neither_seen_nor_heard() {
     let [ana, sam] = friends("removed");
     let sams = sam.finds(&ana.advertised(now()), now()).unwrap();
     let (sams_people, anas_people) = (sam.near(), ana.near());
+    assert!(anas_people.advertises_same(&ana.near()));
     sam.send(&ana, "Secret.txt", b"from Sam").unwrap();
     ana.send(&sam, "Also.txt", b"from Ana").unwrap();
     let mut link = link(&ana, &sam);
@@ -352,6 +353,7 @@ fn somebody_who_was_removed_is_neither_seen_nor_heard() {
     assert_eq!(ana.finds(&sam.advertised(now()), now()), None);
     assert_eq!(sam.finds(&ana.advertised(now()), now()), None);
     let accepting = |people| NearbyConnection::accepting(&ana.app.identity(), ana.signer(), ana.transfers.clone(), Some(people));
+    assert!(!anas_people.advertises_same(&ana.near()));
     assert_eq!(accepting(anas_people).err(), Some(BoundError::Changed), "made before the removal");
 
     // Sam doesn't know, and tries with what he saw before.
