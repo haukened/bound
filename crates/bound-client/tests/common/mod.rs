@@ -121,3 +121,20 @@ pub fn changed(bytes: &[u8], at: usize, from: u8, to: u8) -> Vec<u8> {
     bytes[at] = to;
     bytes
 }
+
+/// A small generator, so that every run tests the same.
+pub struct Dice(pub u64);
+impl Dice {
+    pub fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) % sides
+    }
+}
+/// Every order of this many things.
+pub fn orders(count: usize) -> Vec<Vec<usize>> {
+    let Some(last) = count.checked_sub(1) else { return vec![vec![]] };
+    let insert = |order: Vec<usize>, at: usize| [&order[..at], &[last], &order[at..]].concat();
+    orders(last).into_iter().flat_map(|order| (0..count).map(move |at| insert(order.clone(), at))).collect()
+}
