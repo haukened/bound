@@ -41,6 +41,9 @@ class AppTestCase: XCTestCase {
         }
     }
 
+    /// Any word can be in a recovery key, "wrong" too.
+    func other(than word: String) -> String { word == "wrong" ? "right" : "wrong" }
+
     /// The simulator shows the system's passcode screen, and accepts any passcode.
     func confirmIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")

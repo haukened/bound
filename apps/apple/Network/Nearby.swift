@@ -77,6 +77,8 @@ final class Nearby {
         var isSettled = false
         /// How many bytes arrived that the worker hasn't seen yet.
         var unread = 0
+        /// Files that were about to go over it, or did.
+        var files: Set<Data> = []
         /// Some of a file went over it.
         var hasMoved = false
     }
@@ -104,6 +106,16 @@ final class Nearby {
     @ObservationIgnored private var period: UInt64 = 0
     /// The connection that brought the change that is being loaded.
     @ObservationIgnored private var source: UInt64?
+    /// How often in a row a connection to a device broke before anything of a file went over it.
+    @ObservationIgnored private var failures: [Data: Int] = [:]
+    /// When a connection with files last ended.
+    @ObservationIgnored private(set) var lastMoved: ContinuousClock.Instant?
+    /// How many files are being put in their place.
+    @ObservationIgnored private var placing = 0
+
+    /// Files that go over a connection now, are about to, or did before.
+    var carried: Set<Data> { sessions.values.reduce(into: []) { $0.formUnion($1.files) } }
+    var isPlacing: Bool { placing > 0 }
 
     init(
         storage: any NearbyStorage, changed: @escaping () async -> Void,
@@ -133,7 +145,10 @@ final class Nearby {
         // Tells everyone what changed, except the device that it came from.
         let kept = sessions.filter { $0.key == source }
         link?.closeAll(except: source)
-        for (number, session) in sessions where number != source { session.worker.stop() }
+        for (number, session) in sessions where number != source {
+            if !session.files.isEmpty { lastMoved = .now }
+            letGo(of: session)
+        }
         sessions = kept
         tried = tried.filter { name, _ in kept.values.contains { $0.name == name } }
         advertise()
@@ -145,7 +160,7 @@ final class Nearby {
         link?.stop()
         for session in sessions.values { session.worker.stop() }
         (link, clock, identity, source) = (nil, nil, nil, nil)
-        (sessions, names, tried, ownNames, devices) = ([:], [], [:], [], [])
+        (sessions, names, tried, ownNames, devices, failures) = ([:], [], [:], [], [], [:])
     }
 
     private func start() {
@@ -241,18 +256,37 @@ final class Nearby {
     private func ended(_ number: UInt64) {
         guard let session = sessions.removeValue(forKey: number) else { return }
         log.debug("Connection ended", .number(Int(number)))
-        session.worker.stop()
         update()
-        if let device = session.device, session.hasMoved {
-            // It broke off in the middle of a file.
-            return after(.seconds(5)) { if $0.hasWork(device) { $0.updateTransfers() } }
+        if let device = session.device, !session.files.isEmpty {
+            // It may have broken off in the middle of a file, or just before.
+            lastMoved = .now
+            letGo(of: session) { [weak self] in self?.updateTransfers(with: device) }
+            let tries = session.hasMoved ? 0 : failures[device, default: 0]
+            failures[device] = session.hasMoved ? 0 : tries + 1
+            return after(.seconds(5 << min(tries, 6))) { if $0.hasWork(device) { $0.updateTransfers() } }
         }
+        letGo(of: session)
         guard let name = session.name, session.device == nil, !session.isSettled else { return }
         after(.seconds(5)) { nearby in
             guard nearby.tried[name] == .some(nil), !nearby.sessions.values.contains(where: { $0.name == name }) else { return }
             nearby.tried[name] = nil
             nearby.connect()
         }
+    }
+
+    /// Has the worker finish, and then lets other connections go on with the files.
+    private func letGo(of session: Session, then act: @escaping @MainActor @Sendable () -> Void = {}) {
+        session.worker.add {
+            _ = session.connection.close()
+            await act()
+            return []
+        }
+        session.worker.stop()
+    }
+
+    /// Goes on over connections that are still open.
+    private func updateTransfers(with device: Data) {
+        for (number, session) in sessions where session.device == device { add(on: number) { try session.connection.updateTransfers() } }
     }
 
     private func after(_ time: Duration, _ act: @escaping @MainActor (Nearby) -> Void) {
@@ -322,6 +356,7 @@ final class Nearby {
             case .transfersChanged: moved(nil)
             case .openFileKey(let key):
                 add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }
+            case .started(let transfer): sessions[number]?.files.insert(transfer)
             case .sendMore:
                 link?.whenSent(on: number) { [weak self] in self?.add(on: number) { session.connection.sendMore() } }
             case .progress(let transfer, let isSending, let bytes):
@@ -329,17 +364,26 @@ final class Nearby {
                 moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
             case .placeFile(let transfer, let path, let name):
                 let file = ArrivedFile(transfer: transfer, path: path, name: name)
+                placing += 1
                 add(on: number) { [weak self, storage] in
-                    let steps = try await storage.place(file, on: session.connection)
-                    await self?.placed()
-                    return steps
+                    do {
+                        let steps = try await storage.place(file, on: session.connection)
+                        await self?.placed()
+                        return steps
+                    } catch {
+                        await self?.placed()
+                        throw error
+                    }
                 }
             }
         }
     }
 
     /// The connection can end while a file is put in its place, and then says nothing about it.
-    private func placed() { moved(nil) }
+    private func placed() {
+        placing -= 1
+        moved(nil)
+    }
 
     private func save(_ secrets: [SealedOwnerSecret], _ connection: NearbyConnection, _ number: UInt64) {
         Task {

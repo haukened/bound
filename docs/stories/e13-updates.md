@@ -7,7 +7,7 @@ M5 · Size M · Depends on: E9-01 · Spec: [updates](../licensing-and-release.md
 
 - Given a newer version, then Bound downloads it, and installs it when its window is closed and no file is moving or waits for an answer.
 - Given it was installed, then Bound is back in the menu bar without a window, with its devices, files and settings.
-- Given a file is moving, then nothing is installed until it's done.
+- Given a file is moving, then nothing is installed until it's done, or until its connection has been gone for 15 seconds.
 - Given the installation needs my permission, then I'm asked, and Bound works on if I refuse.
 
 ## E13-02 Control updates

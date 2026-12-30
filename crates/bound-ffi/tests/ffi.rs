@@ -327,6 +327,23 @@ fn exchange_over(count: usize, one: &mut Peer, two: &mut Peer, mut during: impl 
         done[from].push(step);
     }
 }
+/// Connects the first to the second, until they have nothing to say.
+fn connect(one: &mut Peer, two: &mut Peer) -> (Arc<NearbyConnection>, Arc<NearbyConnection>) {
+    let secret = one.app.identity().recognize(&two.app.identity().advertised_name(1_000).unwrap(), 1_100).unwrap();
+    let from = NearbyConnection::connecting(&one.app.identity(), one.signer(), secret, one.transfers.clone()).unwrap();
+    let to = NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone()).unwrap();
+    let first = [from.opened(), to.opened()];
+    talk_over([&from, &to], [one, two], first);
+    (from, to)
+}
+fn talk_over(sides: [&NearbyConnection; 2], peers: [&mut Peer; 2], mut waiting: [Vec<NearbyStep>; 2]) {
+    while let Some(side) = waiting.iter().position(|steps| !steps.is_empty()) {
+        match waiting[side].remove(0) {
+            NearbyStep::Send { bytes } => waiting[1 - side].extend(sides[1 - side].received(&bytes)),
+            step => waiting[side].extend(peers[side].carry_out(sides[side], step)),
+        }
+    }
+}
 fn nobody(_: &Peer, _: &Peer) -> bool {
     false
 }
@@ -542,20 +559,7 @@ fn an_answer_on_two_connections_ends_neither() {
     for n in 0..40 {
         phone.send(&mac, &format!("{n}"), b"1").unwrap();
     }
-    let secret = phone.app.identity().recognize(&mac.app.identity().advertised_name(1_000).unwrap(), 1_100).unwrap();
-    let connections = [(); 2].map(|()| {
-        let from = NearbyConnection::connecting(&phone.app.identity(), phone.signer(), secret, phone.transfers.clone()).unwrap();
-        let to = NearbyConnection::accepting(&mac.app.identity(), mac.signer(), mac.transfers.clone()).unwrap();
-        let mut waiting = [from.opened(), to.opened()];
-        while let Some(side) = waiting.iter().position(|steps| !steps.is_empty()) {
-            let (step, sides) = (waiting[side].remove(0), [&from, &to]);
-            match step {
-                NearbyStep::Send { bytes } => waiting[1 - side].extend(sides[1 - side].received(&bytes)),
-                step => waiting[side].extend([&mut phone, &mut mac][side].carry_out(sides[side], step)),
-            }
-        }
-        (from, to)
-    });
+    let connections = [(); 2].map(|()| connect(&mut phone, &mut mac));
     for transfer in mac.transfers.list(&mac.app.identity(), now()).unwrap() {
         mac.transfers.decline(&mac.app.identity(), mac.signer(), transfer.id, now()).unwrap();
     }
@@ -579,6 +583,28 @@ fn an_answer_on_two_connections_ends_neither() {
     });
     assert_eq!(has_closed, [false; 2]);
     assert_eq!(phone.statuses(), [TransferStatus::Declined; 40]);
+}
+
+/// One of two connections breaks after the Mac asked for a file on it, before any of the file came. The app
+/// may still hold on to that connection when the other one goes on.
+#[test]
+fn a_file_that_never_began_goes_on_over_another_connection() {
+    let (mut phone, mut mac) = peers("never-began");
+    let file = content(2 * MIB);
+    let sent = phone.send(&mac, "Film.mov", &file).unwrap();
+    let [(_, broken), (from, to)] = [(); 2].map(|()| connect(&mut phone, &mut mac));
+    mac.transfers.accept(sent.id).unwrap();
+    let mut steps = broken.update_transfers().unwrap();
+    while !steps.iter().any(|step| matches!(step, NearbyStep::Send { .. })) {
+        let step = steps.remove(0);
+        steps.extend(mac.carry_out(&broken, step));
+    }
+    // What it asked never gets there.
+    broken.close();
+    let steps = to.update_transfers().unwrap();
+    talk_over([&from, &to], [&mut phone, &mut mac], [vec![], steps]);
+    assert_eq!((phone.statuses(), mac.statuses()), (vec![TransferStatus::Delivered], vec![TransferStatus::Delivered]));
+    assert!(mac.inbox() == [("Film.mov".into(), file)]);
 }
 
 const INSERT: &str = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer)

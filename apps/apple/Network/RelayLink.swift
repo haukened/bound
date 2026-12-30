@@ -75,6 +75,12 @@ final class RelayLink {
     @ObservationIgnored private var onlineSince: Date?
     /// How often in a row it couldn't be reached.
     @ObservationIgnored private var failures = 0
+    /// How many files or parts go or arrive now, or are put in their place.
+    @ObservationIgnored private var moving = 0 { didSet { if moving < oldValue { lastMoved = .now } } }
+    /// When one of those last ended, or broke off.
+    @ObservationIgnored private(set) var lastMoved: ContinuousClock.Instant?
+    /// Whether files move without the system's help.
+    var isMoving: Bool { moving > 0 }
 
     init(
         storage: any RelayStorage, changed: @escaping () async -> Void, moved: @escaping (FileProgress?) -> Void = { _ in },
@@ -390,12 +396,14 @@ final class RelayLink {
     }
 
     private func send(_ upload: RelayUpload, for connection: RelayConnection) {
+        moving += 1
         requests[upload.number] = Task { [weak self] in
             let answer = await Self.answer {
                 try await RelayWeb.shared.send(upload) { bytes in
                     Task { @MainActor in self?.run(connection) { connection.uploaded(number: upload.number, bytes: bytes) } }
                 }
             }
+            self?.moving -= 1
             guard !Task.isCancelled, let self else { return }
             requests[upload.number] = nil
             run(connection) {
@@ -407,6 +415,7 @@ final class RelayLink {
 
     /// Hands over a file as it comes, in order. What isn't written yet holds up the rest.
     private func receive(_ request: RelayRequest, from start: UInt64, for connection: RelayConnection) {
+        moving += 1
         requests[request.number] = Task.detached { [weak self] in
             var steps: [RelayStep]
             do {
@@ -424,6 +433,7 @@ final class RelayLink {
     }
 
     private func received(_ number: UInt32, _ steps: [RelayStep], for connection: RelayConnection) {
+        moving -= 1
         if connection === self.connection { requests[number] = nil }
         carryOut(steps, for: connection)
     }
@@ -440,6 +450,8 @@ final class RelayLink {
 
     /// The connection can end meanwhile, but the file is still put in its place once.
     private func place(_ file: ArrivedFile, on connection: RelayConnection) async {
+        moving += 1
+        defer { moving -= 1 }
         do {
             carryOut(try await storage.place(file, on: connection), for: connection)
         } catch {

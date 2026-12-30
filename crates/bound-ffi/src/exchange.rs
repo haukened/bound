@@ -96,6 +96,14 @@ impl Exchange {
         }
     }
 
+    /// Lets another connection have what was arriving. A file that the app is putting in its place
+    /// stays claimed until that's done.
+    pub fn stop(&mut self) {
+        self.sending = None;
+        self.arriving = None;
+        self.queue.clear();
+    }
+
     /// Says and asks for whatever is new since last time.
     pub fn update(&mut self, session: &mut Session, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
         let Some(other) = session.other().filter(|_| session.is_ready()) else { return Ok(Vec::new()) };
@@ -142,7 +150,7 @@ impl Exchange {
                 let known = self.known(Direction::Sending, transfer, other)?;
                 let Some(known) = known.filter(|known| known.state == TransferState::Waiting) else { return Ok(Vec::new()) };
                 self.sending = Some(Outgoing { id: transfer, size: known.size, next: first });
-                Ok(vec![NearbyStep::SendMore])
+                Ok(vec![NearbyStep::Started { transfer: transfer.0.into() }, NearbyStep::SendMore])
             }
             Step::Chunk { transfer, sealed } => self.chunk(session, transfer, &sealed, now),
             Step::Receipt { transfer, signed } => self.receipt(session, other, transfer, &signed),
@@ -309,7 +317,8 @@ impl Exchange {
                 // It was complete before, but couldn't be put where it belongs.
                 return self.complete(session, now).unwrap_or_default();
             }
-            return session.accept(id, first).into_iter().filter_map(plain).collect();
+            let asked = session.accept(id, first).into_iter().filter_map(plain);
+            return core::iter::once(NearbyStep::Started { transfer: id.0.into() }).chain(asked).collect();
         }
         Vec::new()
     }

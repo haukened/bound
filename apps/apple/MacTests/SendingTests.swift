@@ -74,6 +74,30 @@ final class SendingTests: TwoDevicesTestCase {
         XCTAssertEqual(update, .install)
     }
 
+    /// The other device may be back in a moment, but Bound doesn't wait for it until the file expires.
+    func testAnUpdateWaitsOnlyForAShortPause() async throws {
+        let video = folder.appending(path: "Holiday.mov")
+        try Data(count: 200_000_000).write(to: video)
+        try await send(video)
+        try await wait(for: "the offer") { self.phone.files.contains { $0.status == .waiting } }
+        try phone.accept(phone.files[0])
+        try await wait(for: "the first bytes") { self.moved > 0 }
+
+        network.breakAll()
+        let before = moved
+        try await wait(for: "the file to go on") {
+            XCTAssertEqual(self.update, .wait, "It's only a pause")
+            return self.moved > before + 10_000_000
+        }
+
+        phone.stop()
+        try await wait(for: "the other device to go") { self.model.nearby.devices.isEmpty }
+        XCTAssertEqual(update, .wait)
+        try await wait(for: "the end of the wait") { self.update == .install }
+        XCTAssertEqual(sent("Holiday.mov")?.status, .waiting)
+        XCTAssertGreaterThan(moved, 0)
+    }
+
     func testAPictureHasAThumbnail() async throws {
         let picture = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 900, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -260,6 +284,7 @@ final class SendingTests: TwoDevicesTestCase {
         await model.files.refresh()
         XCTAssertEqual(sent("Holiday.mov")?.relayCopy, .something)
         try await capture("65", listed + [("offline", fileScreen("Holiday.mov"), sheet)])
+        try await wait(for: "updates not to wait for the relay") { self.update == .install }
         setenv("BOUND_TEST_RELAY", place, 1)
 
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
