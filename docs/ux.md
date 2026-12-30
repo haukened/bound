@@ -43,7 +43,7 @@ Three tabs: Home, History and You. People joins them in v0.3.
 
 | Tab | Contents | Main button |
 |---|---|---|
-| Home | "Nearby": devices that can be reached directly now. "Recent": the latest files, each with its name, status and device, and a progress bar while it moves. From v0.2, "Waiting" comes first | **Send** |
+| Home | "Nearby": devices that can be reached directly now. "Recent": the latest files, each with its name, status and device, and a progress bar while it moves. From v0.2, "Waiting" comes first, and a small broom next to "Recent" (**Clear**) takes away the files that are done. They stay in History | **Send** |
 | History | Every file, grouped by day | |
 | You | "Devices", then recovery key, relay and settings | **Add a device** |
 

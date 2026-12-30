@@ -99,7 +99,10 @@ struct FileRow<Trailing: View>: View {
             #if os(macOS)
             if let part { ProgressLine(part: part, label: status, height: 6).frame(width: 72) }
             #endif
-            if !textSize.isAccessibilitySize, detail == nil { device }
+            // A long name leaves room for the file's.
+            if !textSize.isAccessibilitySize, detail == nil {
+                device.lineLimit(1).truncationMode(.middle).frame(maxWidth: 112, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
+            }
             if Trailing.self != EmptyView.self { HStack(spacing: Space.small) { trailing } }
         }
         .padding(.horizontal, Space.medium)

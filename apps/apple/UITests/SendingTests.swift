@@ -43,6 +43,19 @@ final class SendingTests: AppTestCase {
         app.tabBars.buttons["History"].tap()
         XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 30))
         capture("45-history")
+
+        // Off the first screen, for good, but not out of History.
+        app.tabBars.buttons["Home"].tap()
+        capture("45-recent")
+        app.buttons["Clear"].tap()
+        XCTAssertTrue(app.staticTexts["Recent"].waitForNonExistence(timeout: 30))
+        capture("45-cleared")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
+        XCTAssertFalse(app.staticTexts["Recent"].exists)
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(app.staticTexts["Today"].waitForExistence(timeout: 30))
     }
 
     /// The time of a file runs out before the other device is near.

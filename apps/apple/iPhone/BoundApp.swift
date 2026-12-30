@@ -79,12 +79,14 @@ private struct MainTabs: View {
 private struct HomeView: View {
     let identity: Identity
     @Environment(AppModel.self) private var model
+    /// The files that "Clear" took off this screen. They stay in History.
+    @AppStorage("cleared" + (profile.map { "-\($0)" } ?? "")) private var cleared = ""
 
     var body: some View {
         let others = identity.devices().filter { !$0.isThisDevice }
         let nearby = others.filter { model.nearby.devices.contains($0.id) }
         let waiting = model.files.all.filter(model.asksOwner)
-        let recent = model.files.all.filter { !model.asksOwner(about: $0) }.prefix(5)
+        let recent = recent
         Screen(others.isEmpty ? "No devices" : "Home") {
             ConflictCard(identity: identity)
             if !waiting.isEmpty { WaitingList(files: waiting, identity: identity) }
@@ -94,12 +96,28 @@ private struct HomeView: View {
                     DeviceList(devices: nearby.isEmpty ? others : nearby)
                 }
             }
-            if !recent.isEmpty { FileList(title: "Recent", files: Array(recent), identity: identity) }
+            if !recent.isEmpty {
+                FileList(title: "Recent", files: recent, identity: identity, clear: clearing(recent))
+            }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {
             if others.isEmpty { AddDeviceButton() } else if !identity.receivers.isEmpty { SendButton(identity: identity) }
         }
         .filesProblem(model.files)
+    }
+
+    private var recent: [TransferInfo] {
+        let hidden = Set(cleared.split(separator: " ").map(String.init))
+        return Array(model.files.all.filter { !model.asksOwner(about: $0) && !hidden.contains($0.key.base64EncodedString()) }.prefix(5))
+    }
+
+    /// Nothing more happens to it, or can be done about it.
+    private func isDone(_ file: TransferInfo) -> Bool { file.status.isOver || file.asksOwner && !model.asksOwner(about: file) }
+
+    /// Clears the files that are done, if any of these are.
+    private func clearing(_ files: [TransferInfo]) -> (() -> Void)? {
+        guard files.contains(where: isDone) else { return nil }
+        return { cleared = model.files.all.filter(isDone).map { $0.key.base64EncodedString() }.joined(separator: " ") }
     }
 }
 
