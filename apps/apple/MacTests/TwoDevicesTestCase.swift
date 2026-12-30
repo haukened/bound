@@ -12,7 +12,7 @@ class TwoDevicesTestCase: XCTestCase {
     var folder: URL!
 
     override func setUp() async throws {
-        try await clear()
+        try await clear(Vault(inbox: deviceInbox))
         folder = .temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
@@ -34,7 +34,9 @@ class TwoDevicesTestCase: XCTestCase {
         model.relay.stop()
         phone.stop()
         try FileManager.default.removeItem(at: folder)
-        try await clear()
+        // The app may still read its keys. In the login keychain, that and deleting them from another
+        // vault can wait for each other forever.
+        try await clear(model.vault)
     }
 
     func write(_ size: Int, as name: String) throws -> URL {
@@ -46,8 +48,8 @@ class TwoDevicesTestCase: XCTestCase {
     func saved(_ name: String) -> URL { FolderInbox.usual.appending(path: name) }
     func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: saved(name).path) }
 
-    func clear() async throws {
-        try await Vault(inbox: deviceInbox).leave()
+    private func clear(_ vault: Vault) async throws {
+        try await vault.leave()
         FolderInbox.settings.removePersistentDomain(forName: "us.hauken.bound.\(profile!)")
         try? FileManager.default.removeItem(at: FolderInbox.usual)
         let folders = try FileManager.default.contentsOfDirectory(at: .applicationSupportDirectory, includingPropertiesForKeys: nil)

@@ -45,7 +45,7 @@ final class AppModel {
     /// Files on their way.
     let files: FilesModel
 
-    private let vault: Vault
+    let vault: Vault
     private var inBackground = false
     /// A device that was added while there were others, one of which it may have replaced.
     private(set) var justAdded: DeviceInfo?
