@@ -443,7 +443,7 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 ## People
 
-> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. Only the codes and channels for adding a person exist already, with their tests.
+> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2. Only the codes and channels for adding a person and the [relay's side](#relay-api-for-people) exist already, with their tests.
 
 A is one person and B the other. Each has an identity with up to 16 devices, and up to 32 during a recovery. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
 
@@ -615,15 +615,15 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 | Request | By | Purpose |
 |---|---|---|
 | `GET`, `PUT /v1/people` | Owner | Read the encrypted list, as `[1, list or null]`, or replace it with `[1, SHA-256 of the one before or null, list]`. `409` if there's another one meanwhile |
-| `PUT`, `DELETE /v1/drops/{id}` | Owner | Make a drop, with `[1, public key]`, or delete it with everything in it |
+| `PUT`, `DELETE /v1/drops/{id}` | Owner | Make a drop, with `[1, public key]`, or delete it with everything in it. `403` if the operator [turned people off](relay.md#settings-for-people) |
 | `GET /v1/drops/{id}?after=&wait=60` | Both | `[1, newest, largest file, room left, [[slot, number], ...], over]`. Waits like the inbox |
 | `GET`, `PUT /v1/drops/{id}/notes/{slot}` | Both | Read a note of the other side, or replace an own one. A slot is 16 random bytes that a device picks once |
 | `PUT /v1/transfers/{id}/parts/{n}`, `GET .../status`, `DELETE /v1/transfers/{id}` | Drop | As for own devices |
 | `GET /v1/inbox?after=&wait=60&people=1` | Owner | Adds a sixth field: `[SHA-256 of the list or null, [[drop ID, number], ...], [[transfer ID, device ID, state], ...]]` |
 
-- The body of a note is the [sealed note](#notes) itself. For a drop, the slots are those of the notes that the **other** side left, in ascending order, and `number` goes up when a note is replaced. The inbox has the drops with notes for the owner, in order of their IDs, and `number` goes up with every new one. The owner then asks for the drop, to learn the slots. The other fields of a drop are in bytes, and `over` counts the files that were sent there and are over.
-- A relay that doesn't know about people ignores `people=1` and answers with five fields.
-- In the inbox, `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days. So the other devices can say who took a file.
+- The body of a note is the [sealed note](#notes) itself. For a drop, the slots are those of the notes that the **other** side left, in ascending order, and `number` goes up when a note is replaced. Numbers count for one drop only and skip some, so they say nothing about the rest of the relay. The inbox has the drops with notes for the owner, in order of their IDs, and `number` goes up with every new one. The owner then asks for the drop, to learn the slots. The other fields of a drop are in bytes, and `over` counts the files that were sent there and are over.
+- A relay that doesn't know about people ignores `people=1` and answers with five fields. A relay that does leaves files from people out of the list for a device that doesn't ask with `people=1`, as it couldn't read them.
+- In the inbox, `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days: first the claimed ones, then the others, the newest first. So the other devices can say who took a file.
 - An identity can have 250 drops, a drop 32 notes for each side, and a note 1 MiB. Notes count toward the drop's share.
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
 - A deleted drop answers `401` with `removed` for 30 days, which isn't treated as an attack. The app then stops asking.

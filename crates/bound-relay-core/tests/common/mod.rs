@@ -19,6 +19,8 @@ pub struct Memory {
     prekeys: BTreeMap<PrekeysOf, Prekeys>,
     tokens: BTreeMap<(EntryHash, DeviceId), PushToken>,
     pushes: BTreeMap<(TransferId, DeviceId), Push>,
+    drops: BTreeMap<DropId, DropBox>,
+    notes: BTreeMap<(DropId, bool, NoteSlot), (Note, Vec<u8>)>,
     number: u64,
 }
 
@@ -54,8 +56,18 @@ impl RelayStore for Memory {
     fn open_transfers(&self) -> Result<Vec<Transfer>, StoreError> {
         Ok(self.transfers.values().filter(|t| t.end.is_none()).cloned().collect())
     }
-    fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError> {
-        Ok(self.transfers.values().filter(|t| t.preamble.sender == sender.into() && t.end.is_some()).count() as u64)
+    fn answered_from_people(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError> {
+        let is_one = |t: &&Transfer| {
+            let answered = t.end.as_ref().is_some_and(|end| end.at > after && matches!(end.how, How::Answered(_)));
+            answered && t.preamble.recipient == identity && t.preamble.sender.device().is_none()
+        };
+        let mut found: Vec<_> = self.transfers.values().filter(is_one).cloned().collect();
+        found.sort_by_key(|t| std::cmp::Reverse(t.end.as_ref().unwrap().at));
+        found.truncate(most);
+        Ok(found)
+    }
+    fn ended_of(&self, sender: Sender) -> Result<u64, StoreError> {
+        Ok(self.transfers.values().filter(|t| t.preamble.sender == sender && t.end.is_some()).count() as u64)
     }
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
         self.transfers.remove(&id);
@@ -72,6 +84,7 @@ impl RelayStore for Memory {
     fn forget(&mut self, ended: u64, now: u64) -> Result<(), StoreError> {
         self.transfers.retain(|_, t| t.preamble.expires_at >= now || t.end.as_ref().is_none_or(|end| end.at >= ended));
         self.invites.retain(|_, end| *end > now);
+        self.drops.retain(|_, drop| drop.deleted_at.is_none_or(|at| at >= ended));
         Ok(())
     }
     fn save_prekeys(&mut self, whose: &PrekeysOf, prekeys: &Prekeys) -> Result<(), StoreError> {
@@ -117,6 +130,35 @@ impl RelayStore for Memory {
     fn forget_pushes(&mut self, saved: u64, sent: u64) -> Result<(), StoreError> {
         self.tokens.retain(|_, token| token.saved_at >= saved);
         self.pushes.retain(|_, push| push.sent_at.is_none_or(|at| at >= sent));
+        Ok(())
+    }
+    fn drop_box(&self, id: DropId) -> Result<Option<DropBox>, StoreError> {
+        Ok(self.drops.get(&id).copied())
+    }
+    fn drops_of(&self, identity: EntryHash) -> Result<Vec<DropBox>, StoreError> {
+        Ok(self.drops.values().filter(|drop| drop.owner == identity && drop.deleted_at.is_none()).copied().collect())
+    }
+    fn save_drop(&mut self, drop: &DropBox) -> Result<(), StoreError> {
+        if drop.deleted_at.is_some() {
+            self.notes.retain(|(id, ..), _| *id != drop.id);
+        }
+        self.drops.insert(drop.id, *drop);
+        Ok(())
+    }
+    fn notes(&self, drop: DropId) -> Result<Vec<Note>, StoreError> {
+        let mut notes: Vec<_> = self.notes.iter().filter(|((id, ..), _)| *id == drop).map(|(_, (note, _))| *note).collect();
+        notes.sort_by_key(|note| note.slot);
+        Ok(notes)
+    }
+    fn note_bytes(&self) -> Result<Vec<(EntryHash, DropId, u64)>, StoreError> {
+        Ok(self.notes.iter().map(|((id, ..), (note, _))| (self.drops[id].owner, *id, note.bytes)).collect())
+    }
+    fn note(&self, drop: DropId, is_owners: bool, slot: NoteSlot) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.notes.get(&(drop, is_owners, slot)).map(|(_, sealed)| sealed.clone()))
+    }
+    fn save_note(&mut self, drop: DropId, note: &Note, sealed: &[u8]) -> Result<(), StoreError> {
+        self.drops.get_mut(&drop).ok_or(StoreError)?.newest = note.number;
+        self.notes.insert((drop, note.is_owners, note.slot), (*note, sealed.into()));
         Ok(())
     }
 }
@@ -165,6 +207,17 @@ pub fn id(n: u8) -> DeviceId {
     device(n).id()
 }
 
+/// The drop with key `n`.
+pub fn drop_id(n: u8) -> DropId {
+    DropId::of(&public(n))
+}
+/// A request signed with a drop's key, for its header.
+pub fn drop_proof(n: u8, time: u64, nonce: [u8; 16], request: (&str, &str, &[u8])) -> Vec<u8> {
+    let caller = DropCaller { drop: drop_id(n), time, nonce };
+    let request = Request { relay: ADDRESS, method: request.0, path: request.1, body: Sha256::digest(request.2).into() };
+    encode_drop_caller(&caller, &sign_with(n, &drop_request_to_sign(&request, &caller)))
+}
+
 pub const RECOVERY: u8 = 200;
 /// `None` stands for the recovery key.
 pub fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> Entry {
@@ -206,7 +259,15 @@ pub fn entries(log: &IdentityLog, from: usize) -> Vec<u8> {
 pub type Tested = Relay<Memory, Disk>;
 
 pub fn limits() -> Limits {
-    Limits { file_bytes: 500 * MIB, identity_bytes: 2000 * MIB, total_bytes: None, free_bytes: 100 * MIB, lifetime: 30 * 86400, unfinished: 5 }
+    Limits {
+        file_bytes: 500 * MIB,
+        identity_bytes: 2000 * MIB,
+        total_bytes: None,
+        free_bytes: 100 * MIB,
+        lifetime: 30 * 86400,
+        unfinished: 5,
+        allows_people: true,
+    }
 }
 pub fn relay_with(limits: Limits) -> (Tested, Disk) {
     let disk = Disk(Rc::new(RefCell::new((10_000 * MIB, vec![]))));
@@ -254,9 +315,18 @@ impl Upload {
         Self::with(preamble, to)
     }
     pub fn with(preamble: Preamble, to: u8) -> Self {
-        let keys = vec![WrappedKey { device: id(to), prekey: PrekeyId([1; 16]), sealed: vec![1; 145] }];
+        Self::with_keys(preamble, &[to])
+    }
+    pub fn with_keys(preamble: Preamble, to: &[u8]) -> Self {
+        let mut keys: Vec<_> = to.iter().map(|n| WrappedKey { device: id(*n), prekey: PrekeyId([1; 16]), sealed: vec![1; 145] }).collect();
+        keys.sort_by_key(|key| key.device);
         let offer = encode_offer(&Offer { preamble: preamble.clone(), keys, manifest: vec![0; 100] });
         Self { preamble, offer }
+    }
+    /// A file that whoever has key `drop` sends to these devices.
+    pub fn from_person(log: &IdentityLog, n: u8, payload_bytes: u64, drop: u8, to: &[u8]) -> Self {
+        let preamble = Preamble { sender: Sender::Drop(drop_id(drop)), ..Self::new(log, n, payload_bytes).preamble };
+        Self::with_keys(preamble, to)
     }
     pub fn id(&self) -> TransferId {
         self.preamble.transfer
@@ -272,8 +342,16 @@ impl Upload {
     pub fn header(part: &UploadPart, by: u8) -> Vec<u8> {
         encode_upload_part(part, &sign_with(3 * by, &part_to_sign(part)))
     }
+    /// The header for a part from a person.
+    pub fn person_header(part: &UploadPart, drop: u8) -> Vec<u8> {
+        encode_upload_part(part, &sign_with(drop, &part_to_sign(part)))
+    }
     pub fn arrive(&self, relay: &mut Tested, number: u64, now: u64) -> Result<Arrival, Refusal> {
-        relay.part_arrives(self.id(), number, &Self::header(&self.part(number), 1), now)
+        let part = self.part(number);
+        // The drops in these tests have keys from 100 on.
+        let drop = (100..120).find(|n| self.preamble.sender == Sender::Drop(drop_id(*n)));
+        let header = drop.map_or_else(|| Self::header(&part, 1), |drop| Self::person_header(&part, drop));
+        relay.part_arrives(self.id(), number, &header, now)
     }
     pub fn send(&self, relay: &mut Tested, disk: &Disk, number: u64, now: u64) -> Result<Saved, Refusal> {
         let Arrival::Read(ticket) = self.arrive(relay, number, now)? else { panic!("here already") };

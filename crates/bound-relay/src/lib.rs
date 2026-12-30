@@ -10,6 +10,7 @@ mod internal;
 pub mod log;
 mod metrics;
 pub mod parts;
+mod people;
 mod push;
 pub mod store;
 mod turns;

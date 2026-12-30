@@ -1,0 +1,300 @@
+//! Other people at a real relay.
+use std::process::Command;
+
+use common::{drop_id, drop_proof, enroll};
+
+use super::*;
+
+/// The keys of two drops, as in the tests of the relay's rules.
+const ANA: u8 = 100;
+const BEN: u8 = 101;
+
+fn drop_path(drop: u8) -> String {
+    format!("/v1/drops/{}", hex(&drop_id(drop).0))
+}
+fn note_path(drop: u8, slot: u8) -> String {
+    format!("{}/notes/{}", drop_path(drop), hex(&[slot; 16]))
+}
+fn new_nonce() -> [u8; 16] {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    nonce
+}
+fn visit_header(drop: u8, method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
+    ("Bound-Drop", write_header(&drop_proof(drop, now(), new_nonce(), (method, path, body))))
+}
+
+impl Server {
+    /// Makes a request with a drop's key.
+    async fn visit(&self, drop: u8, method: &str, path: &str, body: &[u8]) -> Reply {
+        ask(self.outside, method, path, &[visit_header(drop, method, path, body)], body).await
+    }
+    async fn make_drop(&self, log: &IdentityLog, drop: u8) -> Reply {
+        self.signed(log, 1, "PUT", &drop_path(drop), &encode_new_drop(&common::public(drop))).await
+    }
+    async fn put_from(&self, drop: u8, file: &File, number: u64) -> Reply {
+        let header = write_header(&Upload::person_header(&file.part(number), drop));
+        ask(self.outside, "PUT", &format!("{}/parts/{number}", file.path()), &[("Bound-Part", header)], file.body(number)).await
+    }
+    async fn send_from(&self, drop: u8, file: &File) {
+        self.put_from(drop, file, 0).await.is(202, "");
+        self.put_from(drop, file, 1).await.is(201, "");
+    }
+    async fn drop_status(&self, drop: u8, query: &str) -> DropStatus {
+        let reply = self.visit(drop, "GET", &format!("{}{query}", drop_path(drop)), b"").await;
+        assert_eq!(reply.status, 200);
+        decode_drop_status(&reply.body).unwrap()
+    }
+    async fn people_inbox(&self, log: &IdentityLog, by: u8, after: u64, wait: u64) -> (Inbox, PeopleInbox) {
+        let reply = self.signed(log, by, "GET", &format!("/v1/inbox?after={after}&wait={wait}&people=1"), b"").await;
+        assert_eq!(reply.status, 200);
+        decode_people_inbox(&reply.body).unwrap()
+    }
+    async fn metrics(&self) -> String {
+        ask(self.inside, "GET", "/metrics", &[], b"").await.text().into()
+    }
+}
+
+/// A file from whoever has this drop's key.
+fn file_from(log: &IdentityLog, drop: u8, n: u8, length: usize, to: &[u8]) -> File {
+    let mut file = File::new(log, n, length);
+    let preamble = Preamble { sender: Sender::Drop(drop_id(drop)), ..file.upload.preamble };
+    file.upload = Upload::with_keys(preamble, to);
+    file
+}
+
+/// A relay that knows an owner with devices 1 to 3, and has a drop for two people.
+async fn with_people(folder: &Path, more: impl Fn(&str) -> Option<String>) -> (Server, IdentityLog) {
+    let (server, log) = (start_with(folder, more).await, enroll(&two_devices(), 3, Policy::UNRESTRICTED));
+    invite(folder, [1; 16]);
+    assert_eq!(server.register(&log, [1; 16]).await.status, 201);
+    for drop in [ANA, BEN] {
+        server.make_drop(&log, drop).await.is(204, "");
+    }
+    (server, log)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_from_a_person_arrives() {
+    let folder = Folder::new("person");
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let file = file_from(&log, ANA, 7, 100_000, &[2, 3]);
+    server.put_from(ANA, &file, 1).await.is(202, "");
+    server.put_from(ANA, &file, 1).await.is(200, "");
+    let status = format!("{}/status", file.path());
+    assert_eq!(decode_relay_status(&server.visit(ANA, "GET", &status, b"").await.body), Ok(RelayStatus::Uploading(vec![0])));
+    // Both devices of the owner are waiting.
+    let (two, three, last) = tokio::join!(server.people_inbox(&log, 2, 0, 30), server.people_inbox(&log, 3, 0, 30), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        server.put_from(ANA, &file, 0).await
+    });
+    last.is(201, "");
+    assert_eq!((two.0.waiting.as_slice(), three.0.waiting.as_slice()), ([file.upload.id()].as_slice(), [file.upload.id()].as_slice()));
+    assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting, [], "an older app couldn't read it");
+
+    let path = file.path();
+    server.signed(&log, 2, "POST", &format!("{path}/claim"), b"").await;
+    let (_, people) = server.people_inbox(&log, 3, 9, 0).await;
+    assert_eq!(people.settled, [Settled { transfer: file.upload.id(), device: common::id(2), fate: Fate::Claimed }]);
+    assert_eq!(server.signed(&log, 2, "GET", &format!("{path}/payload"), b"").await.body, file.bytes);
+    // Ana waits for what becomes of it.
+    let before = server.drop_status(ANA, "").await;
+    let query = format!("?after={}&wait=30", before.newest);
+    let (after, answer) = tokio::join!(server.drop_status(ANA, &query), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let receipt = file.upload.receipt(Outcome::Delivered, 2);
+        server.signed(&log, 2, "POST", &format!("{path}/receipt"), &receipt).await
+    });
+    answer.is(204, "");
+    assert_eq!((before.over, after.over), (0, 1));
+    let answered = RelayStatus::Answered(file.upload.receipt(Outcome::Delivered, 2));
+    assert_eq!(decode_relay_status(&server.visit(ANA, "GET", &status, b"").await.body), Ok(answered));
+    let (_, people) = server.people_inbox(&log, 3, 9, 0).await;
+    assert_eq!(people.settled, [Settled { transfer: file.upload.id(), device: common::id(2), fate: Fate::Delivered }]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drops_key_opens_nothing_else() {
+    let folder = Folder::new("person-only");
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let file = file_from(&log, ANA, 7, 1000, &[2]);
+    server.send_from(ANA, &file).await;
+    let own = File::new(&log, 8, 1000);
+    server.put(&own, 1, own.body(1)).await.is(202, "");
+    server.signed(&log, 1, "PUT", &note_path(ANA, 1), b"for Ana").await.is(204, "");
+    server.signed(&log, 1, "PUT", &note_path(BEN, 1), b"for Ben").await.is(204, "");
+
+    let (id, device) = (hex(&log.id().0), hex(&common::id(2).0));
+    let path = file.path();
+    // A signature that's good, but for what only devices may do. Few enough that the address isn't held back.
+    for (method, path) in [
+        ("GET", "/v1/inbox?people=1".into()),
+        ("GET", "/v1/usage".into()),
+        ("GET", format!("/v1/identities/{id}/log")),
+        ("GET", format!("/v1/devices/{device}/prekeys")),
+        ("PUT", format!("/v1/devices/{device}/push")),
+        ("GET", format!("{path}/offer")),
+        ("POST", format!("{path}/claim")),
+        ("GET", format!("{path}/payload")),
+        ("GET", format!("{path}/parts/1")),
+        ("POST", format!("{path}/receipt")),
+        ("PUT", drop_path(ANA)),
+        ("DELETE", drop_path(ANA)),
+    ] {
+        server.visit(ANA, method, &path, b"").await.is(401, "unauthorized");
+    }
+    // The drops and files of others.
+    for (method, path) in [
+        ("GET", drop_path(ANA)),
+        ("GET", note_path(ANA, 1)),
+        ("PUT", note_path(ANA, 1)),
+        ("GET", format!("{path}/status")),
+        ("DELETE", path.clone()),
+        ("GET", format!("{}/status", own.path())),
+        ("DELETE", own.path()),
+    ] {
+        let body: &[u8] = if method == "PUT" { b"x" } else { b"" };
+        server.visit(BEN, method, &path, body).await.is(404, "not_found");
+    }
+    assert_eq!(server.visit(ANA, "GET", &note_path(ANA, 1), b"").await.body, b"for Ana");
+    assert_eq!(server.visit(BEN, "GET", &note_path(BEN, 1), b"").await.body, b"for Ben");
+
+    // The same request twice, and one for another path.
+    let header = visit_header(ANA, "GET", &drop_path(ANA), b"");
+    assert_eq!(ask(server.outside, "GET", &drop_path(ANA), std::slice::from_ref(&header), b"").await.status, 200);
+    ask(server.outside, "GET", &drop_path(ANA), &[header], b"").await.is(401, "replayed");
+    let old = ("Bound-Drop", write_header(&drop_proof(ANA, now() - 400, new_nonce(), ("GET", &drop_path(ANA), b""))));
+    ask(server.outside, "GET", &drop_path(ANA), &[old], b"").await.is(401, "wrong_time");
+    let query = format!("{}?wait=5", drop_path(ANA));
+    ask(server.outside, "GET", &query, &[visit_header(ANA, "GET", &drop_path(ANA), b"")], b"").await.is(401, "unauthorized");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_person_is_refused_at_the_door_and_not_banned() {
+    let folder = Folder::new("person-removed");
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let file = file_from(&log, ANA, 7, 50_000, &[2]);
+    server.send_from(ANA, &file).await;
+    server.visit(ANA, "PUT", &note_path(ANA, 1), b"hers").await.is(204, "");
+    // Ana is waiting while it happens.
+    let newest = server.drop_status(ANA, "").await.newest;
+    let query = format!("{}?after={newest}&wait=30", drop_path(ANA));
+    let (waiting, deleted) = tokio::join!(server.visit(ANA, "GET", &query, b""), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        server.signed(&log, 2, "DELETE", &drop_path(ANA), b"").await
+    });
+    deleted.is(204, "");
+    waiting.is(401, "removed");
+    assert_eq!(folder.files(), 0);
+    let records = rusqlite::Connection::open(folder.0.join("relay.sqlite")).unwrap();
+    assert_eq!(records.query_row("SELECT count(*) FROM note", [], |row| row.get::<_, u32>(0)).unwrap(), 0);
+
+    // More often than the 20 failures that close the door for an address.
+    for _ in 0..30 {
+        server.visit(ANA, "GET", &drop_path(ANA), b"").await.is(401, "removed");
+    }
+    server.put_from(ANA, &file, 1).await.is(401, "removed");
+    // The answer to a note comes without its body.
+    let path = note_path(ANA, 1);
+    let (name, value) = visit_header(ANA, "PUT", &path, &[1; 5000]);
+    let mut stream = begin(server.outside, "PUT", &path, (name, &value), 5000, b"").await;
+    let mut reply = [0; 12];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut reply)).await.unwrap().unwrap();
+    assert_eq!(&reply, b"HTTP/1.1 401");
+
+    server.visit(BEN, "GET", &drop_path(BEN), b"").await;
+    let metrics = server.metrics().await;
+    assert!(metrics.contains("bound_security_events_total{event=\"device_removed\"} 33\n"), "{metrics}");
+    assert!(!metrics.contains("auth_failed"));
+    assert!(metrics.contains("bound_transfers_finished_total{result=\"cancelled\"} 1\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_people_off_only_devices_upload() {
+    let folder = Folder::new("person-off");
+    let off = |name: &str| (name == "BOUND_PEOPLE").then(|| "off".into());
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    let (before, unfinished) = (file_from(&log, ANA, 7, 1000, &[2]), file_from(&log, ANA, 8, 1000, &[2]));
+    server.send_from(ANA, &before).await;
+    server.put_from(ANA, &unfinished, 1).await.is(202, "");
+    server.app.stop();
+    drop(server);
+
+    let server = start_with(&folder.0, off).await;
+    server.make_drop(&log, 102).await.is(403, "forbidden");
+    server.put_from(ANA, &unfinished, 0).await.is(403, "forbidden");
+    server.visit(ANA, "PUT", &note_path(ANA, 1), b"x").await.is(403, "forbidden");
+    let own = File::new(&log, 9, 1000);
+    server.put(&own, 1, own.body(1)).await.is(202, "");
+    // What's here can still be fetched, and people can be removed.
+    assert_eq!(server.people_inbox(&log, 2, 0, 0).await.0.waiting, [before.upload.id()]);
+    assert_eq!(server.signed(&log, 2, "GET", &format!("{}/offer", before.path()), b"").await.status, 200);
+    server.signed(&log, 1, "DELETE", &drop_path(ANA), b"").await.is(204, "");
+}
+
+/// `logs_say_nothing_about_people` reads what this writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn people_come_and_go_with_a_log() {
+    let folder = Folder::new("person-log");
+    let (server, log) = with_people(&folder.0, |name| (name == "BOUND_LOG_LEVEL").then(|| "info".into())).await;
+    let file = file_from(&log, ANA, 7, 1000, &[2]);
+    server.send_from(ANA, &file).await;
+    server.visit(ANA, "PUT", &note_path(ANA, 9), b"hers").await.is(204, "");
+    server.visit(ANA, "GET", &format!("{}/status", file.path()), b"").await;
+    server.visit(ANA, "GET", &drop_path(ANA), b"").await;
+    server.visit(BEN, "GET", &drop_path(ANA), b"").await.is(404, "not_found");
+    server.signed(&log, 1, "DELETE", &drop_path(ANA), b"").await.is(204, "");
+    server.visit(ANA, "GET", &drop_path(ANA), b"").await.is(401, "removed");
+    let metrics = server.metrics().await;
+    assert!(metrics.contains("route=\"/v1/drops/{id}/notes/{slot}\""), "{metrics}");
+    println!("{metrics}");
+}
+
+#[test]
+fn logs_say_nothing_about_people() {
+    let mut relay = Command::new(std::env::current_exe().unwrap());
+    let output = relay.args(["--exact", "people::people_come_and_go_with_a_log", "--nocapture"]).output().unwrap();
+    let log = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(output.status.success(), "{log}");
+    for expected in ["\"event\":\"device_removed\"", "\"route\":\"/v1/drops/{id}\"", "\"route\":\"/v1/transfers/{id}/status\""] {
+        assert!(log.contains(expected), "the relay didn't log {expected}");
+    }
+    let requests = || log.lines().filter(|line| line.contains("\"event\":\"request\""));
+    assert!(requests().all(|line| !line.contains("127.0.0.1\"")), "only a part of the address");
+    let visits = requests().filter(|line| line.contains("/v1/drops/{id}/notes") || line.contains("/status"));
+    assert!(visits.inspect(|line| assert!(line.contains("\"device\":null"), "{line}")).count() >= 2);
+    let key = common::public(ANA);
+    let secrets = [&drop_id(ANA).0[..], &drop_id(BEN).0, &key.as_bytes()[..], &[7; 16], &[9; 16], &common::id(2).0];
+    for secret in secrets {
+        let base64 = write_header(&secret[..secret.len() / 3 * 3]);
+        assert!(!log.contains(&hex(secret)) && !log.contains(&base64), "{}", hex(secret));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drops_are_in_backups_and_gone_with_their_owner() {
+    let (folder, elsewhere) = (Folder::new("person-backup"), Folder::new("person-restored"));
+    let (server, log) = with_people(&folder.0, |_| None).await;
+    server.signed(&log, 1, "DELETE", &drop_path(BEN), b"").await.is(204, "");
+    server.visit(ANA, "PUT", &note_path(ANA, 1), b"a note from Ana").await.is(204, "");
+    server.send_from(ANA, &file_from(&log, ANA, 7, 1000, &[2])).await;
+    let newest = server.drop_status(ANA, "").await.newest;
+    let mut backup = Vec::new();
+    care::back_up(&folder.0, &mut backup).unwrap();
+    let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|some| some == what);
+    assert!(!has(&backup, b"a note from Ana") && has(&backup, &drop_id(ANA).0));
+
+    care::restore(&elsewhere.0, &mut &backup[..]).unwrap();
+    let restored = start(&elsewhere.0).await;
+    assert_eq!(restored.people_inbox(&log, 2, 0, 0).await.1.notes, []);
+    restored.visit(BEN, "GET", &drop_path(BEN), b"").await.is(401, "removed");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    restored.visit(ANA, "PUT", &note_path(ANA, 1), b"again").await.is(204, "");
+    assert!(restored.drop_status(ANA, "").await.newest > newest);
+
+    care::remove(&folder.0, &hex(&log.id().0)).unwrap();
+    server.visit(ANA, "GET", &drop_path(ANA), b"").await.is(401, "unauthorized");
+    assert_eq!(folder.files(), 0);
+    let records = std::fs::read(folder.0.join("relay.sqlite")).unwrap();
+    assert!(!has(&records, b"a note from Ana") && !has(&records, &drop_id(ANA).0) && !has(&records, &drop_id(BEN).0));
+}

@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod access;
+mod drops;
 mod identities;
 mod ports;
 mod push;
@@ -18,9 +19,9 @@ use alloc::string::String;
 use access::Nonces;
 use push::Pushes;
 
-pub use access::Session;
+pub use access::{Session, Side, Visitor};
 pub use identities::{INVITE_SECONDS, MAX_LOG_BYTES, hash_invite};
-pub use ports::{Claim, End, How, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
+pub use ports::{Claim, DropBox, End, How, Note, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 pub use push::{NextPush, PushAnswer, PushToSend};
 pub use transfers::{Arrival, PartTicket, Saved, Totals};
 
@@ -35,7 +36,7 @@ pub enum Refusal {
     WrongTime,
     /// The same request came before.
     Replayed,
-    /// The device was removed from its identity.
+    /// The device was removed from its identity, or the drop was deleted.
     Removed,
     /// The invite is wrong, used or too old.
     BadInvite,
@@ -76,8 +77,10 @@ pub struct Limits {
     pub free_bytes: u64,
     /// How long a transfer can wait.
     pub lifetime: u64,
-    /// How many unfinished uploads an identity can have.
+    /// How many unfinished uploads an identity's own devices can have.
     pub unfinished: usize,
+    /// Whether other people can be given a place here.
+    pub allows_people: bool,
 }
 
 /// A relay, given where it keeps its data. Calls must come one at a time.
@@ -87,13 +90,14 @@ pub struct Relay<S, P> {
     address: String,
     limits: Limits,
     nonces: Nonces,
+    visits: Nonces,
     pushes: Pushes,
 }
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// A relay at this address, such as `https://relay.example`.
     pub fn new(store: S, parts: P, address: String, limits: Limits) -> Self {
-        Self { store, parts, address, limits, nonces: Nonces::default(), pushes: Pushes::default() }
+        Self { store, parts, address, limits, nonces: Nonces::default(), visits: Nonces::default(), pushes: Pushes::default() }
     }
 
     /// Where the records are.

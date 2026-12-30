@@ -1,0 +1,287 @@
+//! What other people can do at a relay, each through the drop they were given.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, dead_code)]
+
+mod common;
+use bound_domain::*;
+use bound_relay_core::*;
+use bound_wire::*;
+use common::*;
+use sha2::{Digest as _, Sha256};
+
+const DAY: u64 = 86400;
+/// The drops in these tests.
+const ANA: u8 = 100;
+const BEN: u8 = 101;
+
+fn visitor(drop: u8) -> Visitor {
+    Visitor { drop: drop_id(drop) }
+}
+fn make(relay: &mut Tested, session: &Session, drop: u8) -> Result<(), Refusal> {
+    relay.make_drop(session, drop_id(drop), &encode_new_drop(&public(drop)))
+}
+fn slot(n: u8) -> NoteSlot {
+    NoteSlot([n; 16])
+}
+
+/// A relay with devices 1 to 3 of one owner, who made drops for two people.
+fn with_people(limits: Limits) -> (Tested, Disk, IdentityLog, [Session; 3]) {
+    let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
+    let (mut relay, disk, one, two) = with_identity(&log, limits);
+    make(&mut relay, &one, ANA).unwrap();
+    make(&mut relay, &one, BEN).unwrap();
+    (relay, disk, log, [one, two, Session { device: id(3), ..one }])
+}
+
+#[test]
+fn a_person_sends_a_file_and_hears_what_became_of_it() {
+    let (mut relay, disk, log, [one, two, _]) = with_people(limits());
+    let file = Upload::from_person(&log, 7, 130 * MIB, ANA, &[2]);
+    let ana = visitor(ANA);
+    assert_eq!(file.send(&mut relay, &disk, 1, NOW), Ok(Saved::Partly));
+    assert_eq!(file.arrive(&mut relay, 1, NOW), Ok(Arrival::Known));
+    assert_eq!(relay.status(&ana, file.id(), NOW), Ok(RelayStatus::Uploading(vec![0, 2, 3])));
+    file.send(&mut relay, &disk, 0, NOW).unwrap();
+    file.send(&mut relay, &disk, 3, NOW).unwrap();
+    assert_eq!(file.send(&mut relay, &disk, 2, NOW), Ok(Saved::Stored));
+
+    let (inbox, _) = relay.inbox_with_people(&two, 0, NOW).unwrap();
+    assert_eq!((inbox.waiting, inbox.newest), (vec![file.id()], 1));
+    let (theirs, _) = relay.inbox_with_people(&one, 0, NOW).unwrap();
+    assert!(theirs.waiting.is_empty(), "it's only for device 2");
+    // An app that doesn't know about people couldn't read it.
+    let old = relay.inbox(&two, 0, NOW).unwrap();
+    assert_eq!((old.waiting, old.newest), (vec![], 0));
+
+    let before = relay.drop_status(&(&ana).into(), ana.drop, 0).unwrap();
+    assert_eq!(before.over, 0);
+    relay.claim(&two, file.id(), false, NOW).unwrap();
+    assert_eq!(relay.status(&ana, file.id(), NOW), Ok(RelayStatus::Claimed));
+    assert_eq!(relay.cancel(&ana, file.id(), NOW), Err(Refusal::Conflict), "too late");
+    let receipt = file.receipt(Outcome::Delivered, 2);
+    assert_eq!(relay.answer(&two, file.id(), &receipt, NOW), Ok(Some(Outcome::Delivered)));
+    assert_eq!(relay.status(&ana, file.id(), NOW), Ok(RelayStatus::Answered(receipt)));
+    let after = relay.drop_status(&(&ana).into(), ana.drop, before.newest).unwrap();
+    assert!(after.over == 1 && after.newest > before.newest);
+
+    let second = Upload::from_person(&log, 8, MIB, ANA, &[2]);
+    second.send_all(&mut relay, &disk);
+    assert_eq!(relay.cancel(&ana, second.id(), NOW), Ok(true));
+    assert_eq!(relay.offer(&two, second.id(), NOW), Err(Refusal::Gone));
+    assert!(disk.0.borrow().1.is_empty());
+}
+
+#[test]
+fn a_key_reaches_only_its_own_drop() {
+    let (mut relay, disk, log, [one, two, _]) = with_people(limits());
+    let (ana, ben) = (visitor(ANA), visitor(BEN));
+    let file = Upload::from_person(&log, 7, MIB, ANA, &[2]);
+    file.send_all(&mut relay, &disk);
+    let own = Upload::new(&log, 8, MIB);
+    own.send_all(&mut relay, &disk);
+
+    // Files of others, and of the owner's devices.
+    for id in [file.id(), own.id(), TransferId([9; 16])] {
+        assert_eq!(relay.status(&ben, id, NOW), Err(Refusal::NotFound));
+        assert_eq!(relay.cancel(&ben, id, NOW), Err(Refusal::NotFound));
+    }
+    assert_eq!(relay.status(&two, file.id(), NOW), Err(Refusal::NotFound), "the recipient didn't send it");
+    assert_eq!(relay.status(&one, file.id(), NOW), Err(Refusal::NotFound));
+    // The drop of another person.
+    let ben = Side::Visitor(ben);
+    assert_eq!(relay.drop_status(&ben, ana.drop, 0), Err(Refusal::NotFound));
+    relay.leave_note(&(&one).into(), ana.drop, slot(1), b"for Ana", NOW).unwrap();
+    assert_eq!(relay.read_note(&ben, ana.drop, slot(1)), Err(Refusal::NotFound));
+    assert_eq!(relay.read_note(&ben, drop_id(BEN), slot(1)), Err(Refusal::NotFound));
+    assert_eq!(relay.leave_note(&ben, ana.drop, slot(1), b"x", NOW), Err(Refusal::NotFound));
+
+    // Parts that name another drop, identity or version than the one that signs.
+    let part = file.part(1);
+    let mut try_part = |part: &UploadPart, by: u8| relay.part_arrives(part.preamble.transfer, 1, &Upload::person_header(part, by), NOW);
+    assert_eq!(try_part(&part, BEN), Err(Refusal::Unauthorized));
+    assert_eq!(try_part(&Upload::from_person(&log, 7, MIB, 110, &[2]).part(1), 110), Err(Refusal::Unauthorized), "no such drop");
+    let mut elsewhere = Upload::from_person(&log, 9, MIB, ANA, &[2]).part(1);
+    elsewhere.preamble.recipient = EntryHash([5; 32]);
+    assert_eq!(try_part(&elsewhere, ANA), Err(Refusal::Forbidden));
+    let mut posing = own.part(1);
+    posing.preamble.transfer = TransferId([9; 16]);
+    assert_eq!(try_part(&posing, ANA), Err(Refusal::Unauthorized), "as device 1");
+    posing.preamble.sender = DeviceId(drop_id(ANA).0).into();
+    assert_eq!(try_part(&posing, ANA), Err(Refusal::Unauthorized), "as a device with the drop's ID");
+    // The same transfer from two sides.
+    let taken = Upload::from_person(&log, 7, MIB, BEN, &[2]);
+    assert_eq!(taken.arrive(&mut relay, 1, NOW), Err(Refusal::Conflict));
+}
+
+#[test]
+fn a_request_counts_once_here_and_now() {
+    let (mut relay, ..) = with_people(limits());
+    let path = "/v1/drops/x";
+    let good = drop_proof(ANA, NOW, [1; 16], ("GET", path, b""));
+    assert_eq!(relay.check_visitor(&good, "PUT", path, b"", NOW), Err(Refusal::Unauthorized));
+    assert_eq!(relay.check_visitor(&good, "GET", "/v1/drops/y", b"", NOW), Err(Refusal::Unauthorized));
+    assert_eq!(relay.check_visitor(&good, "GET", path, b"x", NOW), Err(Refusal::Unauthorized));
+    assert_eq!(relay.check_visitor(&good, "GET", path, b"", NOW), Ok(visitor(ANA)));
+    assert_eq!(relay.check_visitor(&good, "GET", path, b"", NOW + 1), Err(Refusal::Replayed));
+    for time in [NOW - 301, NOW + 301] {
+        let old = drop_proof(ANA, time, [2; 16], ("GET", path, b""));
+        assert_eq!(relay.check_visitor(&old, "GET", path, b"", NOW), Err(Refusal::WrongTime));
+    }
+    let unknown = drop_proof(110, NOW, [2; 16], ("GET", path, b""));
+    assert_eq!(relay.check_visitor(&unknown, "GET", path, b"", NOW), Err(Refusal::Unauthorized));
+    assert_eq!(relay.may_visit(&unknown), Err(Refusal::Unauthorized));
+    assert_eq!(relay.check_visitor(b"x", "GET", path, b"", NOW), Err(Refusal::Malformed));
+
+    // For another relay, or signed with another drop's key.
+    let caller = DropCaller { drop: drop_id(ANA), time: NOW, nonce: [3; 16] };
+    let request = |relay| Request { relay, method: "GET", path, body: Sha256::digest(b"").into() };
+    let other = encode_drop_caller(&caller, &sign_with(ANA, &drop_request_to_sign(&request("https://other.example"), &caller)));
+    assert_eq!(relay.check_visitor(&other, "GET", path, b"", NOW), Err(Refusal::Unauthorized));
+    let ben = encode_drop_caller(&caller, &sign_with(BEN, &drop_request_to_sign(&request(ADDRESS), &caller)));
+    assert_eq!(relay.check_visitor(&ben, "GET", path, b"", NOW), Err(Refusal::Unauthorized));
+    // It's not a device either.
+    let log = two_devices();
+    let posing = Caller { identity: log.id(), device: DeviceId(drop_id(ANA).0), time: NOW, nonce: [3; 16] };
+    let posing = encode_caller(&posing, &sign_with(ANA, &request_to_sign(&request(ADDRESS), &posing)));
+    assert_eq!(relay.check(&posing, "GET", path, b"", NOW), Err(Refusal::Unauthorized));
+}
+
+#[test]
+fn a_deleted_drop_is_empty_and_says_so_for_30_days() {
+    let (mut relay, disk, log, [one, two, _]) = with_people(limits());
+    let [stored, unfinished, claimed] = [6, 7, 8].map(|n| Upload::from_person(&log, n, MIB, ANA, &[2]));
+    let other = Upload::from_person(&log, 9, MIB, BEN, &[2]);
+    for file in [&stored, &claimed, &other] {
+        file.send_all(&mut relay, &disk);
+    }
+    unfinished.send(&mut relay, &disk, 0, NOW).unwrap();
+    let Ok(Arrival::Read(late)) = unfinished.arrive(&mut relay, 1, NOW) else { panic!() };
+    relay.claim(&two, claimed.id(), true, NOW).unwrap();
+    let ana = visitor(ANA);
+    relay.leave_note(&(&ana).into(), ana.drop, slot(1), b"hers", NOW).unwrap();
+    relay.leave_note(&(&one).into(), ana.drop, slot(2), b"his", NOW).unwrap();
+
+    // A stranger who is an owner here can't.
+    relay.invite(&[2; 16], NOW).unwrap();
+    let stranger = register(&mut relay, &started(9), 9, [2; 16], 1).unwrap();
+    assert_eq!(relay.delete_drop(&stranger, ana.drop, NOW), Err(Refusal::NotFound));
+    assert_eq!(make(&mut relay, &stranger, ANA), Err(Refusal::Conflict));
+    assert_eq!(relay.drop_status(&(&stranger).into(), ana.drop, 0), Err(Refusal::NotFound));
+    assert_eq!(relay.leave_note(&(&stranger).into(), ana.drop, slot(3), b"x", NOW), Err(Refusal::NotFound));
+
+    assert_eq!(relay.delete_drop(&two, ana.drop, NOW), Ok(3));
+    assert_eq!(relay.delete_drop(&two, ana.drop, NOW), Ok(0), "asked again");
+    assert_eq!(disk.0.borrow().1, [other.id(); 2]);
+    assert_eq!(relay.totals(NOW).unwrap().reserved_bytes, other.preamble.payload_bytes + MIB, "nor do notes take room");
+    assert_eq!(relay.part_saved(&late, None, NOW), Err(Refusal::Gone));
+    assert_eq!(relay.payload(&two, claimed.id(), NOW), Err(Refusal::Gone));
+    assert_eq!(relay.inbox_with_people(&two, 0, NOW).unwrap().0.waiting, [other.id()]);
+    assert_eq!(relay.drop_status(&(&one).into(), ana.drop, 0), Err(Refusal::Gone));
+    assert_eq!(make(&mut relay, &one, ANA), Err(Refusal::Gone), "it can't come back");
+
+    let request = drop_proof(ANA, NOW, [1; 16], ("GET", "/", b""));
+    let refused = |relay: &mut Tested, now, why| {
+        assert_eq!(relay.may_visit(&request), Err(why));
+        assert_eq!(relay.check_visitor(&request, "GET", "/", b"", now), Err(why));
+        assert_eq!(relay.status(&ana, stored.id(), now), Err(why));
+        assert_eq!(relay.drop_status(&(&ana).into(), ana.drop, 0), Err(why));
+        assert_eq!(Upload::from_person(&log, 10, MIB, ANA, &[2]).arrive(relay, 0, now), Err(why));
+        assert_eq!(stored.arrive(relay, 1, now), Err(why));
+    };
+    refused(&mut relay, NOW, Refusal::Removed);
+    // Whoever only knows the ID doesn't learn more by signing something.
+    assert_eq!(relay.part_arrives(stored.id(), 1, &Upload::person_header(&stored.part(1), BEN), NOW), Err(Refusal::Unauthorized));
+    relay.clean_up(NOW + 30 * DAY).unwrap();
+    refused(&mut relay, NOW + 30 * DAY, Refusal::Removed);
+    relay.clean_up(NOW + 30 * DAY + 1).unwrap();
+    refused(&mut relay, NOW + 30 * DAY + 1, Refusal::Unauthorized);
+}
+
+#[test]
+fn devices_that_may_not_receive_are_left_out() {
+    let all = Policy::UNRESTRICTED;
+    let log = enroll(&enroll(&two_devices(), 3, all), 4, Policy { may_receive: false, ..all });
+    let (mut relay, disk, one, _) = with_identity(&log, limits());
+    make(&mut relay, &one, ANA).unwrap();
+    let removed = revoke(&log, 2, Some(1));
+    relay.add_entries(log.id(), &entries(&removed, log.entries().len())).unwrap();
+    let three = Session { device: id(3), ..one };
+    // Ana hasn't heard that device 2 is gone.
+    let file = Upload::from_person(&log, 7, MIB, ANA, &[2, 3, 4, 9]);
+    file.send_all(&mut relay, &disk);
+    assert_eq!(relay.inbox_with_people(&three, 0, NOW).unwrap().0.waiting, [file.id()]);
+    let none = Upload::from_person(&log, 8, MIB, ANA, &[2, 4]);
+    assert_eq!(none.send(&mut relay, &disk, 0, NOW), Err(Refusal::Forbidden));
+    let own = Upload::with_keys(Upload::new(&log, 9, MIB).preamble, &[3, 4]);
+    assert_eq!(own.send(&mut relay, &disk, 0, NOW), Err(Refusal::Forbidden), "own devices know better");
+    // The version of part 0 has to fit as well.
+    let Ok(Arrival::Read(ticket)) = Upload::from_person(&log, 10, MIB, ANA, &[3]).arrive(&mut relay, 0, NOW) else { panic!() };
+    assert_eq!(relay.part_saved(&ticket, Some(&Upload::to(&log, 10, MIB, 3).offer), NOW), Err(Refusal::Malformed));
+}
+
+#[test]
+fn notes_go_both_ways() {
+    let (mut relay, _, _, [one, two, _]) = with_people(limits());
+    let (ana, ben) = (Side::from(&visitor(ANA)), Side::from(&visitor(BEN)));
+    let (one, two_, drop) = (Side::from(&one), Side::from(&two), drop_id(ANA));
+    let notes = |relay: &Tested, side: &Side| relay.drop_status(side, drop, 0).unwrap().notes;
+    relay.leave_note(&one, drop, slot(9), b"his", NOW).unwrap();
+    relay.leave_note(&two_, drop, slot(1), b"his too", NOW).unwrap();
+    // The same slot on the other side is another one.
+    relay.leave_note(&ana, drop, slot(9), b"hers", NOW).unwrap();
+    assert_eq!(notes(&relay, &ana), [(slot(1), NOW + 1), (slot(9), NOW)]);
+    assert_eq!(notes(&relay, &one), [(slot(9), NOW + 2)]);
+    assert_eq!(relay.read_note(&ana, drop, slot(9)).unwrap(), b"his");
+    assert_eq!(relay.read_note(&two_, drop, slot(9)).unwrap(), b"hers");
+    assert_eq!(relay.read_note(&two_, drop, slot(1)), Err(Refusal::NotFound), "it's an own one");
+    assert_eq!(relay.inbox_with_people(&two, 0, NOW).unwrap().1.notes, [(drop, NOW + 2)]);
+
+    relay.leave_note(&ana, drop, slot(9), b"newer", NOW + 50).unwrap();
+    assert_eq!(relay.read_note(&one, drop, slot(9)).unwrap(), b"newer");
+    assert_eq!(relay.inbox_with_people(&two, 0, NOW).unwrap().1.notes, [(drop, NOW + 50)]);
+    assert_eq!(relay.drop_status(&one, drop, 0).unwrap().newest, NOW + 50);
+    assert_eq!(relay.drop_status(&one, drop, NOW + 99).unwrap().newest, NOW + 99, "never lower than what the app knows");
+    assert_eq!(relay.drop_status(&ben, drop_id(BEN), 0).unwrap().newest, 0, "nothing about the others");
+
+    for n in 1..32 {
+        relay.leave_note(&ana, drop, slot(100 + n), b"x", NOW).unwrap();
+    }
+    assert_eq!(relay.leave_note(&ana, drop, slot(99), b"x", NOW), Err(Refusal::TooMany));
+    relay.leave_note(&ana, drop, slot(9), &vec![1; MAX_NOTE_BYTES], NOW).unwrap();
+    relay.leave_note(&one, drop, slot(99), b"the other side has its own", NOW).unwrap();
+    assert_eq!(relay.leave_note(&ana, drop, slot(9), &vec![1; MAX_NOTE_BYTES + 1], NOW), Err(Refusal::TooLarge));
+    assert_eq!(relay.leave_note(&ana, drop, slot(9), b"", NOW), Err(Refusal::Malformed));
+}
+
+#[test]
+fn drops_need_the_right_key_and_there_are_only_so_many() {
+    let (mut relay, _, log, [one, ..]) = with_people(limits());
+    assert_eq!(make(&mut relay, &one, ANA), Ok(()), "the first answer may be lost");
+    assert_eq!(relay.make_drop(&one, drop_id(ANA), &encode_new_drop(&public(BEN))), Err(Refusal::Malformed));
+    assert_eq!(relay.make_drop(&one, drop_id(ANA), b"x"), Err(Refusal::Malformed));
+    let stranger = Session { identity: EntryHash([1; 32]), ..one };
+    assert_eq!(make(&mut relay, &stranger, 102), Err(Refusal::Unauthorized));
+
+    let many = |n: u16| {
+        let mut seed = [1; 32];
+        seed[..2].copy_from_slice(&n.to_be_bytes());
+        let key = p256::ecdsa::SigningKey::from_slice(&seed).unwrap();
+        PublicKey::from_compressed(key.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+    };
+    for key in (2..250).map(many) {
+        relay.make_drop(&one, DropId::of(&key), &encode_new_drop(&key)).unwrap();
+    }
+    assert_eq!(make(&mut relay, &one, 102), Err(Refusal::TooMany));
+    relay.delete_drop(&one, drop_id(ANA), NOW).unwrap();
+    assert_eq!(make(&mut relay, &one, 102), Ok(()));
+    relay.add_entries(log.id(), &entries(&revoke(&log, 1, Some(2)), log.entries().len())).unwrap();
+    assert_eq!(make(&mut relay, &one, 102), Err(Refusal::Removed));
+    assert_eq!(relay.delete_drop(&one, drop_id(102), NOW), Err(Refusal::Removed));
+}
+
+#[test]
+fn an_operator_can_turn_people_off() {
+    let log = two_devices();
+    let (mut relay, disk, one, _) = with_identity(&log, Limits { allows_people: false, ..limits() });
+    assert_eq!(make(&mut relay, &one, ANA), Err(Refusal::Forbidden));
+    Upload::new(&log, 7, MIB).send_all(&mut relay, &disk);
+}

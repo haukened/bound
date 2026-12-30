@@ -193,7 +193,7 @@ mod tests {
         time::Duration,
     };
 
-    use bound_domain::EntryHash;
+    use bound_domain::{DeviceId, EntryHash};
 
     use super::*;
 
@@ -203,7 +203,12 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
         let parts = DiskParts::open(&folder).unwrap();
         let transfer = TransferId([1; 16]);
-        let ticket = PartTicket { identity: EntryHash([2; 32]), transfer, part: Part { number: 1, bytes: 5, hash: [3; 32] } };
+        let ticket = PartTicket {
+            identity: EntryHash([2; 32]),
+            sender: DeviceId([4; 32]).into(),
+            transfer,
+            part: Part { number: 1, bytes: 5, hash: [3; 32] },
+        };
         for steps in 0..40 {
             // The device goes away at some step of creating the file.
             let mut write = pin!(parts.write(&ticket));

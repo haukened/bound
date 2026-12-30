@@ -59,7 +59,7 @@ Device names in the log are encrypted for the owner's devices, so the relay sees
 
 ### What the relay learns about people
 
-> **For v0.3, not built yet.** It changes nothing for v0.1 and v0.2.
+> **For v0.3.** The relay does all of this already, but no app uses it yet. It changes nothing for v0.1 and v0.2.
 
 A relay keeps a **drop** for each person its owner receives from ([decision 0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)). Its operator is often the owner, or somebody the owner trusts, but doesn't have to be.
 
@@ -81,13 +81,14 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 
 | Setting | Default |
 |---|---|
-| `BOUND_PEOPLE` | `on`. With `off`, nobody can make a drop, and only owners' devices can upload |
+| `BOUND_PEOPLE` | `on`. With `off`, nobody can make a drop, and only owners' devices can upload: `403 forbidden`. Files that are here can still be fetched, and drops deleted |
 | `BOUND_PERSON_QUOTA` | 5 GB, plus what encryption adds to a file of that size |
 | `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA` |
 
 - An upload through a drop is refused from its headers, before the body is read, if the signature is wrong, a limit is reached or the drop is gone.
 - Requests are limited for each drop as they are for each identity, so one person can't use up another's.
-- A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one.
+- A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one. It can't be made again meanwhile (`410`).
+- Requests through a drop are logged without a device, as the relay knows none.
 - `bound-relay backup` includes the lists of people, because recovery needs them, and drops, but no notes. `bound-relay remove` deletes all of them.
 - A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, up to 10 an hour each. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
 - New metrics: `bound_drops`, and `source` (`own` or `person`) on `bound_transfers` and `bound_stored_bytes`. Totals only.

@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use bound_domain::{DeviceId, EntryHash, IdentityLog, TransferId};
-use bound_relay_core::{Claim, End, How, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
-use bound_wire::{decode_log, decode_preamble, encode_log, encode_preamble};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, PublicKey, Sender, TransferId};
+use bound_relay_core::{Claim, DropBox, End, How, Note, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
+use bound_wire::{NoteSlot, decode_log, decode_person_preamble, decode_preamble, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::log;
@@ -92,6 +92,27 @@ const UPGRADES: &[&str] = &[
     CREATE INDEX waiting_push ON push (due) WHERE sent_at IS NULL;
     CREATE INDEX sent_push ON push (sent_at) WHERE sent_at IS NOT NULL;
 ",
+    "
+    CREATE TABLE drop_box (
+        id BLOB PRIMARY KEY CHECK (length(id) = 32),
+        identity BLOB NOT NULL REFERENCES identity (id) ON DELETE CASCADE,
+        key BLOB NOT NULL CHECK (length(key) = 33),
+        newest INTEGER NOT NULL,
+        deleted_at INTEGER
+    ) STRICT;
+    CREATE INDEX drop_of_identity ON drop_box (identity);
+    CREATE TABLE note (
+        drop_id BLOB NOT NULL REFERENCES drop_box (id) ON DELETE CASCADE,
+        is_owners INTEGER NOT NULL,
+        slot BLOB NOT NULL CHECK (length(slot) = 16),
+        number INTEGER NOT NULL,
+        sealed BLOB NOT NULL,
+        PRIMARY KEY (drop_id, is_owners, slot)
+    ) STRICT;
+    -- The identity that a file from a person is for. Files between own devices have none.
+    ALTER TABLE transfer ADD COLUMN person_to BLOB;
+    CREATE INDEX answered_from_person ON transfer (person_to, ended_at) WHERE person_to IS NOT NULL AND ending = 2;
+",
 ];
 
 /// How many checked logs to keep in memory.
@@ -142,12 +163,13 @@ impl SqliteStore {
     }
 
     /// Writes a copy to a new file, without anything that waits or that's of no use later: transfers,
-    /// prekeys, push tokens and invites. The relay can go on meanwhile.
+    /// prekeys, push tokens, invites and notes. The relay can go on meanwhile.
     pub fn back_up(&self, to: &Path) -> Result<(), String> {
         self.db.execute("VACUUM INTO ?1", [to.to_string_lossy()]).map_err(reason)?;
         let copy = Connection::open(to).map_err(reason)?;
         copy.pragma_update(None, "foreign_keys", true).map_err(reason)?;
-        copy.execute_batch("DELETE FROM transfer; DELETE FROM prekeys; DELETE FROM push_token; DELETE FROM invite; VACUUM;").map_err(reason)?;
+        let useless = "DELETE FROM transfer; DELETE FROM prekeys; DELETE FROM push_token; DELETE FROM invite; DELETE FROM note; VACUUM;";
+        copy.execute_batch(useless).map_err(reason)?;
         copy.close().map_err(|(_, error)| reason(error))
     }
 
@@ -204,6 +226,11 @@ impl SqliteStore {
         self.db.query_row("SELECT count(*), coalesce(sum(devices), 0) FROM identity", [], read).map_err(failed)
     }
 
+    /// How many drops there are that aren't deleted.
+    pub fn count_drops(&self) -> Result<u64, StoreError> {
+        self.db.query_row("SELECT count(*) FROM drop_box WHERE deleted_at IS NULL", [], |row| unsigned(row, 0)).map_err(failed)
+    }
+
     fn know(&self, log: IdentityLog) -> Arc<IdentityLog> {
         let mut known = self.known.borrow_mut();
         if known.len() >= MAX_KNOWN_LOGS {
@@ -228,6 +255,18 @@ impl SqliteStore {
             transfer.parts = parts.collect::<Result<_, _>>().map_err(failed)?;
         }
         Ok(transfers)
+    }
+
+    fn read_drops(&self, condition: &str, id: [u8; 32]) -> Result<Vec<DropBox>, StoreError> {
+        let sql = format!("SELECT id, identity, key, newest, deleted_at FROM drop_box WHERE {condition} ORDER BY id");
+        let read = |row: &Row| {
+            let (id, owner, newest) = (DropId(row.get(0)?), EntryHash(row.get(1)?), unsigned(row, 3)?);
+            let deleted_at = row.get::<_, Option<i64>>(4)?.map(i64::unsigned_abs);
+            Ok(PublicKey::from_compressed(row.get(2)?).map(|key| DropBox { id, owner, key, newest, deleted_at }))
+        };
+        let mut query = self.db.prepare(&sql).map_err(failed)?;
+        let found = query.query_map([id], read).map_err(failed)?.collect::<Result<Result<Vec<_>, _>, _>>().map_err(failed)?;
+        found.map_err(|_| damaged("a drop"))
     }
 
     fn read_push(&self, condition: &str, values: impl rusqlite::Params) -> Result<Option<Push>, StoreError> {
@@ -347,9 +386,14 @@ impl RelayStore for SqliteStore {
         self.read_transfers("ended_at IS NULL", [])
     }
 
-    fn ended_of(&self, sender: DeviceId) -> Result<u64, StoreError> {
+    fn answered_from_people(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError> {
+        let condition = "person_to = ?1 AND ending = 2 AND ended_at > ?2 ORDER BY ended_at DESC, id LIMIT ?3";
+        self.read_transfers(condition, params![identity.0, signed(after), signed(most as u64)])
+    }
+
+    fn ended_of(&self, sender: Sender) -> Result<u64, StoreError> {
         let sql = "SELECT count(*) FROM transfer WHERE sender = ?1 AND ended_at IS NOT NULL";
-        self.db.query_row(sql, [sender.0], |row| unsigned(row, 0)).map_err(failed)
+        self.db.query_row(sql, [sender.bytes()], |row| unsigned(row, 0)).map_err(failed)
     }
 
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
@@ -368,7 +412,7 @@ impl RelayStore for SqliteStore {
         let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let sql = "INSERT INTO transfer
             (id, preamble, their_expiry, expires_at, recipients, stored, claimed_by, claimed_until, ended_at, ending, receipt,
-            sender) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            sender, person_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT (id) DO UPDATE SET recipients = excluded.recipients, stored = excluded.stored, claimed_by = excluded.claimed_by,
             claimed_until = excluded.claimed_until, ended_at = excluded.ended_at, ending = excluded.ending, receipt = excluded.receipt";
         let recipients: Vec<u8> = recipients.iter().flat_map(|device| device.0).collect();
@@ -385,6 +429,7 @@ impl RelayStore for SqliteStore {
             ending,
             receipt,
             preamble.sender.bytes(),
+            preamble.sender.device().is_none().then_some(preamble.recipient.0),
         ];
         change.execute(sql, values).map_err(failed)?;
         for part in parts {
@@ -403,6 +448,7 @@ impl RelayStore for SqliteStore {
         let now = signed(now);
         change.execute("DELETE FROM transfer WHERE ended_at < ?1 AND their_expiry < ?2", [signed(ended), now]).map_err(failed)?;
         change.execute("DELETE FROM invite WHERE expires_at <= ?1", [now]).map_err(failed)?;
+        change.execute("DELETE FROM drop_box WHERE deleted_at < ?1", [signed(ended)]).map_err(failed)?;
         change.commit().map_err(failed)
     }
 
@@ -477,6 +523,54 @@ impl RelayStore for SqliteStore {
         self.db.execute("DELETE FROM push WHERE sent_at < ?1", [signed(sent)]).map_err(failed)?;
         Ok(())
     }
+
+    fn drop_box(&self, id: DropId) -> Result<Option<DropBox>, StoreError> {
+        Ok(self.read_drops("id = ?1", id.0)?.pop())
+    }
+
+    fn drops_of(&self, identity: EntryHash) -> Result<Vec<DropBox>, StoreError> {
+        self.read_drops("identity = ?1 AND deleted_at IS NULL", identity.0)
+    }
+
+    fn save_drop(&mut self, drop: &DropBox) -> Result<(), StoreError> {
+        let DropBox { id, owner, key, newest, deleted_at } = drop;
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let sql = "INSERT INTO drop_box (id, identity, key, newest, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT (id) DO UPDATE SET newest = excluded.newest, deleted_at = excluded.deleted_at";
+        change.execute(sql, params![id.0, owner.0, key.as_bytes(), signed(*newest), deleted_at.map(signed)]).map_err(failed)?;
+        if deleted_at.is_some() {
+            change.execute("DELETE FROM note WHERE drop_id = ?1", [id.0]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
+    }
+
+    fn notes(&self, drop: DropId) -> Result<Vec<Note>, StoreError> {
+        let sql = "SELECT is_owners, slot, number, length(sealed) FROM note WHERE drop_id = ?1 ORDER BY slot";
+        let read = |row: &Row| Ok(Note { is_owners: row.get(0)?, slot: NoteSlot(row.get(1)?), number: unsigned(row, 2)?, bytes: unsigned(row, 3)? });
+        let mut query = self.db.prepare(sql).map_err(failed)?;
+        query.query_map([drop.0], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn note_bytes(&self) -> Result<Vec<(EntryHash, DropId, u64)>, StoreError> {
+        let sql = "SELECT identity, id, sum(length(sealed)) FROM note JOIN drop_box ON id = drop_id GROUP BY id";
+        let read = |row: &Row| Ok((EntryHash(row.get(0)?), DropId(row.get(1)?), unsigned(row, 2)?));
+        let mut query = self.db.prepare(sql).map_err(failed)?;
+        query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn note(&self, drop: DropId, is_owners: bool, slot: NoteSlot) -> Result<Option<Vec<u8>>, StoreError> {
+        let sql = "SELECT sealed FROM note WHERE drop_id = ?1 AND is_owners = ?2 AND slot = ?3";
+        self.db.query_row(sql, params![drop.0, is_owners, slot.0], |row| row.get(0)).optional().map_err(failed)
+    }
+
+    fn save_note(&mut self, drop: DropId, note: &Note, sealed: &[u8]) -> Result<(), StoreError> {
+        let Note { is_owners, slot, number, .. } = note;
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let sql = "INSERT OR REPLACE INTO note (drop_id, is_owners, slot, number, sealed) VALUES (?1, ?2, ?3, ?4, ?5)";
+        change.execute(sql, params![drop.0, is_owners, slot.0, signed(*number), sealed]).map_err(failed)?;
+        change.execute("UPDATE drop_box SET newest = ?2 WHERE id = ?1", params![drop.0, signed(*number)]).map_err(failed)?;
+        change.commit().map_err(failed)
+    }
 }
 
 fn active(log: &IdentityLog) -> u64 {
@@ -490,7 +584,7 @@ fn read_log(bytes: &[u8]) -> Result<IdentityLog, StoreError> {
 
 fn read_transfer(row: &Row) -> Result<Transfer, StoreError> {
     let preamble: Vec<u8> = row.get(1).map_err(failed)?;
-    let preamble = decode_preamble(&preamble).map_err(|_| damaged("a transfer"))?;
+    let preamble = decode_preamble(&preamble).or_else(|_| decode_person_preamble(&preamble)).map_err(|_| damaged("a transfer"))?;
     read_rest(row, preamble).map_err(failed)
 }
 
@@ -555,13 +649,16 @@ fn damaged(what: &str) -> StoreError {
 mod tests {
     use super::*;
 
-    /// Databases out there were made with these. Add a step instead of changing one. The second can
+    /// Databases out there were made with these. Add a step instead of changing one. The third can
     /// still change until it's released.
     #[test]
     fn shipped_steps_never_change() {
         use sha2::Digest as _;
-        let hash: [u8; 32] = sha2::Sha256::digest(UPGRADES.first().unwrap()).into();
-        assert_eq!(crate::hex(&hash), "13a8d973b9ba360891c0e75763e23f844a19d9fc8047d260657ff77500e48ea9");
+        let shipped =
+            ["13a8d973b9ba360891c0e75763e23f844a19d9fc8047d260657ff77500e48ea9", "3a1a1dabdf32afa207d8f0da86d7fb27032c70e0fa68e8ca84f904e64305cf33"];
+        for (step, expected) in UPGRADES.iter().zip(shipped) {
+            assert_eq!(crate::hex(&<[u8; 32]>::from(sha2::Sha256::digest(step))), expected);
+        }
     }
 
     #[test]

@@ -81,6 +81,11 @@ impl Config {
                 free_bytes: size("BOUND_MIN_FREE_DISK", 5 * GB)?,
                 lifetime: number("BOUND_MAX_LIFETIME_DAYS", 30)?.min(30) * DAY,
                 unfinished: usize::try_from(number("BOUND_MAX_UNFINISHED", 20)?).unwrap_or(usize::MAX),
+                allows_people: match get("BOUND_PEOPLE").as_deref().map(str::trim) {
+                    None | Some("on") => true,
+                    Some("off") => false,
+                    Some(_) => return Err("BOUND_PEOPLE must be on or off".into()),
+                },
             },
             push: read_push(&get)?,
         })
@@ -174,6 +179,7 @@ mod tests {
         let config = load(&[URL, PROXY]).unwrap();
         assert_eq!((config.public_url.as_str(), config.trusted_proxies.len()), ("https://relay.example", 3));
         assert_eq!((config.limits.file_bytes, config.limits.total_bytes, config.limits.lifetime), (5 * GB, None, 30 * DAY));
+        assert!(config.limits.allows_people);
         assert!(load(&[PROXY]).unwrap_err().contains("BOUND_PUBLIC_URL"));
         assert!(load(&[URL]).unwrap_err().contains("BOUND_TRUSTED_PROXIES"));
     }
@@ -217,6 +223,8 @@ mod tests {
         ] {
             assert!(load(&[PROXY, ("BOUND_PUBLIC_URL", bad)]).is_err(), "{bad}");
         }
+        assert!(!load(&[URL, PROXY, ("BOUND_PEOPLE", "off")]).unwrap().limits.allows_people);
+        assert_eq!(load(&[URL, PROXY, ("BOUND_PEOPLE", "no")]).unwrap_err(), "BOUND_PEOPLE must be on or off");
         for bad in ["0", "-1", "5 GiB", "GB", "99999999999TB"] {
             assert!(load(&[URL, PROXY, ("BOUND_MAX_STORAGE", bad)]).is_err(), "{bad}");
         }
