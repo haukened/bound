@@ -46,7 +46,7 @@ struct Owned {
 pub struct Peer {
     owned: Option<Owned>,
     words: String,
-    near: Option<Arc<NearbyConnection>>,
+    pub near: Option<Arc<NearbyConnection>>,
     visiting: Option<Arc<RelayConnection>>,
     relay: Option<(Router, Runtime, PathBuf)>,
 }

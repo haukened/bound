@@ -331,6 +331,13 @@ impl NearbyConnection {
         Ok(steps)
     }
 
+    /// Whether the other device is the owner's and its version of Bound doesn't know about people. It's
+    /// known from `Ready` on: "Update Bound on My Mac to get files from people".
+    pub fn is_other_too_old_for_people(&self) -> bool {
+        let running = self.lock();
+        running.session.is_ready() && !running.session.is_with_person() && !running.session.shares_people()
+    }
+
     /// Says and asks for whatever is new in the list of transfers. Call on `Ready`, and after the
     /// owner did something. A connection that isn't ready does nothing.
     pub fn update_transfers(&self) -> Result<Vec<NearbyStep>, BoundError> {
