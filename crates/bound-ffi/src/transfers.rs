@@ -294,7 +294,7 @@ impl Transfers {
     ///
     /// Fails with `NotAllowed` if the person was removed, if their status isn't `Ready`, or if this device
     /// may not send, and with `NoPrekeys` if none of their devices has left a key: "Not sent, waiting for
-    /// Sam's devices". Try again after `ReadyWithPerson`.
+    /// Sam's devices". Try again after `ReadyWithPerson`, or after `PeopleChanged` from a relay.
     pub fn send_to_person(
         &self,
         identity: &Identity,
