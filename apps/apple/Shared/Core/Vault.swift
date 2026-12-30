@@ -214,13 +214,24 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) throws -> [NearbyStep] {
-        // Version 0.1 receives only where there's a place to save files.
+        // The share sheet leaves it to the app.
         guard inbox.canReceive else { return [] }
         return try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: inbox.savesAutomatically)
     }
 
-    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) throws -> [RelayStep] {
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection, isCellular: Bool) throws -> [RelayStep] {
         guard inbox.canReceive else { return [] }
+        #if os(iOS)
+        if isCellular {
+            if let file = try received(key.transfer), file.status == .accepted, !CellularRule.allows(file.id, size: file.size) { return [] }
+            // Its size is known only once it's opened. If it may come, it's opened again.
+            let steps = try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: false)
+            if inbox.savesAutomatically, steps.contains(.transfersChanged), try received(key.transfer)?.status == .waiting {
+                try transfers().accept(id: key.transfer)
+            }
+            return steps
+        }
+        #endif
         return try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: inbox.savesAutomatically)
     }
 
@@ -235,12 +246,22 @@ actor Vault: NearbyStorage, RelayStorage {
         return nil
     }
 
-    func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] { try connection.placed(result: place(file)) }
-    func place(_ file: ArrivedFile, on connection: RelayConnection) -> [RelayStep] { connection.placed(result: place(file)) }
+    /// What's known of a file from another device.
+    private func received(_ transfer: Data) throws -> TransferInfo? {
+        let all = try transfers().list(identity: current().identity, now: UInt64(Date.now.timeIntervalSince1970))
+        return all.first { !$0.isSending && $0.id == transfer }
+    }
 
-    private func place(_ file: ArrivedFile) -> PlaceResult {
+    // Saving can take a while, and even wait for the owner. The vault does other things meanwhile. The
+    // connection keeps the file to itself until it hears the result.
+    func place(_ file: ArrivedFile, on connection: NearbyConnection) async throws -> [NearbyStep] { try await connection.placed(result: place(file)) }
+    func place(_ file: ArrivedFile, on connection: RelayConnection) async -> [RelayStep] { await connection.placed(result: place(file)) }
+
+    private func place(_ file: ArrivedFile) async -> PlaceResult {
         do {
-            try inbox.place(file)
+            var file = file
+            file.mediaType = try received(file.transfer)?.mediaType
+            try await inbox.place(file)
             return .done
         } catch {
             log.error("Not saved", .error(error))
@@ -252,6 +273,9 @@ actor Vault: NearbyStorage, RelayStorage {
     /// Destroys the private halves of prekeys that have done their work, so that nobody who gets
     /// into this device later can open those files again.
     func destroySpentPrekeys(alsoFallbacks: Bool) throws {
+        // The share sheet opens no files, so it can't tell which keys are still needed. It could also
+        // undo what the app does to the same keys at that moment.
+        guard inbox.canReceive else { return }
         let transfers = try transfers()
         for spent in try transfers.spentPrekeys(identity: current().identity) {
             for name in try keychain.names() where name.hasPrefix(Item.prekeys(from: spent.sender)) && !name.contains(Item.fallback) {

@@ -39,6 +39,23 @@ final class AccessibilityTests: AppTestCase {
         reach(app.buttons["Settings"]).tap()
         XCTAssertTrue(app.switches["Debug logging"].firstMatch.waitForExistence(timeout: 30))
         audit("settings")
+
+        try mac.meetOthers()
+        wait(for: "keys to encrypt files with") { mac.hasPrekeys }
+        let file = URL.temporaryDirectory.appending(path: "Lease \(UUID().uuidString.prefix(6)).pdf")
+        try Data(count: 1000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = try mac.send(file, mediaType: "application/pdf")
+        app.tabBars.buttons["Home"].tap()
+        let save = app.buttons["Save \(file.lastPathComponent)"]
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        audit("waiting")
+        reach(save).tap()
+        let received = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS 'Received'", file.lastPathComponent)).firstMatch
+        XCTAssertTrue(received.waitForExistence(timeout: 30))
+        reach(received).tap()
+        XCTAssertTrue(app.buttons["Open in Files"].waitForExistence(timeout: 30))
+        audit("received")
         XCTAssertEqual(problems, [])
     }
 

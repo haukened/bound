@@ -73,7 +73,17 @@ struct DeviceNavigation<Content: View>: View {
                 .navigationDestination(for: DeviceInfo.self) { DeviceView(device: $0) }
                 .navigationDestination(for: ConflictStep.self) { $0.screen }
                 .navigationDestination(for: FileLink.self) { link in
-                    if case .ready(let identity) = model.stage { FileView(id: link.id, identity: identity) }
+                    if case .ready(let identity) = model.stage {
+                        #if os(iOS)
+                        if let file = model.files.all.first(where: { $0.key == link.id && !$0.isSending }) {
+                            ReceivedView(file: file, identity: identity)
+                        } else {
+                            FileView(id: link.id, identity: identity)
+                        }
+                        #else
+                        FileView(id: link.id, identity: identity)
+                        #endif
+                    }
                 }
         }
         #if os(macOS)

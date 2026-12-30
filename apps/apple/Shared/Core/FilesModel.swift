@@ -156,6 +156,7 @@ final class FilesModel {
     }
 
     func accept(_ file: TransferInfo) async {
+        await deviceInbox.prepare(for: file)
         await act("Not saved, no longer available") { transfers, _, _ in try transfers.accept(id: file.id) }
     }
 
@@ -253,6 +254,8 @@ extension TransferInfo {
         /// The owner turned this direction off.
         case turnedOff
         case tooLarge(limit: UInt64?)
+        /// The device it came from was removed.
+        case removed
     }
 
     /// The relay has all of it, so this device can go offline.
@@ -276,17 +279,18 @@ extension TransferInfo {
             case .needsWiFi: "Waiting for Wi-Fi"
             case .turnedOff: "Not sent, turned off for \(deviceName)"
             case .noWiFi: "Not sent, Wi-Fi off"
-            case .away, .onlyNearby: "Not sent, \(deviceName) not nearby"
+            case .away, .onlyNearby, .removed: "Not sent, \(deviceName) not nearby"
             }
-        case .waiting where relayCopy == .over && !isNearby: "No longer available"
+        case .waiting where reach == .removed || relayCopy == .over && !isNearby: "No longer available"
         case .waiting: "\(kind), \(shownSize)"
-        case .accepted where relayCopy == .over && !isNearby: "Not received, no longer available"
+        case .accepted where reach == .removed || relayCopy == .over && !isNearby: "Not received, no longer available"
         case .accepted: switch reach {
             case .nearby, .relay: "Receiving"
             case .relayOffline: "Not received, relay offline"
             case .turnedOff: "Not received, turned off for \(deviceName)"
             case .noWiFi: "Not received, Wi-Fi off"
-            case .away, .onlyNearby, .needsWiFi, .relayFull, .tooLarge: "Not received, \(deviceName) not nearby"
+            case .needsWiFi: "Waiting for Wi-Fi"
+            case .away, .onlyNearby, .relayFull, .tooLarge, .removed: "Not received, \(deviceName) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"

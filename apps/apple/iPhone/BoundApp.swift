@@ -27,6 +27,7 @@ struct BoundApp: App {
 
     init() {
         PickedFile.discardLeftovers()
+        PhoneInbox.discardLeftovers()
         Self.model.files.refreshed = {
             guard case .ready(let identity) = Self.model.stage else { return }
             Self.notices.update(Self.model.files.all) { identity.name(of: $0) }
@@ -59,15 +60,18 @@ private struct HomeView: View {
     var body: some View {
         let others = identity.devices().filter { !$0.isThisDevice }
         let nearby = others.filter { model.nearby.devices.contains($0.id) }
+        let waiting = model.files.all.filter(model.asksOwner)
+        let recent = model.files.all.filter { !model.asksOwner(about: $0) }.prefix(5)
         Screen(others.isEmpty ? "No devices" : "Home") {
             ConflictCard(identity: identity)
+            if !waiting.isEmpty { WaitingList(files: waiting, identity: identity) }
             if !others.isEmpty {
                 VStack(alignment: .leading, spacing: Space.small) {
                     Text(nearby.isEmpty ? "Devices" : "Nearby").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     DeviceList(devices: nearby.isEmpty ? others : nearby)
                 }
             }
-            if !model.files.all.isEmpty { FileList(title: "Recent", files: Array(model.files.all.prefix(5)), identity: identity) }
+            if !recent.isEmpty { FileList(title: "Recent", files: Array(recent), identity: identity) }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {
             if others.isEmpty { AddDeviceButton() } else if !identity.receivers.isEmpty { SendButton(identity: identity) }

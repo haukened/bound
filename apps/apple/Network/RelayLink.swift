@@ -16,8 +16,9 @@ protocol RelayStorage: Sendable {
     /// Saves the private halves first, so that nothing arrives that can't be opened.
     func publishPrekeys(_ secrets: [NewPrekeySecrets], on connection: RelayConnection) async throws -> [RelayStep]
     func transfers() async throws -> Transfers
-    /// Returns nothing if this device doesn't receive files. Throws if its keys can't be used now.
-    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) async throws -> [RelayStep]
+    /// Returns nothing if this device doesn't receive files. Throws if its keys can't be used now. Over a
+    /// cellular network, files above the owner's limit wait.
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection, isCellular: Bool) async throws -> [RelayStep]
     /// Moves a file that arrived to where the owner keeps them.
     func place(_ file: ArrivedFile, on connection: RelayConnection) async throws -> [RelayStep]
 }
@@ -102,10 +103,21 @@ final class RelayLink {
             // It says at once how things are, and then each time that the network changes.
             for await path in NWPathMonitor() where path.status == .satisfied {
                 guard let self else { return }
-                isCellular = path.usesInterfaceType(.cellular)
-                if self.retry != nil { self.connect() }
+                let wasCellular = isCellular
+                isCellular = path.usesInterfaceType(.cellular) || Self.pretendsCellular
+                // Files may have waited for this, or may have to wait now.
+                if self.retry != nil || isCellular != wasCellular { self.connect() }
             }
         }
+    }
+
+    /// A simulator has no cellular network, so tests say that there's one. Only in debug builds.
+    private static var pretendsCellular: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["BOUND_TEST_CELLULAR"] != nil
+        #else
+        false
+        #endif
     }
 
     /// Tells the relay that it isn't used any more, so that the owner's other devices hear of it. If
@@ -193,6 +205,13 @@ final class RelayLink {
         CellularRule.makeException(for: transfer)
         SystemUploads.shared.takeBack(transfer)
         // It starts by asking what the relay already has.
+        connect()
+    }
+
+    /// Gets a file that waited for Wi-Fi.
+    func receiveNow(_ transfer: Data) {
+        CellularRule.makeException(for: transfer)
+        // A connection asks only once about each file.
         connect()
     }
 
@@ -350,7 +369,9 @@ final class RelayLink {
 
     private func open(_ key: SealedFileKey, on connection: RelayConnection) async {
         do {
-            carryOut(try await storage.openFileKey(key, on: connection), for: connection)
+            carryOut(try await storage.openFileKey(key, on: connection, isCellular: isCellular), for: connection)
+            // It may have been accepted only now that its size is known.
+            if isCellular { updateTransfers() }
         } catch {
             // The Mac may be locked. The next connection asks for it again.
             log.error("Not opened", .error(error))

@@ -23,6 +23,8 @@ struct ArrivedFile: Sendable {
     let transfer: Data
     let path: String
     let name: String
+    /// What the sender says it is.
+    var mediaType: String?
 }
 
 /// How far a file is.
@@ -327,10 +329,17 @@ final class Nearby {
                 moved(FileProgress(transfer: transfer, isSending: isSending, bytes: bytes))
             case .placeFile(let transfer, let path, let name):
                 let file = ArrivedFile(transfer: transfer, path: path, name: name)
-                add(on: number) { [storage] in try await storage.place(file, on: session.connection) }
+                add(on: number) { [weak self, storage] in
+                    let steps = try await storage.place(file, on: session.connection)
+                    await self?.placed()
+                    return steps
+                }
             }
         }
     }
+
+    /// The connection can end while a file is put in its place, and then says nothing about it.
+    private func placed() { moved(nil) }
 
     private func save(_ secrets: [SealedOwnerSecret], _ connection: NearbyConnection, _ number: UInt64) {
         Task {

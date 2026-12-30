@@ -1,7 +1,7 @@
 #if os(iOS)
 import Foundation
 
-/// How large a file may be to go to the relay over a cellular network without asking.
+/// How large a file may be to go to or come from the relay over a cellular network without asking.
 enum CellularRule: Int, CaseIterable {
     case never = 0
     case upTo50MB = 50
@@ -33,7 +33,7 @@ enum CellularRule: Int, CaseIterable {
         }
     }
 
-    /// The owner chose "Send now" for this file.
+    /// The owner chose "Send now" or "Receive now" for this file.
     static func makeException(for transfer: Data) {
         // Old ones are of no use, as those files are long over.
         settings?.set(Array((exceptions + [transfer.base64EncodedString()]).suffix(100)), forKey: exceptionsKey)

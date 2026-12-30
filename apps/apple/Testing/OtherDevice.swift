@@ -264,7 +264,7 @@ private final class Storage: NearbyStorage, RelayStorage {
     func openFileKey(_ key: SealedFileKey, on connection: NearbyConnection) throws -> [NearbyStep] {
         try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: savesAutomatically)
     }
-    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection) throws -> [RelayStep] {
+    func openFileKey(_ key: SealedFileKey, on connection: RelayConnection, isCellular: Bool) throws -> [RelayStep] {
         try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: savesAutomatically)
     }
     private func open(_ key: SealedFileKey) throws -> OpenedFileKey {

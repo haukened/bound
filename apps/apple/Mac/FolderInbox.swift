@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 
 /// Saves files in a folder of the owner's choice, at first `Bound` in Downloads.
 struct FolderInbox: Inbox {
@@ -69,12 +70,19 @@ struct FolderInbox: Inbox {
 
     // MARK: Show in Finder
 
+    private static let writing = Mutex(())
+
     private func remember(_ place: String, for transfer: Data) {
-        var saved = Self.settings.dictionary(forKey: Setting.saved) ?? [:]
+        // Two files can be saved at the same time.
+        Self.writing.withLock { _ in Self.write(place, for: transfer) }
+    }
+
+    private static func write(_ place: String, for transfer: Data) {
+        var saved = settings.dictionary(forKey: Setting.saved) ?? [:]
         // Only a convenience, so old ones needn't be exact.
         if saved.count >= 500 { saved = saved.filter { FileManager.default.fileExists(atPath: $0.value as? String ?? "") } }
         saved[transfer.base64EncodedString()] = place
-        Self.settings.set(saved, forKey: Setting.saved)
+        settings.set(saved, forKey: Setting.saved)
     }
 
     /// Where a file was saved, if it's known.

@@ -115,6 +115,11 @@ struct FileRow<Trailing: View>: View {
     }
 }
 
+extension String {
+    /// "photo", but still "PDF"
+    var lowercasedUnlessShort: String { self == uppercased() ? self : lowercased() }
+}
+
 extension FilesModel {
     /// How much of a file has moved, from 0 to 1, while it does.
     func part(of file: TransferInfo) -> Double? {
