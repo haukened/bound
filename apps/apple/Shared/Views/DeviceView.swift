@@ -47,9 +47,7 @@ struct DeviceView: View {
             .disabled(!canChange || model.busy)
             if !canChange { Text("This \(deviceKind) has limits, so it can't change your devices. Use another one.") }
         } buttons: {
-            #if os(iOS)
             if let identity, identity.receivers.contains(where: { $0.id == device.id }) { SendButton(identity: identity, device: device) }
-            #endif
             if canChange { Button("Remove") { asking = true }.buttonStyle(.boundRemove).disabled(model.busy) }
         }
         .alert("Remove \(device.shownName)?", isPresented: $asking) {
@@ -74,16 +72,28 @@ struct DeviceNavigation<Content: View>: View {
             content
                 .navigationDestination(for: DeviceInfo.self) { DeviceView(device: $0) }
                 .navigationDestination(for: ConflictStep.self) { $0.screen }
-                #if os(iOS)
                 .navigationDestination(for: FileLink.self) { link in
                     if case .ready(let identity) = model.stage { FileView(id: link.id, identity: identity) }
                 }
-                #endif
         }
+        #if os(macOS)
+        .onChange(of: model.files.toShow, initial: true) {
+            guard let file = model.files.toShow else { return }
+            (path, model.files.toShow) = (NavigationPath([FileLink(id: file)]), nil)
+        }
+        #endif
         .onChange(of: model.isInConflict) { if !model.isInConflict { path = NavigationPath() } }
     }
 }
 
 extension DeviceInfo {
     var shownName: String { name ?? "Unknown device" }
+
+    var symbol: String {
+        #if os(iOS)
+        isThisDevice ? "iphone" : "laptopcomputer"
+        #else
+        isThisDevice ? "laptopcomputer" : "iphone"
+        #endif
+    }
 }

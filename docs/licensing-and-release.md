@@ -87,6 +87,7 @@ In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/re
 - [ ] App ID `us.hauken.bound.share`, for the share sheet, with the same App Groups setting
 - [ ] A **Developer ID Application** certificate, in the keychain of the Mac that builds. Only the Account Holder can [create one](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 - [ ] A **Developer ID** profile for `us.hauken.bound` with that certificate, named `Bound Mac`. Download it on the Mac that builds and put it in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`
+- The Mac's Share menu needs nothing here. Its extension, `us.hauken.bound.share-mac`, has no keychain or app group, so it needs no profile. *Unconfirmed* until a build is signed with Developer ID
 - [ ] The iPhone and the Mac under Devices. *Unconfirmed:* Xcode needs one of each to sign the archives
 
 In [App Store Connect](https://appstoreconnect.apple.com):
@@ -126,7 +127,7 @@ The owner does this once, before the first version that updates itself, on the M
 
 1. Get Sparkle's tools: `xcodebuild -resolvePackageDependencies -project Bound.xcodeproj -scheme BoundMac -clonedSourcePackagesDirPath Release/packages`
 2. Make the key: `Release/packages/artifacts/sparkle/Sparkle/bin/generate_keys --account bound`. The private half goes into the login keychain, as "Private key for signing Sparkle updates" with the account `bound`. The public half is printed.
-3. Replace `REPLACE-WITH-PUBLIC-KEY` with the public half in `Bound.xcodeproj/project.pbxproj`. It's there twice. Until then, `release.sh build-mac` stops.
+3. Put the public half in `Bound.xcodeproj/project.pbxproj` as `BOUND_UPDATE_KEY`. It's there twice. If it isn't a valid key, `release.sh build-mac` stops.
 4. Back it up: `Release/packages/artifacts/sparkle/Sparkle/bin/generate_keys --account bound -x ~/bound-updates.key`. Put the content of that file in a password manager, and on paper or a drive that's kept elsewhere. Then delete the file. Never put it in the repository or on GitHub.
 5. Check the backup before the first release: save it to a file, and run `list-mac` with `BOUND_UPDATES_KEY` set to that file's path. It fails if the key isn't the app's. Delete the file again.
 

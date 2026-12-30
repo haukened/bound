@@ -209,6 +209,7 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 - It does not wake a sleeping Mac.
 - From v0.2 it [updates itself](licensing-and-release.md#mac-updates) with [Sparkle](https://sparkle-project.org), which only the Mac app contains.
 - From v0.2 it also sends. Uploads need Bound running. After sleep, or when it's opened again, they go on where they stopped.
+- Its share extension is separate from the iPhone's. It has no keys, and passes the files to the app as if they were dropped on the Dock icon, so macOS lets the app read them. If another app shares something that isn't a file, the extension makes a copy in its own temporary folder. The app deletes it once it's encrypted, and the extension deletes any that are over an hour old the next time it runs.
 
 ## Local network permission
 

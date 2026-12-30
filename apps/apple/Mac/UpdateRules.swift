@@ -6,8 +6,18 @@ enum UpdateRules {
     struct Activity {
         var hasWindow = false
         var isMoving = false
+        /// Files were picked, and "Send to" isn't closed yet. They would have to be picked again.
+        var isSending = false
         var isWaitingForOwner = false
         var isAddingDevice = false
+    }
+
+    @MainActor
+    static func activity(of model: AppModel, _ toSend: ToSend, hasWindow: Bool) -> Activity {
+        Activity(
+            hasWindow: hasWindow, isMoving: model.files.isMoving, isSending: toSend.isBusy,
+            isWaitingForOwner: !model.files.waiting.isEmpty, isAddingDevice: model.pairing != nil
+        )
     }
 
     enum Next { case install, wait, drop }
@@ -15,7 +25,7 @@ enum UpdateRules {
     /// What to do with a version that's ready. `isAsked` is whether the owner chose **Update**.
     static func next(isAsked: Bool, isAutomatic: Bool, _ now: Activity) -> Next {
         guard isAsked || isAutomatic else { return .drop }
-        if now.isMoving || now.isAddingDevice { return .wait }
+        if now.isMoving || now.isSending || now.isAddingDevice { return .wait }
         return isAsked || !now.hasWindow && !now.isWaitingForOwner ? .install : .wait
     }
 

@@ -118,11 +118,11 @@ struct DeviceList: View {
         Card {
             ForEach(devices, id: \.id) { device in
                 if device.isThisDevice {
-                    Row(title: "This \(deviceKind)", detail: detail(of: device), symbol: symbol(for: device)) {}
+                    Row(title: "This \(deviceKind)", detail: detail(of: device), symbol: device.symbol) {}
                         .accessibilityElement(children: .combine)
                 } else {
                     NavigationLink(value: device) {
-                        Row(title: device.shownName, detail: detail(of: device), value: model.nearby.devices.contains(device.id) ? "Nearby" : nil, symbol: symbol(for: device)) { Chevron() }
+                        Row(title: device.shownName, detail: detail(of: device), value: model.nearby.devices.contains(device.id) ? "Nearby" : nil, symbol: device.symbol) { Chevron() }
                     }
                     .buttonStyle(.plain)
                 }
@@ -142,14 +142,6 @@ struct DeviceList: View {
 
     private func detail(of device: DeviceInfo) -> String? {
         device.mayMissARemoval ? "Not updated" : device.inHardware ? nil : "Software keys"
-    }
-
-    private func symbol(for device: DeviceInfo) -> String {
-        #if os(iOS)
-        device.isThisDevice ? "iphone" : "laptopcomputer"
-        #else
-        device.isThisDevice ? "laptopcomputer" : "iphone"
-        #endif
     }
 }
 

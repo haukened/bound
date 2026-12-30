@@ -156,8 +156,8 @@ impl Exchange {
                 if !known.state.can_become(TransferState::Cancelled) {
                     return Ok(Vec::new());
                 }
-                self.transfers.end(&known, TransferState::Cancelled, None)?;
-                Ok([vec![NearbyStep::TransfersChanged], self.start_next(session, now)].concat())
+                let changed = self.end_once(&known, TransferState::Cancelled, None)?;
+                Ok([changed, self.start_next(session, now)].concat())
             }
             _ => Ok(Vec::new()),
         }
@@ -406,8 +406,17 @@ impl Exchange {
         if !known.state.can_become(state) {
             return Ok(Vec::new());
         }
-        self.transfers.end(&known, state, Some(signed))?;
-        Ok(vec![NearbyStep::TransfersChanged])
+        self.end_once(&known, state, Some(signed))
+    }
+
+    /// Two devices are often connected twice, and say the same on both connections at the same moment.
+    /// Only one of those can end the transfer. For the other there's nothing left to do.
+    fn end_once(&self, known: &Transfer, state: TransferState, receipt: Option<&[u8]>) -> Result<Vec<NearbyStep>, BoundError> {
+        match self.transfers.end(known, state, receipt) {
+            Ok(()) => Ok(vec![NearbyStep::TransfersChanged]),
+            Err(BoundError::Changed) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     fn repeat_receipt(&self, session: &mut Session, known: &Transfer, is_halfway: bool) -> Result<Vec<NearbyStep>, BoundError> {

@@ -51,7 +51,7 @@ Three tabs: Home, History and You. People joins them in v0.3.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
-- **Settings** is a row in You, and on the Mac a screen of its own. It has "Files expire after" (iPhone), the cellular limit, notifications, help, "Debug logging" and the version.
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Files expire after", the cellular limit (iPhone), notifications, help, "Debug logging" and the version.
 - **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)
@@ -81,7 +81,8 @@ From v0.2. "Send to" is the same screen as on the iPhone, in a sheet.
 
 - **Send** in the window picks files. Dropping them on the window or the Dock icon, or choosing Bound in another app's Share menu, does the same.
 - While files are held over the window, it says "Drop to send".
-- A folder says "Not sent, folders can't be sent".
+- A folder says "Not sent, folders can't be sent", and a file that can't be read says "Not sent, file can't be read". Then none of the others are sent either.
+- If this Mac can't send yet, it says "Not set up" or "No devices" instead of opening "Send to".
 - Notifications are the same as on the iPhone, while the window is closed.
 
 ## Receiving (iPhone)
@@ -110,9 +111,9 @@ From v0.2.
 
 | Screen | Contents |
 |---|---|
-| Files | From v0.2, **Send** and the files that were sent too. Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then "Receiving" with progress, and "Received" with the sender. Buttons at the top open Devices and Settings |
+| Files | From v0.2, **Send** and the files that were sent too. Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then those on their way, with progress, then the others. A file that was sent opens its own screen, with **Cancel**, **Retry** or **Send again**. One that was received opens in Finder. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
-| Settings | Inbox folder, "Save automatically", "Open at login", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
+| Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
 
 **Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
 
@@ -123,7 +124,7 @@ From v0.2.
 | New version, and it doesn't install by itself | Bound 0.2.1, New version | **Update** |
 | Downloading | Bound 0.2.1, "Downloading, 45%" | |
 | Ready, with a window open | Bound 0.2.1, "Installs when you close this window" | **Update**, to not wait |
-| **Update** was chosen while a file is moving | Bound 0.2.1, "Installs when your files are done" | |
+| **Update** was chosen while a file is moving or "Send to" is open | Bound 0.2.1, "Installs when your files are done" | |
 | Failed | "Not checked, offline", "Not checked, try again later" or "Not checked, file damaged". The same with "Not updated", which can also say "macOS too old" or "move Bound to Applications" | **Check for updates** |
 
 ## Adding a relay

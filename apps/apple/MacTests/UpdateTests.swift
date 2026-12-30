@@ -18,6 +18,7 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(next(.init()), .install)
         XCTAssertEqual(next(.init(hasWindow: true)), .wait)
         XCTAssertEqual(next(.init(isMoving: true)), .wait)
+        XCTAssertEqual(next(.init(isSending: true)), .wait)
         XCTAssertEqual(next(.init(isWaitingForOwner: true)), .wait)
         XCTAssertEqual(next(.init(isAddingDevice: true)), .wait)
     }
@@ -26,6 +27,7 @@ final class UpdateTests: XCTestCase {
         func next(_ activity: UpdateRules.Activity) -> UpdateRules.Next { UpdateRules.next(isAsked: true, isAutomatic: false, activity) }
         XCTAssertEqual(next(.init(hasWindow: true, isWaitingForOwner: true)), .install)
         XCTAssertEqual(next(.init(isMoving: true)), .wait)
+        XCTAssertEqual(next(.init(isSending: true)), .wait)
         XCTAssertEqual(next(.init(isAddingDevice: true)), .wait)
         XCTAssertEqual(UpdateRules.next(isAsked: false, isAutomatic: false, .init()), .drop)
     }

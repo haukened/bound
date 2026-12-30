@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The main window: files that wait for an answer, then those that arrive, then those that did.
+/// The main window: files that wait for an answer, then those on their way, then the others.
 struct FilesView: View {
     let identity: Identity
     @Environment(AppModel.self) private var model
@@ -13,11 +13,11 @@ struct FilesView: View {
         Screen(files.isEmpty ? "No files" : "Files") {
             ConflictCard(identity: identity)
             if !files.isEmpty {
-                Card { ForEach(files, id: \.key) { ArrivingRow(file: $0, identity: identity) } }
+                Card { ForEach(files, id: \.key) { ListedFile(file: $0, identity: identity) } }
             }
             if !model.recoveryKeySaved { RecoveryKeyCard() }
         } buttons: {
-            if !hasOthers { AddDeviceButton() }
+            if !hasOthers { AddDeviceButton() } else if !identity.receivers.isEmpty { SendButton(identity: identity) }
         }
         .toolbar {
             ToolbarSpacer(.flexible)
@@ -36,15 +36,23 @@ struct FilesView: View {
     }
 }
 
-/// A file from another device, and what can be done with it.
-struct ArrivingRow: View {
+/// A file, and what can be done with it. One that was sent opens its own screen.
+struct ListedFile: View {
     let file: TransferInfo
     let identity: Identity
+    /// Brings up the window, if this isn't in it.
+    var showWindow: () -> Void = {}
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let device = identity.name(of: file.device)
-        if file.asksOwner {
+        if file.isSending {
+            Button {
+                model.files.toShow = file.key
+                showWindow()
+            } label: { FileRow(file: file, deviceName: device) {} }
+                .buttonStyle(.plain)
+        } else if file.asksOwner {
             FileRow(file: file, deviceName: device, detail: "\(device), \(file.kind.lowercasedUnlessShort), \(file.shownSize)") {
                 Button("Decline") { Task { await model.files.decline(file) } }.buttonStyle(.boundSoft)
                 Button("Save") { Task { await model.files.accept(file) } }.buttonStyle(.boundSoft)
@@ -72,8 +80,8 @@ extension String {
 extension FilesModel {
     /// Files that need something first, then the others with the newest first.
     var inOrder: [TransferInfo] {
-        let received = all.filter { !$0.isSending }
-        return received.filter(\.asksOwner) + received.filter { $0.status == .accepted } + received.filter { !$0.asksOwner && $0.status != .accepted }
+        let isMoving = { (file: TransferInfo) in file.status == .accepted || file.isSending && file.status == .waiting && !file.isSent }
+        return all.filter(\.asksOwner) + all.filter(isMoving) + all.filter { !$0.asksOwner && !isMoving($0) }
     }
 }
 
@@ -111,7 +119,7 @@ struct MenuView: View {
     @ViewBuilder private func recent(_ identity: Identity) -> some View {
         let files = model.files.inOrder.prefix(3)
         Text(files.isEmpty ? "No files" : "Recent").font(.headline).accessibilityAddTraits(.isHeader)
-        if !files.isEmpty { Card { ForEach(files, id: \.key) { ArrivingRow(file: $0, identity: identity) } } }
+        if !files.isEmpty { Card { ForEach(files, id: \.key) { ListedFile(file: $0, identity: identity, showWindow: showWindow) } } }
         buttons
     }
 
@@ -119,11 +127,12 @@ struct MenuView: View {
         HStack(spacing: Space.small) {
             Spacer(minLength: 0)
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.boundSoft)
-            Button("Open Bound") {
-                openWindow(id: "main")
-                NSApp.activate()
-            }
-            .buttonStyle(.boundSoft)
+            Button("Open Bound", action: showWindow).buttonStyle(.boundSoft)
         }
+    }
+
+    private func showWindow() {
+        openWindow(id: "main")
+        NSApp.activate()
     }
 }

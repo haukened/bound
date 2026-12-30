@@ -24,12 +24,15 @@ struct InboxSetupView: View {
 }
 
 struct SettingsView: View {
+    @AppStorage(Lifetime.setting, store: Lifetime.settings) private var lifetime = Lifetime.week
+
     var body: some View {
         Screen("Settings") {
             Card {
                 FolderRow(title: "Inbox folder")
                 SaveAutomaticallyRow()
                 OpenAtLoginRow()
+                LifetimeRow(title: "Files expire after", lifetime: $lifetime)
                 NotificationsRow(setting: Notices.setting, store: FolderInbox.settings)
             }
             UpdatesCard()

@@ -4,6 +4,8 @@ import SwiftUI
 struct BoundApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model: AppModel
+    fileprivate static var toSend: ToSend?
+    private let toSend: ToSend
     private let notices: Notices
     private let updates: Updates
     @AppStorage(FolderInbox.Setting.isChosen, store: FolderInbox.settings) private var hasInbox = false
@@ -11,19 +13,20 @@ struct BoundApp: App {
     init() {
         let model = AppModel()
         _model = State(initialValue: model)
-        let notices = Notices(files: model.files) { NSWorkspace.shared.open(Bundle.main.bundleURL) }
+        let showWindow = { _ = NSWorkspace.shared.open(Bundle.main.bundleURL) }
+        toSend = ToSend(model: model, showWindow: showWindow)
+        Self.toSend = toSend
+        let notices = Notices(files: model.files, open: showWindow)
         self.notices = notices
+        PickedFile.discardLeftovers()
         model.files.refreshed = { [weak notices, weak model] in
             guard case .ready(let identity) = model?.stage else { return }
             notices?.update { identity.name(of: $0) }
         }
         let start = Date.now
-        updates = Updates { [weak model] in
-            UpdateRules.Activity(
-                // Right after Bound was opened, its window is still on the way.
-                hasWindow: NSApp.hasWindow() || start.timeIntervalSinceNow > -10, isMoving: model?.files.isMoving == true,
-                isWaitingForOwner: model?.files.waiting.isEmpty == false, isAddingDevice: model?.pairing != nil
-            )
+        updates = Updates { [toSend] in
+            // Right after Bound was opened, its window is still on the way.
+            UpdateRules.activity(of: model, toSend, hasWindow: NSApp.hasWindow() || start.timeIntervalSinceNow > -10)
         }
         // Files arrive without a window too.
         Task { await model.loadOnce() }
@@ -32,9 +35,14 @@ struct BoundApp: App {
     var body: some Scene {
         Window("Bound", id: "main") {
             RootView(model: model) { identity in
-                if hasInbox { DeviceNavigation { FilesView(identity: identity) } } else { InboxSetupView() }
+                if hasInbox {
+                    SendArea(identity: identity) { DeviceNavigation { FilesView(identity: identity) } }
+                } else {
+                    InboxSetupView()
+                }
             }
             .environment(updates)
+            .environment(toSend)
             .frame(minWidth: 480, minHeight: 480)
         }
         .windowStyle(.hiddenTitleBar)
@@ -64,6 +72,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opening Bound again, or a notification, brings back its window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { true }
+
+    /// Files dropped on the Dock icon, or from the Share menu.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { await BoundApp.toSend?.add(urls) }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 

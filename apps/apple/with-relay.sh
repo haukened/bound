@@ -24,11 +24,12 @@ invite() {
 # Each lets one owner in, so every test that needs a relay has its own.
 TEST_RUNNER_RELAY_CODE=$(invite)
 TEST_RUNNER_RECOVERY_RELAY_CODE=$(invite)
+TEST_RUNNER_SENDING_RELAY_CODE=$(invite)
 # The Mac app's tests run inside its sandbox, which can't read this folder.
 TEST_RUNNER_TRANSFER_VECTORS=$(cat "$root/test-vectors/transfer.json")
 TEST_RUNNER_SECRET_VECTORS=$(cat "$root/test-vectors/identity-secrets.json")
 export TEST_RUNNER_TRANSFER_VECTORS TEST_RUNNER_SECRET_VECTORS
-export TEST_RUNNER_BOUND_TEST_RELAY=http://localhost:$port TEST_RUNNER_RELAY_CODE TEST_RUNNER_RECOVERY_RELAY_CODE
+export TEST_RUNNER_BOUND_TEST_RELAY=http://localhost:$port TEST_RUNNER_RELAY_CODE TEST_RUNNER_RECOVERY_RELAY_CODE TEST_RUNNER_SENDING_RELAY_CODE
 status=0
 "$@" || status=$?
 exit $status

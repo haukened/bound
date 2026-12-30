@@ -14,12 +14,19 @@ final class Notices: NSObject {
         let asksOwner: Bool
     }
     private var known: [Data: State]?
+    private var knownSent: [Data: SentState]?
+    private let isWindowOpen: () -> Bool
+    private let post: (UNNotificationRequest) -> Void
 
-    private enum Kind: String { case waiting, saved }
+    private enum Kind: String { case waiting, saved, sent }
     private enum Choice: String { case save, decline, show }
 
-    init(files: FilesModel, open: @escaping () -> Void) {
-        (self.files, self.open) = (files, open)
+    init(
+        files: FilesModel, open: @escaping () -> Void,
+        isWindowOpen: @escaping () -> Bool = { NSApp.windows.contains { $0.canBecomeMain && $0.isVisible } },
+        post: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }
+    ) {
+        (self.files, self.open, self.isWindowOpen, self.post) = (files, open, isWindowOpen, post)
         super.init()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -34,11 +41,13 @@ final class Notices: NSObject {
                 identifier: Kind.saved.rawValue, actions: [UNNotificationAction(identifier: Choice.show.rawValue, title: "Show in Finder")],
                 intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "A file"
             ),
+            UNNotificationCategory(identifier: Kind.sent.rawValue, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "A file"),
         ])
     }
 
     /// The list of files changed. `name` says what a device is called.
     func update(name: (Data) -> String) {
+        updateSent(name: name)
         let received = files.all.filter { !$0.isSending }
         let now = Dictionary(received.map { ($0.id, State(status: $0.status, asksOwner: $0.asksOwner)) }) { first, _ in first }
         defer { known = now }
@@ -55,15 +64,32 @@ final class Notices: NSObject {
         }
     }
 
-    private func show(_ kind: Kind, _ id: String, title: String, body: String) {
+    /// How files fared that this Mac sent. The open window shows it already.
+    private func updateSent(name: (Data) -> String) {
+        let sending = files.all.filter(\.isSending)
+        let now = Dictionary(sending.map { ($0.id, SentState($0)) }) { first, _ in first }
+        defer { knownSent = now }
+        guard let knownSent, !isWindowOpen() else { return }
+        for file in sending {
+            let state = SentState(file)
+            guard let before = knownSent[file.id], let title = state.news(since: before, device: name(file.device)) else { continue }
+            show(.sent, file.key.base64EncodedString(), title: title, body: file.name, hasSound: state.isWorthASound)
+        }
+    }
+
+    private func show(_ kind: Kind, _ id: String, title: String, body: String, hasSound: Bool = true) {
         guard FolderInbox.settings.object(forKey: Self.setting) as? Bool ?? true else { return }
         let content = UNMutableNotificationContent()
-        (content.title, content.body, content.sound, content.categoryIdentifier) = (title, body, .default, kind.rawValue)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        (content.title, content.body, content.sound, content.categoryIdentifier) = (title, body, hasSound ? .default : nil, kind.rawValue)
+        post(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     /// Does what the owner chose in a notification.
     func choose(_ choice: String, for id: String) async {
+        if let sent = files.all.first(where: { $0.isSending && $0.key.base64EncodedString() == id }) {
+            files.toShow = sent.key
+            return open()
+        }
         guard let file = files.all.first(where: { !$0.isSending && $0.id.base64EncodedString() == id }) else { return open() }
         switch Choice(rawValue: choice) {
         case .save where file.asksOwner: await files.accept(file)

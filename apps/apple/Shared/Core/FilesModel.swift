@@ -41,6 +41,8 @@ final class FilesModel {
     /// Encrypting a file, before it can go.
     private(set) var isPreparing = false
     var problem: AppModel.Problem?
+    /// The `key` of a file whose own screen should open.
+    var toShow: Data?
 
     /// What needs an answer from the owner.
     var waiting: [TransferInfo] { all.filter(\.asksOwner) }
@@ -55,6 +57,9 @@ final class FilesModel {
     /// The list was read again.
     @ObservationIgnored var refreshed: () -> Void = {}
 
+    /// Reads the list again when the next file expires.
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+
     init(vault: Vault) { self.vault = vault }
 
     func refresh() async {
@@ -67,9 +72,23 @@ final class FilesModel {
             }
             for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
+            waitForExpiry()
             try await vault.destroySpentPrekeys(alsoFallbacks: relay?.hasCheckedInbox ?? true)
         } catch {
             log.error("Files not listed", .error(error))
+        }
+    }
+
+    private func waitForExpiry() {
+        expiry?.cancel()
+        guard let next = all.filter({ !$0.status.isOver }).map(\.expiresAt).min() else { return }
+        // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so
+        // it isn't asked about all the time.
+        let left = max(60, Double(next) - Double(now()) + 5 * 60 + 1)
+        expiry = Task { [weak self] in
+            // This counts while the device sleeps too.
+            try? await Task.sleep(for: .seconds(left), clock: .continuous)
+            if !Task.isCancelled { await self?.refresh() }
         }
     }
 

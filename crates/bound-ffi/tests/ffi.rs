@@ -534,6 +534,53 @@ fn a_file_offered_on_two_connections_comes_once() {
     assert_eq!((phone.waiting_files(), mac.waiting_files()), (0, 0));
 }
 
+/// The same answer comes on both connections at the same moment. That must not end either, as one may be
+/// busy with another file.
+#[test]
+fn an_answer_on_two_connections_ends_neither() {
+    let (mut phone, mut mac) = peers("answers");
+    for n in 0..40 {
+        phone.send(&mac, &format!("{n}"), b"1").unwrap();
+    }
+    let secret = phone.app.identity().recognize(&mac.app.identity().advertised_name(1_000).unwrap(), 1_100).unwrap();
+    let connections = [(); 2].map(|()| {
+        let from = NearbyConnection::connecting(&phone.app.identity(), phone.signer(), secret, phone.transfers.clone()).unwrap();
+        let to = NearbyConnection::accepting(&mac.app.identity(), mac.signer(), mac.transfers.clone()).unwrap();
+        let mut waiting = [from.opened(), to.opened()];
+        while let Some(side) = waiting.iter().position(|steps| !steps.is_empty()) {
+            let (step, sides) = (waiting[side].remove(0), [&from, &to]);
+            match step {
+                NearbyStep::Send { bytes } => waiting[1 - side].extend(sides[1 - side].received(&bytes)),
+                step => waiting[side].extend([&mut phone, &mut mac][side].carry_out(sides[side], step)),
+            }
+        }
+        (from, to)
+    });
+    for transfer in mac.transfers.list(&mac.app.identity(), now()).unwrap() {
+        mac.transfers.decline(&mac.app.identity(), mac.signer(), transfer.id, now()).unwrap();
+    }
+    let answers = connections.each_ref().map(|(_, to)| to.update_transfers().unwrap());
+    // Only checked once both are through, as a thread that fails would leave the other one waiting.
+    let start = std::sync::Barrier::new(2);
+    let has_closed = std::thread::scope(|scope| {
+        let both = [0, 1].map(|n| {
+            let (from, answers, start) = (&connections[n].0, &answers[n], &start);
+            scope.spawn(move || {
+                let mut has_closed = false;
+                for answer in answers {
+                    let NearbyStep::Send { bytes } = answer else { continue };
+                    start.wait();
+                    has_closed |= from.received(bytes).contains(&NearbyStep::Close);
+                }
+                has_closed
+            })
+        });
+        both.map(|one| one.join().unwrap())
+    });
+    assert_eq!(has_closed, [false; 2]);
+    assert_eq!(phone.statuses(), [TransferStatus::Declined; 40]);
+}
+
 const INSERT: &str = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer)
     SELECT ?1, 0, other, 'approved.txt', 'text/plain', 8, created_at, expires_at, ?2, offer FROM transfer WHERE id != ?1 LIMIT 1";
 

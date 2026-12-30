@@ -1,6 +1,15 @@
 import QuickLookThumbnailing
-import UIKit
+import SwiftUI
 import UniformTypeIdentifiers
+
+/// Why a file that was picked can't be sent.
+enum PickFailure: Error {
+    case unreadable, folder
+
+    var problem: AppModel.Problem {
+        .init(title: self == .folder ? "Not sent, folders can't be sent" : "Not sent, file can't be read", detail: nil)
+    }
+}
 
 extension PickedFile {
     /// Takes over a file that was only lent, by copying it.
@@ -14,21 +23,24 @@ extension PickedFile {
     }
 
     /// For what `copy` made.
-    static func copied(_ url: URL) async -> PickedFile? {
-        await make(url) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    static func copied(_ url: URL) async throws(PickFailure) -> PickedFile {
+        try await make(url) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     }
 
-    /// For a file that someone chose in Files.
-    static func chosen(_ url: URL) async -> PickedFile? {
-        guard url.startAccessingSecurityScopedResource() else { return nil }
-        return await make(url) { url.stopAccessingSecurityScopedResource() }
+    /// For a file that someone chose, and that stays where it is.
+    static func chosen(_ url: URL) async throws(PickFailure) -> PickedFile {
+        let isScoped = url.startAccessingSecurityScopedResource()
+        #if os(iOS)
+        guard isScoped else { throw .unreadable }
+        #endif
+        return try await make(url) { if isScoped { url.stopAccessingSecurityScopedResource() } }
     }
 
-    private static func make(_ url: URL, letGo: @escaping @Sendable () -> Void) async -> PickedFile? {
+    private static func make(_ url: URL, letGo: @escaping @Sendable () -> Void) async throws(PickFailure) -> PickedFile {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .isDirectoryKey])
-        guard let size = values?.fileSize, values?.isDirectory != true else {
+        guard let size = values?.fileSize, values?.isDirectory != true, FileManager.default.isReadableFile(atPath: url.path) else {
             letGo()
-            return nil
+            throw values?.isDirectory == true ? .folder : .unreadable
         }
         return PickedFile(
             url: url, name: url.lastPathComponent, type: values?.contentType ?? .data, size: UInt64(size),
@@ -40,7 +52,13 @@ extension PickedFile {
     private static func thumbnail(of url: URL) async -> Data? {
         let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 160, height: 160), scale: 2, representationTypes: .thumbnail)
         guard let made = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) else { return nil }
-        return [0.7, 0.4, 0.1].lazy.compactMap { made.uiImage.jpegData(compressionQuality: $0) }.first { $0.count <= 64 * 1024 }
+        #if os(iOS)
+        let jpeg: (Double) -> Data? = { made.uiImage.jpegData(compressionQuality: $0) }
+        #else
+        let picture = NSBitmapImageRep(cgImage: made.cgImage)
+        let jpeg: (Double) -> Data? = { picture.representation(using: .jpeg, properties: [.compressionFactor: $0]) }
+        #endif
+        return [0.7, 0.4, 0.1].lazy.compactMap(jpeg).first { $0.count <= 64 * 1024 }
     }
 
     /// Deletes copies that a crash left behind.
