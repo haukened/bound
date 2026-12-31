@@ -2,6 +2,8 @@
 
 Date: 2026-12-29 · Status: proposed
 
+> From v0.5, the hybrid of X25519 and ML-KEM-768 is required, and the signing keys are ML-DSA-65 ([0014](0014-hybrid-secrets-native-signatures.md)).
+
 ## Context
 
 Direct connections between an owner's devices use mutual TLS 1.3. The first plan was to use each platform's own TLS, with self-signed certificates. Building it showed three problems:
