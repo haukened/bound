@@ -20,8 +20,8 @@ Status: draft, not independently reviewed
 | Someone who photographs an enrollment QR code | Try to join the session before the owner's device does | Read or alter the owner's session; join without the owner's approval; stay unnoticed if the owner's device also connects |
 | Malicious contact (v0.3) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
 | Thief with a locked device | Attack the operating system | Use the device keys |
-| Thief with an unlocked device | Read saved files; send and accept as the owner until removed | Change the device list without the passcode or biometrics; extract hardware keys |
-| Thief who also knows the passcode | Everything above; enroll or remove devices | Undo a recovery-signed entry (they can pause sending by causing a conflict) |
+| Thief with an unlocked device | Read saved files; send and accept as the owner until removed | Change the device list or delete the identity without the passcode or biometrics; extract hardware keys |
+| Thief who also knows the passcode | Everything above; enroll or remove devices; delete the identity at the relay | Undo a recovery-signed entry (they can pause sending by causing a conflict) |
 | Someone with the recovery key | Take over the identity and enroll devices | Decrypt past or waiting files |
 
 ## Controls
@@ -36,6 +36,7 @@ Status: draft, not independently reviewed
 | Guessing or overhearing a typed code | CPace; one attempt per code | E1-10 |
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
+| Somebody else deletes the identity at a relay | Only the admin key can sign it, for one relay and once, and only on a device without limits | E14-08 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
 | Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys; keys from before a removal count for 90 days | E3-01 |
 | Somebody between two devices on a local network | From v0.3, everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
@@ -93,6 +94,8 @@ What stays possible, and joins the known limits if this is approved:
 - A removed device keeps files it already saved, and could open waiting files that were already wrapped for it if it obtained them.
 - Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.
 - A thief who has a device and knows its passcode can add and remove devices until the owner removes that device, or overrules it with the recovery key. This can also pause sending.
+- That thief can also delete the identity at the relay, and the recovery key doesn't bring it back there. The owner's other devices keep theirs, and can use the relay again with a new code. An owner with no other device has lost it.
+- A relay can say that it deleted an identity and keep it. It never had anything that opens files.
 - If the recovery key was replaced in one version of a conflict, a relay that has the other version can't be brought to the owner's choice. Its operator has to remove the identity, and the owner adds the relay again.
 - If one of two own devices has a version before 0.3, somebody between them on a local network can learn their public keys, but no files.
 - Expiry removes the relay's copy. It cannot erase a file already saved.

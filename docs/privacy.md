@@ -8,6 +8,8 @@ Effective 31 December 2026, for the test versions of Bound on iPhone and Mac. Bo
 
 Your keys, your devices and people, and the history of your files stay on your device. Files are encrypted before they're sent, and only the devices they're for can open them.
 
+**Delete my identity**, in Settings, deletes all of this except files you saved. Do it on each of your devices.
+
 ## People you add
 
 They get the name you chose, IDs and public keys of your devices, your relay's address if you have one, and the files you send them. Removing somebody doesn't delete what they already have.
@@ -26,11 +28,15 @@ It can't read files, their names, or the names of devices and people. It keeps o
 |---|---|
 | Encrypted files | Until they're delivered or expire, 30 days at most |
 | Times, sizes and results of transfers, with random IDs | About 30 days after they end |
-| IDs and public keys of your devices, and your encrypted list of people | Until its operator removes you |
+| IDs and public keys of your devices, and your encrypted list of people | Until you delete your identity, or its operator removes you |
 | What Apple needs to notify your iPhone | Until you turn notifications off, or 90 days after Bound last renewed it |
 | Network addresses of requests that it refused | As long as its operator keeps logs |
 
-Leaving a relay doesn't delete your IDs there yet. Ask its operator to remove you. For mine, ask me. Copies can stay in backups for a while.
+**Delete my identity** also deletes everything about you at your relay and at those you used before, except lines in its logs. If one can't be reached or is too old, Bound says so. Then ask its operator to remove you. For mine, ask me. Copies can stay in backups for a while.
+
+Only leaving a relay doesn't delete your IDs there.
+
+If you've added people, their relays may have a small encrypted note from you, which only they can open. It stays until they remove you.
 
 A file for somebody else goes through their relay if they're away. Its operator can then see your network address, and the file's size and time.
 

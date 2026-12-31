@@ -331,16 +331,18 @@ signed        = "bound/v1/relay/request" || [relay address, method, path and que
 - The relay's address is the scheme and host the owner entered, such as `https://relay.example`. It stops one relay from repeating a request at another.
 - The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time. It remembers up to 5,000 requests for each identity, then answers `429`. A restart forgets them, so until 5 minutes later, someone who could read a request inside TLS could repeat it once.
 
-There are two exceptions:
+There are three exceptions:
 
 - **Uploads** use [their own header](#uploading-in-parts), prepared in advance, so iOS can send them without the app running. Repeating one is harmless.
 - **Log entries** are authorized by their own signatures, so a recovering device that isn't in the log yet can submit them. Size and rate are limited.
+- **Deleting the identity** is [signed by the admin key](#deleting-the-identity).
 
 | Request | Purpose |
 |---|---|
 | `POST /v1/identities` | Register an identity with a setup code |
 | `GET /v1/identities/{id}/log?from=` | Read log entries, from a position on |
 | `POST /v1/identities/{id}/log` | Append log entries |
+| `DELETE /v1/identities/{id}` | [Delete the identity](#deleting-the-identity) and everything with it (from v0.3) |
 | `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key, which must sign |
 | `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
@@ -384,6 +386,22 @@ If a transfer that waited is no longer in the inbox, the device asks for its off
 | `410` | `gone` | The transfer is over |
 | `413`, `429`, `507` | `too_large`, `too_many`, `full` | A limit is reached. Only `429` and `507` can work later |
 | `500`, `503` | `broken`, `stopping` | The relay has a problem or is stopping; retry later |
+
+### Deleting the identity
+
+`DELETE /v1/identities/{id}` deletes everything that the relay has about an identity. Its header `Bound-Request` has the same six fields as other requests, but the device's **admin** key signs, which needs Face ID, Touch ID or the passcode:
+
+```text
+signed = "bound/v1/relay/delete" || [relay address, identity ID, device ID, time, nonce]
+```
+
+- The other key of the device can't do it, and this signature is good for nothing else. The time and the nonce count as for every request. A removed device gets `removed`, and one that has a limit `forbidden`.
+- `204` means that it's gone: log, devices, prekeys, push tokens, files, drops, notes and the list of people. Uploads and downloads that are under way stop. The relay overwrites the rows in its database, and deletes its copy from before the last upgrade.
+- **The relay remembers nothing of it.** Whoever asks afterwards, with a device, a drop or the recovery key, gets the answer that they'd get about an identity that was never there. A repeated request gets `unauthorized`, for the same reason. To be let in again, the owner needs a new setup code.
+
+**The app** goes to every relay that the identity's log names, the present one and all before it. It first sends the log, since the relay may not know this device yet. `404 not_found` then says that there's nothing to delete, for example because an earlier answer was lost. `404` or `405` to the `DELETE` means that the relay is older than this request. Only when every relay is done, or the owner doesn't want to wait, does the app delete its keys.
+
+**The owner's other devices** get `401`, send the log once, and get `404 not_found`. They tell the owner, change nothing, and try again after 10 minutes. They never register the identity by themselves. They can't take it as proof that the owner deleted it, because only the relay says so.
 
 ### Setup code
 
@@ -665,6 +683,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | Tags, proofs and envelope nearby | HMAC-SHA-256 (FIPS 198-1), HKDF-SHA256 and AES-256-GCM, then TLS 1.3 (RFC 8446) with raw public keys (RFC 7250) | `hmac`, `hkdf`, `aes-gcm`, `rustls` with `aws-lc-rs` | **Needed.** Recognizing without being tracked is our design |
 | Drop keys | ECDSA P-256, `DeriveKeyPair` of RFC 9180 | `p256`, `hpke` | **Needed**, with what a relay can still link |
 | Files for a person | As for own devices | As for own devices | With the changed signature |
+| Deleting an identity at a relay | ECDSA P-256 by the admin key, with a label of its own | Secure Enclave, `p256` | With the other signed requests |
 
 ### Old and new versions together
 
@@ -673,6 +692,8 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | v0.1 or v0.2 app and v0.3 app, one owner | Everything they have now. The older device neither shows people nor gets their files, and v0.3 says "Update Bound on My Mac to get files from people" |
 | v0.3 app and a v0.1 or v0.2 relay | Everything between own devices. `/v1/people` answers `404`, so the app says "Update your relay to get files from people". People nearby work |
 | v0.1 or v0.2 app and a v0.3 relay | Everything they have now. No answer they get has changed |
+| Deleting the identity at an older relay | Not possible. The app says "Relay too old", and can delete it only on this device |
+| Deleted with v0.3, while another own device has v0.1 or v0.2 | The older one says "Not allowed" for its relay, and tries again every 10 minutes |
 | Two people, one with v0.1 or v0.2 | Can't add each other. The older app says that the code is for a person |
 | Going back to an older app or relay | Refused, as today, because the database is newer. The relay keeps a copy from before the upgrade |
 
