@@ -263,7 +263,7 @@ From v0.4, between an owner's own devices only. A folder is sent as one file, a 
 A path is the top folder's own name, then the names down to the item, with `/` between them. The sender and the recipient judge with the same code:
 
 - The first item is the top folder. Every other item is in a folder that's an item too, also an empty one. Nothing is in a file or a link.
-- A name is UTF-8, 1 to 255 bytes, isn't `.` or `..`, and has no `/` and no zero byte. It's kept exactly, also if it can mislead. So it's never used as a path: a device opens each folder from the one above.
+- A name is UTF-8, 1 to 255 bytes, isn't `.` or `..`, and has no `/` and no zero byte. It's kept exactly, also if it can mislead. It can't lead anywhere else, because everything is judged before anything is written, and [unpacked](#unpacking) without a link in the way.
 - At most 100,000 items, 64 names in a path, and 800 bytes for a path. The top folder counts in all three.
 - Items are in order of their paths, compared byte by byte as if `/` came before every other byte. So a folder comes right before what's in it, and no path comes twice.
 - An item is a folder, a file, a program (a file that its owner may run) or a link. Nothing else about it is kept.
@@ -316,12 +316,26 @@ Then the directory, with the items in the same order:
 
 At the end come the usual 22 bytes, with all disks 0 and no comment. If there are 65,535 items or more, or the directory is `0xffffffff` bytes or more or starts there or later, a Zip64 record of 56 bytes (length field 44, made by `0x032d`, version 45) and its locator of 20 bytes come before that. The old fields that are too small then have all bits set, and the others keep their values.
 
-**Packing** reads each file once. All lengths are known from looking at the folder, so the length of the ZIP is known before anything is encrypted. If a file turns out longer or shorter, nothing is sent.
+**Packing** reads each file once, while it's encrypted, so no other copy is made. All lengths are known from looking at the folder, so the length of the ZIP is known before anything is encrypted. No link is followed. The folder is looked at again at the end. If anything came, went or changed meanwhile, nothing is sent.
 
 **Reading** starts once the whole file has arrived and its signature and hash were checked:
 
 1. Read the end and the directory, then all that's before and after each item's content, and the paths in links. Compare each byte, and judge names, limits and links. Nothing is written before that.
-2. Copy the files' contents, and compare each with its CRC-32. If one differs, refuse the whole folder.
+2. Compare the name of the top folder with the one in the manifest, without its `.zip`, both cleaned like any file's name. If they differ, refuse the whole folder.
+3. Copy the files' contents, and compare each with its CRC-32. If one differs, refuse the whole folder.
+
+A folder that's refused is deleted, and the sender gets a `failed` receipt that says "damaged".
+
+### Unpacking
+
+1. Make a private folder on the disk where the folder is going, which only the owner's account can open: on a Mac a hidden one in the inbox folder, on an iPhone in Bound's own storage. If it's there already, nothing is unpacked.
+2. Make the folders, then the files. Each has to be new, so nothing is replaced. On a Mac, each gets the quarantine mark here.
+3. Make the links last. Until then there's none that a path could follow, and after that nothing is written.
+4. Read the names, sizes and links back. If the disk refused a name or a link, or keeps one in another form, delete all of it and put the ZIP in the private folder instead, with its `.zip`.
+5. Write to the disk for good. Then choose a free name, note it in the private folder, and move the folder there in one step. If the name was taken meanwhile, the next one is tried. Only an empty folder could be replaced.
+6. Note where it is, delete the private folder and the packed one, and send the receipt.
+
+If Bound is stopped, it looks at the private folder at the next start. If the folder had left it, the noted name says where it is, and step 6 follows. Otherwise all of it is deleted, without following links, and the work begins again.
 
 ### What other programs do with it
 

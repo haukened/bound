@@ -19,7 +19,8 @@ const MAX_LINKS_ON_THE_WAY: u32 = 32;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderItem {
     /// The names from the top folder's own to this one's, with `/` between them. Exactly as they were, so
-    /// they can mislead. Never use this as a path: open each folder from the one above.
+    /// they can mislead. Only make them on a disk if [`Folder::received`] took the folder, inside a new
+    /// private one, and the links last.
     pub path: String,
     /// What it is.
     pub kind: ItemKind,

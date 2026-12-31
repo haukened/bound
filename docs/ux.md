@@ -64,7 +64,7 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 | Stored on the relay | Sent | **Cancel** |
 | Delivered | Delivered | |
 | Declined | Not delivered, declined | |
-| Expired | Not delivered, expired. Its own screen adds "Choose the file again. Bound didn't keep a copy." | **Send again**, with the same device already chosen |
+| Expired | Not delivered, expired. Its own screen adds "Choose the file again. Bound didn't keep a copy." For a folder it says "the folder". | **Send again**, with the same device already chosen |
 | Cancelling | Cancelling | |
 | Cancelled | Cancelled | |
 | Failed | Not sent or Not delivered, then the reason | **Retry**, or **Send again** if the file arrived damaged or couldn't be opened |
@@ -76,13 +76,23 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 - A folder says "Not sent, folders can't be sent".
 - After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
+## Sending a folder
+
+From v0.4. A folder is anything that the system keeps as one, also an app, or a document that looks like one file.
+
+- **On the iPhone,** **Send** offers **Photo**, **File** and **Folder**. The share sheet says "Open Bound to send a folder" and sends nothing.
+- **On the Mac,** a folder is picked, dropped or shared like a file, also together with files. Those are then "3 items".
+- **"Send to"** shows its name, then "124 files, 1.2 GB". If something stays behind, it says "3 items will be left out", then "Links that lead outside, for example."
+- **People** can't be chosen: "Folders only go to your own devices. Compress it to send it to a person." If the owner started from a person's screen, that's at the top, and nobody is chosen.
+- Nothing is refused because of its kind, and there's no list of what's in it.
+
 ## Sending (Mac)
 
 From v0.2. "Send to" is the same screen as on the iPhone, in a sheet.
 
 - **Send** in the window picks files. Dropping them on the window or the Dock icon, or choosing Bound in another app's Share menu, does the same.
 - While files are held over the window, it says "Drop to send".
-- A folder says "Not sent, folders can't be sent", and a file that can't be read says "Not sent, file can't be read". Then none of the others are sent either.
+- A file that can't be read says "Not sent, file can't be read", and a folder can have [other problems](#errors) too. Then none of the others are sent either.
 - If this Mac can't send yet, it says "Not set up" or "No devices" instead of opening "Send to".
 - Notifications are the same as on the iPhone, while the window is closed.
 
@@ -99,6 +109,14 @@ From v0.2.
 - **Too little space:** "Not saved, 1.2 GB needed". Nothing is left of it on the phone. The file is below "Waiting" again the next time that Bound connects.
 - **Notifications from the relay** say "From My Mac" and the file, with **Save** and **Decline**, which need the phone unlocked. If the phone couldn't ask the relay in time, or previews are hidden, they say "A file is waiting". Once it's saved, "Received from My Mac" takes its place. After **Save**, one that ended meanwhile says "No longer available", and one that can't come now says why, such as "Not received, relay offline". Tapping a notification opens the file.
 - **A relay without push** has "Can't notify this iPhone" on its screen, then "Open Bound to get your files."
+
+## Receiving a folder
+
+From v0.4, from an own device. It waits as "Folder, 1.2 GB" and is saved like a file, whole and in one step. On the iPhone it goes to the Bound folder in Files, also if it's full of photos.
+
+- **If the device can't hold it as it is,** it's "Saved as a ZIP", then "This Mac can't hold some of its names or links." On the Mac that's in the list, on the iPhone on its own screen.
+- **"Not saved, 1.2 GB needed"** counts the packed and the unpacked folder.
+- **A device with v0.3 or older** saves a ZIP. So does everyone with a folder that a person compressed. Bound never unpacks those.
 
 ## Receiving (Mac)
 
@@ -207,6 +225,10 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Relay full | Not sent, relay full | **Retry** |
 | Receiving device full | Not delivered, storage full | **Retry** |
 | Not enough space to prepare the file | Not sent, 1.2 GB needed | **Retry** |
+| Something can't be read, or it's gone | Not sent, file can't be read | |
+| A file changed while it was encrypted | Not sent, file changed. For a folder: Not sent, folder changed | |
+| Over 100,000 items in a folder | Not sent, too many files | |
+| A folder with long names, or over 64 levels | Not sent, names too long, then "Use shorter names or fewer folders inside each other." | |
 | Not enough space for a file from another device | Not saved, 1.2 GB needed | |
 | File over the relay's limit | Not sent, over 5 GB | |
 | Over the cellular limit | Waiting for Wi-Fi | **Send now** or **Receive now** |

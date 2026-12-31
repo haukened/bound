@@ -259,4 +259,5 @@ Everything new goes where the same kind of thing is now. No crate or port change
 | Plaintext handed to the app for large files | Shared container, deleted once encrypted | iOS "complete unless open" |
 | Owner secrets | Device-only keychain, saved before the log that needs them | Available after first unlock |
 | Unconfirmed recovery key | Device-only keychain | Biometrics or passcode; erased once confirmed |
+| A folder on its way to its place | A hidden folder in the inbox folder on a Mac, Bound's own storage on an iPhone | Only the owner's account can open it. Deleted once the folder has moved, or at the next start |
 | Received partial files (Mac) | Private temporary folder on the inbox volume | Moved into place after verification |
