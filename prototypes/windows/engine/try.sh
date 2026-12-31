@@ -23,3 +23,5 @@ head -c 1000 /dev/urandom > "small.bin"
 send one two "Übung 1.bin"
 send two one "small.bin"
 echo "Both files arrived as they were."
+# The logs are still shown at the end.
+rm -f "Übung 1.bin" "one/Received/Übung 1.bin" "two/Received/Übung 1.bin"

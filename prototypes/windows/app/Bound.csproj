@@ -20,9 +20,10 @@
     <SelfContained>true</SelfContained>
     <!-- Leaves out what .NET has and Bound doesn't use. -->
     <PublishTrimmed>true</PublishTrimmed>
-    <TrimMode Condition="'$(PublishAot)' != 'true'">partial</TrimMode>
-    <!-- Trimming drops the code that .NET compiled beforehand. Without it, starting takes much longer. -->
-    <PublishReadyToRun Condition="'$(PublishAot)' != 'true'">true</PublishReadyToRun>
+    <!-- C# is compiled ahead, and Rust is part of the same program. -->
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <SatelliteResourceLanguages>en-US</SatelliteResourceLanguages>
     <!-- The generated code calls the engine through pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
@@ -35,13 +36,18 @@
     <Content Include="Assets\Bound.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\*.svg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup Condition="'$(PublishAot)' != 'true'">
-    <Content Include="..\engine\target\release\bound_windows_engine.dll" Link="bound_windows_engine.dll" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-  <!-- With "-p:PublishAot=true" everything of Bound's is one program: C# is compiled ahead, and Rust is part of it. -->
-  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+  <ItemGroup>
     <DirectPInvoke Include="bound_windows_engine" />
     <NativeLibrary Include="..\engine\target\release\bound_windows_engine.lib" />
     <LinkerArg Include="ntdll.lib userenv.lib dbghelp.lib" />
   </ItemGroup>
+  <!-- Microsoft's toolkit comes whole. This leaves out web pages, 3D scenes, push, what only design tools and
+       compilers read, and all languages but Bound's. -->
+  <Target Name="LeaveOutUnused" AfterTargets="Publish">
+    <ItemGroup>
+      <Unused Include="$(PublishDir)*.winmd;$(PublishDir)*WebView2*;$(PublishDir)DwmSceneI.dll;$(PublishDir)Microsoft.UI.Designer.dll;$(PublishDir)PushNotifications*;$(PublishDir)*UniversalBGTask*;$(PublishDir)RestartAgent.exe;$(PublishDir)Microsoft.UI.Xaml\Assets\map.html;$(PublishDir)Microsoft.WindowsAppRuntime.Bootstrap.dll" />
+      <Unused Include="$(PublishDir)*\*.mui" Exclude="$(PublishDir)en-us\*.mui" />
+    </ItemGroup>
+    <Delete Files="@(Unused)" />
+  </Target>
 </Project>

@@ -63,10 +63,6 @@ jobs:
 
   # Two devices on one PC: they find each other, and a file goes each way. Without a window, then with one.
   app:
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [runtime, native]
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -80,9 +76,9 @@ jobs:
       - run: |
           uniffi-bindgen-cs --config ../core/uniffi.toml --library ../engine/target/release/bound_windows_engine.dll --out-dir "$RUNNER_TEMP/generated"
           ls "$RUNNER_TEMP/generated"; mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows_engine.cs" generated/
-          dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:PublishAot=${{ matrix.kind == 'native' }} -o "$RUNNER_TEMP/Bound"
+          dotnet publish -c Release -r win-x64 -p:Platform=x64 -o "$RUNNER_TEMP/Bound"
           mkdir "$RUNNER_TEMP/symbols"; mv "$RUNNER_TEMP"/Bound/*.pdb "$RUNNER_TEMP/symbols" || true
-          du -sh "$RUNNER_TEMP/Bound"; ls -lS "$RUNNER_TEMP/Bound" | head -30
+          find "$RUNNER_TEMP/Bound" -type d -empty -delete; du -sh "$RUNNER_TEMP/Bound"; ls -lS "$RUNNER_TEMP/Bound" | head -30
         working-directory: prototypes/windows/app
       - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\engine\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
         shell: pwsh
@@ -91,9 +87,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pictures (${{ matrix.kind }})
+          name: pictures
           path: ${{ runner.temp }}/pictures
       - uses: actions/upload-artifact@v4
         with:
-          name: Bound for Windows (prototype, x64, ${{ matrix.kind }})
+          name: Bound for Windows (prototype, x64)
           path: ${{ runner.temp }}/Bound
