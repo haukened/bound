@@ -77,3 +77,18 @@ M9 · Size M · Depends on: E14-05 · Spec: [people](../identity.md#people-in-v0
 - Given another own device hasn't heard yet, then I see "Not updated" on it, and once it connects, the person is gone there too.
 - Given an older copy of the list arrives later, then the person stays removed.
 - Given I add them again in person, then both can send again, with new keys.
+
+## E14-08 Delete my identity
+**As an** owner **I want** to delete everything about me **so that** neither this device nor a relay keeps it.
+
+Addition to v0.3 · Size L · Depends on: E7-07, E14-07 · Spec: [deleting an identity](../identity.md#deleting-an-identity), [request](../protocol.md#deleting-the-identity), [screens](../ux.md#deleting-your-identity)
+
+- Given I choose **Delete my identity**, then I'm told what goes, what stays and that it ends for my other devices too, and nothing happens before Face ID, Touch ID or the passcode.
+- Given I confirm, then my relay and those I used before delete everything about me, also waiting files, and uploads and downloads that are under way stop.
+- Given it's deleted at a relay, when I, my other devices, a person or somebody with my recovery key asks there, then the answer is the same as for an identity that was never there.
+- Given somebody has my unlocked device but not its passcode, or repeats my request, or has a device that I removed or limited, then the relay refuses.
+- Given the relay did it, then my keys, people, history, settings, files on their way, previews, debug log and shown notifications are gone from this device, saved files are still there, and Bound opens as if new.
+- Given a relay is offline or too old, then nothing is deleted here, I see which one and why, and I can try again, delete only on this device, or cancel.
+- Given Bound is stopped halfway, when I open it again, then it either asks me to go on or finishes by itself.
+- Given another of my devices, when it next asks the relay, then it says that the relay doesn't know me, neither registers again nor deletes anything, and goes on working nearby.
+- Given I use **Set up again** instead, then nothing of the old identity's data is kept on this device.

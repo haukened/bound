@@ -141,6 +141,34 @@ fn a_removal_in_a_persons_log_is_never_forgotten() {
     }
 }
 
+/// One device was away while the owner removed Sam, whose log had two histories, and added them again.
+#[test]
+fn only_removing_and_adding_again_settles_two_histories() {
+    let (mut one, mut other, mut longer) = (sam(), sam(), sam());
+    remove(&mut one, SAM, SAM + 3);
+    remove(&mut other, SAM + 3, SAM);
+    remove(&mut longer, SAM, SAM + 3);
+    append(&mut longer, Change::SetRelay { sealed_relay: None }, &[SAM]);
+    let list = |logs: &[&IdentityLog], n, time| {
+        let (person, mut added) = added(logs[0], n, ANA, details("Sam", 40));
+        let part = standing_part(ana().id(), person, number(n), id(ANA), Standing { added: true, time });
+        let signature = sign(ANA + 2, part.signed_bytes());
+        added.standing = part.with_signature(signature);
+        logs.iter().for_each(|log| assert!(added.details.as_mut().unwrap().log.learn(log)));
+        People::new(None, [(person, added)])
+    };
+    let settled = |lists: [&People; 2]| {
+        let [log, same] = [lists, [lists[1], lists[0]]].map(|lists| merged(lists).get(&one.id()).unwrap().details.clone().unwrap().log);
+        assert_eq!(log, same);
+        log.settled().cloned()
+    };
+    let before = list(&[&one, &other], 1, NOW);
+    assert_eq!(settled([&before, &list(&[&one], 3, NOW + 9)]), Some(one.clone()));
+    assert_eq!(settled([&list(&[&longer, &other], 1, NOW), &list(&[&one], 3, NOW + 9)]), Some(longer), "a longer copy still counts");
+    assert_eq!(settled([&before, &list(&[&one], 3, NOW)]), None, "only approved again");
+    assert_eq!(settled([&list(&[&other], 3, NOW + 9), &list(&[&one], 3, NOW + 9)]), None, "a new conflict");
+}
+
 /// Three devices change their copies, and sometimes meet. Then some of the versions that existed at
 /// any time arrive in every order. Merging doesn't look at signatures, so they aren't real here.
 #[test]

@@ -3,9 +3,9 @@ use alloc::{format, string::String, vec::Vec};
 
 use bound_domain::{DeviceId, Entry, IdentityLog, MergeOutcome, OwnerSecret, Signature, TransferId};
 use bound_wire::{
-    Caller, Fetch, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, Offer, Request, UploadPart, decode_log_entries, encode_caller, encode_fetch,
-    encode_log, encode_log_entries, encode_recovery, encode_registration, encode_upload_part, fetch_to_sign, is_relay_address, part_to_sign,
-    recovery_to_sign, request_to_sign, write_header,
+    Caller, Fetch, Invite, LogEntries, LogHead, MAX_LOG_ENTRIES, Offer, Request, UploadPart, decode_log_entries, deletion_to_sign, encode_caller,
+    encode_fetch, encode_log, encode_log_entries, encode_recovery, encode_registration, encode_upload_part, fetch_to_sign, is_relay_address,
+    part_to_sign, recovery_to_sign, request_to_sign, write_header,
 };
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
@@ -55,6 +55,33 @@ impl RelayRequest {
     pub fn to_sign(&self) -> Vec<u8> {
         let request = Request { relay: &self.relay, method: self.method, path: &self.path, body: Sha256::digest(&self.body).into() };
         request_to_sign(&request, &self.caller)
+    }
+
+    /// The value of the header `Bound-Request`.
+    pub fn header(&self, signature: &Signature) -> String {
+        write_header(&encode_caller(&self.caller, signature))
+    }
+}
+
+/// Asks a relay to delete the whole identity, before this device's admin key has signed that.
+pub struct Deletion {
+    /// The relay's address, without a slash at the end.
+    pub relay: String,
+    /// The path. The method is `DELETE`, without a body.
+    pub path: String,
+    caller: Caller,
+}
+
+impl Deletion {
+    /// `now` is in seconds since 1970. The relay takes the request only within minutes of it.
+    pub fn new(relay: &str, log: &IdentityLog, me: DeviceId, now: u64, rng: &mut impl CryptoRng) -> Self {
+        let caller = Caller { identity: log.id(), device: me, time: now, nonce: random(rng) };
+        Self { relay: relay.into(), path: format!("/v1/identities/{}", hex(&log.id().0)), caller }
+    }
+
+    /// What this device's admin key must sign, with the owner present.
+    pub fn to_sign(&self) -> Vec<u8> {
+        deletion_to_sign(&self.relay, &self.caller)
     }
 
     /// The value of the header `Bound-Request`.

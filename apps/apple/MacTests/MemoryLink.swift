@@ -12,6 +12,10 @@ final class MemoryNetwork {
     var delay: Duration = .zero
     /// Everything that was ever advertised, oldest first.
     fileprivate(set) var advertised: [AdvertisedName] = []
+    /// How many connections there ever were.
+    var made: UInt64 { lastNumber }
+    /// What devices of strangers advertise.
+    var strangers: [String: [Data]] = [:] { didSet { tellNames() } }
     var connections: Int { links.values.map(\.others.count).reduce(0, +) / 2 }
 
     /// Breaks every connection. New ones can be made.
@@ -22,7 +26,8 @@ final class MemoryNetwork {
     func makeLink(handle: @escaping (NearbyLink.Event) -> Void) -> any Link { MemoryLink(self, handle) }
 
     fileprivate func tellNames() {
-        for link in links.values { link.tell(.names(links.mapValues { $0.name?.tags ?? [] })) }
+        let names = links.mapValues { $0.name?.tags ?? [] }.merging(strangers) { own, _ in own }
+        for link in links.values { link.tell(.names(names)) }
     }
 }
 

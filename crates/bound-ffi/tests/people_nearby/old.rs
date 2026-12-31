@@ -4,6 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    rc::Rc,
 };
 
 use super::{
@@ -229,6 +230,47 @@ fn own_devices_of_both_versions_work_together() {
         phone.act("remove");
         assert_eq!(visit_relay(&mut phone, &mut relay), ["told Connected"]);
         assert_eq!(visit_relay(&mut mac, &mut relay), ["told Ended Refused"]);
+    }
+}
+
+/// The owner deletes the identity on a new device. The other one has v0.2, or the relay has.
+#[test]
+#[ignore = "needs v0.2: run tests/v0.2/run.sh"]
+fn v02_copes_with_a_deleted_identity() {
+    for at_relay in [New, Old] {
+        let folder = Folder::new(&format!("deleted-{at_relay:?}"));
+        let (mut phone, mut mac) = (Side::device(New, &folder.0, 1, &[]), Side::device(Old, &folder.0, 4, &[]));
+        phone.act("start");
+        pair(&mut phone, &mut mac);
+        let mut relay = Side::relay(at_relay, &folder.0.join("relay"));
+        start_using(&mut relay, &mut phone);
+        visit_relay(&mut phone, &mut relay);
+        Near::new(&mut phone, &mut mac);
+        assert_eq!(visit_relay(&mut mac, &mut relay), ["told Connected"]);
+
+        // What the app does, with the same data.
+        let secrets = phone.act("secrets").iter().map(|secret| unhex(secret)).collect();
+        let app = App::new(1, BoundStore::open(folder.0.join("1.sqlite").to_str().unwrap().into()).unwrap(), secrets);
+        let deletion = app.identity().deletions(signer(&app)).remove(0);
+        let relay = Rc::new(RefCell::new(relay));
+        let same = relay.clone();
+        let place = Folder::new(&format!("deleted-place-{at_relay:?}"));
+        let through = TestRelay::of_another_version(place.0.clone(), ADDRESS, Box::new(move |line| same.borrow_mut().act(line)));
+        let step = through.delete(&deletion, 3);
+        drop(through);
+        let mut relay = Rc::into_inner(relay).unwrap().into_inner();
+        if at_relay == Old {
+            assert!(step == DeletionStep::Failed { why: NotDeleted::TooOld });
+            assert_eq!(visit_relay(&mut mac, &mut relay), ["told Connected"], "nothing happened");
+            continue;
+        }
+        assert!(step == DeletionStep::Gone);
+        for _ in 0..3 {
+            assert_eq!(visit_relay(&mut mac, &mut relay), ["told Ended Refused"], "Not allowed");
+        }
+        assert_eq!(visit_relay(&mut phone, &mut relay), ["told Ended Unknown"]);
+        // Directly, the two still know each other.
+        give_directly(&mut phone, &mut mac, "A", 5);
     }
 }
 

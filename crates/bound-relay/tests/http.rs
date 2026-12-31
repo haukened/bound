@@ -10,6 +10,8 @@ mod bodies;
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../bound-relay-core/tests/common/mod.rs"]
 mod common;
+#[path = "http/deletion.rs"]
+mod deletion;
 #[path = "http/people.rs"]
 mod people;
 #[cfg(debug_assertions)]

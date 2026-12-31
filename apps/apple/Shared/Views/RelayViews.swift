@@ -89,6 +89,7 @@ struct RelayView: View {
     private var help: String? {
         switch model.relay.status {
         case .refused: "Remove the relay, then add it again with a new code."
+        case .unknown: "If you deleted your identity on another device, delete it here too. If not, remove the relay, then add it again with a new code."
         case .turnedOff: "Another of your devices turned it off for this \(deviceKind)."
         case .wrongTime: "Check the date and time on this \(deviceKind)."
         default: nil
@@ -236,6 +237,7 @@ private extension RelayLink.Status {
         case .online: "Online"
         case .offline: "Offline"
         case .refused: "Not allowed"
+        case .unknown: "Doesn't know you"
         case .wrongTime: "Clock is wrong"
         case .turnedOff: "Turned off"
         }

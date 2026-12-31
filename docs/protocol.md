@@ -240,7 +240,7 @@ If a transfer still can't be opened, the receiver returns a `failed` receipt so 
 
 ## LAN
 
-**Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes.
+**Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes. It waits up to 2 minutes more, at random, so that not all devices do it at the same moment.
 
 The tag is HMAC-SHA-256 under the discovery key, over `bound/v1/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
 
@@ -331,16 +331,18 @@ signed        = "bound/v1/relay/request" || [relay address, method, path and que
 - The relay's address is the scheme and host the owner entered, such as `https://relay.example`. It stops one relay from repeating a request at another.
 - The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time. It remembers up to 5,000 requests for each identity, then answers `429`. A restart forgets them, so until 5 minutes later, someone who could read a request inside TLS could repeat it once.
 
-There are two exceptions:
+There are three exceptions:
 
 - **Uploads** use [their own header](#uploading-in-parts), prepared in advance, so iOS can send them without the app running. Repeating one is harmless.
 - **Log entries** are authorized by their own signatures, so a recovering device that isn't in the log yet can submit them. Size and rate are limited.
+- **Deleting the identity** is [signed by the admin key](#deleting-the-identity).
 
 | Request | Purpose |
 |---|---|
 | `POST /v1/identities` | Register an identity with a setup code |
 | `GET /v1/identities/{id}/log?from=` | Read log entries, from a position on |
 | `POST /v1/identities/{id}/log` | Append log entries |
+| `DELETE /v1/identities/{id}` | [Delete the identity](#deleting-the-identity) and everything with it (from v0.3) |
 | `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key, which must sign |
 | `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
@@ -384,6 +386,22 @@ If a transfer that waited is no longer in the inbox, the device asks for its off
 | `410` | `gone` | The transfer is over |
 | `413`, `429`, `507` | `too_large`, `too_many`, `full` | A limit is reached. Only `429` and `507` can work later |
 | `500`, `503` | `broken`, `stopping` | The relay has a problem or is stopping; retry later |
+
+### Deleting the identity
+
+`DELETE /v1/identities/{id}` deletes everything that the relay has about an identity. Its header `Bound-Request` has the same six fields as other requests, but the device's **admin** key signs, which needs Face ID, Touch ID or the passcode:
+
+```text
+signed = "bound/v1/relay/delete" || [relay address, identity ID, device ID, time, nonce]
+```
+
+- The other key of the device can't do it, and this signature is good for nothing else. The time and the nonce count as for every request. A removed device gets `removed`, and one that has a limit `forbidden`.
+- `204` means that it's gone: log, devices, prekeys, push tokens, files, drops, notes and the list of people. Uploads and downloads that are under way stop. The relay overwrites the rows in its database, and deletes its copy from before the last upgrade.
+- **The relay remembers nothing of it.** Whoever asks afterwards, with a device, a drop or the recovery key, gets the answer that they'd get about an identity that was never there. A repeated request gets `unauthorized`, for the same reason. To be let in again, the owner needs a new setup code.
+
+**The app** goes to every relay that the identity's log names, the present one and all before it. It first sends the log, since the relay may not know this device yet. `404 not_found` then says that there's nothing to delete, for example because an earlier answer was lost. `404` or `405` to the `DELETE` means that the relay is older than this request. Only when every relay is done, or the owner doesn't want to wait, does the app delete its keys.
+
+**The owner's other devices** get `401`, send the log once, and get `404 not_found`. They tell the owner, change nothing, and try again after 10 minutes. They never register the identity by themselves. They can't take it as proof that the owner deleted it, because only the relay says so.
 
 ### Setup code
 
@@ -553,7 +571,7 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
 - **Logs** are byte strings with their own encoding. There are two if the person's log has two histories, so that all of the owner's devices know. Nothing is then sent to that person or accepted from them. Of three or more, two are kept. There's none if it was too large for the list.
 
 - **Merging:** for each person, the standing with the higher number wins, and brings its details along. Otherwise, old details could return after somebody was removed and added again. With equal numbers, removed wins. Both added: the higher SHA-256 of the standing wins, and the details with the higher number do, then with the higher SHA-256. The own name is like the details. Each SHA-256 is over what was signed, followed by the signature.
-- **Logs are always merged** by their own rules, whichever standing wins, unless the person is removed. So a device that signs the list again with an older log can't undo a removal in it.
+- **Logs are always merged** by their own rules, whichever standing wins, unless the person is removed. So a device that signs the list again with an older log can't undo a removal in it. There's one exception. If the standings have different numbers and different times, the owner removed the person and added them again, which settled their history. From the older side, only logs that continue or overrule the newer side's then count. Whoever approves or adds somebody who's still in the list keeps the time.
 - The order of merging doesn't matter, with two exceptions. An entry of a log can be missing after the person was removed and added again, and with more than two histories another two can remain. Both end once the devices have merged each other's lists.
 - **Signatures** cover the following. Adding is signed with the admin key, everything else with the signing key. A device ignores parts signed by a device that is removed or has a limit. Without a standing there's no person, and without details they're null. The logs aren't covered, because they're merged separately and are signed themselves.
 
@@ -577,6 +595,8 @@ Two v0.3 devices of one owner exchange the encrypted list on every connection, a
 
 ### People nearby
 
+This extends a published method, the IETF draft [Privacy Extensions for DNS-SD](https://datatracker.ietf.org/doc/html/draft-ietf-dnssd-privacy-05). [Decision 0008](decisions/0008-recognizing-people-nearby.md#prior-work) says what's the same and what isn't.
+
 A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random. If there are more than 120 tags, those for confirmed keys come first and the last ones are left out.
 
 ```text
@@ -585,12 +605,24 @@ tag = the first 8 bytes of HMAC-SHA-256(nearby key,
 ```
 
 - `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
-- A device that recognizes a tag connects, and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
+- A device that recognizes a tag connects when it's [time to](#when-to-connect-to-people), and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
 - TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.
 - If the other side's key belongs to a device in the owner's own log, removed or not, the connection ends at once. Only a removed one would come as a person.
 - A note has keys in it, so a device sends its own only once the other's device is in that log. If it isn't there yet, the device sends just its owner's log, as `log_entries` without a note, and the note as soon as the other's log or note shows that the device belongs to them. Otherwise two new devices would wait for each other. If the log says that the device was removed, the connection ends at once.
 - If the owner doesn't want to be seen by people nearby, a device advertises only random tags, accepts no proofs of nearby keys, and doesn't look for people either.
+
+#### When to connect to people
+
+If everybody in an office has added everybody, connecting to each new name would take a number of connections that grows with the square of the people. So a device decides by how many different people it recognizes nearby. Its owner's own devices don't count, and always connect.
+
+- **For a file** that either side has for the other, a device connects at once, whatever follows here.
+- **With up to 8 people,** it connects to each new name. One connection serves both sides, so only the device whose own name is lower makes it. The other connects if it has heard nothing after 3 seconds, as it may not be recognized itself.
+- **With more,** it connects to each person once after it starts, and again when it has news: a change of the owner's log, or of the nearby keys it made. It does so with one person at a time, and closes the connection after 5 seconds without a file. It tries somebody who didn't answer again after a minute. Everybody whose tag it recognizes counts as nearby, although nothing was proven yet.
+- **A name is looked at once,** until its tags, the period or the list of people change. There can be hundreds of strangers' names.
+- **When iOS wakes the app** for a transfer, it doesn't look for anybody nearby.
+
+These rules can change without a new version of the protocol: devices with others work together with these.
 
 **Messages.** `log_entries`, `offer`, `accept`, `chunk`, `receipt` and `cancel` are as in [LAN](#lan). New:
 
@@ -665,6 +697,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | Tags, proofs and envelope nearby | HMAC-SHA-256 (FIPS 198-1), HKDF-SHA256 and AES-256-GCM, then TLS 1.3 (RFC 8446) with raw public keys (RFC 7250) | `hmac`, `hkdf`, `aes-gcm`, `rustls` with `aws-lc-rs` | **Needed.** Recognizing without being tracked is our design |
 | Drop keys | ECDSA P-256, `DeriveKeyPair` of RFC 9180 | `p256`, `hpke` | **Needed**, with what a relay can still link |
 | Files for a person | As for own devices | As for own devices | With the changed signature |
+| Deleting an identity at a relay | ECDSA P-256 by the admin key, with a label of its own | Secure Enclave, `p256` | With the other signed requests |
 
 ### Old and new versions together
 
@@ -673,6 +706,8 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 | v0.1 or v0.2 app and v0.3 app, one owner | Everything they have now. The older device neither shows people nor gets their files, and v0.3 says "Update Bound on My Mac to get files from people" |
 | v0.3 app and a v0.1 or v0.2 relay | Everything between own devices. `/v1/people` answers `404`, so the app says "Update your relay to get files from people". People nearby work |
 | v0.1 or v0.2 app and a v0.3 relay | Everything they have now. No answer they get has changed |
+| Deleting the identity at an older relay | Not possible. The app says "Relay too old", and can delete it only on this device |
+| Deleted with v0.3, while another own device has v0.1 or v0.2 | The older one says "Not allowed" for its relay, and tries again every 10 minutes |
 | Two people, one with v0.1 or v0.2 | Can't add each other. The older app says that the code is for a person |
 | Going back to an older app or relay | Refused, as today, because the database is newer. The relay keeps a copy from before the upgrade |
 

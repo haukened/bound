@@ -107,7 +107,10 @@ final class FilesModel {
         }
     }
 
-    func forgetAll() { (all, moved) = ([], [:]) }
+    func forgetAll() {
+        expiry?.cancel()
+        (all, moved, bySystem, toShow, problem) = ([], [:], [], nil, nil)
+    }
 
     func note(_ progress: FileProgress) {
         moved[progress.transfer] = progress.bytes

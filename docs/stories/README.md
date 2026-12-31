@@ -55,6 +55,7 @@ Nothing of it has been tried on real devices yet. That takes a second iPhone wit
 | Ana sends from a walk and turns her phone off. Sam, with another relay, accepts on one of his two devices, and only that one gets the file | E16-02, E17-02, E17-03 |
 | An upload to a person with the phone locked, from the share sheet, and over cellular | E16-02, E16-04 |
 | "From Sam" on a locked iPhone, also with 100 people ([P18](../plan.md#v03-prototypes)) | E17-04 |
+| **Delete my identity** on an iPhone with a Mac and a relay: Face ID is asked for once, the relay forgets the owner, notifications that were shown are gone, and the Mac says so | E14-08 |
 | Adding somebody, sending and receiving with VoiceOver | E14-02, E16-01, E17-01 |
 
 ## M1 (12 stories)
@@ -223,6 +224,12 @@ The stories below belong to [v0.3](../plan.md#v03).
 | [E19-04](e19-relay-for-people.md) | Prove what the relay learns | M | E16-03, E17-04, E9-05 |
 | [E20-01](e20-people-release.md) | Keep older versions working | M | E15-03, E17-02, E19-03 |
 | [E20-03](e20-people-release.md) | Say that v0.3 is experimental | M | E18-04, E19-04, E20-01 |
+
+### Added to v0.3 (1 story)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E14-08](e14-people.md) | Delete my identity | L | E7-07, E14-07 |
 
 ### After M12 (1 story)
 

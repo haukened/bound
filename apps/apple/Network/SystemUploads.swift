@@ -59,7 +59,8 @@ final class SystemUploads: NSObject {
     /// The sessions among those that have told everything.
     private var heard: Set<String> = []
 
-    private static let namesKey = "uploads" + (profile.map { "-\($0)" } ?? "")
+    /// Random names, which have to last for as long as iOS knows them.
+    nonisolated static let namesKey = "uploads" + (profile.map { "-\($0)" } ?? "")
     private static let downloads = "us.hauken.bound.downloads."
     private static let settings = UserDefaults(suiteName: appGroup)
     private let isInNotice: Bool = {

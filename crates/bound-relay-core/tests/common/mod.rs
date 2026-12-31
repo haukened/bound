@@ -25,6 +25,15 @@ pub struct Memory {
     number: u64,
 }
 
+impl Memory {
+    /// How many records of each kind there are.
+    pub fn sizes(&self) -> [usize; 9] {
+        let (people, drops, notes) = (self.people.len(), self.drops.len(), self.notes.len());
+        let (logs, invites, transfers) = (self.logs.len(), self.invites.len(), self.transfers.len());
+        [logs, invites, transfers, self.prekeys.len(), self.tokens.len(), self.pushes.len(), people, drops, notes]
+    }
+}
+
 impl RelayStore for Memory {
     fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError> {
         Ok(self.logs.get(&identity).map(|(log, _)| log.clone()))
@@ -50,6 +59,21 @@ impl RelayStore for Memory {
             self.logs.insert(log.id(), (Arc::new(log.clone()), recovery));
         }
         Ok(valid)
+    }
+    fn remove_identity(&mut self, identity: EntryHash) -> Result<Vec<TransferId>, StoreError> {
+        let theirs: Vec<_> = self.transfers.values().filter(|t| t.preamble.recipient == identity).map(|t| t.preamble.transfer).collect();
+        self.transfers.retain(|id, _| !theirs.contains(id));
+        self.pushes.retain(|(id, _), _| !theirs.contains(id));
+        self.logs.remove(&identity);
+        self.prekeys.retain(|whose, _| whose.identity != identity);
+        self.tokens.retain(|(owner, _), _| *owner != identity);
+        self.people.remove(&identity);
+        self.notes.retain(|(id, ..), _| self.drops[id].owner != identity);
+        self.drops.retain(|_, drop| drop.owner != identity);
+        Ok(theirs)
+    }
+    fn overwrite_removed(&mut self) -> Result<(), StoreError> {
+        Ok(())
     }
     fn transfer(&self, id: TransferId) -> Result<Option<Transfer>, StoreError> {
         Ok(self.transfers.get(&id).cloned())
@@ -303,6 +327,11 @@ pub fn long_proof(identity: EntryHash, n: u8, time: u64, nonce: [u8; 16], reques
     let caller = Caller { identity, device: id(n), time, nonce };
     let request = Request { relay: ADDRESS, method: request.0, path: request.1, body: Sha256::digest(request.2).into() };
     encode_caller(&caller, &sign_with(3 * n, &request_to_sign(&request, &caller)))
+}
+/// A request to delete the identity, signed with key `by`. Device `n`'s admin key is 3n+2.
+pub fn deletion_proof(identity: EntryHash, n: u8, by: u8, time: u64, nonce: [u8; 16]) -> Vec<u8> {
+    let caller = Caller { identity, device: id(n), time, nonce };
+    encode_caller(&caller, &sign_with(by, &deletion_to_sign(ADDRESS, &caller)))
 }
 pub fn register(relay: &mut Tested, log: &IdentityLog, by: u8, code: [u8; 16], nonce: u8) -> Result<Session, Refusal> {
     let body = encode_registration(&code, &encode_log(log.entries()));

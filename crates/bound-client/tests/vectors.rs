@@ -531,5 +531,31 @@ fn relay_requests_match() {
     cases.push(case("receipt", ask(RELAY, MAC, MAC, "POST", &path, &right, NOW), "POST", &path, &right, "ok"));
     let (path, header) = fetch(RELAY, 1, end, MAC);
     cases.push(case("download after the receipt", header, "GET", &path, &[], "gone"));
+
+    // The owner deletes the identity. Only the admin key, which is two after the signing key, can do that.
+    let mut nonce = 100;
+    let mut delete = |name: &str, relay: &str, signed_by: u8, time, answer: &str| {
+        nonce += 1;
+        let deletion = Deletion::new(relay, &log, id(PHONE), time, &mut Counting(nonce));
+        let header = ("Bound-Request", deletion.header(&sign(signed_by, &deletion.to_sign())));
+        cases.push(case(name, header.clone(), "DELETE", &deletion.path, &[], answer));
+        (header, deletion.path)
+    };
+    let (_, path) = delete("deletion signed by the signing key", RELAY, PHONE, NOW, "unauthorized");
+    delete("deletion signed by another device", RELAY, MAC + 2, NOW, "unauthorized");
+    delete("deletion at another relay", "https://other.example", PHONE + 2, NOW, "unauthorized");
+    delete("deletion a second too late", RELAY, PHONE + 2, NOW - 301, "wrong_time");
+    let (deletion, _) = delete("deletion", RELAY, PHONE + 2, NOW, "ok");
+    let request = RelayRequest::new(RELAY, &log, id(PHONE), ("DELETE", path.clone(), vec![]), NOW, &mut Counting(120));
+    let as_request = ("Bound-Request", request.header(&sign(PHONE + 2, &request.to_sign())));
+    // Before the one that works.
+    let place = cases.len() - 1;
+    cases.insert(place, case("deletion signed like other requests", as_request, "DELETE", &path, &[], "unauthorized"));
+    cases.push(case("the same deletion again", deletion, "DELETE", &path, &[], "unauthorized"));
+    let request = RelayRequest::new(RELAY, &log, id(PHONE), ("GET", inbox.into(), vec![]), NOW, &mut Counting(121));
+    let header = ("Bound-Request", request.header(&sign(PHONE, &request.to_sign())));
+    cases.push(case("request after the deletion", header, "GET", inbox, &[], "unauthorized"));
+    let (path, header) = lookup(RELAY, NOW);
+    cases.push(case("recovery after the deletion", header, "GET", &path, &[], "not_found"));
     check_vectors("relay", &cases);
 }

@@ -7,6 +7,7 @@
 //! does no harm, but a log without its secret can't be read.
 
 mod conflict;
+mod deletion;
 mod exchange;
 mod farewell;
 mod given;
@@ -24,6 +25,7 @@ mod settled;
 mod transfers;
 
 pub use conflict::*;
+pub use deletion::*;
 pub use exchange::{PlaceResult, SealedFileKey};
 pub use nearby::*;
 pub use pairing::*;

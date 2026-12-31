@@ -197,6 +197,8 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 - **Restore:** `bound-relay restore < relay-backup.sqlite` checks a backup and puts it into an empty data folder. Start the relay afterwards, at the same address. Devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
 - **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation.
 - **Remove an identity:** `bound-relay identities` lists who may use the relay. `bound-relay remove <ID>` deletes an identity's log, transfers and status records, and the copy from before the last upgrade. It works at once, also while the relay runs. Your own backups still have the log.
+- **Owners can do the same** from Bound, from v0.3, with **Delete my identity** ([request](protocol.md#deleting-the-identity)). Nothing is left that says so, not even for you: the log has at most a line at `info`, without a device.
+- **After restoring a backup,** identities that were deleted since are back. Delete them again with `bound-relay remove <ID>`. The relay can't know which ones they are, so keep backups only as long as you need them.
 - **Moving relays:** an owner registers with the new relay and adds a "change inbox relay" entry. Waiting transfers aren't moved.
 
 ## Push

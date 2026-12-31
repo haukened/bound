@@ -49,7 +49,7 @@ TEST_RUNNER_RECEIVING_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_CLOSED_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_TROUBLE_RELAY_CODE=$(invite "${ours[@]}")
 TEST_RUNNER_NOTICE_RELAY_CODE=$(invite "${ours[@]}")
-TEST_RUNNER_PEOPLE_RELAY_CODES=$(invites 8 "${ours[@]}")
+TEST_RUNNER_PEOPLE_RELAY_CODES=$(invites 12 "${ours[@]}")
 TEST_RUNNER_THEIR_RELAY_CODES=$(invites 16 "${theirs[@]}")
 export TEST_RUNNER_PEOPLE_RELAY_CODES TEST_RUNNER_THEIR_RELAY_CODES TEST_RUNNER_BOUND_TEST_THEIR_RELAY=http://localhost:$((port + 2))
 # Real pushes come from Apple. For a simulator, a test leaves one here in a file that starts with the

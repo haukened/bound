@@ -71,6 +71,26 @@ Recovery after losing every device needs a copy of the identity log. The relay h
 
 The recovery key can enroll a replacement device and revoke lost ones. It **cannot** decrypt files. If every device is lost, transfers waiting in the inbox are unreadable and must be sent again. Losing every device *and* the recovery key means starting a new identity and pairing again.
 
+## Deleting an identity
+
+From v0.3, the owner can end the identity, from any device without limits. It takes Face ID, Touch ID or the passcode, and nobody can undo it, not even with the recovery key.
+
+1. **At the relays,** the one in use and all before it, everything about the identity is deleted ([request](protocol.md#deleting-the-identity)). This comes first, as it takes the device's keys.
+2. **On this device,** the keys go first, then everything else: the database, files on their way, previews, the debug log, settings, and notifications that are still shown. Bound then opens as if new.
+
+If a relay can't be asked, or is too old, the owner can try again or delete only on this device. Bound remembers that it had begun, also if it's stopped. While it still has the keys, it asks again at the next start. Once it has begun with this device, it finishes that at the next start.
+
+**What stays:**
+
+- Files that were saved, in Photos or in the inbox folder.
+- **On the owner's other devices,** everything, until the owner deletes it there too. They find no relay any more, but still find each other and people nearby. Nothing is deleted there by itself, since only the relay says that the identity is gone, and it can be wrong.
+- **What people have:** files, the owner's name and device list. They aren't told. Files that they send stay on their device, with "Not sent, waiting for Sam's devices", until they expire.
+- [Notes](protocol.md#notes) that this owner's devices left at the relays of people. They're encrypted for that person, and go when that person removes the owner, or their identity. Deleting them would mean asking every person's relay first, and there's no request for it.
+- A relay's backups, until its operator deletes them.
+- If the owner chose to delete only here: everything at that relay, until its operator removes the identity. Files expire there as always.
+
+To drop only one device, **Remove** is enough.
+
 ## Adding devices and contacts
 
 v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([protocol.md](protocol.md#enrollment)). The steps don't depend on what carries the messages, so more ways can be added:

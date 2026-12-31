@@ -50,8 +50,8 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 - **Send** picks a photo or file, then opens "Send to". Tapping a nearby device does the same with that device already selected.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
-- **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
-- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, the privacy policy, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2".
+- **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong", and from v0.3 "Doesn't know you". The last three also say what to do.
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, the privacy policy, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2". From v0.3, the last row is [**Delete my identity**](#deleting-your-identity), in red.
 - **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)
@@ -115,7 +115,7 @@ From v0.2.
 |---|---|
 | Files | From v0.2, **Send** and the files that were sent too. Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then those on their way, with progress, then the others. A file that was sent opens its own screen, with **Cancel**, **Retry** or **Send again**. One that was received opens in Finder. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
-| Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help, the privacy policy and "Debug logging" with **Share log** |
+| Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help, the privacy policy and "Debug logging" with **Share log**. From v0.3, [**Delete my identity**](#deleting-your-identity) is last |
 
 **Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. A version always has its build number: "Bound 0.3.0 (75)". Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
 
@@ -165,6 +165,21 @@ Each device's own screen has its last contact and the date it was added, with **
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 
 Removing a device, replacing the recovery key and recovering need Face ID, Touch ID or passcode.
+
+## Deleting your identity
+
+From v0.3, the last row of Settings, in red.
+
+| Step | Text | Buttons |
+|---|---|---|
+| Before | "Delete your identity?", then "Nobody can undo this, not even with your recovery key." One card with "On this iPhone", "At your relay" and "Your other devices", each with what happens there, and one with "What stays". The rows for the relay and other devices are only there if there are any | **Delete**, in red, then Face ID, Touch ID or passcode |
+| While it goes on | "Deleting", then "Keep Bound open." | |
+| Done | The first screen, as if new | |
+| A relay couldn't do it | "Not deleted yet", with each relay and why: "Offline", "Clock is wrong", "Relay too old" or "Not allowed, use another device". Then "If you delete it only on this iPhone, your relay may keep your IDs and waiting files until the operator removes you." | **Try again**, **Delete only on this iPhone**, in red, and **Cancel** |
+| Bound was closed meanwhile | "Not deleted yet", then "It didn't finish." and the same | The same |
+| The owner's other devices | "Your relay doesn't know you", then "Did you delete your identity on another device?", on Home or above the files. It opens the relay, with "Doesn't know you" and "If you deleted your identity on another device, delete it here too. If not, remove the relay, then add it again with a new code." | |
+
+Until **Not deleted yet** is settled, nothing is sent or received, and the share sheet says "Sending paused" and "Open Bound to go on."
 
 ## Errors
 

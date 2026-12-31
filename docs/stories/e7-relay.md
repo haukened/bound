@@ -73,6 +73,8 @@ M4 · Size S · Depends on: E7-02 · Spec: [maintenance](../relay.md#maintenance
 - Given I disconnect, then I'm warned about waiting files and Bound continues on LAN only.
 - Given the operator removes an identity, then its log, transfers and status records are deleted.
 
+Owners can delete it themselves from v0.3 ([E14-08](e14-people.md)).
+
 ## E7-08 See the relay's state and storage
 **As an** operator **I want** status and metrics endpoints **so that** I know what's stored and whether it's working.
 

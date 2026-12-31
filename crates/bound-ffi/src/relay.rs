@@ -117,8 +117,11 @@ pub enum RelayRefusal {
 pub enum RelayProblem {
     /// It can't be reached, or has a problem of its own. Try again later.
     Offline,
-    /// It doesn't know this identity or this device. Adding it again can help.
+    /// It doesn't know this device, or doesn't let it in. Adding it again can help.
     Refused,
+    /// It doesn't know this identity at all. The owner deleted it on another device, or the operator did.
+    /// Only the relay says so, so nothing here may be deleted because of it. Don't add it again by itself.
+    Unknown,
     /// This device's clock is wrong, or the relay's.
     WrongTime,
     /// The setup code was used or is too old.
@@ -757,6 +760,9 @@ impl Running {
                     _ => {}
                 }
             }
+            if matches!(purpose, Purpose::SendLog(_)) && (status, body) == (404, b"not_found") {
+                return Err(RelayProblem::Unknown);
+            }
             // The relay's log changed since it was last read. The next connection reads it again.
             let is_behind = matches!(purpose, Purpose::SendLog(_)) && status == 409;
             return Err(if is_behind { RelayProblem::Offline } else { problem(status, body) });
@@ -833,7 +839,7 @@ pub(crate) fn shown(relay: &str) -> String {
     relay.strip_prefix("https://").unwrap_or(relay).into()
 }
 
-fn sign(request: bound_client::RelayRequest, number: u32, waits: u32, signer: &dyn DeviceSigner) -> Option<RelayRequest> {
+pub(crate) fn sign(request: bound_client::RelayRequest, number: u32, waits: u32, signer: &dyn DeviceSigner) -> Option<RelayRequest> {
     let signature = Signature(signer.sign(request.to_sign())?.try_into().ok()?);
     let (url, proof) = (format!("{}{}", request.relay, request.path), request.header(&signature));
     Some(RelayRequest { number, method: request.method.into(), url, proof, body: request.body, waits, header: "Bound-Request".into() })

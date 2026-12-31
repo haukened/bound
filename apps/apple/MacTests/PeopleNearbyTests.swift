@@ -90,6 +90,54 @@ final class PeopleNearbyTests: TwoDevicesTestCase {
         print("Seen after \(times.sorted())")
     }
 
+    /// An airport, with an office of friends in it.
+    func testACrowd() async throws {
+        var random = SystemRandomNumberGenerator()
+        func bytes(_ count: Int) -> Data { Data((0..<count).map { _ in random.next() as UInt8 }) }
+        for _ in 0..<500 { network.strangers[bytes(24).map { String(format: "%02x", $0) }.joined()] = (0..<4).map { _ in bytes(240) } }
+        try sam.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "each to see the other") { self.seesSam && self.isSeenBySam }
+
+        var friends: [OtherDevice] = []
+        defer { friends.forEach { $0.stop() } }
+        for _ in 0..<11 {
+            let friend = try OtherDevice(person: "Friend", makePairingLink: table.makeLink)
+            friends.append(friend)
+            try await add(friend)
+        }
+        phone.goAway()
+        // All strangers take new names while the friends arrive.
+        let clock = ContinuousClock(), start = clock.now
+        var longest = Duration.zero
+        let watch = Task {
+            while !Task.isCancelled {
+                let before = clock.now
+                try await Task.sleep(for: .milliseconds(20))
+                longest = max(longest, clock.now - before)
+            }
+        }
+        for name in Array(network.strangers.keys) {
+            network.strangers[name] = nil
+            network.strangers[bytes(24).map { String(format: "%02x", $0) }.joined()] = (0..<4).map { _ in bytes(240) }
+            await Task.yield()
+        }
+        let made = network.made
+        for friend in friends { try friend.meetOthers(makeLink: network.makeLink) }
+        try await wait(for: "all to be seen") { self.model.nearby.people.count == 12 }
+        print("Seen after \(clock.now - start), \(network.made - made) connections, held up for \(longest) at most")
+        XCTAssertLessThan(longest, .seconds(1))
+
+        // A file doesn't wait for its turn.
+        let last = friends.last!, id = last.ownerID, file = try write(1000, as: "Gate.pdf")
+        guard case .sent = await model.files.send(try await PickedFile.chosen(file), to: .person(model.people!.people.first { $0.id == id }!), for: 3600) else {
+            return XCTFail("Not sent")
+        }
+        try await wait(for: "the offer", seconds: 3) { last.files.first?.status == .waiting }
+        try last.accept(last.files[0])
+        try await wait(for: "delivery") { self.sent("Gate.pdf").status == .delivered }
+        watch.cancel()
+    }
+
     func testNotBeingSeenIsForOneDevice() async throws {
         try sam.meetOthers(makeLink: network.makeLink)
         try await wait(for: "each to see the other") { self.seesSam && self.isSeenBySam }

@@ -42,6 +42,69 @@ final class AccessibilityTests: AppTestCase {
         try visitPeopleFarAway(relay: 4)
     }
 
+    func testDeletion() throws { try visitDeletion(relay: 4) }
+
+    func testDeletionWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitDeletion(relay: 5)
+    }
+
+    /// Deletes the identity while the relay is offline, and then hears that another device did it.
+    private func visitDeletion(relay number: Int) throws {
+        let code = try relayCode(number)
+        let relay = try SlowRelay(to: ProcessInfo.processInfo.environment["BOUND_TEST_RELAY"]!)
+        app.launchEnvironment["BOUND_TEST_RELAY"] = relay.address
+        createIdentity()
+        app.buttons["Later"].tap()
+        let mac = try OtherDevice()
+        defer { mac.stop(); relay.stop() }
+        try add(mac, "My Mac")
+        try mac.meetOthers()
+        add(relay: code, to: mac)
+        app.tabBars.buttons["You"].tap()
+        XCTAssertTrue(app.buttons["Relay, Online"].waitForExistence(timeout: 60))
+        reach(app.buttons["Settings"]).tap()
+        XCTAssertTrue(app.switches["Debug logging"].firstMatch.waitForExistence(timeout: 30))
+        let delete = app.buttons["Delete my identity"]
+        if !app.launchArguments.isEmpty {
+            _ = reach(delete)
+            app.swipeUp()
+            audit("settings-end")
+        }
+        reach(delete).tap()
+        XCTAssertTrue(app.staticTexts["Delete your identity?"].waitForExistence(timeout: 30))
+        audit("delete")
+        _ = reach(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'What stays'")).firstMatch)
+        app.swipeUp()
+        audit("delete-end")
+
+        relay.turn(off: true)
+        app.buttons["Delete"].tap()
+        confirmIfAsked()
+        XCTAssertTrue(app.staticTexts["Not deleted yet"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["relay.example, Offline"].exists)
+        audit("not-deleted")
+        app.swipeUp()
+        audit("not-deleted-end")
+
+        let done = expectation(description: "the Mac to delete it")
+        Task {
+            try await mac.deleteAtRelays()
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 30)
+        relay.turn(off: false)
+        app.buttons["Cancel"].tap()
+        app.tabBars.buttons["Home"].tap()
+        let card = app.buttons["Your relay doesn't know you, Did you delete your identity on another device?"]
+        XCTAssertTrue(card.waitForExistence(timeout: 60))
+        audit("forgotten")
+        reach(card).tap()
+        XCTAssertTrue(app.staticTexts["Status, Doesn't know you"].waitForExistence(timeout: 30))
+        audit("forgotten-relay")
+        XCTAssertEqual(problems, [])
+    }
+
     /// Sends something to a person through their relay, and to one who has none.
     private func visitPeopleFarAway(relay number: Int) throws {
         let code = try relayCode(number, isTheirs: true)
@@ -155,9 +218,7 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertTrue(shown.waitForExistence(timeout: 30))
         reach(shown.switches.firstMatch).tap()
         XCTAssertTrue(app.staticTexts["People can reach you only through your relay."].waitForExistence(timeout: 30))
-        // The last rows are behind the tabs until then, where contrast is measured in vain.
-        app.swipeUp()
-        XCTAssertTrue(app.staticTexts["Version"].firstMatch.isHittable)
+        if !app.launchArguments.isEmpty { app.swipeUp() }
         audit("not-shown")
         XCTAssertEqual(problems, [])
     }
@@ -331,14 +392,31 @@ final class AccessibilityTests: AppTestCase {
         do {
             // With large text, some of it is behind the buttons at the bottom, which counts as poor
             // contrast. The colours are the same at every size.
-            let isLarge = !app.launchArguments.isEmpty
+            let isLarge = !app.launchArguments.isEmpty, tabs = app.tabBars.firstMatch
+            var covered: [String] = []
             try app.performAccessibilityAudit(for: isLarge ? .all.subtracting(.contrast) : .all) { issue in
                 // A button that can't be used yet is meant to look faint.
                 if issue.auditType == .contrast, issue.element?.isEnabled == false { return true }
+                // The last rows of a long screen can be behind the tabs or fade just above them, where contrast
+                // is measured in vain. They get another look below.
+                if issue.auditType == .contrast, let element = issue.element, tabs.exists, tabs.isHittable,
+                   element.frame.maxY > tabs.frame.minY - 40, !tabs.buttons[element.label].exists {
+                    covered.append(element.label)
+                    return true
+                }
                 self.problems.append("\(screen): \(issue.compactDescription) \(issue.element?.label ?? "")")
                 // All of them are reported at the end.
                 return true
             }
+            guard !covered.isEmpty else { return }
+            app.swipeUp()
+            try app.performAccessibilityAudit(for: .contrast) { issue in
+                if let label = issue.element?.label, covered.contains(label), issue.element?.isEnabled != false {
+                    self.problems.append("\(screen), scrolled up: \(issue.compactDescription) \(label)")
+                }
+                return true
+            }
+            app.swipeDown()
         } catch {
             problems.append("\(screen): \(error)")
         }

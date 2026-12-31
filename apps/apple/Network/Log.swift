@@ -44,6 +44,7 @@ enum LogDetail: Sendable {
     static func state(_ refusal: RelayRefusal) -> Self { .state(String(describing: refusal)) }
     static func state(_ status: TransferStatus) -> Self { .state(String(describing: status)) }
     static func state(_ ending: PairingEnding) -> Self { .state(String(describing: ending)) }
+    static func state(_ why: NotDeleted) -> Self { .state(String(describing: why)) }
     static func state(_ copy: RelayCopy) -> Self { .state("relay:\(copy)") }
 
     /// Without a salt, IDs are left out.
@@ -113,6 +114,9 @@ enum DebugLog {
             try save(about, in: folder)
         }
     }
+
+    /// Deletes it, and turns it off.
+    static func forget() { folder.withLock { folder in if let folder { try? FileManager.default.removeItem(at: folder) } } }
 
     fileprivate static func add(_ category: String, _ what: StaticString, _ details: [LogDetail]) {
         folder.withLock { folder in

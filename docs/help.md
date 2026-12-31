@@ -86,6 +86,16 @@ Bound doesn't move to a new phone with a backup. Add the new phone from another 
 
 A removed device gets no new files. Files it already saved stay on it. **Not updated** means another of your devices hasn't heard about the removal yet. It will when it next connects.
 
+## Deleting your identity
+
+**Delete my identity**, at the end of **Settings**, deletes your keys, people, history and settings on this device, and everything about you at your relay, also files that still wait there. Files you saved stay, and so does what people already have from you. Nobody can undo it, not even with your recovery key.
+
+Your other devices share the identity, so it ends for them too. They say **Your relay doesn't know you**. Delete it on each of them as well. To give away or drop only one device, remove it from another one instead.
+
+**Not deleted yet** means that a relay couldn't be asked. Try again later. If you delete it only on this device, that relay keeps your IDs, and files until they expire. Then only its operator can remove you.
+
+If a relay says **Doesn't know you** and you deleted nothing, its operator may have removed you or lost the data. Remove the relay in Bound, then add it again with a new code.
+
 ## Sending paused, devices changed twice
 
 Two of your devices changed the device list while they were apart. If you didn't make both changes, one device may be in someone else's hands. Keep the version you recognize, and confirm with your recovery key.

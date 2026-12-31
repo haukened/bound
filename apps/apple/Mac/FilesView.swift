@@ -12,6 +12,7 @@ struct FilesView: View {
         let hasOthers = identity.devices().contains { !$0.isThisDevice }
         Screen(files.isEmpty ? "No files" : "Files") {
             ConflictCard(identity: identity)
+            ForgottenCard()
             if !files.isEmpty {
                 Card { ForEach(files, id: \.key) { ListedFile(file: $0) } }
             }

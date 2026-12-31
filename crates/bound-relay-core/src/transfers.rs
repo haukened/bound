@@ -287,7 +287,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// A part is safely saved, and is what the ticket says. Part 0 is also needed here. If this
     /// refuses it, delete the part, except after `Broken`: it may be recorded all the same.
     pub fn part_saved(&mut self, ticket: &PartTicket, first: Option<&[u8]>, now: u64) -> Result<Saved, Refusal> {
-        let mut transfer = self.store.transfer(ticket.transfer)?.ok_or(Refusal::Gone)?;
+        let Some(mut transfer) = self.store.transfer(ticket.transfer)? else {
+            // If its owner's identity was deleted meanwhile, that's what everyone hears.
+            return Err(if self.store.log(ticket.identity)?.is_some() { Refusal::Gone } else { Refusal::Unauthorized });
+        };
         if is_over(&transfer, now) {
             return Err(Refusal::Gone);
         }

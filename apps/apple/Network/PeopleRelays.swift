@@ -185,7 +185,7 @@ final class PeopleRelays {
             case .wrongTime: 60
             // The core leaves it alone for almost as long.
             case .refused: min(600, 10 * pow(4, Double(min(count, 5) - 1))) + 2
-            case .codeUsed, .damaged: 600
+            case .codeUsed, .damaged, .unknown: 600
             }
             rest(relay, problem, seconds: seconds)
         }

@@ -60,9 +60,9 @@ pub use receipt::{
 pub use relay::{
     Caller, Fetch, Inbox, Invite, MAX_FIRST_PART_BYTES, MAX_PUSH_TOKEN_BYTES, MAX_RELAY_ADDRESS_BYTES, RelayStatus, RelayUse, Request, UploadPart,
     decode_batches, decode_caller, decode_fetch, decode_inbox, decode_invite, decode_person_part, decode_push_token, decode_recovery,
-    decode_registration, decode_relay_status, decode_relay_use, decode_upload_part, encode_batches, encode_caller, encode_fetch, encode_inbox,
-    encode_invite, encode_push_token, encode_recovery, encode_registration, encode_relay_status, encode_relay_use, encode_upload_part, fetch_to_sign,
-    is_relay_address, part_to_sign, recovery_to_sign, request_to_sign,
+    decode_registration, decode_relay_status, decode_relay_use, decode_upload_part, deletion_to_sign, encode_batches, encode_caller, encode_fetch,
+    encode_inbox, encode_invite, encode_push_token, encode_recovery, encode_registration, encode_relay_status, encode_relay_use, encode_upload_part,
+    fetch_to_sign, is_relay_address, part_to_sign, recovery_to_sign, request_to_sign,
 };
 pub use sync::{LogEntries, LogHead, decode_log_entries, decode_log_head, encode_log_entries, encode_log_head};
 pub use transfer::{

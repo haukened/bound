@@ -1021,6 +1021,27 @@ fn recovery_brings_people_back_with_new_keys() {
     assert_eq!(new.inbox(), [("After.txt".into(), b"after".to_vec())]);
 }
 
+/// Sam deletes his identity while a file from Ana waits. She hears what she would hear from a relay that never
+/// knew him.
+#[test]
+fn somebody_who_deleted_their_identity_gets_nothing_more() {
+    let (relay, [ana, sam]) = sam_at_home("deleted");
+    ana.send(&sam, "Before.txt", b"before").unwrap();
+    visit(&ana, &relay);
+    let deletion = sam.app.identity().deletions(sam.signer()).remove(0);
+    assert!(relay.delete(&deletion, sam.app.first_key + 2) == DeletionStep::Gone);
+    assert_eq!((relay.count("drop_box"), relay.count("transfer"), relay.count("identity"), relay.parts()), (0, 0, 0, 0));
+
+    let refused = [RelayStep::Ended { problem: RelayProblem::Refused }];
+    assert!(visit(&ana, &relay) == refused);
+    ana.send(&sam, "After.txt", b"after").unwrap();
+    assert!(visit_later(&ana, &relay, 11 * 60).ends_with(&refused));
+    assert!(relay.take_asked().iter().rev().take(2).all(|(asked, status)| asked.starts_with("Bound-Drop ") && *status == 401));
+    assert_eq!(ana.statuses(), [TransferStatus::Waiting; 2], "they expire like any that nobody gets");
+    assert_eq!(people(&ana.app).people.len(), 1, "Ana keeps what she has");
+    assert_eq!((relay.count("transfer"), relay.parts()), (0, 0));
+}
+
 /// A key that was replaced long ago is still needed for files that wait at the relay.
 #[test]
 fn old_keys_are_kept_until_the_relay_was_asked() {

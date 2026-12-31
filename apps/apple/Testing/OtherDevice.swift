@@ -300,6 +300,24 @@ final class OtherDevice {
 
     var relayAddress: String? { identity?.relay() }
     var isOnline: Bool { relay?.status == .online }
+    /// Whether the owner's relay doesn't know them any more.
+    var isForgotten: Bool { relay?.status == .unknown }
+
+    /// Has the owner's relays delete the identity, and nothing else.
+    func deleteAtRelays() async throws {
+        for deletion in identity!.deletions(signer: Signer(key: keys[0])) {
+            var step = deletion.start()
+            while step != .gone {
+                switch step {
+                case .ask(let request):
+                    let answer = try await RelayWeb.shared.send(request)
+                    step = deletion.answered(status: answer.status, body: answer.body)
+                case .confirm(let bytes): step = try deletion.confirmed(signature: sign(bytes))
+                case .failed, .gone: preconditionFailure()
+                }
+            }
+        }
+    }
 
     var deviceCount: Int { identity?.devices().count ?? 0 }
     /// The IDs of the other devices.
