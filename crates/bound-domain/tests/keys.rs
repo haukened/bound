@@ -119,3 +119,28 @@ fn a_right_signature_stays_right_and_no_other_does() {
     assert_eq!(Signature::new(&signature.as_bytes()[1..]), Err(NotASignature));
     assert_eq!(VerifyingKey::new(&public(1).as_bytes()[1..]), Err(InvalidKey));
 }
+
+#[test]
+fn long_messages_are_signed_by_their_hash() {
+    let key = SigningKey::<MlDsa65>::from_seed(&[7; 32].into());
+    let public = VerifyingKey::new(&key.verifying_key().encode()).unwrap();
+    let sign = |bytes: &[u8]| Signature::new(&key.sign(bytes).encode()).unwrap();
+
+    let short = vec![1; MAX_SIGNED_BYTES];
+    assert_eq!(&*signable(&short), short, "it's signed as it is");
+    let mut long = vec![1; MAX_SIGNED_BYTES + 1];
+    let expected = [b"bound/v2/long-message".as_slice(), &sha2::Sha512::digest(&long)].concat();
+    assert_eq!(&*signable(&long), expected);
+    assert_eq!(&*signable(&signable(&long)), expected, "twice changes nothing");
+    assert_eq!(into_signable(long.clone()), expected);
+
+    let signature = sign(&signable(&long));
+    assert!(is_signed_by(&public, &long, &signature));
+    assert!(is_signed_by(&public, &long, &sign(&long)), "the first test version of 0.5.0 signed it whole");
+    long[MAX_SIGNED_BYTES] = 2;
+    assert!(!is_signed_by(&public, &long, &signature), "every byte counts");
+    assert!(
+        !is_signed_by(&public, &short, &sign(&[b"bound/v2/long-message".as_slice(), &sha2::Sha512::digest(&short)].concat())),
+        "a short one isn't hashed"
+    );
+}

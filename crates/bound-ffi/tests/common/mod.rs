@@ -32,6 +32,8 @@ pub fn signing_key(n: u8) -> Vec<u8> {
     key(n).verifying_key().encode().to_vec()
 }
 pub fn sign_with(n: u8, bytes: &[u8]) -> Vec<u8> {
+    // As Windows does with an isolated key. The core has to hash anything longer.
+    assert!(bytes.len() <= 32_767, "{} bytes are too many to sign", bytes.len());
     key(n).sign(bytes).encode().to_vec()
 }
 /// The two private keys that a device has in secure hardware to open what's encrypted for it.

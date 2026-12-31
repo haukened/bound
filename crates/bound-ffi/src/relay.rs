@@ -8,7 +8,7 @@ use bound_client::{
     DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use,
     read_relay_code,
 };
-use bound_domain::{DeviceId, DropId, IdentityLog, MergeOutcome, TransferId, TransferState};
+use bound_domain::{DeviceId, DropId, IdentityLog, MergeOutcome, TransferId, TransferState, signable};
 
 use crate::{
     BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PersonRelay, PlaceResult, Rest, SealedFileKey,
@@ -353,7 +353,7 @@ impl Identity {
         let sealed = relay.map(|relay| bound_client::seal_relay(secret, relay.as_bytes(), &mut rng())).transpose()?;
         let change = bound_client::set_relay(&self.log, self.me, sealed, now);
         Ok(Arc::new(PendingChange {
-            to_sign: change.to_sign().to_vec(),
+            to_sign: signable(change.to_sign()).into_owned(),
             new_secret: None,
             rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets: self.secrets.clone() })),
         }))

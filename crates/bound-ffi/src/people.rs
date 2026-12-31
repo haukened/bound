@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bound_client::{Keeper, LastNote, OwnPeople, PeopleStore, Refused, UnsignedPart};
-use bound_domain::{Change, DeviceName, EntryHash, Histories, KnownPerson, Standing};
+use bound_domain::{Change, DeviceName, EntryHash, Histories, KnownPerson, Standing, signable};
 
 use crate::{BoundError, BoundStore, DeviceSigner, Identity, hardware, nearby::unix_now, relay::shown, rng};
 
@@ -166,7 +166,7 @@ impl Identity {
         if parts.is_empty() {
             return Ok(None);
         }
-        let to_sign = parts.iter().map(|(_, part)| part.signed_bytes().to_vec()).collect();
+        let to_sign = parts.iter().map(|(_, part)| signable(part.signed_bytes()).into_owned()).collect();
         Ok(Some(Arc::new(PendingPeople { to_sign, rest: Mutex::new(Some((keeper, parts))) })))
     }
 }

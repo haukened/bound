@@ -613,7 +613,7 @@ impl bound_lan::SigningKey for LiarsKey {
         public(self.0)
     }
     fn sign(&self, message: &[u8]) -> Option<Signature> {
-        Some(Signature::new(&sign_with(self.0, message)).unwrap())
+        Some(Signature::new(&sign_with(self.0, &bound_domain::signable(message))).unwrap())
     }
 }
 fn log(device: &Device) -> IdentityLog {

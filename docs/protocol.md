@@ -16,6 +16,7 @@ All structures are deterministic CBOR. Signatures are ML-DSA-65 over a purpose l
 - **Secrets hold as long as either ML-KEM or P-256 does.** Signatures depend on ML-DSA alone, because a signature only has to hold while it's checked.
 - **Any 1,952 bytes are a signing key** to ML-DSA. An opening key is refused if one of its ML-KEM numbers isn't below 3,329, or its point isn't on the curve.
 - **With a private key in hardware,** the platform does one step with each half: ML-KEM-768 on the first 1,088 bytes of the share, and P-256 key agreement with the other 65. It gives back 32 bytes each. The core joins them as the draft says, with `SHA3-256(ML-KEM result || x coordinate || share's point || own point || "MLKEM768-P256")`, and goes on with HPKE.
+- **A message of more than 16 KiB is hashed first.** What's signed is then `bound/v2/long-message` followed by the SHA-512 hash of the whole message, with its label. Windows signs at most 32,767 bytes with a key that it keeps isolated, and a batch of 100 prekeys has 125,000. It's the length that decides, for every kind of message and on every platform, so there's one way to sign each. SHA-512 is used because FIPS 204 wants a hash at least as strong as the key.
 - **Signing in software** (recovery key and drops) uses the deterministic form of ML-DSA. Hardware may use the randomized one. Both are checked the same way.
 
 ### What the sizes change
