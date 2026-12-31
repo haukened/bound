@@ -12,9 +12,9 @@ use crate::{DropBox, PartStore, Refusal, Relay, RelayStore, transfers::read_part
 
 /// How far a device's clock may differ from the relay's.
 pub(crate) const CLOCK_SECONDS: u64 = 5 * 60;
-/// The most requests to remember for one identity or drop, and for all drops of one identity. They stay
+/// The most requests to remember for one device or drop, and for all drops of one identity. They stay
 /// for at most twice `CLOCK_SECONDS`, so the first is about 8 each second. Nothing is shared between
-/// identities, so that none can use up what others need.
+/// devices or identities, so that none can use up what others need.
 const MAX_NONCES_EACH: usize = 5_000;
 const MAX_NONCES_OF_OWNER: usize = 100_000;
 
@@ -69,13 +69,13 @@ struct Known {
     nonce: [u8; 16],
 }
 
-/// The requests that could still be repeated, by when they were made, and how many each identity
-/// and drop has. A restart forgets them.
+/// The requests that could still be repeated, by when they were made, and how many each device and drop
+/// has, and all drops of each identity. A restart forgets them.
 #[derive(Default)]
 pub(crate) struct Nonces {
     known: BTreeMap<u64, BTreeSet<Known>>,
-    of_owner: BTreeMap<EntryHash, usize>,
-    of_drop: BTreeMap<DropId, usize>,
+    of_each: BTreeMap<(EntryHash, Result<DeviceId, DropId>), usize>,
+    of_drops: BTreeMap<EntryHash, usize>,
 }
 
 fn one_less<K: Ord>(counts: &mut BTreeMap<K, usize>, key: &K) {
@@ -91,25 +91,23 @@ impl Nonces {
     fn add(&mut self, request: Known, time: u64, now: u64) -> Result<(), Refusal> {
         let kept = self.known.split_off(&now.saturating_sub(CLOCK_SECONDS));
         for old in core::mem::replace(&mut self.known, kept).into_values().flatten() {
-            one_less(&mut self.of_owner, &old.owner);
-            if let Err(drop) = old.by {
-                one_less(&mut self.of_drop, &drop);
+            one_less(&mut self.of_each, &(old.owner, old.by));
+            if old.by.is_err() {
+                one_less(&mut self.of_drops, &old.owner);
             }
         }
-        let owners = self.of_owner.get(&request.owner).copied().unwrap_or(0);
-        let is_full = match request.by {
-            Ok(_) => owners >= MAX_NONCES_EACH,
-            Err(drop) => owners >= MAX_NONCES_OF_OWNER || self.of_drop.get(&drop).is_some_and(|count| *count >= MAX_NONCES_EACH),
-        };
-        if is_full {
+        let who = (request.owner, request.by);
+        let is_full = self.of_each.get(&who).is_some_and(|count| *count >= MAX_NONCES_EACH);
+        // An identity has only a few devices, but can have many drops.
+        if is_full || request.by.is_err() && self.of_drops.get(&request.owner).is_some_and(|count| *count >= MAX_NONCES_OF_OWNER) {
             return Err(Refusal::TooMany);
         }
         if !self.known.entry(time).or_default().insert(request) {
             return Err(Refusal::Replayed);
         }
-        *self.of_owner.entry(request.owner).or_default() += 1;
-        if let Err(drop) = request.by {
-            *self.of_drop.entry(drop).or_default() += 1;
+        *self.of_each.entry(who).or_default() += 1;
+        if who.1.is_err() {
+            *self.of_drops.entry(who.0).or_default() += 1;
         }
         Ok(())
     }
@@ -251,16 +249,18 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_device_only_stops_its_own_identity() {
+    fn a_busy_device_only_stops_itself() {
         let mut nonces = Nonces::default();
-        let caller = |identity, n| request(identity, Ok(DeviceId([1; 32])), n);
+        let of_device = |identity, device, n| request(identity, Ok(DeviceId([device; 32])), n);
+        let caller = |identity, n| of_device(identity, 1, n);
         (0..MAX_NONCES_EACH as u32).for_each(|n| nonces.add(caller(1, n), 1000, 1000).unwrap());
         assert_eq!(nonces.add(caller(1, 99_999), 1000, 1000), Err(Refusal::TooMany));
+        assert_eq!(nonces.add(of_device(1, 2, 1), 1000, 1000), Ok(()));
         assert_eq!(nonces.add(caller(2, 1), 1000, 1000), Ok(()));
         assert_eq!(nonces.add(caller(2, 1), 1000, 1000), Err(Refusal::Replayed));
         // Once they're too old to be repeated, there's room again.
         assert_eq!(nonces.add(caller(1, 1), 1301, 1301), Ok(()));
-        assert_eq!((nonces.of_owner.len(), nonces.known.len()), (1, 1));
+        assert_eq!((nonces.of_each.len(), nonces.of_drops.len(), nonces.known.len()), (1, 0, 1));
     }
 
     #[test]
@@ -275,6 +275,6 @@ mod tests {
         assert_eq!(nonces.add(visit(1, drops + 1, 1), 1000, 1000), Err(Refusal::TooMany));
         assert_eq!(nonces.add(visit(2, drops + 2, 1), 1000, 1000), Ok(()));
         assert_eq!(nonces.add(visit(1, 1, 1), 1301, 1301), Ok(()));
-        assert_eq!((nonces.of_owner.len(), nonces.of_drop.len()), (1, 1));
+        assert_eq!((nonces.of_each.len(), nonces.of_drops.len()), (1, 1));
     }
 }

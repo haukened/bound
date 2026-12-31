@@ -496,7 +496,7 @@ signed        = "bound/v2/relay/request" || [relay address, method, path and que
 ```
 
 - The relay's address is the scheme and host the owner entered, such as `https://relay.example`. It stops one relay from repeating a request at another.
-- The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time. It remembers up to 5,000 requests for each identity, then answers `429`. A restart forgets them, so until 5 minutes later, someone who could read a request inside TLS could repeat it once.
+- The relay refuses times more than 5 minutes from its own clock, and a nonce (16 random bytes) it has seen in that time. It remembers up to 5,000 requests for each device, whatever the others do, then answers `429`. A restart forgets them, so until 5 minutes later, someone who could read a request inside TLS could repeat it once.
 
 There are three exceptions:
 

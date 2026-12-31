@@ -51,6 +51,24 @@ fn only_a_devices_own_fresh_requests_count() {
 }
 
 #[test]
+fn a_busy_device_leaves_the_others_their_requests() {
+    let log = two_devices();
+    let (mut relay, _, one, _) = with_identity(&log, limits());
+    let mut ask = |n, number: u32, (method, path, body): (&str, &str, &[u8])| {
+        let mut nonce = [7; 16];
+        nonce[..4].copy_from_slice(&number.to_be_bytes());
+        relay.check(&long_proof(log.id(), n, NOW, nonce, (method, path, body)), method, path, body, NOW)
+    };
+    let inbox = ("GET", "/v2/inbox", b"".as_slice());
+    assert!((0..5000).all(|number| ask(2, number, inbox).is_ok()));
+    assert_eq!(ask(2, 5000, inbox), Err(Refusal::TooMany));
+    // The other one can still remove it.
+    let removed = entries(&revoke(&log, 2, Some(1)), 2);
+    assert_eq!(ask(1, 0, ("POST", "/v2/identities/log", &removed)), Ok(one));
+    assert_eq!(relay.add_entries(log.id(), &removed), Ok(true));
+}
+
+#[test]
 fn logs_follow_the_devices() {
     let log = two_devices();
     let (mut relay, _, one, two) = with_identity(&log, limits());
