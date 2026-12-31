@@ -3,6 +3,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "relay/deletion.rs"]
+mod deletion;
 #[path = "relay/downloads.rs"]
 mod downloads;
 #[path = "relay/privacy.rs"]
@@ -175,7 +177,7 @@ fn problems_are_told_apart() {
     assert_eq!(registration_problem(status, &body), Some(RelayProblem::CodeUsed));
     // It uses the relay without having been let in.
     change(&stranger, used.use_relay(&stranger.identity(), 200).unwrap());
-    assert!(relay.visit(&stranger) == [REFUSED]);
+    assert!(relay.visit(&stranger) == [RelayStep::Ended { problem: RelayProblem::Unknown }]);
 
     let open = || {
         let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(1)), no_transfers(&phone.store)).unwrap();

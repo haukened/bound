@@ -18,6 +18,7 @@ use tokio::runtime::Runtime;
 use tower::ServiceExt as _;
 
 use super::{
+    TestSigner,
     apple::{self, FakeApple},
     privacy::{PUSHES, copy, hex, unhex},
 };
@@ -134,9 +135,26 @@ impl TestRelay {
         store.add_invite(hash_invite(&[code; 16]), http::now() + 60).unwrap();
         RelayCode::read(&write_relay_code(&Invite { relay: self.address.clone(), code: [code; 16] })).unwrap()
     }
+    /// Has the relay delete the owner's identity, until it's gone or can't be. Device `n` signs with `key`.
+    pub fn delete(&self, deletion: &RelayDeletion, key: u8) -> DeletionStep {
+        let mut step = deletion.start();
+        loop {
+            step = match step {
+                DeletionStep::Ask { request } => {
+                    let (status, body) = self.ask(&request);
+                    deletion.answered(Some(status), &body)
+                }
+                DeletionStep::Confirm { to_sign } => deletion.confirmed(TestSigner(key).sign(to_sign).unwrap()).unwrap(),
+                over => return over,
+            };
+        }
+    }
     pub fn ask(&self, request: &RelayRequest) -> (u16, Vec<u8>) {
         let path = request.url.strip_prefix(self.address.as_str()).unwrap();
         let headers = [(request.header.as_str(), request.proof.as_str())];
+        if self.is_old && request.method == "DELETE" && path.starts_with("/v1/identities") {
+            return (404, vec![]);
+        }
         let (mut status, mut body) = self.send((&request.method, path), &headers, request.body.clone());
         if self.is_old {
             if path.starts_with("/v1/people") || path.starts_with("/v1/drops") {
