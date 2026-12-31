@@ -54,6 +54,16 @@ pub fn request_to_sign(request: &Request, caller: &Caller) -> Vec<u8> {
     [b"bound/v1/relay/request".as_slice(), &fields].concat()
 }
 
+/// What a device's admin key signs to have a relay delete its whole identity. The header is the same as for
+/// other requests. Its label is another, as the key that signs those is used without asking the owner.
+pub fn deletion_to_sign(relay: &str, caller: &Caller) -> Vec<u8> {
+    let fields = encode(|e| {
+        e.array(5)?.str(relay)?.bytes(&caller.identity.0)?.bytes(&caller.device.0)?;
+        e.u64(caller.time)?.bytes(&caller.nonce)?.ok()
+    });
+    [b"bound/v1/relay/delete".as_slice(), &fields].concat()
+}
+
 /// Encodes who makes a request, for its header.
 pub fn encode_caller(caller: &Caller, signature: &Signature) -> Vec<u8> {
     encode(|e| {

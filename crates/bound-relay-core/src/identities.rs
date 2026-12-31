@@ -4,13 +4,13 @@ use alloc::vec::Vec;
 use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, is_signed_by};
 use bound_wire::{
     LogEntries, LogHead, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery, decode_registration,
-    decode_signed_prekeys, encode_entry, encode_log, encode_log_entries, prekeys_to_sign, recovery_to_sign,
+    decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log, encode_log_entries, prekeys_to_sign, recovery_to_sign,
 };
 use sha2::{Digest, Sha256};
 
 use crate::{
     PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError,
-    access::{CLOCK_SECONDS, signed_by_active},
+    access::{CLOCK_SECONDS, confirmed_by_owner, signed_by_active},
 };
 
 /// The most entry bytes in one answer.
@@ -25,6 +25,15 @@ pub const INVITE_SECONDS: u64 = 24 * 60 * 60;
 /// What the relay keeps of an invite's code.
 pub fn hash_invite(code: &[u8; 16]) -> [u8; 32] {
     Sha256::digest(code).into()
+}
+
+/// What was here of an identity that's gone now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deleted {
+    /// Its devices, removed or not.
+    pub devices: Vec<DeviceId>,
+    /// How many of its transfers weren't over.
+    pub open: u64,
 }
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
@@ -131,6 +140,35 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             self.store.remove_push_token(identity, *id)?;
         }
         Ok(true)
+    }
+
+    /// `DELETE /v1/identities/{id}`. Deletes the caller's identity with everything about it. No word of it
+    /// stays, so whoever asks afterwards, its devices and people too, hears what a stranger hears. Only the
+    /// requests of the last minutes are remembered, so that nobody can repeat this one if the identity
+    /// comes back.
+    ///
+    /// The admin key signs it, as whoever holds an unlocked device can use the other keys. Like changes to
+    /// the identity, it needs a device without restrictions.
+    pub fn delete_identity(&mut self, identity: EntryHash, proof: &[u8], now: u64) -> Result<Deleted, Refusal> {
+        let (caller, signature) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
+        if caller.identity != identity {
+            return Err(Refusal::Malformed);
+        }
+        let log = self.store.log(identity)?.ok_or(Refusal::Unauthorized)?;
+        let device = confirmed_by_owner(&log, caller.device, &deletion_to_sign(&self.address, &caller), &signature)?;
+        self.is_fresh(&caller, now)?;
+        if device.policy.is_restricted() {
+            return Err(Refusal::Forbidden);
+        }
+        let open = self.store.open_transfers()?.iter().filter(|transfer| transfer.preamble.recipient == identity).count() as u64;
+        for transfer in self.store.remove_identity(identity)? {
+            self.uploads.remove(&transfer);
+            // It's gone whatever happens now. The adapters tell the operator, and the next start deletes
+            // parts that nothing is known about.
+            let _ = self.parts.remove(transfer);
+        }
+        let _ = self.store.overwrite_removed();
+        Ok(Deleted { devices: log.devices().map(|(id, _)| *id).collect(), open })
     }
 
     /// `PUT /v1/devices/{id}/prekeys`. Keeps a batch that the caller made for another of its

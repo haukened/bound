@@ -4,7 +4,7 @@ use alloc::{
     sync::Arc,
 };
 
-use bound_domain::{DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, Sender, Signature, is_signed_by};
+use bound_domain::{Device, DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, PublicKey, Sender, Signature, is_signed_by};
 use bound_wire::{
     Caller, Request, decode_caller, decode_drop_caller, decode_fetch, decode_person_part, decode_upload_part, drop_request_to_sign, request_to_sign,
 };
@@ -139,11 +139,16 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     ) -> Result<Session, Refusal> {
         let request = Request { relay: &self.address, method, path, body: Sha256::digest(body).into() };
         signed_by_active(log, caller.device, &request_to_sign(&request, caller), signature)?;
+        self.is_fresh(caller, now)?;
+        Ok(Session { identity: caller.identity, device: caller.device })
+    }
+
+    /// Whether a request, whose signature is good, was made just now and never came before.
+    pub(crate) fn is_fresh(&mut self, caller: &Caller, now: u64) -> Result<(), Refusal> {
         if caller.time.abs_diff(now) > CLOCK_SECONDS {
             return Err(Refusal::WrongTime);
         }
-        self.nonces.add(Known { owner: caller.identity, by: Ok(caller.device), nonce: caller.nonce }, caller.time, now)?;
-        Ok(Session { identity: caller.identity, device: caller.device })
+        self.nonces.add(Known { owner: caller.identity, by: Ok(caller.device), nonce: caller.nonce }, caller.time, now)
     }
 
     /// Checks who makes a request, given its decoded `Bound-Drop` header.
@@ -214,8 +219,23 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 /// Finds a device by its ID and checks its signature. Whether it was removed is only told to the
 /// device itself.
 pub(crate) fn signed_by_active<'a>(log: &'a IdentityLog, id: DeviceId, message: &[u8], signature: &Signature) -> Result<&'a DeviceRecord, Refusal> {
+    signed_with(|device| &device.signing_key, log, id, message, signature)
+}
+
+/// The same with the device's admin key, which it uses only once its owner has confirmed that.
+pub(crate) fn confirmed_by_owner<'a>(log: &'a IdentityLog, id: DeviceId, message: &[u8], signature: &Signature) -> Result<&'a DeviceRecord, Refusal> {
+    signed_with(|device| &device.admin_key, log, id, message, signature)
+}
+
+fn signed_with<'a>(
+    key: fn(&Device) -> &PublicKey,
+    log: &'a IdentityLog,
+    id: DeviceId,
+    message: &[u8],
+    signature: &Signature,
+) -> Result<&'a DeviceRecord, Refusal> {
     let (_, record) = log.devices().find(|(other, _)| **other == id).ok_or(Refusal::Unauthorized)?;
-    if !is_signed_by(&record.device.signing_key, message, signature) {
+    if !is_signed_by(key(&record.device), message, signature) {
         return Err(Refusal::Unauthorized);
     }
     if record.active { Ok(record) } else { Err(Refusal::Removed) }

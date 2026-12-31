@@ -209,22 +209,6 @@ impl SqliteStore {
         Ok(residents)
     }
 
-    /// Forgets an identity and everything about it. Returns the transfers whose files are now of no use.
-    pub fn remove(&mut self, identity: EntryHash) -> Result<Vec<TransferId>, StoreError> {
-        let theirs = self.read_transfers("true", [])?.into_iter().filter(|t| t.preamble.recipient == identity);
-        let theirs: Vec<_> = theirs.map(|transfer| transfer.preamble.transfer).collect();
-        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
-        for transfer in &theirs {
-            change.execute("DELETE FROM transfer WHERE id = ?1", [transfer.0]).map_err(failed)?;
-        }
-        change.execute("DELETE FROM identity WHERE id = ?1", [identity.0]).map_err(failed)?;
-        change.commit().map_err(failed)?;
-        self.known.borrow_mut().remove(&identity);
-        // Otherwise it would still be readable in the file.
-        self.db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(failed)?;
-        Ok(theirs)
-    }
-
     /// How many identities there are, and how many active devices they have.
     pub fn count_identities(&self) -> Result<(u64, u64), StoreError> {
         let read = |row: &Row| Ok((unsigned(row, 0)?, unsigned(row, 1)?));
@@ -381,6 +365,35 @@ impl RelayStore for SqliteStore {
         change.execute("INSERT INTO identity (id, recovery, log, devices) VALUES (?1, ?2, ?3, ?4)", values).map_err(failed)?;
         change.commit().map_err(failed)?;
         Ok(true)
+    }
+
+    fn remove_identity(&mut self, identity: EntryHash) -> Result<Vec<TransferId>, StoreError> {
+        let theirs = self.read_transfers("true", [])?.into_iter().filter(|t| t.preamble.recipient == identity);
+        let theirs: Vec<_> = theirs.map(|transfer| transfer.preamble.transfer).collect();
+        // It's in there too. First, as nobody would ask for it again after a crash.
+        match self.db.path().map(|path| fs::remove_file(copy_before_upgrade(Path::new(path)))) {
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                let reason = format!("the copy from before the last upgrade can't be deleted: {}", error.kind());
+                log::error("storage_error", serde_json::json!({ "reason": reason }));
+                return Err(StoreError);
+            }
+            _ => {}
+        }
+        // For the same reason, what's deleted is overwritten at once.
+        self.db.pragma_update_and_check(None, "secure_delete", true, |_| Ok(())).map_err(failed)?;
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        for transfer in &theirs {
+            change.execute("DELETE FROM transfer WHERE id = ?1", [transfer.0]).map_err(failed)?;
+        }
+        change.execute("DELETE FROM identity WHERE id = ?1", [identity.0]).map_err(failed)?;
+        change.commit().map_err(failed)?;
+        self.known.borrow_mut().remove(&identity);
+        Ok(theirs)
+    }
+
+    fn overwrite_removed(&mut self) -> Result<(), StoreError> {
+        // Older versions of a log and the like could still be readable in the file.
+        self.db.execute_batch("PRAGMA secure_delete = OFF; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(failed)
     }
 
     fn transfer(&self, id: TransferId) -> Result<Option<Transfer>, StoreError> {

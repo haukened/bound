@@ -6,12 +6,12 @@ use std::{
 };
 
 use bound_domain::EntryHash;
-use bound_relay_core::PartStore as _;
+use bound_relay_core::{PartStore as _, RelayStore as _};
 
 use crate::{
     hex,
     parts::DiskParts,
-    store::{Resident, SqliteStore, copy_before_upgrade},
+    store::{Resident, SqliteStore},
 };
 
 /// Where the records are in the data folder.
@@ -87,16 +87,12 @@ pub fn remove(data: &Path, id: &str) -> Result<EntryHash, String> {
         return Err(if found.is_empty() { "there's no such identity" } else { "that's the start of more than one ID" }.into());
     };
     let records = data.join(RECORDS);
-    let gone = SqliteStore::open(&records)?.remove(*identity).map_err(|_| "the database can't be changed")?;
+    let mut store = SqliteStore::open(&records)?;
+    let gone = store.remove_identity(*identity).map_err(|_| "the database can't be changed")?;
     let mut parts = DiskParts::open_beside(&data.join("transfers"));
     for transfer in gone {
         parts.remove(transfer).map_err(|_| "some files couldn't be deleted. The relay deletes them when it starts")?;
     }
-    // It's in there too.
-    match fs::remove_file(copy_before_upgrade(&records)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("the copy from before the last upgrade couldn't be deleted: {}", text(error)))
-        }
-        _ => Ok(*identity),
-    }
+    store.overwrite_removed().map_err(|_| "it was removed, but the disk may still have traces of it")?;
+    Ok(*identity)
 }

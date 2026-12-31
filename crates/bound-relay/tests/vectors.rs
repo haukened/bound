@@ -49,6 +49,11 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
         let hash = [&hash[..32], &hash[32..]].map(|half| u128::from_str_radix(half, 16).unwrap().to_be_bytes()).concat();
         return relay.recover(hash.try_into().unwrap(), from.parse().unwrap(), &header, NOW).map(drop);
     }
+    if method == "DELETE" && path.starts_with("/v1/identities/") {
+        let id = path.rsplit('/').next().unwrap();
+        let id = [&id[..32], &id[32..]].map(|half| u128::from_str_radix(half, 16).unwrap().to_be_bytes()).concat();
+        return relay.delete_identity(EntryHash(id.try_into().unwrap()), &header, NOW).map(drop);
+    }
     let session = relay.check(&header, method, path, &body, NOW)?;
     match path.rsplit('/').next().unwrap() {
         "prekeys" => relay.publish_prekeys(&session, &body),

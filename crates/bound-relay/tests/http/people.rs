@@ -6,22 +6,22 @@ use common::{drop_id, drop_proof, enroll};
 use super::*;
 
 /// The keys of two drops, as in the tests of the relay's rules.
-const ANA: u8 = 100;
+pub const ANA: u8 = 100;
 const BEN: u8 = 101;
 
-fn drop_path(drop: u8) -> String {
+pub fn drop_path(drop: u8) -> String {
     format!("/v1/drops/{}", hex(&drop_id(drop).0))
 }
-fn note_path(drop: u8, slot: u8) -> String {
+pub fn note_path(drop: u8, slot: u8) -> String {
     format!("{}/notes/{}", drop_path(drop), hex(&[slot; 16]))
 }
-fn visit_header(drop: u8, method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
+pub fn visit_header(drop: u8, method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
     ("Bound-Drop", write_header(&drop_proof(drop, now(), nonce(), (method, path, body))))
 }
 
 impl Server {
     /// Makes a request with a drop's key.
-    async fn visit(&self, drop: u8, method: &str, path: &str, body: &[u8]) -> Reply {
+    pub async fn visit(&self, drop: u8, method: &str, path: &str, body: &[u8]) -> Reply {
         ask(self.outside, method, path, &[visit_header(drop, method, path, body)], body).await
     }
     async fn make_drop(&self, log: &IdentityLog, drop: u8) -> Reply {
@@ -31,7 +31,7 @@ impl Server {
         let header = write_header(&Upload::person_header(&file.part(number), drop));
         ask(self.outside, "PUT", &format!("{}/parts/{number}", file.path()), &[("Bound-Part", header)], file.body(number)).await
     }
-    async fn send_from(&self, drop: u8, file: &File) {
+    pub async fn send_from(&self, drop: u8, file: &File) {
         self.put_from(drop, file, 0).await.is(202, "");
         self.put_from(drop, file, 1).await.is(201, "");
     }
@@ -51,7 +51,7 @@ impl Server {
 }
 
 /// A file from whoever has this drop's key.
-fn file_from(log: &IdentityLog, drop: u8, n: u8, length: usize, to: &[u8]) -> File {
+pub fn file_from(log: &IdentityLog, drop: u8, n: u8, length: usize, to: &[u8]) -> File {
     let mut file = File::new(log, n, length);
     let preamble = Preamble { sender: Sender::Drop(drop_id(drop)), ..file.upload.preamble };
     file.upload = Upload::with_keys(preamble, to);
@@ -59,7 +59,7 @@ fn file_from(log: &IdentityLog, drop: u8, n: u8, length: usize, to: &[u8]) -> Fi
 }
 
 /// A relay that knows an owner with devices 1 to 3, and has a drop for two people.
-async fn with_people(folder: &Path, more: impl Fn(&str) -> Option<String>) -> (Server, IdentityLog) {
+pub async fn with_people(folder: &Path, more: impl Fn(&str) -> Option<String>) -> (Server, IdentityLog) {
     let (server, log) = (start_with(folder, more).await, enroll(&two_devices(), 3, Policy::UNRESTRICTED));
     invite(folder, [1; 16]);
     assert_eq!(server.register(&log, [1; 16]).await.status, 201);

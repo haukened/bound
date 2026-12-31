@@ -107,6 +107,8 @@ pub struct App {
     news: watch::Sender<u64>,
     /// A hash of the inbox that each device was told last. What changed since is news too.
     told: Mutex<BTreeMap<DeviceId, u64>>,
+    /// Changes whenever an identity was deleted, so that what goes on for it stops.
+    deletions: watch::Sender<u64>,
     stopping: watch::Sender<bool>,
     /// Tells the task that sends pushes that there may be more.
     pub(crate) has_pushes: Notify,
@@ -153,6 +155,7 @@ impl App {
             counters: Counters::default(),
             news: watch::Sender::new(0),
             told: Mutex::default(),
+            deletions: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
             has_pushes: Notify::new(),
             has_bad_key: AtomicBool::new(false),
@@ -187,6 +190,18 @@ impl App {
         self.news.send_modify(|count| *count += 1);
     }
 
+    fn knows(&self, identity: EntryHash) -> bool {
+        self.relay(|relay| relay.has_identity(identity)) != Err(Refusal::NotFound)
+    }
+
+    /// Returns once this identity was deleted.
+    async fn deleted(&self, identity: EntryHash) {
+        let mut deletions = self.deletions.subscribe();
+        while self.knows(identity) {
+            let _ = deletions.changed().await;
+        }
+    }
+
     fn pseudonym(&self, device: DeviceId) -> String {
         let hash: [u8; 32] = Sha256::new().chain_update(self.salt).chain_update(device.0).finalize().into();
         hex(&hash).chars().take(8).collect()
@@ -201,6 +216,7 @@ pub(crate) type Answer = Result<Response, Response>;
 pub fn public(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/identities", post(register))
+        .route("/v1/identities/{id}", delete(delete_identity))
         .route("/v1/identities/{id}/log", get(read_log).post(add_entries))
         .route("/v1/recovery/{hash}", get(recover))
         .route("/v1/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
@@ -483,6 +499,19 @@ async fn register(State(app): Shared, request: Request) -> Answer {
     Ok(by(&session, StatusCode::CREATED))
 }
 
+/// The response names no device, so that the log says as little as it can about one that's gone.
+async fn delete_identity(State(app): Shared, Path(identity): Path<String>, request: Request) -> Answer {
+    let identity = EntryHash(id(&identity)?);
+    let (proof, ip) = (proof(request.headers(), REQUEST)?, ip_from(&request));
+    read_body(&app, ip, request.into_body(), 0, |_| Ok(Source::Anyone)).await?;
+    let gone = app.relay(|relay| relay.delete_identity(identity, &proof, now())).map_err(refuse)?;
+    app.told.lock().unwrap_or_else(PoisonError::into_inner).retain(|device, _| !gone.devices.contains(device));
+    app.counters.finished("cancelled", gone.open);
+    app.deletions.send_modify(|count| *count += 1);
+    app.tell();
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 async fn read_log(State(app): Shared, Path(identity): Path<String>, Query(Start { from }): Query<Start>, request: Request) -> Answer {
     let identity = EntryHash(id(&identity)?);
     let read = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| {
@@ -692,7 +721,14 @@ async fn take(app: &App, ticket: &PartTicket, arrives: impl Fn() -> Result<Arriv
 }
 
 async fn save(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> Answer {
-    let first = receive(app, ticket, body).await?;
+    let first = receive(app, ticket, body).await.map_err(|refused| {
+        // The disk can't keep a part whose folder was deleted with the identity.
+        if app.knows(ticket.identity) {
+            return refused;
+        }
+        app.parts.delete(ticket);
+        refuse(Refusal::Unauthorized)
+    })?;
     let saved = app.relay(|relay| relay.part_saved(ticket, first.as_deref(), now())).map_err(|refusal| {
         // It may be recorded all the same. If not, the next try or the end of the transfer clears it.
         if refusal != Refusal::Broken {
@@ -721,7 +757,14 @@ async fn receive(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> R
     let mut first = (ticket.part.number == 0 && ticket.part.bytes <= MAX_FIRST_PART_BYTES).then(Vec::new);
     let mut file = app.parts.write(ticket).await.map_err(refuse_part)?;
     let end = tokio::time::Instant::now() + LONGEST_PART + Duration::from_secs(ticket.part.bytes / SLOWEST_PART);
-    while let Some(bytes) = tokio::time::timeout_at(end.min(tokio::time::Instant::now() + IDLE_PART), body.next()).await.map_err(|_| interrupted())? {
+    let deleted = app.deleted(ticket.identity);
+    tokio::pin!(deleted);
+    loop {
+        let next = tokio::select! {
+            () = &mut deleted => return Err(refuse(Refusal::Unauthorized)),
+            next = tokio::time::timeout_at(end.min(tokio::time::Instant::now() + IDLE_PART), body.next()) => next,
+        };
+        let Some(bytes) = next.map_err(|_| interrupted())? else { break };
         let bytes = bytes.map_err(|_| interrupted())?;
         file.add(&bytes).await.map_err(refuse_part)?;
         app.counters.received(bytes.len());
@@ -795,7 +838,8 @@ async fn fetch(State(app): Shared, Path((transfer, number)): Path<(String, u64)>
 
 /// These parts as a body, each from some byte on.
 fn send(app: &Arc<App>, session: Session, transfer: TransferId, needed: Vec<(Part, u64)>) -> Body {
-    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now() };
+    let deletions = app.deletions.subscribe();
+    let reading = Reading { app: app.clone(), session, transfer, needed: needed.into(), file: None, checked: Instant::now(), deletions };
     Body::from_stream(stream::try_unfold(reading, |mut reading| async {
         Ok::<_, std::io::Error>(reading.next().await?.map(|bytes| (bytes, reading)))
     }))
@@ -810,13 +854,15 @@ struct Reading {
     file: Option<tokio::fs::File>,
     /// When the relay last said that the device may go on.
     checked: Instant,
+    deletions: watch::Receiver<u64>,
 }
 
 impl Reading {
     async fn next(&mut self) -> std::io::Result<Option<Bytes>> {
         loop {
-            if self.file.is_none() || self.checked.elapsed() > CHECK_CLAIM {
-                // The claim may have lapsed, or the device was removed.
+            if self.file.is_none() || self.checked.elapsed() > CHECK_CLAIM || self.deletions.has_changed().unwrap_or(false) {
+                self.deletions.mark_unchanged();
+                // The claim may have lapsed, or the device or everything was removed.
                 let still = self.app.relay(|relay| relay.payload(&self.session, self.transfer, now()));
                 still.map_err(|_| std::io::Error::other("no longer allowed"))?;
                 self.checked = Instant::now();

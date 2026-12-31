@@ -181,6 +181,13 @@ pub trait RelayStore {
     /// there and valid.
     fn register(&mut self, code: [u8; 32], now: u64, log: &IdentityLog, recovery: [u8; 32]) -> Result<bool, StoreError>;
 
+    /// Forgets an identity and everything about it: its log, prekeys, tokens, people, drops and notes, and
+    /// its transfers, which it returns.
+    fn remove_identity(&mut self, identity: EntryHash) -> Result<Vec<TransferId>, StoreError>;
+
+    /// Makes sure that nobody can read what [`RelayStore::remove_identity`] removed, by looking at the disk.
+    fn overwrite_removed(&mut self) -> Result<(), StoreError>;
+
     /// One transfer, over or not.
     fn transfer(&self, id: TransferId) -> Result<Option<Transfer>, StoreError>;
 
