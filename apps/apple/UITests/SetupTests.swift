@@ -80,7 +80,7 @@ final class SetupTests: AppTestCase {
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
     }
 
-    func testSettings() {
+    func testSettings() throws {
         createIdentity()
         app.buttons["Later"].tap()
         openSettings()
@@ -103,7 +103,9 @@ final class SetupTests: AppTestCase {
         XCTAssertTrue(app.buttons["Files expire after, 1 day"].waitForExistence(timeout: 30))
         XCTAssertEqual(app.switches["Debug logging"].firstMatch.value as? String, "1")
         app.buttons["Share log"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Bound 0.3.0 ('")).firstMatch.waitForExistence(timeout: 30))
+        // The tests have the version of the app.
+        let version = try XCTUnwrap(Bundle(for: Self.self).infoDictionary?["CFBundleShortVersionString"] as? String)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Bound \(version) (")).firstMatch.waitForExistence(timeout: 30))
         XCTAssertTrue(app.buttons["Share"].exists)
         capture("71-log")
         app.navigationBars.buttons.firstMatch.tap()
