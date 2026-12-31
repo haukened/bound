@@ -76,7 +76,10 @@ impl Device {
     }
 
     pub fn keep_prekeys(&self, new: &NewPrekeySecrets) -> Result<(), String> {
-        let name = format!("{}-{}-{}", hex(&new.sender), new.time, new.is_fallback);
+        // Two devices that connect to each other at once make two batches in the same second.
+        let mut different = [0; 8];
+        getrandom::fill(&mut different).map_err(text)?;
+        let name = format!("{}-{}-{}-{}", hex(&new.sender), new.time, new.is_fallback, hex(&different));
         fs::write(self.folder.join("prekeys").join(name), &new.keys).map_err(text)
     }
 
