@@ -20,8 +20,8 @@ class TwoDevicesTestCase: XCTestCase {
 
         phone = try OtherDevice(setUpAs: "My iPhone", makePairingLink: table.makeLink)
         let vault = Vault(inbox: deviceInbox)
-        try await phone.add(
-            vault.prepareToJoin(), named: "My Mac",
+        try await phone.addDevice(
+            vault.prepareToJoin(named: "My Mac"),
             // Under a test profile, the key doesn't ask for anyone.
             sign: { try await vault.signChange($0, confirmed: LAContext()) }, save: { try await vault.finish($0, saving: $1) }
         )

@@ -398,7 +398,7 @@ final class AppModel {
     /// Adds this device to an identity on another one.
     func join(named name: String) async {
         await run("Not added") {
-            let party = try PairingParty.newDevice(keys: await self.vault.prepareToJoin(), name: name)
+            let party = try await self.vault.prepareToJoin(named: name)
             self.startPairing(.thisDevice) { party }
         }
     }

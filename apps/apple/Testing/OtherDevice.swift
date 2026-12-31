@@ -46,7 +46,7 @@ final class OtherDevice {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = try BoundStore.open(path: folder.appending(path: "bound-2.sqlite").path)
         if let name {
-            let new = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000), change = new.change
+            let new = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000, signer: OwnSigner(keys)), change = new.change
             words = new.words.joined(separator: " ")
             secrets = [change.newSecret()!]
             identity = try change.finish(store: store, signature: sign(change.toSign()))
@@ -56,7 +56,7 @@ final class OtherDevice {
 
     /// Starts showing a typed code, and returns it.
     func showDigits(name: String = "My Mac") throws -> String {
-        let party = try identity.map { try PairingParty.existing(identity: $0) } ?? PairingParty.newDevice(keys: publicKeys, name: name)
+        let party = try identity.map { try PairingParty.existing(identity: $0) } ?? newDevice(named: name)
         let pairing = try Pairing.showDigits(party: party)
         try listen(for: pairing)
         return pairing.digits()!
@@ -163,7 +163,7 @@ final class OtherDevice {
 
     /// Adds another device of the same owner, without a network in between.
     func addDevice(_ other: OtherDevice, named name: String) async throws {
-        try await add(other.publicKeys, named: name, sign: other.sign) { pairing, new in
+        try await addDevice(other.newDevice(named: name), sign: other.sign) { pairing, new in
             other.secrets += new
             return try pairing.save(store: other.store)
         }
@@ -182,9 +182,9 @@ final class OtherDevice {
     }
 
     /// Adds a new device without a network in between. `sign` and `save` do that device's part.
-    func add(_ keys: DeviceKeys, named name: String, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
+    func addDevice(_ other: PairingParty, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: PairingParty.existing(identity: identity!))
-        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!, before: nil), sign: sign, save: save)
+        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!, before: nil), sign: sign, save: save)
     }
 
     private func connect(_ mine: Pairing, with theirs: Pairing, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
@@ -295,7 +295,7 @@ final class OtherDevice {
         while true {
             let answer = try await RelayWeb.shared.send(recovery.request(now: UInt64(Date.now.timeIntervalSince1970)))
             guard let found = try recovery.answered(status: answer.status, body: answer.body) else { continue }
-            let new = try found.join(keys: publicKeys, name: name, now: UInt64(Date.now.timeIntervalSince1970))
+            let new = try found.join(keys: publicKeys, name: name, now: UInt64(Date.now.timeIntervalSince1970), signer: OwnSigner(keys))
             secrets += new.secrets
             _ = try new.change.finish(store: store, signature: sign(new.change.toSign()))
             return try load()
@@ -470,6 +470,10 @@ final class OtherDevice {
         case .hideCode, .waitFor: break
         }
         return []
+    }
+
+    private func newDevice(named name: String) throws -> PairingParty {
+        try .newDevice(keys: publicKeys, name: name, signer: OwnSigner(keys))
     }
 
     private var publicKeys: DeviceKeys { try! keys.publicKeys() }
