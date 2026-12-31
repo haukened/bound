@@ -22,7 +22,7 @@ final class VectorTests: XCTestCase {
     }
 
     func testOpensOwnerSecrets() throws {
-        let one = try XCTUnwrap(cases("SECRET_VECTORS").first { $0["sealed"] != nil })
+        let one = try XCTUnwrap(cases("SECRET_VECTORS").first { $0["sealed"] is String })
         let sealed = try bytes(one, "sealed")
         let secret = SealedOwnerSecret(number: 1, encapsulatedKey: Data(sealed.prefix(shareLength)), ciphertext: Data(sealed.dropFirst(shareLength)))
         let keys = try keys(one)
