@@ -44,3 +44,19 @@ jobs:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
       - run: cargo run --locked --release && cargo run -q --locked --release keep && cargo run -q --locked --release later
         working-directory: prototypes/windows/keys
+
+  # Calls the core from C#, with nothing from NuGet.
+  csharp:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: cargo rustc --locked --release -p bound-ffi --lib --crate-type cdylib && ls -l target/release/bound_ffi.dll
+      - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
+      - run: uniffi-bindgen-cs --library target/release/bound_ffi.dll --out-dir prototypes/windows/core/generated
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated
+          path: prototypes/windows/core/generated
+      - run: dotnet --version && dotnet run -c Release
+        working-directory: prototypes/windows/core

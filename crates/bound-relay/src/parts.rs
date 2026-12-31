@@ -149,8 +149,14 @@ impl Drop for NewPart {
 
 impl PartStore for DiskParts {
     fn free_bytes(&self) -> Result<u64, StoreError> {
-        let about = rustix::fs::statvfs(&self.folder).map_err(|error| failed(&error.into()))?;
-        Ok(about.f_bavail.saturating_mul(about.f_frsize))
+        #[cfg(unix)]
+        {
+            let about = rustix::fs::statvfs(&self.folder).map_err(|error| failed(&error.into()))?;
+            Ok(about.f_bavail.saturating_mul(about.f_frsize))
+        }
+        // The relay doesn't run on Windows. Only the client's tests use it there.
+        #[cfg(not(unix))]
+        Ok(u64::MAX)
     }
 
     fn has(&self, transfer: TransferId, part: &Part) -> Result<bool, StoreError> {
