@@ -165,6 +165,8 @@ final class PairingModel {
             return false
         } catch CodeError.NewerVersion {
             stage = .problem(.init(title: "Not added, Bound is out of date", detail: "Update Bound on this \(deviceKind)."))
+        } catch CodeError.OlderVersion {
+            stage = .problem(.init(title: "Not added, Bound is out of date on the other device", detail: "Update Bound there."))
         } catch CodeError.ForPerson {
             log.notice("Code is for a person")
             warn(.codeForPerson)

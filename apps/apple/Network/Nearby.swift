@@ -84,11 +84,6 @@ final class Nearby {
     @ObservationIgnored var askTheirRelay: (_ person: Data) -> Void = { _ in }
     /// The same for a file for any of the owner's devices, and the owner's own relay.
     @ObservationIgnored var askOwnRelay: () -> Void = {}
-    /// The IDs of own devices with a version of Bound that doesn't know about people, as they were last met
-    /// since the app started.
-    private(set) var tooOldForPeople: Set<Data> = []
-    /// The same for files for any of the owner's devices.
-    private(set) var tooOldForAny: Set<Data> = []
     /// Whether the user lets Bound use the local network.
     private(set) var isAllowed = true
     /// Whether Wi-Fi is off and there's no other network, so that no device can be near.
@@ -528,11 +523,6 @@ final class Nearby {
         update()
     }
 
-    func note(_ device: Data, isTooOldForPeople: Bool, forAny isTooOldForAny: Bool) {
-        if tooOldForPeople.contains(device) != isTooOldForPeople { tooOldForPeople.formSymmetricDifference([device]) }
-        if tooOldForAny.contains(device) != isTooOldForAny { tooOldForAny.formSymmetricDifference([device]) }
-    }
-
     private func run(_ steps: [NearbyStep], on number: UInt64) {
         for step in steps {
             guard let session = sessions[number] else { return }
@@ -545,7 +535,6 @@ final class Nearby {
             case .ready(let device):
                 log.debug("Knows the device", .number(Int(number)), .device(device))
                 knows(.device(device), on: number)
-                note(device, isTooOldForPeople: session.connection.isOtherTooOldForPeople(), forAny: session.connection.isOtherTooOldForAny())
                 note(session.connection)
                 add(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
                 exchangePeople(on: number, session.connection)

@@ -81,7 +81,6 @@ struct RelayView: View {
     private var people: String? {
         switch model.relay.people {
         case .welcome: nil
-        case .relayTooOld: "Update your relay to get files from people"
         case .turnedOff: "This relay only takes files from your own devices"
         }
     }
@@ -92,6 +91,7 @@ struct RelayView: View {
         case .unknown: "If you deleted your identity on another device, delete it here too. If not, remove the relay, then add it again with a new code."
         case .turnedOff: "Another of your devices turned it off for this \(deviceKind)."
         case .wrongTime: "Check the date and time on this \(deviceKind)."
+        case .tooOld: "Update your relay. Then remove it here, and add it again with a new code."
         default: nil
         }
     }
@@ -214,6 +214,7 @@ private struct AddRelayView: View {
         switch error {
         case RelayCodeError.ForPairing: "This code isn't for a relay"
         case RelayCodeError.NewerVersion: "Update Bound to use this code"
+        case RelayCodeError.OlderVersion: "Update your relay, then get a new code from it"
         case RelayCodeError.Damaged: "This code is incomplete"
         default: "Not a code from a relay"
         }
@@ -239,6 +240,7 @@ private extension RelayLink.Status {
         case .refused: "Not allowed"
         case .unknown: "Doesn't know you"
         case .wrongTime: "Clock is wrong"
+        case .tooOld: "Too old"
         case .turnedOff: "Turned off"
         }
     }

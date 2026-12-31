@@ -74,6 +74,7 @@ struct FileView: View {
         case .onlyNearby where person != nil: model.nearAdvice("The relay is off for this \(deviceKind).")
         case .unknown: "Open Bound near each other."
         case .wrongTime: "Check the date and time on this \(deviceKind)."
+        case .relayTooOld where person != nil: model.nearAdvice("Their relay has to be updated.")
         case .away, .relayTooOld: "Open Bound on \(name) near this \(deviceKind). It will be sent then."
         case .noWiFi: "Turn on Wi-Fi. It will be sent when \(name) is nearby."
         case .onlyNearby where file.isForAny: "The relay is off for some of your devices. Open Bound on \(name) near this \(deviceKind)."

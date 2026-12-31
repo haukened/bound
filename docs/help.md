@@ -87,7 +87,7 @@ Bound asks a person's relay only while a file of yours is there or on its way, a
 
 Through a relay, they reach you only through your own. All of your devices ask, and the first one where you choose **Save** gets the file. The others then say where it went.
 
-**Update your relay to get files from people** means that your relay's version is older than your apps. If it says **This relay only takes files from your own devices**, whoever runs it has turned files from people off.
+If your relay's screen says **This relay only takes files from your own devices**, whoever runs it has turned files from people off.
 
 One person can't fill your relay, as each has a limited share, and at most 50 files can wait. If somebody sends too much, remove them. Their waiting files go too.
 

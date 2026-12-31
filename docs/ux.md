@@ -220,13 +220,15 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Digits typed, others answered, and none gave an answer that could be checked | Not added, another device answered, then "Show a new code, or scan it instead." On a Mac: "Show a new code, or a QR code on this Mac." | **Start again** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
+| Relay from before v0.5 | Not added, relay too old, then "Update your relay, then get a new code from it." | |
 | Clock is wrong, here or on the relay | Not added, clock is wrong, then "Check the date and time on this iPhone." | |
 | Relay doesn't accept the request | Not added, relay refused | |
 | Devices can't reach each other | Not added, My Mac not found | **Retry** |
 | Wi-Fi and Bluetooth both off or not allowed | Not added, Wi-Fi and Bluetooth off | **Settings** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
 | For any device, and none has been near this one yet | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone, then try again." | |
-| For any device, without a relay or with one that's too old for it | Not sent, no device nearby, or Not sent, update your relay. Then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
+| Relay from before v0.5 | Not sent, update your relay, or Not sent, Ana's relay is too old | |
+| For any device, without a relay | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
 | No relay, and Wi-Fi is off on this device | Not sent, Wi-Fi off, then "Turn on Wi-Fi. It will be sent when My Mac is nearby." | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
@@ -394,7 +396,7 @@ The same cards and notifications as from own devices, with "From Sam", **Decline
 
 - **Your name:** in You, above the devices. On the Mac, in Settings.
 - **"Show me to people nearby":** starts on, and is for one device: "On this iPhone" or "On this Mac". When off, this device doesn't look for people either: "People can reach you only through your relay." Own devices still see each other.
-- On the relay's screen, if it's too old: "Update your relay to get files from people". If its operator turned people off: "This relay only takes files from your own devices".
+- On the relay's screen, if its operator turned people off: "This relay only takes files from your own devices".
 
 ## Accessibility
 

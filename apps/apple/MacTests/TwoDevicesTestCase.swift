@@ -115,7 +115,7 @@ class TwoDevicesTestCase: XCTestCase {
     func saved(_ name: String) -> URL { FolderInbox.usual.appending(path: name) }
     func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: saved(name).path) }
 
-    private func clear(_ vault: Vault) async throws {
+    func clear(_ vault: Vault) async throws {
         try await vault.leave()
         FolderInbox.settings.removePersistentDomain(forName: "us.hauken.bound.\(profile!)")
         try? FileManager.default.removeItem(at: FolderInbox.usual)

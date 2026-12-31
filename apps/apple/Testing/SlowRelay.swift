@@ -17,7 +17,7 @@ final class SlowRelay: Sendable {
         var redirects: String?
         /// How many uploaded parts the relay won't know what to do with.
         var losesUploads = 0
-        /// Whether it says nothing of files for any device, as before v0.4.
+        /// Whether it knows nothing of what Bound asks for, as before v0.5.
         var isOlder = false
         var open: [ObjectIdentifier: [NWConnection]] = [:]
     }
@@ -38,7 +38,7 @@ final class SlowRelay: Sendable {
     }
 
     var address: String { "http://localhost:\(listener.port!.rawValue)" }
-    /// The paths of the parts that were asked for since the last time, such as "/v1/transfers/…/parts/1".
+    /// The paths of the parts that were asked for since the last time, such as "/v2/transfers/…/parts/1".
     var asked: [String] { state.withLock { $0.asked } }
     /// How many bytes of a part went by.
     func passed(_ part: Int) -> Int { state.withLock { $0.passed.filter { $0.key.hasSuffix("/\(part)") }.values.max() ?? 0 } }
@@ -84,9 +84,14 @@ final class SlowRelay: Sendable {
         device.start(queue: queue)
         relay.start(queue: queue)
         pass(from: device, to: relay) { [state] data in
+            if state.withLock({ $0.isOlder }), let version = data.prefix(200).firstRange(of: Data("/v2/".utf8)) {
+                var data = data
+                data[version.lowerBound + 2] = UInt8(ascii: "0")
+                return (data, 0)
+            }
             // These requests have no body, and fit in one packet.
             let line = String(decoding: data.prefix(200), as: UTF8.self).split(separator: "\r\n").first?.split(separator: " ") ?? []
-            if line.count == 3, line[0] == "PUT", line[1].contains("/parts/"), let version = data.prefix(200).firstRange(of: Data("/v1/".utf8)) {
+            if line.count == 3, line[0] == "PUT", line[1].contains("/parts/"), let version = data.prefix(200).firstRange(of: Data("/v2/".utf8)) {
                 let isLost = state.withLock { state in
                     defer { state.losesUploads = max(0, state.losesUploads - 1) }
                     return state.losesUploads > 0
@@ -106,7 +111,7 @@ final class SlowRelay: Sendable {
                 state.redirects = nil
                 return true
             }
-            guard isRedirected, let version = data.prefix(200).firstRange(of: Data("/v1/".utf8)) else { return (data, 0) }
+            guard isRedirected, let version = data.prefix(200).firstRange(of: Data("/v2/".utf8)) else { return (data, 0) }
             // The relay answers something short, and the device gets this instead.
             redirected.withLock { $0 = "HTTP/1.1 302 Found\r\nLocation: \(path)?elsewhere\r\nContent-Length: 0\r\n\r\n" }
             var changed = data
@@ -119,7 +124,6 @@ final class SlowRelay: Sendable {
                 return answer
             }
             if let instead { return (Data(instead.utf8), 0) }
-            if state.withLock({ $0.isOlder }), let older = Self.older(data) { return (older, 0) }
             guard let (path, bytes) = part.withLock({ part in
                 part?.bytes += data.count
                 return part
@@ -140,15 +144,6 @@ final class SlowRelay: Sendable {
                 return (data, Double(data.count) / state.bytesPerSecond)
             }
         }
-    }
-
-    /// The answer for an inbox without its seventh field, which has to be empty.
-    private static func older(_ answer: Data) -> Data? {
-        guard let end = answer.firstRange(of: Data("\r\n\r\n".utf8))?.upperBound, end < answer.endIndex, answer[end] == 0x87,
-              answer.suffix(3) == Data([0x82, 0x80, 0x80]) else { return nil }
-        let size = answer.distance(from: end, to: answer.endIndex)
-        let head = String(decoding: answer[..<end], as: UTF8.self).replacing("content-length: \(size)", with: "content-length: \(size - 3)")
-        return Data(head.utf8) + [0x86] + answer[(end + 1)...].dropLast(3)
     }
 
     /// `change` can keep the bytes, which ends the connection, and says how long to wait first.

@@ -422,9 +422,6 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
     func testWhatTheOwnersRelayCannotDo() async throws {
         try await useOwnRelay()
         let connection = try XCTUnwrap(model.relay.connection)
-        model.relay.carryOut([.relayTooOld], for: connection)
-        XCTAssertEqual(model.relay.people, .relayTooOld)
-        try await take("119-too-old", AnyView(NavigationStack { RelayView() }))
         model.relay.carryOut([.peopleOff], for: connection)
         XCTAssertEqual(model.relay.people, .turnedOff)
         try await take("120-people-off", AnyView(NavigationStack { RelayView() }))
@@ -433,10 +430,10 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
     /// A relay sends whoever asks to another address. Nobody goes there.
     func testRedirectsAreNotFollowed() async throws {
         let other = try OneAnswer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-        let relay = try OneAnswer("HTTP/1.1 307 Temporary Redirect\r\nLocation: \(other.address)/v1\r\nSet-Cookie: a=b\r\nContent-Length: 0\r\n\r\n")
+        let relay = try OneAnswer("HTTP/1.1 307 Temporary Redirect\r\nLocation: \(other.address)/v2\r\nSet-Cookie: a=b\r\nContent-Length: 0\r\n\r\n")
         defer { for server in [relay, other] { server.stop() } }
         setenv("BOUND_TEST_THEIR_RELAY", relay.address, 1)
-        let url = "https://theirs.example/v1/drops/1"
+        let url = "https://theirs.example/v2/drops/1"
         let request = RelayRequest(number: 1, method: "GET", url: url, proof: "proof", body: Data(), waits: 0, header: "Bound-Drop")
         for _ in 0..<2 {
             let answer = try await RelayWeb.shared.send(request)
