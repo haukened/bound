@@ -6,16 +6,11 @@ use bound_domain::{
 };
 use minicbor::{Decoder, data::Type};
 
-use crate::cbor::{
-    Malformed, SEALED_SECRET_BYTES, Writer, Written, encode, exact, expect_array, read_sealing_key, read_signature, read_verifying_key,
-};
+use crate::cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_sealing_key, read_signature, read_verifying_key};
 
 const VERSION: u8 = 2;
 const LABEL: &[u8] = b"bound/v2/log-entry";
 
-/// The largest list of entries. Every log that the rules allow is shorter: 128 entries that add or
-/// remove one of 16 devices in turn, then as many that remove one of 32.
-pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 /// The largest entry accepted.
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
 /// The longest encrypted name or relay address. Real ones are at most 284 bytes.
@@ -249,7 +244,7 @@ fn read_recovery(d: &mut Decoder) -> Result<RecoveryKeys, Malformed> {
 /// One or more owner secrets, sealed together for the recovery key.
 fn read_all_secrets(d: &mut Decoder) -> Result<Vec<u8>, Malformed> {
     let sealed = d.bytes()?;
-    let more = sealed.len().checked_sub(SEALED_SECRET_BYTES).ok_or(Malformed::Invalid)?;
+    let more = sealed.len().checked_sub(SealedSecret::BYTES).ok_or(Malformed::Invalid)?;
     if more.is_multiple_of(32) { Ok(sealed.to_vec()) } else { Err(Malformed::Invalid) }
 }
 
@@ -260,7 +255,7 @@ fn read_sealed_secrets(d: &mut Decoder) -> Result<Vec<SealedSecret>, Malformed> 
     for _ in 0..count {
         expect_array(d, 2)?;
         let secret = SealedSecret { to: read_signer(d)?, sealed: d.bytes()?.to_vec() };
-        if secret.sealed.len() != SEALED_SECRET_BYTES {
+        if secret.sealed.len() != SealedSecret::BYTES {
             return Err(Malformed::Invalid);
         }
         secrets.push(secret);

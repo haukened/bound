@@ -95,6 +95,11 @@ fn next(log: &IdentityLog, mut change: Change, by: &[By]) -> Entry {
     {
         *sealed_secrets = log.readers_without(device).map(|to| SealedSecret { to, sealed: vec![9; 1201] }).collect();
     }
+    if let Change::ReplaceRecoveryKey { sealed_secrets, .. } = &mut change
+        && sealed_secrets.is_empty()
+    {
+        *sealed_secrets = vec![8; 1201 + 32 * log.secret_number(log.entries().len())];
+    }
     let sequence = log.entries().len() as u64;
     sign(EntryContent { sequence, previous: log.head(), claimed_time: 1_800_000_000 + sequence, change }, by)
 }
@@ -120,7 +125,7 @@ fn restrict(n: u8) -> Change {
     Change::SetPolicy { device: device(n).id(), policy: Policy { may_use_relay: false, ..Policy::UNRESTRICTED } }
 }
 fn replace_recovery() -> Change {
-    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; 1201] }
+    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![] }
 }
 
 /// Device 1, plus each step in turn.
@@ -273,6 +278,76 @@ fn a_removed_device_needs_new_keys_to_return() {
         rejects(&log, Change::Enroll { device: back, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)], RejectedEntry::KeyReused);
     }
     with(&log, enroll(3), &[Dev(1), Dev(3)]);
+}
+
+#[test]
+fn sealed_secrets_have_the_length_for_their_number() {
+    let log = with(&two_devices(), revoke(2), &[Dev(1)]);
+    for length in [0, 1200, 1201, 1201 + 31, 1201 + 64, 40_000] {
+        let change = Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; length] };
+        let mut content = next(&log, replace_recovery(), &[]).content().clone();
+        content.change = change;
+        let entry = sign(content, &[Dev(1), Rec(REC), New(NEW_REC)]);
+        assert_eq!(log.clone().append(entry), Err(RejectedEntry::WrongSecrets), "{length}");
+    }
+    with(&log, replace_recovery(), &[Dev(1), Rec(REC), New(NEW_REC)]);
+
+    for length in [0, 1200, 1202] {
+        let sealed_secrets = log.readers_without(&device(1).id()).map(|to| SealedSecret { to, sealed: vec![9; length] }).collect();
+        rejects(&log, Change::Revoke { device: device(1).id(), sealed_secrets }, &[Rec(REC)], RejectedEntry::WrongSecrets);
+    }
+    let mut first = create(1).content().clone();
+    let Change::Create { sealed_secrets, .. } = &mut first.change else { panic!() };
+    sealed_secrets.extend([8; 32]);
+    assert_eq!(IdentityLog::start(sign(first, &[Dev(1), Rec(REC)])), Err(RejectedEntry::WrongSecrets));
+}
+
+/// Otherwise somebody could fill a log up to its limit in bytes, and the owner couldn't remove them.
+#[test]
+fn every_log_that_the_rules_allow_has_room() {
+    // Each kind of entry at its largest. The recovery key's signatures take a little less than
+    // a device's.
+    let signed = |change, signatures: usize| {
+        let content = EntryContent { sequence: 255, previous: EntryHash::NONE, claimed_time: u64::MAX, change };
+        let signed = Signed { by: Signer::Device(device(1).id()), signature: sign_with(1, b"") };
+        let entry = UnsignedEntry::new(content).with_signatures(vec![signed; signatures]);
+        let encoded = encode_entry(&entry).len();
+        assert!(encoded <= entry.size() && entry.size() < encoded + 64 && encoded <= MAX_ENTRY_BYTES, "{encoded}");
+        entry.size()
+    };
+    let largest = || Device { sealed_name: vec![1; 512], ..device(1) };
+    let secret = |n| SealedSecret { to: Signer::Device(device(n).id()), sealed: vec![9; 1201] };
+    let first = signed(Change::Create { device: largest(), recovery: recovery(REC), sealed_secrets: vec![8; 1201] }, 3);
+    let addition = signed(Change::Enroll { device: largest(), policy: Policy::UNRESTRICTED }, 3);
+    // From this many devices to one less. That leaves as many readers, with the recovery key.
+    let removal: Vec<_> = (0..=32).map(|n| signed(Change::Revoke { device: device(1).id(), sealed_secrets: vec![secret(2); n] }, 1)).collect();
+    let relay = signed(Change::SetRelay { sealed_relay: Some(vec![1; 512]) }, 1);
+
+    // The largest log for each number of devices, whoever signs. Every entry could
+    // replace the recovery key after as many removals as there are entries before it, so real ones are smaller.
+    let mut largest: Vec<Option<usize>> = vec![None; 33];
+    largest[1] = Some(first);
+    for removed in 0..MAX_LOG_ENTRIES - 1 {
+        let replaced = signed(Change::ReplaceRecoveryKey { recovery: recovery(REC), sealed_secrets: vec![8; 1201 + 32 * removed] }, 3);
+        largest = (0..=32)
+            .map(|devices: usize| {
+                let added = devices.checked_sub(1).and_then(|before| largest[before]).map(|size| size + addition);
+                let removed = largest.get(devices + 1).copied().flatten().map(|size| size + removal[devices + 1]);
+                let same = largest[devices].map(|size| size + replaced.max(relay));
+                added.max(removed).max(same)
+            })
+            .collect();
+    }
+    let largest = largest.into_iter().flatten().max().unwrap();
+    assert!(largest < MAX_LOG_BYTES, "{largest}");
+    println!("The largest log takes {largest} bytes.");
+}
+
+#[test]
+fn a_log_that_gets_too_long_is_refused() {
+    // Not one that can be decoded, as it only allows short names.
+    let long = Device { sealed_name: vec![1; MAX_LOG_BYTES], ..device(3) };
+    rejects(&two_devices(), Change::Enroll { device: long, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)], RejectedEntry::Full);
 }
 
 #[test]
@@ -469,6 +544,12 @@ fn shared_vectors_match() {
     let approved = next(&base, enroll(3), &[]).content().clone();
     let unproved = sign_only(approved.clone(), &[Dev(1), Dev(3)]);
     let other_key = sign_only(approved, &[Dev(1), Dev(3), Own(4)]);
+    let fewer = with(&base, revoke(2), &[Dev(1)]);
+    let replaced = |log: &IdentityLog, length| {
+        let change = Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; length] };
+        next(log, change, &[Dev(1), Rec(REC), New(NEW_REC)])
+    };
+    let (too_few, too_many) = (replaced(&fewer, 1201), replaced(&base, 1201 + 32));
     let half = Device { agreement_key: sealing_from(10, 7), ..device(3) };
     let half = next(&base, Change::Enroll { device: half, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)]);
     let forged = next(&base, revoke(2), &[Rec(NEW_REC)]);
@@ -502,6 +583,8 @@ fn shared_vectors_match() {
         ("two entries swapped", swapped),
         ("a device adds a 17th", one_more(Dev(1))),
         ("the recovery key adds a 17th", one_more(Rec(REC))),
+        ("new recovery key without the secret of a removal", add(&fewer, too_few)),
+        ("new recovery key with a secret too many", add(&base, too_many)),
         ("removal whose secrets are a byte short", add(&base, short)),
     ];
     let mut cases = logs.map(|(name, entries)| (name, encode_log(&entries))).to_vec();

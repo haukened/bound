@@ -2,12 +2,13 @@
 use alloc::{string::String, vec::Vec};
 
 use bound_domain::{
-    DeviceId, DeviceName, DropAt, DropSeed, Entry, EntryHash, Fallback, IdentityLog, NearbyKey, Number, NumberedKey, Signature, SignedFallback,
+    DeviceId, DeviceName, DropAt, DropSeed, Entry, EntryHash, Fallback, IdentityLog, NearbyKey, Number, NumberedKey, SealedSecret, Signature,
+    SignedFallback,
 };
 use minicbor::{Decoder, data::Type};
 
 use crate::{
-    cbor::{Malformed, SEALED_SECRET_BYTES, Writer, Written, encode, exact, expect_array, read_name, read_sealing_key, read_signature},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_name, read_sealing_key, read_signature},
     decode_log, encode_log,
     padding::{pad, unpad},
     prekeys::{UnsignedPrekeys, decode_prekeys, encode_prekeys},
@@ -200,7 +201,7 @@ pub fn decode_sealed_note(bytes: &[u8]) -> Result<SealedNote, Malformed> {
     if length != Some(3) {
         return Err(Malformed::Invalid);
     }
-    let keys = read_up_to(d, MAX_READERS, |d| Ok(exact::<SEALED_SECRET_BYTES>(d.bytes()?)?.to_vec()))?;
+    let keys = read_up_to(d, MAX_READERS, |d| Ok(exact::<{ SealedSecret::BYTES }>(d.bytes()?)?.to_vec()))?;
     let note = SealedNote { keys, ciphertext: d.bytes()?.into() };
     let padded = note.ciphertext.len().checked_sub(16).ok_or(Malformed::Invalid)?;
     if note.keys.len() != SealedNote::keys_for(note.keys.len()) || padded == 0 || !padded.is_multiple_of(PADDING) {

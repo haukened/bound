@@ -33,7 +33,7 @@ All structures are deterministic CBOR. Signatures are ML-DSA-65 over a purpose l
 | Header of a request to a relay | 0.3 KB | 4.8 KB | 5.5 KB |
 | First message after a QR code | 0.2 KB | 1.3 KB | 4 KiB, as before |
 
-- **A log has at most 256 entries,** before 1,024, and 8 MiB. That's room for every log that the rules allow, so nobody can fill a relay's limit in bytes to stop a removal. With 1,024, a relay would have to take 32 MiB from anyone. 128 changes by devices are enough for a lifetime of adding and removing.
+- **A log has at most 256 entries,** before 1,024, and 8 MiB. Every length in it is fixed or limited, so the largest log that the other rules allow is 7.2 MB. So nobody can fill it up in bytes to stop a removal. With 1,024, a relay would have to take 32 MiB from anyone. 128 changes by devices are enough for a lifetime of adding and removing.
 - **A list of people** has room for 250 people with three devices each. With more, the longest logs are left out, as before, and up to 500 still fit. Devices then get those logs from notes.
 - **Every request to a relay has one signature in one header.** nginx and Apache accept 8 KB for a header unless told otherwise, so nothing has to be moved into the body. That matters for uploads in the background, which are prepared in advance.
 - **Prekeys stay at 100.** Fewer would save 60 KB a week for each pair of devices, and run out sooner.
@@ -59,7 +59,7 @@ Rules for accepting a log:
 6. A device with any restriction can't sign log entries that change devices, policy or the relay. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
 
-**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 256 entries. From entry 128 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
+**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 256 entries and 8 MiB. From entry 128 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
 
 **Devices.** At most 16 at once, or 32 if the recovery key signs, so that a thief who filled the list can't keep the owner out. A removal holds a sealed secret for each device that stays, so without a limit it might not fit in an entry.
 
@@ -96,7 +96,7 @@ So whoever adds a device has its signing key, which its ID stands for, and nobod
 
 **Owner secrets** are 32 random bytes shared by all the owner's devices. The first is made with the identity, and a new one whenever a device is removed.
 
-- **Who gets them:** a revoke entry holds the new secret for every device that remains, in order of their IDs, and then for the recovery key (reader null). Any other list is rejected, so no device is left out by mistake. Create holds the first secret for the recovery key, and a replacement holds all of them for the new one. A new device gets them while [enrolling](#enrollment).
+- **Who gets them:** a revoke entry holds the new secret for every device that remains, in order of their IDs, and then for the recovery key (reader null). Any other list is rejected, so no device is left out by mistake. Create holds the first secret for the recovery key, and a replacement holds all of them for the new one: 1,201 bytes, and 32 more for each removal before it. A log with any other length is refused. A new device gets them while [enrolling](#enrollment).
 - **How they're sealed:** HPKE as for [file keys](#wrapping-the-file-key), in base mode to the reader's agreement key, with `info` `bound/v2/owner-secrets`. The result is the 1,153-byte key share, then the ciphertext of one or more secrets, oldest first. In a revoke entry that's one secret, 1,201 bytes, and any other length is rejected.
 - **If one can't be opened,** a device still follows the log and puts random bytes in the secret's place. So does the recovery key. Otherwise a thief could sign a removal that holds rubbish, and devices would never hear that the thief was removed. The next removal brings everyone a good secret.
 - **What comes from them:** HKDF-SHA256 with an empty salt gives the discovery key (`bound/v2/discovery`) and the log key (`bound/v2/log`), 32 bytes each.

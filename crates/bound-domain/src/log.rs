@@ -1,9 +1,13 @@
 use alloc::{collections::BTreeMap, collections::BTreeSet, vec::Vec};
 
-use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, RecoveryKeys, Signer, VerifyingKey, entry::KeyHash, new_device_to_sign};
+use crate::{
+    Change, Device, DeviceId, Entry, EntryHash, Policy, RecoveryKeys, SealedSecret, Signer, VerifyingKey, entry::KeyHash, new_device_to_sign,
+};
 
 /// The most entries in a log.
 pub const MAX_LOG_ENTRIES: usize = 256;
+/// The most bytes in a log. Every log that the other rules allow is shorter, so this never stops a removal.
+pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 /// From here on, devices can only remove devices and replace the recovery key, so that a device
 /// can't fill the log to keep itself from being removed.
 const LAST_ORDINARY_ENTRY: usize = MAX_LOG_ENTRIES / 2;
@@ -42,6 +46,8 @@ pub enum RejectedEntry {
     TooManyDevices,
     /// A new secret isn't encrypted for exactly the devices that remain and the recovery key.
     WrongReaders,
+    /// Sealed secrets don't have the length that belongs there.
+    WrongSecrets,
 }
 
 /// Why a whole log was rejected.
@@ -104,7 +110,7 @@ impl IdentityLog {
 
     fn start_with(first: Entry, check_signatures: CheckSignatures) -> Result<Self, RejectedEntry> {
         let content = first.content();
-        let Change::Create { device, recovery, .. } = &content.change else {
+        let Change::Create { device, recovery, sealed_secrets } = &content.change else {
             return Err(RejectedEntry::MisplacedCreate);
         };
         if content.sequence != 0 {
@@ -117,6 +123,9 @@ impl IdentityLog {
             Self { devices: BTreeMap::new(), recovery: recovery.clone(), used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
         log.claim_keys(&recovery.keys())?;
         log.claim_keys(&device.keys())?;
+        if sealed_secrets.len() != SealedSecret::BYTES {
+            return Err(RejectedEntry::WrongSecrets);
+        }
         let [admin, proof] = newcomer(device);
         check_signatures(&first, &[admin, proof, (Signer::Recovery, recovery.signing_key.clone())])?;
         log.add_device(device, Policy::UNRESTRICTED, content.claimed_time);
@@ -144,6 +153,9 @@ impl IdentityLog {
         let content = entry.content();
         let may_use_the_rest = entry.is_recovery_signed() || matches!(content.change, Change::Revoke { .. });
         if self.entries.len() >= if may_use_the_rest { MAX_LOG_ENTRIES } else { LAST_ORDINARY_ENTRY } {
+            return Err(RejectedEntry::Full);
+        }
+        if self.entries.iter().map(Entry::size).sum::<usize>() + entry.size() > MAX_LOG_BYTES {
             return Err(RejectedEntry::Full);
         }
         if content.sequence != self.entries.len() as u64 {
@@ -174,6 +186,9 @@ impl IdentityLog {
                 if !sealed_secrets.iter().map(|s| s.to).eq(self.readers_without(device)) {
                     return Err(RejectedEntry::WrongReaders);
                 }
+                if sealed_secrets.iter().any(|s| s.sealed.len() != SealedSecret::BYTES) {
+                    return Err(RejectedEntry::WrongSecrets);
+                }
                 check_signatures(&entry, &[approver])?;
                 if let Some(record) = self.devices.get_mut(device) {
                     record.active = false;
@@ -187,10 +202,14 @@ impl IdentityLog {
                     record.policy = *policy;
                 }
             }
-            Change::ReplaceRecoveryKey { recovery, .. } => {
+            Change::ReplaceRecoveryKey { recovery, sealed_secrets } => {
                 let approver = entry.signatures().iter().map(|s| s.by).find(|by| matches!(by, Signer::Device(_)));
                 let approver = self.may_sign(approver.ok_or(RejectedEntry::WrongSigners)?, false)?;
                 self.check_unused(&recovery.keys())?;
+                // The first secret, and one from each removal.
+                if sealed_secrets.len() != SealedSecret::BYTES + 32 * self.secret_number(self.entries.len()) {
+                    return Err(RejectedEntry::WrongSecrets);
+                }
                 // Otherwise someone could pass off another person's recovery key as theirs.
                 let (old, new) = ((Signer::Recovery, self.recovery.signing_key.clone()), (Signer::NewRecovery, recovery.signing_key.clone()));
                 check_signatures(&entry, &[approver, old, new])?;

@@ -98,6 +98,12 @@ pub struct SealedSecret {
     pub sealed: Vec<u8>,
 }
 
+impl SealedSecret {
+    /// How long a sealed secret of 32 bytes is: a key share of ML-KEM-768 and one of P-256, the secret and a
+    /// tag. More secrets sealed together take 32 bytes each.
+    pub const BYTES: usize = 1088 + 65 + 32 + 16;
+}
+
 /// What an entry changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -216,6 +222,14 @@ impl Entry {
     /// The signatures.
     pub fn signatures(&self) -> &[Signed] {
         &self.signatures
+    }
+
+    /// How much room the entry takes in a log. Its encoding is never longer than this, and only a little
+    /// shorter.
+    pub fn size(&self) -> usize {
+        // A signature comes with its signer's ID, and both with their lengths.
+        const SIGNED: usize = Signature::BYTES + 32 + 8;
+        self.signed_bytes.len() + self.signatures.len() * SIGNED
     }
 
     /// The hash that the next entry must name.

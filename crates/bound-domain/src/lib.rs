@@ -24,7 +24,7 @@ pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, Reco
 pub use folder::{Folder, FolderItem, ItemKind, MAX_FOLDER_ITEMS, MAX_FOLDER_LEVELS, MAX_ITEM_NAME_BYTES, MAX_ITEM_PATH_BYTES, RefusedFolder};
 pub use histories::Histories;
 pub use keys::{CodeKey, DeviceId, EntryHash, InvalidKey, NotASignature, SealingKey, Signature, VerifyingKey};
-pub use log::{DeviceRecord, IdentityLog, MAX_DEVICES, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};
+pub use log::{DeviceRecord, IdentityLog, MAX_DEVICES, MAX_LOG_BYTES, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};
 pub use names::without_invisible;
 pub use pairing::{
     Address, DeviceCode, Invitation, Network, NotANetwork, NotAnAddress, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses,

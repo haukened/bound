@@ -24,10 +24,6 @@ impl From<minicbor::decode::Error> for Malformed {
     }
 }
 
-/// A secret of 32 bytes, encrypted for one device: a key share of ML-KEM-768 and one of P-256, the secret
-/// and a tag.
-pub(crate) const SEALED_SECRET_BYTES: usize = 1088 + 65 + 32 + 16;
-
 pub(crate) type Writer<'a> = Encoder<&'a mut Vec<u8>>;
 pub(crate) type Written = Result<(), minicbor::encode::Error<Infallible>>;
 

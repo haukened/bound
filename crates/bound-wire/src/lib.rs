@@ -27,13 +27,14 @@ mod relay;
 mod sync;
 mod transfer;
 
+pub use bound_domain::MAX_LOG_BYTES;
 pub use bound_domain::MAX_LOG_ENTRIES;
 pub use cbor::Malformed;
 pub use enrollment::{EnrollmentMessage, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment};
 pub use folder::{FOLDER_MEDIA_TYPE, FolderChanged, FolderPacker, PackStep, PackedFile, PackedFolder, read_folder};
 pub use frame::{Frame, FrameReader, TooLong, write_frame};
 pub use header::{read_header, write_header};
-pub use log::{MAX_ENTRY_BYTES, MAX_LOG_BYTES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
+pub use log::{MAX_ENTRY_BYTES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
 pub use note::{
     MAX_NOTE_BYTES, MAX_NOTE_CONTENTS_BYTES, MAX_NOTE_LOG_BYTES, NoteContents, SealedNote, SignedPrekeys, decode_note_contents, decode_sealed_note,
     decode_signed_note, encode_note_contents, encode_sealed_note, encode_signed_note, fallback_to_sign, log_for_note, note_to_sign, pad_note,

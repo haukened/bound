@@ -135,7 +135,7 @@ pub fn replace_recovery_key(
     claimed_time: u64,
     rng: &mut impl CryptoRng,
 ) -> Result<(PendingChange, RecoveryKey), Refused> {
-    if current.public()? != *log.recovery() {
+    if current.public()? != *log.recovery() || secrets.len() != log.secret_number(log.entries().len()) + 1 {
         return Err(Refused);
     }
     let new = RecoveryKey::new(rng);

@@ -152,6 +152,8 @@ fn a_replaced_recovery_key_opens_and_changes_nothing() {
     let mut owner = Owner::with_mac();
     owner.remove(PHONE, MAC);
     let old = owner.recovery.clone();
+    let fewer = &owner.secrets[1..];
+    assert!(replace_recovery_key(&owner.log, id(PHONE), &old, fewer, 400, &mut rng()).is_err(), "a secret is missing");
     let (pending, new) = replace_recovery_key(&owner.log, id(PHONE), &old, &owner.secrets, 400, &mut rng()).unwrap();
     owner.log = finish(pending, PHONE).unwrap();
     owner.recovery = new;

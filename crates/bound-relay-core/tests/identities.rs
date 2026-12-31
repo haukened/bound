@@ -170,8 +170,9 @@ fn a_thief_cant_fill_the_log() {
 
     // Room for removals that hold more than they should doesn't exist.
     let sealed_secrets = log.readers_without(&id(3)).map(|to| SealedSecret { to, sealed: vec![9; 1202] }).collect();
-    let large = and(&log, Change::Revoke { device: id(3), sealed_secrets }, &[Some(2)]);
-    assert_eq!(relay.add_entries(log.id(), &entries(&large, log.entries().len())), Err(Refusal::Malformed));
+    let large = entry(Some(&log), Change::Revoke { device: id(3), sealed_secrets }, &[Some(2)]);
+    let large = encode_log_entries(&LogEntries { first: log.entries().len() as u64, is_last: true, entries: vec![large] });
+    assert_eq!(relay.add_entries(log.id(), &large), Err(Refusal::Malformed));
     // Another identity's log is refused before its signatures are checked.
     assert_eq!(relay.add_entries(log.id(), &entries(&started(40), 0)), Err(Refusal::Malformed));
 }

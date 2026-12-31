@@ -1,12 +1,11 @@
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceName, Entry, KeyProtection, NewDevice, OwnerSecret, Signature};
+use bound_domain::{DeviceName, Entry, KeyProtection, MAX_LOG_BYTES, NewDevice, OwnerSecret, Signature};
 use minicbor::Decoder;
 
 use crate::{
     cbor::{Malformed, encode, exact, read_name, read_sealing_key, read_signature, read_verifying_key},
     decode_entry, decode_log, encode_entry, encode_log,
-    log::MAX_LOG_BYTES,
 };
 
 /// The largest message accepted, before encryption. It must hold a whole log and an entry.
