@@ -9,6 +9,7 @@ import Foundation
 final class StreamConnections: NSObject {
     /// `Connections` counts from 1 and never gets this far, so both can serve one session.
     static let firstNumber: UInt64 = 1 << 32
+    static func isOne(_ number: UInt64) -> Bool { number >= firstNumber }
     /// Fewer than the core takes, so that strangers on Bluetooth leave room for Wi-Fi.
     static let most = 4
     static let mostRead = 4096

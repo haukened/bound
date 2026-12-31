@@ -130,6 +130,8 @@ private final class TableLink: PairingCarrier {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.handle(event) } }
     }
 
+    func lookAround() async -> Surroundings { Surroundings(names: Set(table.listening.keys)) }
+
     func listen(as name: String, bluetooth service: Data?) {
         self.name = name
         table.listening[name] = self

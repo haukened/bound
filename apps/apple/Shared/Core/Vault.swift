@@ -439,7 +439,7 @@ actor Vault: NearbyStorage, RelayStorage {
         // macOS and the updater keep theirs in the same place.
         let own = [
             FolderInbox.Setting.folder, FolderInbox.Setting.savesAutomatically, FolderInbox.Setting.isChosen, FolderInbox.Setting.saved,
-            Lifetime.setting, ShownToPeople.setting, Notices.setting, farewellsKey,
+            Lifetime.setting, ShownToPeople.setting, Notices.setting, farewellsKey, WrongCodes.setting,
         ]
         for key in own { FolderInbox.settings.removeObject(forKey: key) }
         #endif

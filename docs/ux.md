@@ -191,6 +191,8 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
 | Wrong code typed | [Full-screen warning](#codes-that-are-wrong-or-used-twice) | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
+| Digits typed, others answered, and none gave an answer that could be checked | Not added, another device answered, then "Show a new code, or scan it instead." On a Mac: "Show a new code, or a QR code on this Mac." | **Start again** |
+| Five wrong answers to typed codes within an hour | Not added, too many wrong codes, then "Scan the code instead, or try again in an hour." On a Mac: "Show a QR code instead, or try again in an hour." | **Scan the code**, on a Mac **Show a QR code** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
 | Clock is wrong, here or on the relay | Not added, clock is wrong, then "Check the date and time on this iPhone." | |
@@ -296,6 +298,7 @@ From v0.3, all of these fill the screen in `warning`, for devices and people ali
 | For a device, scanned to add a person | "This code adds a device" | "It's only for your own devices. Nothing was added." |
 | For a person, scanned to add a device | "This code adds a person" | "Nothing was added." |
 | Wrong 8 digits | "Wrong code" | "Check that you're both adding the same thing. Nothing was added." |
+| Wrong 8 digits, while another device nearby showed a code that begins the same | "Wrong code" | "Another device nearby answered. Type the code again." |
 
 Codes that aren't Bound's are still ignored by the camera, and expired ones still say "Not added, code expired".
 

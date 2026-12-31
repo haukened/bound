@@ -17,6 +17,11 @@ final class OtherDevice {
     /// Whether it leaves at the worst moment, when the app has saved a person and this device hasn't.
     var leavesBeforeSaving = false
 
+    /// Whether it says nothing after its first message, though it's there.
+    var isSilent = false
+    /// How many connections for adding there were.
+    private(set) var connections = 0
+
     private let keys: [P256.Signing.PrivateKey]
     private let agreement = P256.KeyAgreement.PrivateKey()
     private let store: BoundStore
@@ -66,9 +71,10 @@ final class OtherDevice {
 
     func call(themselves name: String) throws { try identity!.setOwnName(store: store, signer: Signer(key: keys[0]), name: name) }
 
-    /// Shows a typed code for adding a person, and returns it.
-    func showDigitsToPerson() throws -> String {
-        let pairing = try Pairing.showDigits(party: person())
+    /// Shows a typed code for adding a person, and returns it. With `beginning`, the code begins with that.
+    func showDigitsToPerson(beginning: String = "") throws -> String {
+        var pairing = try Pairing.showDigits(party: person())
+        while !pairing.digits()!.hasPrefix(beginning) { pairing = try Pairing.showDigits(party: person()) }
         try listen(for: pairing)
         return pairing.digits()!
     }
@@ -84,7 +90,7 @@ final class OtherDevice {
     func codeForDevice() throws -> String { try Pairing.showCode(party: .existing(identity: identity!)).codeText(addresses: [])! }
 
     /// Uses the digits or the QR code that the app shows for adding a person.
-    func type(_ digits: String) throws { try find(with: Pairing.typed(party: person(), digits: digits)) }
+    func type(_ digits: String) throws { try find(with: Pairing.typed(party: person(), digits: digits, count: Count(), before: nil)) }
     func scan(_ text: String) throws { try find(with: Pairing.scanned(party: person(), text: text)) }
 
     /// Answers the question it was asked, after waiting.
@@ -173,13 +179,13 @@ final class OtherDevice {
     /// Adds whoever uses the app. `sign` and `save` do that device's part.
     func add(_ other: PairingParty, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: person())
-        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!), sign: sign, save: save)
+        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!, count: Count(), before: nil), sign: sign, save: save)
     }
 
     /// Adds a new device without a network in between. `sign` and `save` do that device's part.
     func add(_ keys: DeviceKeys, named name: String, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: PairingParty.existing(identity: identity!))
-        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!), sign: sign, save: save)
+        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!, count: Count(), before: nil), sign: sign, save: save)
     }
 
     private func connect(_ mine: Pairing, with theirs: Pairing, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
@@ -401,7 +407,10 @@ final class OtherDevice {
         guard let pairing else { return }
         switch event {
         case .listening, .connection(.notAllowed): break
-        case .connection(.opened(let connection)): run(pairing.opened(connection: connection))
+        case .connection(.opened(let connection)):
+            connections += 1
+            run(pairing.opened(connection: connection))
+        case .connection(.received) where isSilent: break
         case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes))
         case .connection(.closed(let connection)): pairing.closed(connection: connection)
         }
@@ -451,6 +460,13 @@ private final class Signer: DeviceSigner {
     let key: P256.Signing.PrivateKey
     init(key: P256.Signing.PrivateKey) { self.key = key }
     func sign(message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
+}
+
+/// No test has this device type a wrong code.
+private final class Count: WrongCodeCount {
+    func kept() -> Data { Data() }
+    func keep(count: Data) {}
+    func uptime() -> Uptime { Uptime(restart: "", seconds: 0) }
 }
 
 private final class Patient: SealingProgress {

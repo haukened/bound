@@ -117,6 +117,102 @@ final class PeopleTests: TwoDevicesTestCase {
         XCTAssertEqual(identity.devices().count, 2)
     }
 
+    func testAnotherDeviceNearbyAnswersFirst() async throws {
+        let sam = try OtherDevice(person: "Sam", makePairingLink: table.makeLink), eve = try OtherDevice(person: "Eve", makePairingLink: table.makeLink)
+        defer { sam.stop(); eve.stop() }
+        let digits = try sam.showDigitsToPerson()
+        _ = try eve.showDigitsToPerson(beginning: String(digits.prefix(2)))
+
+        // Whoever says nothing is passed over.
+        eve.isSilent = true
+        try await startAdding(.type)
+        pairing.typed(digits)
+        try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
+        XCTAssertNil(eve.askedAbout)
+        XCTAssertNil(eve.ending)
+        XCTAssertEqual(WrongCodes().kept(), Data(), "a right answer")
+        model.stopPairing()
+
+        // An answer that's wrong ends it. The next time, the other comes first.
+        eve.isSilent = false
+        sam.isSilent = true
+        let again = try sam.showDigitsToPerson()
+        _ = try eve.showDigitsToPerson(beginning: String(again.prefix(2)))
+        model.addPerson()
+        pairing.start(.type)
+        pairing.typed(again)
+        try await wait(for: "the warning") { self.pairing.stage == .warning(.wrongCodeOthersNear) }
+        XCTAssertEqual(eve.ending, .wrongCode)
+        XCTAssertEqual(WrongCodes().kept().count, 32)
+        try await take("79-others-near", adding)
+        sam.isSilent = false
+        pairing.start(pairing.entry)
+        pairing.typed(again)
+        try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
+        XCTAssertEqual(names, [])
+    }
+
+    func testFiveWrongCodesLeaveOnlyTheQRCode() async throws {
+        let sam = try OtherDevice(person: "Sam", makePairingLink: table.makeLink)
+        defer { sam.stop() }
+        try await startAdding(.type)
+        for _ in 0..<5 {
+            let digits = try sam.showDigitsToPerson()
+            pairing.start(.type)
+            pairing.typed(digits.dropLast() + (digits.last == "0" ? "1" : "0"))
+            try await wait(for: "the warning") { self.pairing.stage == .warning(.wrongCode) }
+        }
+        // A right one doesn't help now, not even after Bound was closed.
+        try await restart()
+        model.addPerson()
+        pairing.start(.type)
+        pairing.typed(try sam.showDigitsToPerson())
+        try await wait(for: "the end") { self.pairing.stage == .ended(.tooManyWrongCodes) }
+        XCTAssertNil(sam.askedAbout)
+        try await take("79-too-many", adding)
+
+        pairing.start(.showCode)
+        try await wait(for: "the code") { self.pairing.code != nil }
+        try sam.scan(pairing.code!.text)
+        try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
+        model.stopPairing()
+
+        // An hour later. The count says how long after the restart it was, and nobody can wait for that here.
+        var count = WrongCodes().kept()
+        for start in stride(from: count.startIndex, to: count.endIndex, by: 32) {
+            var uptime = count[start + 16..<start + 24].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            try XCTSkipIf(uptime < 3700, "This Mac just started.")
+            uptime -= 3600
+            count.replaceSubrange(start + 16..<start + 24, with: (0..<8).map { UInt8(truncatingIfNeeded: uptime >> (56 - 8 * $0)) })
+        }
+        WrongCodes().keep(count: count)
+        model.addPerson()
+        pairing.start(.type)
+        pairing.typed(try sam.showDigitsToPerson())
+        try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
+    }
+
+    func testDigitsBeginUnlikeOthersNearby() async throws {
+        let others = try (0..<98).map { number in
+            let link = table.makeLink { _ in }
+            try link.listen(as: String(format: "%02d", number) + "-somebody", bluetooth: nil)
+            return link
+        }
+        defer { others.forEach { $0.stop() } }
+        try await startAdding(.showDigits)
+        for _ in 0..<5 {
+            pairing.start(.showDigits)
+            try await wait(for: "the digits") { self.pairing.digits != nil }
+            XCTAssertTrue(["98", "99"].contains(pairing.digits!.prefix(2)), pairing.digits!)
+        }
+    }
+
+    func testARestartIsTold() {
+        XCTAssertFalse(restartMark.isEmpty)
+        XCTAssertEqual(WrongCodes().uptime().restart, restartMark)
+        XCTAssertGreaterThanOrEqual(Double(WrongCodes().uptime().seconds) + 1, ProcessInfo.processInfo.systemUptime)
+    }
+
     func testBothDevicesHaveTheSamePeople() async throws {
         let sam = try await addSam()
         try await wait(for: "the phone to have them") { self.phone.people?.people.map(\.name) == ["Sam"] }

@@ -52,9 +52,10 @@ struct PairingView: View {
             Screen(title(for: ending)) {
                 if let detail = detail(for: ending) { Text(detail) }
             } buttons: {
-                if ending != .unfinished || isPerson { startAgain }
+                if ending == .tooManyWrongCodes { withoutTyping } else if ending != .unfinished || isPerson { startAgain }
                 close
             }
+            .onAppear { AccessibilityNotification.ScreenChanged().post() }
         case .problem(let problem, let opensSettings):
             Screen(problem.title) {
                 if let detail = problem.detail { Text(detail) }
@@ -131,6 +132,15 @@ struct PairingView: View {
         Button("Enter a code") { pairing.start(.type) }.buttonStyle(.boundSoft)
     }
 
+    /// What still works when no typed code does.
+    private var withoutTyping: some View {
+        #if os(iOS)
+        Button("Scan the code") { pairing.start(.scan) }.buttonStyle(.boundMain)
+        #else
+        Button("Show a QR code") { pairing.start(.showCode) }.buttonStyle(.boundMain).keyboardShortcut(.defaultAction)
+        #endif
+    }
+
     private var cancel: some View {
         Button("Cancel") { model.stopPairing() }.buttonStyle(.boundSoft).keyboardShortcut(.cancelAction)
     }
@@ -151,8 +161,10 @@ struct PairingView: View {
         case .yourself: "Not added, that's you"
         case .tooManyPeople: "Not added, 500 people at most"
         case .twoHistories: "Not added, their devices changed twice"
-        // The last two are warnings.
-        case .cancelled, .failed, .wrongCode, .codeUsedTwice: "Not added"
+        case .anotherAnswered: "Not added, another device answered"
+        case .tooManyWrongCodes: "Not added, too many wrong codes"
+        // The last three are warnings.
+        case .cancelled, .failed, .wrongCode, .wrongCodeOthersNear, .codeUsedTwice: "Not added"
         }
     }
 
@@ -162,6 +174,14 @@ struct PairingView: View {
         case .unfinished: "Remove \(pairing.name ?? "the device"), then add it again."
         case .tooManyPeople: "Remove somebody first."
         case .twoHistories: "They have to settle it in Bound."
+        // A Mac has no camera to scan with, but it can show a code to scan.
+        #if os(iOS)
+        case .anotherAnswered: "Show a new code, or scan it instead."
+        case .tooManyWrongCodes: "Scan the code instead, or try again in an hour."
+        #else
+        case .anotherAnswered: "Show a new code, or a QR code on this Mac."
+        case .tooManyWrongCodes: "Show a QR code instead, or try again in an hour."
+        #endif
         default: nil
         }
     }
@@ -220,6 +240,7 @@ struct WarningView: View {
         case .codeForDevice: ("This code adds a device", "It's only for your own devices. Nothing was added.")
         case .codeForPerson: ("This code adds a person", "Nothing was added.")
         case .wrongCode: ("Wrong code", "Check that you're both adding the same thing. Nothing was added.")
+        case .wrongCodeOthersNear: ("Wrong code", "Another device nearby answered. Type the code again.")
         }
     }
 }

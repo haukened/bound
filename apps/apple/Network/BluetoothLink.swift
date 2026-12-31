@@ -103,15 +103,9 @@ final class BluetoothLink: NSObject {
         }
     }
 
-    /// Whether to go near Bluetooth at all. Without the usage text, as in the tests, the system would
-    /// end the app. The simulator has no Bluetooth.
+    /// Whether to go near Bluetooth at all.
     private func mayUse() -> Bool {
-        #if targetEnvironment(simulator)
-        isOff = true
-        #else
-        isOff = Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") == nil
-            || [.denied, .restricted].contains(CBManager.authorization)
-        #endif
+        isOff = isBluetoothMissing()
         return !isOff && !stopped
     }
 
@@ -139,6 +133,38 @@ final class BluetoothLink: NSObject {
             if let device = nearby.removeValue(forKey: id), let finder, finder.state == .poweredOn { finder.cancelPeripheralConnection(device) }
         }
         handle(.connection(.closed(number)))
+    }
+}
+
+/// Without the usage text, as in the tests, the system would end the app. The simulator has no Bluetooth.
+private func isBluetoothMissing() -> Bool {
+    #if targetEnvironment(simulator)
+    true
+    #else
+    Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") == nil || [.denied, .restricted].contains(CBManager.authorization)
+    #endif
+}
+
+/// Sees which services are advertised nearby, without connecting to anything.
+@MainActor
+final class BluetoothScan: NSObject {
+    /// Whether it sees nothing, because Bluetooth is off, missing or not allowed.
+    private(set) var isOff: Bool
+    private var finder: CBCentralManager?
+    private var services: Set<Data> = []
+
+    override init() {
+        // The owner is asked once the code is on screen, and has more time then.
+        isOff = isBluetoothMissing() || CBManager.authorization == .notDetermined
+        super.init()
+        if !isOff { finder = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false]) }
+    }
+
+    /// Returns what it saw.
+    func stop() -> Set<Data> {
+        if let finder, finder.state == .poweredOn { finder.stopScan() }
+        finder = nil
+        return services
     }
 }
 
@@ -244,5 +270,17 @@ extension BluetoothLink: @preconcurrency CBPeripheralDelegate {
         guard let channel, error == nil else { return lost(number) }
         guard streams.start(channel.inputStream, channel.outputStream, owner: channel, as: number) else { return lost(number) }
         opening.remove(number)
+    }
+}
+
+extension BluetoothScan: @preconcurrency CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ manager: CBCentralManager) {
+        // The service that a device advertises depends on its code, so this can't ask for certain ones.
+        if manager.state == .poweredOn { manager.scanForPeripherals(withServices: nil) } else { isOff = manager.state != .unknown && manager.state != .resetting }
+    }
+
+    func centralManager(_ manager: CBCentralManager, didDiscover device: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
+        let found = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        services.formUnion(found.map(\.data).filter { $0.count == 16 })
     }
 }
