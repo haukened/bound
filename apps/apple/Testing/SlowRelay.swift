@@ -61,6 +61,9 @@ final class SlowRelay: Sendable {
 
     func turn(older: Bool) { state.withLock { $0.isOlder = older } }
 
+    /// What's on its way still arrives, but nothing new can be asked or told. `turn(off:)` ends both.
+    func refuseConnections() { state.withLock { $0.isOff = true } }
+
     func turn(off: Bool) {
         let open = state.withLock { state in
             defer { if off { state.open = [:] } }
