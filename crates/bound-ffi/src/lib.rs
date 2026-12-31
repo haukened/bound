@@ -203,6 +203,8 @@ pub struct Identity {
     log: IdentityLog,
     me: DeviceId,
     secrets: Vec<OwnerSecret>,
+    /// Since when this device knows that each of them was replaced.
+    replaced: Vec<u64>,
     contacts: BTreeMap<DeviceId, Contact>,
     /// Another version of the log, if the owner must choose.
     conflicting: Option<IdentityLog>,
@@ -296,10 +298,11 @@ impl Identity {
 
 impl Identity {
     fn with(store: &BoundStore, log: IdentityLog, me: DeviceId, secrets: Vec<OwnerSecret>) -> Result<Arc<Self>, BoundError> {
-        let store = store.lock();
+        let mut store = store.lock();
         let contacts = store.contacts()?.into_iter().collect();
+        let replaced = bound_client::secrets_replaced(&mut *store, &log, me, nearby::unix_now())?;
         let conflicting = bound_client::load_conflicting(&*store, &log)?;
-        Ok(Arc::new(Self { log, me, secrets, contacts, conflicting }))
+        Ok(Arc::new(Self { log, me, secrets, replaced, contacts, conflicting }))
     }
 
     fn describe(&self, change: &Change) -> Option<DeviceInfo> {

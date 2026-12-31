@@ -160,8 +160,15 @@ fn names_are_made_safe() {
         ("Console.txt", "Console.txt"),
         ("trailing. . ", "trailing"),
         ("👩\u{200D}💻 Ünï.pdf", "👩\u{200D}💻 Ünï.pdf"),
+        ("می\u{200C}خواهم.pdf", "می\u{200C}خواهم.pdf"),
     ] {
         assert_eq!(safe_file_name(given), safe, "{given:?}");
+    }
+    // Whatever draws as nothing can't push the real extension out of sight.
+    for blank in ['\u{3164}', '\u{2800}', '\u{AD}', '\u{115F}', '\u{200D}', '\u{200C}', '\u{FE0F}', '\u{E0020}', '\u{A0}'] {
+        let given = format!("Holiday.jpg{}.command", blank.to_string().repeat(40));
+        let safe = if blank == '\u{FE0F}' { "Holiday.jpg\u{FE0F}.command" } else { "Holiday.jpg.command" };
+        assert_eq!(safe_file_name(&given), safe, "{blank:?}");
     }
     let long = safe_file_name(&format!("{}.heic", "ü".repeat(400)));
     assert!(long.len() <= 200 && long.ends_with("ü.heic"));

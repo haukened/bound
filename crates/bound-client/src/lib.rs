@@ -40,8 +40,8 @@ pub use bound_wire::{
     decode_inbox, decode_offer, decode_people_answer, decode_people_inbox, decode_people_run, decode_person_offer, decode_relay_status,
     decode_relay_use, decode_sealed_note, decode_settled, decode_signed_prekeys, decode_taken, details_part, encode_new_drop, encode_note_contents,
     encode_offer, encode_people_run, encode_people_update, encode_push_token, encode_settled, encode_signed_note, encode_signed_prekeys,
-    encode_signed_receipt, encode_taken, log_for_note, note_to_sign, own_name_part, read_device_code, read_person_code, read_relay_code,
-    standing_part,
+    encode_signed_receipt, encode_taken, is_relay_address, log_for_note, note_to_sign, own_name_part, read_device_code, read_person_code,
+    read_relay_code, standing_part,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -73,8 +73,8 @@ pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, IdentityStore, LastNote, ListAtRelay, LoadError, Other, PeopleStore,
-    PersonChange, PrekeyStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore, load_conflicting,
-    load_identity, may_miss_a_removal, save_conflicting, save_identity,
+    PersonChange, PrekeyStore, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore,
+    load_conflicting, load_identity, may_miss_a_removal, oldest_secret, save_conflicting, save_identity, secrets_replaced,
 };
 pub use sync::{LogSync, SyncStep, Synced};
 pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, open_person_manifest, seal_manifest, sealed_manifest_bytes};

@@ -11,6 +11,8 @@ use crate::client_ip::shorten;
 const WINDOW: Duration = Duration::from_secs(60);
 /// Bad requests that one address can make in that time.
 const MAX_FAILURES: u32 = 20;
+/// How many of those a body counts as that stopped coming, because it kept a place from others.
+const STALLED: u32 = 3;
 /// Requests that need no signature, such as looking for a log.
 const MAX_OPEN_REQUESTS: u32 = 60;
 /// Addresses to keep count of.
@@ -35,6 +37,11 @@ impl Gate {
     /// Counts a bad request.
     pub fn failed(&self, ip: IpAddr) {
         self.with(ip, |counts| counts.failures += 1);
+    }
+
+    /// Counts a request whose body stopped coming.
+    pub fn stalled(&self, ip: IpAddr) {
+        self.with(ip, |counts| counts.failures += STALLED);
     }
 
     /// Counts a request that needs no signature. Returns whether it may go on.

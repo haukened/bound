@@ -11,8 +11,9 @@ final class NoticeService: UNNotificationServiceExtension {
     private let notice = Notice()
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler show: @escaping (UNNotificationContent) -> Void) {
-        notice.begin(request.content, show)
-        guard let transfer = request.content.transfer else { return notice.show() }
+        let transfer = request.content.transfer
+        notice.begin(about: transfer, show)
+        guard let transfer else { return notice.show() }
         Task { [notice] in
             await PushedFile(transfer: transfer).ask { notice.tell(about: $0, from: $1, elsewhere: $2) }
             notice.show()
@@ -33,14 +34,18 @@ private final class Notice: Sendable {
     }
     private let waiting = Mutex<Waiting?>(nil)
 
-    func begin(_ content: UNNotificationContent, _ show: @escaping (UNNotificationContent) -> Void) {
-        let copy = content.mutableCopy() as? UNMutableNotificationContent ?? UNMutableNotificationContent()
-        copy.sound = .default
-        let new = Waiting(content: copy, show: show)
+    /// Nothing but the transfer's ID comes from the push, as the relay can write anything in it.
+    func begin(about transfer: Data?, _ show: @escaping (UNNotificationContent) -> Void) {
+        let content = UNMutableNotificationContent()
+        (content.body, content.sound) = ("A file is waiting", .default)
+        if let transfer { content.userInfo = ["t": transfer.inPush] }
+        let new = Waiting(content: content, show: show)
         waiting.withLock { $0 = new }
     }
 
     func tell(about file: TransferInfo, from sender: String, elsewhere: String?) {
+        // After an update, the app may not have done so yet.
+        NoticeKind.register()
         waiting.withLock { _ = $0?.content.tell(about: file, from: sender, elsewhere: elsewhere) }
     }
 

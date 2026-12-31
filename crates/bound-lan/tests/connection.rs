@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use bound_client::{Advertisement, recognize};
 use bound_domain::{DeviceId, NearbyKey, OwnerSecret, PublicKey, Signature};
 use bound_lan::*;
 use p256::ecdsa::{SigningKey as Key, signature::Signer};
@@ -107,6 +108,23 @@ fn a_stranger_sees_no_key() {
     for n in [1, 2] {
         let public = key(n).public().to_uncompressed();
         assert!(!wire.windows(32).any(|w| w == &public[1..33]));
+    }
+}
+
+/// A removed device keeps the secret from before. Once that stopped counting, it's a stranger's.
+#[test]
+fn a_device_with_a_secret_that_stopped_counting_learns_nothing() {
+    let now = 1_900_000_000;
+    let name = Advertisement::new(&OLD, now, &mut UnwrapErr(getrandom::SysRng)).unwrap();
+    for (counting, finds_out) in [([OLD, NEW].as_slice(), true), (&[NEW], false)] {
+        assert_eq!(recognize(&name.0, counting, now).is_some(), finds_out);
+        let (_, (seen, wire, result)) = pair((Role::Connecting(0), &[OLD]), counting, [9, 2], 1000);
+        if finds_out {
+            assert_eq!(seen[0], [Event::Open(id(2))]);
+        } else {
+            assert_eq!((seen, result), ([vec![], vec![]], Err(Broken)));
+            assert_eq!(wire.len(), 3 * (5 + 32), "two nonces and its own proof");
+        }
     }
 }
 

@@ -118,7 +118,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             return Err(Refusal::TooMany);
         }
         let bytes = sealed.len() as u64;
-        self.check_note_fits(&known, bytes.saturating_sub(before.map_or(0, |note| note.bytes)))?;
+        self.check_note_fits(side, &known, bytes.saturating_sub(before.map_or(0, |note| note.bytes)))?;
         Ok(self.store.save_note(id, &Note { is_owners, slot, number: next(&known, now), bytes }, sealed)?)
     }
 

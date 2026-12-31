@@ -333,6 +333,13 @@ final class SystemUploads: NSObject {
         }
     }
 
+    /// iOS follows redirects by itself while Bound is closed, but the relay the owner chose never sends any. An
+    /// answer from elsewhere counts as none, so the relay is asked again.
+    private nonisolated static func answer(to task: URLSessionTask) -> HTTPURLResponse? {
+        guard let answer = task.response as? HTTPURLResponse, answer.url == task.originalRequest?.url else { return nil }
+        return answer
+    }
+
     // MARK: Where parts go
 
     /// iOS can move the app's folders when it updates the app, so only the rest of a path is kept.
@@ -341,7 +348,7 @@ final class SystemUploads: NSObject {
 
     /// Puts a part in its place, in one go. If its folder is gone, nobody wants it any more.
     private nonisolated static func keep(_ arrived: URL, from task: URLSessionTask) {
-        guard (task.response as? HTTPURLResponse)?.statusCode == 200,
+        guard answer(to: task)?.statusCode == 200,
               let place = task.taskDescription?.split(separator: " ", maxSplits: 2).last, place.hasPrefix("/") else { return }
         // Bound reads it while the iPhone is locked too, as long as it was unlocked once.
         try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: arrived.path)
@@ -380,7 +387,7 @@ extension SystemUploads: URLSessionDataDelegate, URLSessionDownloadDelegate {
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let status = error == nil ? (task.response as? HTTPURLResponse).flatMap { UInt16(exactly: $0.statusCode) } : nil
+        let status = error == nil ? Self.answer(to: task).flatMap { UInt16(exactly: $0.statusCode) } : nil
         if let error, let (file, _) = Self.read(task) { log.debug("Part broke off", .file(file.transfer), .error(error)) }
         MainActor.assumeIsolated { isOver(task, status: status) }
     }

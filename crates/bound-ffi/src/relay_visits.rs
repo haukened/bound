@@ -4,7 +4,7 @@ use std::{
     sync::{MutexGuard, PoisonError},
 };
 
-use bound_client::{AtRelay, Direction, DropKey, Keeper, PeopleStore, Transfer, TransferStore};
+use bound_client::{AtRelay, Direction, DropKey, Keeper, PeopleStore, Transfer, TransferStore, is_relay_address};
 use bound_domain::{DropId, DropSeed, EntryHash, TransferId, TransferState};
 
 use crate::{BoundError, Identity, RelayRefusal, Transfers, people::read_id, relay::shown, relay_files::is_soon_after, transfers::has_copy};
@@ -170,7 +170,7 @@ impl Transfers {
         let mut places = Vec::new();
         for (id, person) in &known.heard {
             let to = &person.details.content().their_drop;
-            if let Some(relay) = &to.relay {
+            if let Some(relay) = to.relay.as_ref().filter(|relay| is_relay_address(relay)) {
                 places.push((Place { person: *id, relay: relay.clone(), seed: to.seed.clone() }, Vec::new()));
             }
         }
@@ -188,7 +188,8 @@ impl Transfers {
             } else {
                 known.heard.get(&person).and_then(|person| person.details.content().their_drop.relay.clone())
             };
-            let Some(relay) = relay else { continue };
+            // Earlier versions took anything after `https://` from a note.
+            let Some(relay) = relay.filter(|relay| is_relay_address(relay)) else { continue };
             let place = Place { person, relay, seed: sent_to.seed };
             match places.iter_mut().find(|(other, _)| *other == place) {
                 Some((_, files)) => files.push(transfer),

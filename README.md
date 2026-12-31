@@ -37,6 +37,6 @@ Good places to start: the [plan](docs/plan.md), the [architecture](docs/architec
 
 ## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to take part. Please [report vulnerabilities privately](https://github.com/haukened/bound/security/advisories/new).
+The [privacy policy](docs/privacy.md) says who learns what. See [CONTRIBUTING.md](CONTRIBUTING.md) to take part. Please [report vulnerabilities privately](https://github.com/haukened/bound/security/advisories/new).
 
 Licensed under [AGPL-3.0](LICENSE).

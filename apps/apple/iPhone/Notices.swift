@@ -60,7 +60,7 @@ final class Notices: NSObject {
             if file.isSending {
                 guard let before, let title = SentState(file).news(since: before.sent, name: model.name(of: file)) else { continue }
                 let content = UNMutableNotificationContent()
-                (content.title, content.body, content.categoryIdentifier) = (title, file.name, NoticeKind.sent.rawValue)
+                (content.title, content.body, content.categoryIdentifier) = (title, file.name, NoticeKind.sent.category)
                 if SentState(file).isWorthASound { content.sound = .default }
                 // A newer one takes the place of the last about the same file.
                 post(content, as: file.id.base64EncodedString())
@@ -99,8 +99,8 @@ final class Notices: NSObject {
             let center = UNUserNotificationCenter.current()
             let old = await center.deliveredNotifications().map(\.request).filter { request in
                 guard let transfer = request.content.transfer, let file = files[transfer],
-                      ![.received, .sent].contains(NoticeKind(rawValue: request.content.categoryIdentifier)) else { return false }
-                return file.status == .accepted ? request.content.categoryIdentifier == NoticeKind.waiting.rawValue : !file.asksOwner
+                      ![.received, .sent].contains(request.content.kind) else { return false }
+                return file.status == .accepted ? request.content.kind == .waiting : !file.asksOwner
             }
             if !old.isEmpty { center.removeDeliveredNotifications(withIdentifiers: old.map(\.identifier)) }
         }
@@ -125,11 +125,11 @@ final class Notices: NSObject {
         if until > .now { model.files.toShow = file }
     }
 
-    /// Does what the owner chose in a notification.
-    private func choose(_ choice: String, about transfer: Data?, named name: String, _ body: String) async {
+    /// Does what the owner chose in a notification. `kind` is `nil` for one that Bound didn't make.
+    private func choose(_ choice: String, in kind: NoticeKind?, about transfer: Data?, named name: String, _ body: String) async {
         guard let transfer else {
             // One that this iPhone sent.
-            guard let sent = Data(base64Encoded: name) else { return }
+            guard kind == .sent, let sent = Data(base64Encoded: name) else { return }
             toOpen = (sent + [1], .now + 60)
             return open()
         }
@@ -140,17 +140,27 @@ final class Notices: NSObject {
         }
         await withCheckedContinuation { done in
             whileAwake { [self] in
-                await answer(choice, transfer, body)
+                if kind == .waiting { await answer(choice, transfer, body) } else { askAgain(about: transfer) }
                 done.resume()
             }
         }
+    }
+
+    /// The owner answered a question that isn't Bound's, such as one from before an update. It may have named
+    /// another file, so the answer doesn't count.
+    private func askAgain(about transfer: Data) {
+        guard let file = model.files.all.first(where: { !$0.isSending && $0.id == transfer }), model.asksOwner(about: file) else { return }
+        let content = UNMutableNotificationContent()
+        guard content.tell(about: file, from: model.name(of: file)) else { return }
+        content.sound = .default
+        post(content, about: transfer)
     }
 
     private func answer(_ choice: NoticeKind.Choice, _ transfer: Data, _ body: String) async {
         let find = { [model] in model.files.all.first { !$0.isSending && $0.id == transfer } }
         let tell = { [self] (title: String) in
             let content = UNMutableNotificationContent()
-            (content.title, content.body, content.categoryIdentifier, content.sound) = (title, body, NoticeKind.received.rawValue, .default)
+            (content.title, content.body, content.categoryIdentifier, content.sound) = (title, body, NoticeKind.received.category, .default)
             post(content, about: transfer)
         }
         let file = find()
@@ -197,10 +207,10 @@ extension Notices: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void
     ) {
         let (choice, request) = (response.actionIdentifier, response.notification.request)
-        let (transfer, name, body) = (request.content.transfer, request.identifier, request.content.body)
+        let (kind, transfer, name, body) = (request.content.kind, request.content.transfer, request.identifier, request.content.body)
         nonisolated(unsafe) let done = done
         Task { @MainActor in
-            await choose(choice, about: transfer, named: name, body)
+            await choose(choice, in: kind, about: transfer, named: name, body)
             done()
         }
     }

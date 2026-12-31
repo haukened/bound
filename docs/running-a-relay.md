@@ -86,7 +86,7 @@ A backup has your devices and their keys' public halves, but no files. Keep `.en
 
 ## Files from other people
 
-From v0.3 you can add people in the app, and they can send you files through your relay. They need no invite and can't see who else uses it. All of them together get at most half of your 20 GB, so there's always room for your own devices. [What the relay learns about people](relay.md#what-the-relay-learns-about-people) says what you can see as its operator.
+From v0.3 you can add people in the app, and they can send you files through your relay. They need no invite and can't see who else uses it. All of them together get at most half of your 20 GB. Files that they only announced never take room from your own devices, but on a small disk, files that have arrived do. [What the relay learns about people](relay.md#what-the-relay-learns-about-people) says what you can see as its operator.
 
 If you don't want that, add `BOUND_PEOPLE=off` to `.env` and run `docker compose up -d`. Files that are waiting can still be fetched.
 
@@ -101,6 +101,8 @@ The relay speaks plain HTTP on port 8080 and needs a proxy in front of it for HT
 - **Keep port 9090 private.** It has [status and metrics](relay.md#health-state-and-metrics) without a password.
 
 Proxies usually log addresses and paths. Bound puts no names or secrets in paths, but they contain device, transfer and drop IDs, so turn that log off or keep it short. The example doesn't write one.
+
+The relay itself logs a client's address only when it refuses a request as a [security event](relay.md#security-events). To find a fault, set `BOUND_LOG_LEVEL: info` for the relay for a while. It then logs every request, with a shortened address.
 
 All settings are in [relay.md](relay.md#deployment).
 
@@ -129,7 +131,7 @@ The relay must be able to reach `api.push.apple.com` on port 443. It connects to
 
 ## Ban attackers
 
-The relay slows down an address that keeps failing. If you use [CrowdSec](https://docs.crowdsec.net) on the server, it can ban such addresses completely. In `bound/deploy/crowdsec`:
+The relay slows down an address that keeps failing, but still lets your own devices through. If you use [CrowdSec](https://docs.crowdsec.net) on the server, it can ban such addresses completely. In `bound/deploy/crowdsec`:
 
 ```sh
 sudo cp acquis.yaml /etc/crowdsec/acquis.d/bound-relay.yaml

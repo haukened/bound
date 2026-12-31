@@ -60,6 +60,8 @@ impl TestRelay {
         let config = Config::load(|name| match name {
             "BOUND_PUBLIC_URL" => Some(address.clone()),
             "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
+            // The tests look for traces in everything that a relay can log.
+            "BOUND_LOG_LEVEL" => Some("info".into()),
             // However full this disk is.
             "BOUND_MIN_FREE_DISK" => Some("1MB".into()),
             "BOUND_MAX_FILE_SIZE" if is_small => Some("4MB".into()),

@@ -86,6 +86,7 @@ final class SetupTests: AppTestCase {
         openSettings()
         app.buttons["Files expire after, 7 days"].tap()
         app.buttons["1 day"].tap()
+        for page in ["Help", "Privacy policy"] { XCTAssertTrue(app.descendants(matching: .any)[page].firstMatch.exists) }
         XCTAssertFalse(app.buttons["Share log"].exists)
         app.switches["Debug logging"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Share log"].waitForExistence(timeout: 30))

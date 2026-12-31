@@ -70,10 +70,13 @@ final class NoticeTests: AppTestCase {
         closeNotices()
         app.terminate()
 
-        // The relay says nothing about a file that isn't there.
+        // The relay says nothing about a file that isn't there, and what else the push says isn't shown.
         ask(about: Data(repeating: 9, count: 16))
         openNotices()
         XCTAssertTrue(notice("A file is waiting").waitForExistence(timeout: 30))
+        XCTAssertFalse(notice("Foreign").exists)
+        pull(notice("A file is waiting"))
+        XCTAssertFalse(springboard.buttons["Save"].firstMatch.waitForExistence(timeout: 5))
         closeNotices()
 
         // Without asking. The process that shows the notification is gone when it arrives.
@@ -89,6 +92,35 @@ final class NoticeTests: AppTestCase {
         XCTAssertTrue(notice("Received from My Mac", "Fourth \(tag).pdf").waitForExistence(timeout: 30))
         capture("96-saved")
         closeNotices()
+    }
+
+    /// A push can say anything if the process that checks it doesn't run. It gets no buttons then, and
+    /// tapping it only opens the file that it's about.
+    func testAPushWithItsOwnWords() throws {
+        try joinThroughRelay(relayCode(2))
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["You"].waitForExistence(timeout: 30))
+        app.terminate()
+        let file = try send("Real \(tag).pdf")
+        for category in ["waiting", "waiting.", "sent"] {
+            let title = "From Sam \(category)"
+            try push(file, saying: ["title": title, "body": "Holiday \(tag).jpg"], category: category)
+            let shown = notice(title)
+            XCTAssertTrue(shown.waitForExistence(timeout: 30))
+            pull(shown)
+            XCTAssertFalse(springboard.buttons["Save"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(springboard.buttons["Decline"].firstMatch.exists)
+            capture("89-own-words")
+            closeNotices()
+            closeNotices()
+        }
+        try push(file, saying: ["title": "From Sam", "body": "Holiday \(tag).jpg"], category: "waiting")
+        let shown = notice("From Sam", "Holiday \(tag).jpg")
+        XCTAssertTrue(shown.waitForExistence(timeout: 30))
+        shown.tap()
+        XCTAssertTrue(app.staticTexts["Real \(tag).pdf, From My Mac"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["Save"].exists)
+        XCTAssertEqual(status(of: file), .waiting)
     }
 
     /// Somebody else's files always wait for an answer, and the owner's Mac can be first to give one.
@@ -168,13 +200,17 @@ final class NoticeTests: AppTestCase {
         let shown = notice(sam == nil ? "From My Mac" : "From Sam", name)
         XCTAssertTrue(shown.waitForExistence(timeout: 30))
         capture("92-notice")
-        let middle = shown.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 250)))
+        pull(shown)
         let button = springboard.buttons[choice].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 30))
         capture("92-\(choice)")
         try first()
         button.tap()
+    }
+
+    private func pull(_ shown: XCUIElement) {
+        let middle = shown.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.1, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 250)))
     }
 
     private func saveAutomatically() {
@@ -195,8 +231,10 @@ final class NoticeTests: AppTestCase {
     }
 
     /// What the relay sends to Apple.
-    private func push(_ file: TransferInfo) throws {
-        let payload: [String: Any] = ["aps": ["alert": "A file is waiting", "mutable-content": 1], "t": inPush(file.id)]
+    private func push(_ file: TransferInfo, saying alert: Any = "A file is waiting", category: String? = nil) throws {
+        var aps: [String: Any] = ["alert": alert, "mutable-content": 1]
+        aps["category"] = category
+        let payload: [String: Any] = ["aps": aps, "t": inPush(file.id)]
         let environment = ProcessInfo.processInfo.environment
         let place = URL(filePath: environment["PUSHES"]!).appending(path: "\(environment["SIMULATOR_UDID"]!)_\(UUID().uuidString).apns")
         try JSONSerialization.data(withJSONObject: payload).write(to: place, options: .atomic)

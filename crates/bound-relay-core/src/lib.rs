@@ -14,16 +14,18 @@ mod ports;
 mod push;
 mod transfers;
 
-use alloc::string::String;
+use alloc::{collections::BTreeMap, string::String};
 
 use access::Nonces;
+use bound_domain::TransferId;
 use push::Pushes;
+use transfers::Progress;
 
 pub use access::{Session, Side, Visitor};
 pub use identities::{INVITE_SECONDS, MAX_LOG_BYTES, hash_invite};
 pub use ports::{Claim, DropBox, End, How, Note, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 pub use push::{NextPush, PushAnswer, PushToSend};
-pub use transfers::{Arrival, Kept, PartTicket, Saved, Totals};
+pub use transfers::{Arrival, Kept, PartTicket, ROOM_SECONDS, Saved, Totals};
 
 /// Why a request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,12 +99,15 @@ pub struct Relay<S, P> {
     nonces: Nonces,
     visits: Nonces,
     pushes: Pushes,
+    /// The uploads that aren't finished, as far as they've been seen since the start.
+    uploads: BTreeMap<TransferId, Progress>,
 }
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// A relay at this address, such as `https://relay.example`.
     pub fn new(store: S, parts: P, address: String, limits: Limits) -> Self {
-        Self { store, parts, address, limits, nonces: Nonces::default(), visits: Nonces::default(), pushes: Pushes::default() }
+        let (nonces, visits) = (Nonces::default(), Nonces::default());
+        Self { store, parts, address, limits, nonces, visits, pushes: Pushes::default(), uploads: BTreeMap::new() }
     }
 
     /// Where the records are.

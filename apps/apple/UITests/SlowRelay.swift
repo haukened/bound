@@ -3,7 +3,7 @@ import Network
 import os
 
 /// Stands between the app and the relay. It counts the parts that iOS asks for, and can be slow, break
-/// off, change a byte or be out of reach.
+/// off, change a byte, point elsewhere or be out of reach.
 final class SlowRelay: Sendable {
     private struct State {
         var asked: [String] = []
@@ -13,6 +13,8 @@ final class SlowRelay: Sendable {
         /// What goes wrong with parts whose path ends like this, and how many times.
         var breaksOff: (part: String, times: Int)?
         var damages: (part: String, times: Int)?
+        /// What is sent on to another address, which has the same.
+        var redirects: String?
         /// How many uploaded parts the relay won't know what to do with.
         var losesUploads = 0
         var open: [ObjectIdentifier: [NWConnection]] = [:]
@@ -47,6 +49,9 @@ final class SlowRelay: Sendable {
         }
     }
 
+    /// The next download of this part is sent to another address first.
+    func redirect(_ part: Int) { state.withLock { $0.redirects = "/parts/\(part)" } }
+
     /// The next uploaded parts take 12 seconds each and then don't get there.
     func loseUploads(_ count: Int) { state.withLock { $0.losesUploads = count } }
     /// How many of those are still to come.
@@ -71,6 +76,7 @@ final class SlowRelay: Sendable {
         let relay = NWConnection(to: relay, using: .tcp)
         state.withLock { $0.open[ObjectIdentifier(device)] = [device, relay] }
         let part = OSAllocatedUnfairLock<(path: String, bytes: Int)?>(initialState: nil)
+        let redirected = OSAllocatedUnfairLock<String?>(initialState: nil)
         device.start(queue: queue)
         relay.start(queue: queue)
         pass(from: device, to: relay) { [state] data in
@@ -89,10 +95,26 @@ final class SlowRelay: Sendable {
             }
             let path = line.count == 3 && line[0] == "GET" && line[1].contains("/parts/") ? String(line[1]) : nil
             part.withLock { $0 = path.map { ($0, 0) } }
-            if let path { state.withLock { $0.asked.append(path) } }
-            return (data, 0)
+            guard let path else { return (data, 0) }
+            let isRedirected = state.withLock { state in
+                state.asked.append(path)
+                guard let part = state.redirects, path.hasSuffix(part) else { return false }
+                state.redirects = nil
+                return true
+            }
+            guard isRedirected, let version = data.prefix(200).firstRange(of: Data("/v1/".utf8)) else { return (data, 0) }
+            // The relay answers something short, and the device gets this instead.
+            redirected.withLock { $0 = "HTTP/1.1 302 Found\r\nLocation: \(path)?elsewhere\r\nContent-Length: 0\r\n\r\n" }
+            var changed = data
+            changed[version.lowerBound + 2] = UInt8(ascii: "0")
+            return (changed, 0)
         }
         pass(from: relay, to: device) { [state] data in
+            let instead = redirected.withLock { answer in
+                defer { answer = nil }
+                return answer
+            }
+            if let instead { return (Data(instead.utf8), 0) }
             guard let (path, bytes) = part.withLock({ part in
                 part?.bytes += data.count
                 return part

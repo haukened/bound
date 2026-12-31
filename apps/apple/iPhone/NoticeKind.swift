@@ -3,7 +3,7 @@ import UserNotifications
 
 /// What a notification is about. Each kind has its own buttons. The app and the process that asks the
 /// relay about a push both use this.
-enum NoticeKind: String {
+enum NoticeKind: String, CaseIterable {
     /// A file that waits for an answer.
     case waiting
     /// A file that's saved without asking.
@@ -13,6 +13,18 @@ enum NoticeKind: String {
     case sent
 
     enum Choice: String { case save, decline }
+
+    private nonisolated(unsafe) static let settings = UserDefaults(suiteName: appGroup)
+    /// Part of each category's name. Only this iPhone knows it, so a push can't ask for Bound's buttons or
+    /// pass for a notification that Bound made.
+    private static var mark: String {
+        let key = "notice-mark" + (profile.map { "-\($0)" } ?? "")
+        if let mark = settings?.string(forKey: key) { return mark }
+        let new = UUID().uuidString
+        settings?.set(new, forKey: key)
+        return new
+    }
+    var category: String { "\(rawValue).\(Self.mark)" }
 
     /// Tells iOS about them. It remembers that while Bound is closed.
     static func register() {
@@ -25,7 +37,7 @@ enum NoticeKind: String {
             (.waiting, choices, "A file is waiting"), (.coming, [], "A file is waiting"), (.received, [], "A file"), (.sent, [], "A file"),
         ]
         UNUserNotificationCenter.current().setNotificationCategories(Set(kinds.map {
-            UNNotificationCategory(identifier: $0.rawValue, actions: $1, intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: $2)
+            UNNotificationCategory(identifier: $0.category, actions: $1, intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: $2)
         }))
     }
 }
@@ -35,7 +47,7 @@ extension UNMutableNotificationContent {
     /// did with it. Returns `false` if there's nothing to say.
     func tell(about file: TransferInfo, from sender: String, elsewhere: String? = nil) -> Bool {
         if let elsewhere {
-            (title, body, categoryIdentifier) = (elsewhere, file.name, NoticeKind.received.rawValue)
+            (title, body, categoryIdentifier) = (elsewhere, file.name, NoticeKind.received.category)
             return true
         }
         let kind: NoticeKind
@@ -46,12 +58,15 @@ extension UNMutableNotificationContent {
         default: return false
         }
         (title, body) = kind == .received ? ("Received from \(sender)", file.name) : ("From \(sender)", file.shownDetails)
-        categoryIdentifier = kind.rawValue
+        categoryIdentifier = kind.category
         return true
     }
 }
 
 extension UNNotificationContent {
+    /// Which of Bound's own this is, or `nil` for a push as it came.
+    var kind: NoticeKind? { NoticeKind.allCases.first { $0.category == categoryIdentifier } }
+
     /// The file that a push is about, or a notification of the app's own.
     var transfer: Data? {
         guard let text = userInfo["t"] as? String else { return nil }

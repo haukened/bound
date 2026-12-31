@@ -97,7 +97,7 @@ In [App Store Connect](https://appstoreconnect.apple.com):
 - [ ] A **team** API key with the **Admin** role, under Users and Access, Integrations. [Individual keys](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api) can't notarize or make profiles. *Unconfirmed:* developers [report](https://developer.apple.com/forums/thread/698117) that lesser roles can't sign for the App Store. The file downloads only once. Keep its name, and keep it outside the repository
 - [ ] An app record for iOS with the bundle ID `us.hauken.bound`. Its Apple ID, a number under App Information, is `BOUND_APP_ID`
 - [ ] The [encryption questions](#encryption-export-rules)
-- [ ] App privacy: "Data Not Collected", and the address of a privacy policy
+- [ ] [App privacy](#app-privacy), and the address of the [privacy policy](privacy.md)
 - [ ] In TestFlight, a group of testers. A public link needs Apple's beta review first
 
 Tried with a real account on 2026-12-29: with an Admin key, Xcode makes the iPhone app's certificate and profiles by itself. For the Mac app, Apple refuses to sign in the cloud with an API key, so `release.sh` uses the certificate and the profile above.
@@ -151,7 +151,7 @@ On GitHub, "immutable releases" has to stay off for this repository, because the
 
 ### App privacy
 
-Apple [counts data as collected](https://developer.apple.com/app-store/app-privacy-details/) if the publisher or its partners can read it later. Bound sends nothing to its publisher. Files go to the owner's devices, or encrypted to a relay that the owner chose. The privacy manifests in the apps say the same. This has to be answered again before the publisher's relay is offered to others, and before push is released, because that relay then has push tokens.
+Apple [counts data as collected](https://developer.apple.com/app-store/app-privacy-details/) if the publisher or its partners can read it later. Bound sends nothing to its publisher. Files go to the owner's devices, or encrypted to a relay that the owner chose. The privacy manifests in the apps say the same. That stops being true once others use the publisher's relay, which then has their IDs and push tokens. Before a public release, the answers, the manifests and the [privacy policy](privacy.md) have to say so.
 
 ### Encryption export rules
 

@@ -51,7 +51,7 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong". The last two also say what to do.
-- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2".
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, the privacy policy, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2".
 - **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)
@@ -115,7 +115,7 @@ From v0.2.
 |---|---|
 | Files | From v0.2, **Send** and the files that were sent too. Waiting files first, with **Decline** and **Save**. One that ended at the relay has neither and says "No longer available", unless the sender is near. Then those on their way, with progress, then the others. A file that was sent opens its own screen, with **Cancel**, **Retry** or **Send again**. One that was received opens in Finder. Buttons at the top open Devices and Settings |
 | Devices | This Mac, then the others with their last contact. **Add a device** |
-| Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help and "Debug logging" with **Share log** |
+| Settings | Inbox folder, "Save automatically", "Open at login", from v0.2 "Files expire after", "Notifications", from v0.2 "Update automatically" with **Check for updates**, then recovery key, relay, help, the privacy policy and "Debug logging" with **Share log** |
 
 **Updates** are the row below "Update automatically". It names a version, says what's going on, and has one button. A version always has its build number: "Bound 0.3.0 (75)". Sparkle's own windows never appear, except a small one with progress if replacing the app takes long.
 

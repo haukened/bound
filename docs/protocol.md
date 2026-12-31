@@ -244,7 +244,9 @@ If a transfer still can't be opened, the receiver returns a `failed` receipt so 
 
 The tag is HMAC-SHA-256 under the discovery key, over `bound/v1/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
 
-The discovery key comes from the newest owner secret, so it's replaced whenever a device is removed. Devices advertise with the newest, but recognize names made with any earlier one too. That way a device that missed a removal, or was itself removed, can still be found and told.
+The discovery key comes from the newest owner secret, so it's replaced whenever a device is removed. Devices advertise with the newest, but also recognize names made with an earlier one for 90 days. That way a device that missed a removal, or was itself removed, can still be found and told. The same goes for the proof of the discovery key and the envelope [before TLS](#lan).
+
+The 90 days begin when this device learns of the removal that replaced the secret, by its own clock, and the time in the entry doesn't count. If the noted time turns out to be in the future, because the clock was ahead, it becomes the current time. A device that joined after a removal uses the time in the entry if that's earlier. After the 90 days, an own device that still hasn't heard of the removal hears of it from the relay. Without a relay, it finds only devices that haven't heard either, so the owner removes it and adds it again.
 
 Both devices connect to each name they recognize, because only the side that connects learns which name belongs to which device.
 
@@ -445,7 +447,7 @@ signed      = "bound/v1/relay/fetch" || [relay address, identity ID, device ID, 
 
 From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v1/devices/{id}/push` is `[1, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. `DELETE` has no body. A relay without push answers `404`, and the app takes that as a normal answer. The app sends the token whenever Apple changes it, and at least every 30 days.
 
-The push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it asks the relay about that transfer, and checks the answer like any other.
+The push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it takes nothing but the ID, shows its own text, asks the relay about that transfer, and checks the answer like any other. Names, **Save** and **Decline** come only from an offer it could open and check.
 
 ## Receipts
 
@@ -501,7 +503,7 @@ seen      = [log_head of the reader's log, number of the reader's nearby key, or
 signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of the reader, contents]
 ```
 
-- Contents, log, batches, fallbacks and `log_head` are byte strings with their own encoding, as strict as that of the [identity log](#identity-log). A relay address starts with `https://` and has at most 255 bytes.
+- Contents, log, batches, fallbacks and `log_head` are byte strings with their own encoding, as strict as that of the [identity log](#identity-log). A relay address is `https://`, a host in lowercase and, if needed, a port, with at most 255 bytes in all. A path or anything else is refused, here and in a relay's setup code.
 - `number` goes up with every note of a device. Older ones are ignored, apart from their batches: a note at a relay can be read after a direct one, and its keys count as given. The nearby number is one of [these](#numbers).
 - **Notes from different devices** of a person can name different drops. A new drop always comes with a new nearby key, so the drop in the note with the highest nearby number counts. With the same number, the note with the later `time` does, because then only the relay's address can differ. Apart from that, `time` is only for display. There are two exceptions. A device with a limit doesn't get a say, so its note changes neither. And the first note whose `seen` has the newest nearby key made for them counts, whatever its number: what's known until then may come from an own device that was stolen and has been removed since.
 - **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key in its 33-byte form.
@@ -676,6 +678,7 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 
 - **On the wire,** the version is told by the preamble's first field, the end of the nonce before TLS, TLS's application protocol, new paths and headers, and `people=1`. The version of logs, codes, receipts and requests stays 1.
 - **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v1/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them. With each file for a person, the database keeps the drop that it's for, because the list may have a newer one by the time it's uploaded: `drop seed || relay address`, encrypted the same way with the label `bound/v1/person/sent-to` and the transfer's ID as associated data. Of the drops at relays it keeps in the clear only their IDs, whose they are, the hash of the relay's address, and what was last read and left there.
+  A later step notes when this device learned of each removal, for the [90 days](#lan) that an old secret still counts.
 - **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
 
 ## Compatibility

@@ -29,6 +29,7 @@ Take a photo on a walk, share it to your Mac, and put your phone away. The Mac i
 | [running-a-relay.md](running-a-relay.md) | Setting up a relay, step by step |
 | [ux.md](ux.md) | Screens and wording. Follows the Bound design system |
 | [help.md](help.md) | Longer explanations for users |
+| [privacy.md](privacy.md) | Privacy policy |
 | [threat-model.md](threat-model.md) | Adversaries, controls, limits |
 | [licensing-and-release.md](licensing-and-release.md) | License exception, contributions, distribution |
 | [stories/](stories/README.md) | User stories |

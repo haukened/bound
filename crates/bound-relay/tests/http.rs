@@ -5,6 +5,8 @@
 #[cfg(debug_assertions)]
 #[path = "http/apple.rs"]
 mod apple;
+#[path = "http/bodies.rs"]
+mod bodies;
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../bound-relay-core/tests/common/mod.rs"]
 mod common;
@@ -387,7 +389,7 @@ async fn addresses_that_keep_failing_have_to_wait() {
     for _ in 0..20 {
         assert_eq!(server.signed(&log, 5, "GET", "/v1/inbox", b"").await.status, 401);
     }
-    server.signed(&log, 2, "GET", "/v1/inbox", b"").await.is(429, "too_many");
+    server.signed(&log, 5, "GET", "/v1/inbox", b"").await.is(429, "too_many");
     ask(server.outside, "GET", "/healthz", &[], b"").await.is(200, "ok");
     let metrics = ask(server.inside, "GET", "/metrics", &[], b"").await;
     assert!(metrics.text().contains("bound_security_events_total{event=\"auth_failed\"} 20\n"));
