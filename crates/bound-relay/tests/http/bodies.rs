@@ -128,14 +128,19 @@ async fn a_good_signature_gets_past_the_failures_of_others() {
 /// The entries of a log that begins with this one, and in which the recovery key changes this many times. The
 /// last signature is wrong.
 fn spoilt(log: &IdentityLog, changes: u8) -> Vec<Entry> {
+    changed(log, 100..100 + changes, true)
+}
+
+/// The same with these new keys.
+fn changed(log: &IdentityLog, keys: std::ops::Range<u8>, is_spoilt: bool) -> Vec<Entry> {
     let mut entries = log.entries().to_vec();
     let mut before = common::RECOVERY;
-    for new in 100..100 + changes {
+    for new in keys.clone() {
         let recovery = RecoveryKeys { signing_key: common::public(new), agreement_key: common::sealing(new) };
         let change = Change::ReplaceRecoveryKey { recovery, sealed_secrets: vec![1; 1201] };
         let content = EntryContent { sequence: entries.len() as u64, previous: entries.last().unwrap().hash(), claimed_time: 1, change };
         let entry = UnsignedEntry::new(content);
-        let last = if new + 1 == 100 + changes { common::RECOVERY } else { new };
+        let last = if is_spoilt && new + 1 == keys.end { common::RECOVERY } else { new };
         let signers = [(Signer::Device(common::id(1)), 5), (Signer::Recovery, before), (Signer::NewRecovery, last)];
         let signatures = signers.map(|(by, key)| Signed { by, signature: sign_with(key, entry.signed_bytes()) });
         entries.push(entry.with_signatures(signatures.into()));
@@ -160,8 +165,9 @@ async fn useless_logs_count_for_whoever_brings_them() {
     assert_eq!(answers, [400, 400, 400, 400, 400, 400, 400, 400, 429, 429], "{}", body.len());
     server.signed_with(&log, 1, "POST", &path, &known, here()).await.is(429, "too_many");
     ask(server.outside, "POST", &path, &here(), &known).await.is(429, "too_many");
-    // A device that the relay doesn't know yet should try again.
-    server.signed_with(&log, 7, "POST", &path, &known, here()).await.is(429, "too_many");
+    // A device that the relay doesn't know yet should try again, unless the recovery key speaks for it.
+    server.signed_with(&log, 7, "POST", &path, &body[..body.len() / 2], here()).await.is(429, "too_many");
+    server.signed_with(&log, 7, "POST", &path, &known, here()).await.is(204, "");
 
     // It goes on with everything else. Another device, or another address, isn't held up at all.
     assert_eq!(server.signed_with(&log, 1, "GET", "/v2/inbox", b"", here()).await.status, 200);
@@ -170,6 +176,77 @@ async fn useless_logs_count_for_whoever_brings_them() {
     let longer = common::enroll(&log, 3, Policy::UNRESTRICTED);
     server.signed_with(&log, 2, "POST", &path, &common::entries(&longer, 2), here()).await.is(204, "");
     assert_eq!(server.signed_with(&log, 3, "GET", "/v2/inbox", b"", here()).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logs_that_conflict_count_too() {
+    let folder = Folder::new("conflicts");
+    let (server, log) = behind_proxy(&folder.0).await;
+    let path = log_path(&log);
+    let encoded = |entries: Vec<Entry>, first: usize| {
+        encode_log_entries(&LogEntries { first: first as u64, is_last: true, entries: entries[first..].to_vec() })
+    };
+    // Whatever comes instead of a new recovery key is refused, but only after a look at all of it.
+    ask(server.outside, "POST", &path, &[from("198.51.100.9")], &encoded(changed(&log, 99..100, false), 2)).await.is(204, "");
+    let other = encoded(changed(&log, 100..160, false), 2);
+    let mut answers = Vec::new();
+    for _ in 0..9 {
+        answers.push(server.signed_with(&log, 1, "POST", &path, &other, vec![from("203.0.113.1")]).await.status);
+    }
+    assert_eq!(answers, [409, 409, 409, 409, 409, 409, 409, 409, 429]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_the_recovery_key_brought_back_is_always_heard() {
+    let folder = Folder::new("brought-back");
+    let (server, log) = behind_proxy(&folder.0).await;
+    let path = log_path(&log);
+    // Many addresses use up what the identity has.
+    let body = encode_log_entries(&LogEntries { first: 0, is_last: true, entries: spoilt(&log, 60) });
+    for n in 0..15 {
+        ask(server.outside, "POST", &path, &[from(&format!("203.0.113.{}", n % 4))], &body).await.is(400, "malformed");
+    }
+    let here = || vec![from("198.51.100.9")];
+    let known = common::entries(&log, 0);
+    ask(server.outside, "POST", &path, &here(), &known).await.is(429, "too_many");
+    // Its own devices still have their share.
+    let longer = common::enroll(&log, 3, Policy::UNRESTRICTED);
+    server.signed_with(&log, 1, "POST", &path, &common::entries(&longer, 2), here()).await.is(204, "");
+
+    // A new device goes through the whole log, in more requests than an address can make without a signature.
+    let enroll = Change::Enroll { device: common::device(7), policy: Policy::UNRESTRICTED };
+    let recovered = common::and(&longer, enroll, &[None, Some(7)]);
+    for _ in 0..70 {
+        server.signed_with(&log, 7, "POST", &path, &common::entries(&longer, 0), here()).await.is(204, "");
+    }
+    assert_eq!(server.signed_with(&log, 7, "GET", "/v2/inbox", b"", here()).await.status, 401);
+    server.signed_with(&log, 7, "POST", &path, &common::entries(&recovered, 3), here()).await.is(204, "");
+    assert_eq!(server.signed_with(&log, 7, "GET", "/v2/inbox", b"", here()).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_signatures_count_when_a_log_needs_one() {
+    let folder = Folder::new("needs-one");
+    let (server, log) = behind_proxy(&folder.0).await;
+    let path = log_path(&log);
+    let here = || vec![from("203.0.113.1")];
+    let body = encode_log_entries(&LogEntries { first: 0, is_last: true, entries: spoilt(&log, 60) });
+    for _ in 0..4 {
+        ask(server.outside, "POST", &path, &here(), &body).await.is(400, "malformed");
+    }
+    let removed = common::entries(&common::revoke(&log, 2, Some(1)), 2);
+    let wrong = || {
+        let proof = long_proof(log.id(), 1, now(), nonce(), ("GET", "/v2/inbox", b""));
+        [&here()[..], &[("Bound-Request", write_header(&proof))]].concat()
+    };
+    let mut asked = 0;
+    while ask(server.outside, "POST", &path, &wrong(), &removed).await.status == 429 && asked < 30 {
+        asked += 1;
+    }
+    // From then on, the address needs a good signature for everything.
+    assert!((10..20).contains(&asked), "{asked}");
+    ask(server.outside, "GET", "/v2/inbox", &here(), b"").await.is(429, "too_many");
+    server.signed_with(&log, 1, "POST", &path, &removed, here()).await.is(204, "");
 }
 
 #[tokio::test(flavor = "multi_thread")]

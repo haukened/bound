@@ -16,7 +16,7 @@ use crate::gate::{Crowd, Place, client};
 /// but only once that much has arrived, so a few who say that they'll send a lot don't keep others out.
 pub const SMALL_BODY: usize = 160 * 1024;
 /// The same for logs. Most have a few devices.
-const SMALL_LOG: usize = 64 * 1024;
+pub const SMALL_LOG: usize = 64 * 1024;
 /// How much more room is made at once for a body that didn't say how long it is.
 const STEP: usize = 1024 * 1024;
 /// How long a body may stand still.

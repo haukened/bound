@@ -1,7 +1,9 @@
 //! Identities, their logs and their devices' prekeys.
 use alloc::{sync::Arc, vec::Vec};
 
-use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog, Signature, is_signed_by};
+use bound_domain::{
+    DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog, Signature, Signer, is_signed_by,
+};
 use bound_wire::{
     Caller, LogEntries, LogHead, MAX_LOG_BYTES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery,
     decode_registration, decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log_entries, prekeys_to_sign, recovery_to_sign,
@@ -45,6 +47,7 @@ pub struct NewIdentity<'a> {
     invite: [u8; 32],
     caller: Caller,
     signature: Signature,
+    body: [u8; 32],
     log: &'a [u8],
 }
 
@@ -90,6 +93,31 @@ pub fn check_entries(ours: &IdentityLog, body: &[u8]) -> Result<Option<IdentityL
     })
 }
 
+/// What a log becomes with a checked copy of it, or nothing if it stays as it is. This can take a while for
+/// long ones, and doesn't need the relay.
+pub fn merge_entries(ours: &IdentityLog, theirs: &IdentityLog) -> Result<Option<IdentityLog>, Refusal> {
+    let mut log = ours.clone();
+    match log.merge(theirs) {
+        MergeOutcome::Unchanged => Ok(None),
+        MergeOutcome::Extended | MergeOutcome::Replaced => Ok(Some(log)),
+        MergeOutcome::KeptOurs | MergeOutcome::Conflict | MergeOutcome::DifferentIdentity => Err(Refusal::Conflict),
+    }
+}
+
+/// Whether log entries are welcome from anyone: all of them are here already, or the recovery key signed the
+/// first new one. So a device that this key brought back can always say so, although the relay doesn't know
+/// it yet. Checks at most one signature.
+pub fn are_vouched_for(ours: &IdentityLog, body: &[u8]) -> bool {
+    let Ok(LogEntries { first, entries, .. }) = decode_log_entries(body) else { return false };
+    let Some(known) = usize::try_from(first).ok().and_then(|first| ours.entries().get(first..)) else { return false };
+    let same = entries.iter().zip(known).take_while(|(new, known)| new == known).count();
+    let Some(new) = entries.get(same) else { return true };
+    let is_right = |by: &Signature| is_signed_by(&ours.recovery().signing_key, new.signed_bytes(), by);
+    // One that's here with other signatures isn't new.
+    known.get(same).is_none_or(|known| known.hash() != new.hash())
+        && new.signatures().iter().find(|signed| signed.by == Signer::Recovery).is_some_and(|signed| is_right(&signed.signature))
+}
+
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Lets one more identity in, whoever has this random code first. Only its hash is kept.
     pub fn invite(&mut self, code: &[u8; 16], now: u64) -> Result<(), StoreError> {
@@ -99,35 +127,42 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `POST /v2/identities`. A device of the new identity makes the request. If the identity is
     /// here already, this works without an invite, as the answer to the first try may be lost.
     pub fn register(&mut self, proof: &[u8], path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
-        match self.start_registration(proof, path, body, now)? {
+        match self.start_registration(proof, path, body, Sha256::digest(body).into(), now)? {
             Registration::Known(session) => Ok(session),
-            Registration::New(new) => self.finish_registration(&new, &new.check()?, path, body, now),
+            Registration::New(new) => self.finish_registration(&new, &new.check()?, path, now),
         }
     }
 
-    /// The first part of [`Relay::register`]. What comes next for a new identity takes long, and doesn't
-    /// need the relay: [`NewIdentity::check`].
-    pub fn start_registration<'a>(&mut self, proof: &[u8], path: &str, body: &'a [u8], now: u64) -> Result<Registration<'a>, Refusal> {
+    /// The first part of [`Relay::register`], given the body's SHA-256 hash too. What comes next for a new
+    /// identity takes long, and doesn't need the relay: [`NewIdentity::check`].
+    pub fn start_registration<'a>(
+        &mut self,
+        proof: &[u8],
+        path: &str,
+        body: &'a [u8],
+        hash: [u8; 32],
+        now: u64,
+    ) -> Result<Registration<'a>, Refusal> {
         let (caller, signature) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
         let (code, log) = decode_registration(body).map_err(|_| Refusal::Malformed)?;
         if let Some(known) = self.store.log(caller.identity)? {
-            return Ok(Registration::Known(self.check_with(&known, &caller, &signature, "POST", path, body, now)?));
+            return Ok(Registration::Known(self.check_with(&known, &caller, &signature, "POST", path, hash, now)?));
         }
         // Checking a whole log takes a while, so strangers don't get that far.
         let invite = Sha256::digest(code).into();
         if !self.store.has_invite(invite, now)? {
             return Err(Refusal::BadInvite);
         }
-        Ok(Registration::New(NewIdentity { invite, caller, signature, log }))
+        Ok(Registration::New(NewIdentity { invite, caller, signature, body: hash, log }))
     }
 
     /// The last part, with the same request and the checked log. The identity can be here by now, if the
     /// device tried again meanwhile.
-    pub fn finish_registration(&mut self, new: &NewIdentity, log: &IdentityLog, path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
+    pub fn finish_registration(&mut self, new: &NewIdentity, log: &IdentityLog, path: &str, now: u64) -> Result<Session, Refusal> {
         if let Some(known) = self.store.log(new.caller.identity)? {
-            return self.check_with(&known, &new.caller, &new.signature, "POST", path, body, now);
+            return self.check_with(&known, &new.caller, &new.signature, "POST", path, new.body, now);
         }
-        let session = self.check_with(log, &new.caller, &new.signature, "POST", path, body, now)?;
+        let session = self.check_with(log, &new.caller, &new.signature, "POST", path, new.body, now)?;
         // Another request may have used the invite meanwhile.
         if self.store.register(new.invite, now, log, recovery_hash(log))? { Ok(session) } else { Err(Refusal::BadInvite) }
     }
@@ -168,24 +203,21 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// something that the sender lacks.
     pub fn add_entries(&mut self, identity: EntryHash, body: &[u8]) -> Result<bool, Refusal> {
         let ours = self.known_log(identity)?;
-        let theirs = check_entries(&ours, body)?;
-        theirs.map_or(Ok(false), |theirs| self.merge_log(&theirs))
+        let Some(theirs) = check_entries(&ours, body)? else { return Ok(false) };
+        merge_entries(&ours, &theirs)?.map_or(Ok(false), |merged| self.replace_log(&ours, &merged))
     }
 
-    /// The last part of [`Relay::add_entries`], after [`check_entries`]. The log here can have changed
-    /// meanwhile.
-    pub fn merge_log(&mut self, theirs: &IdentityLog) -> Result<bool, Refusal> {
-        let identity = theirs.id();
-        let mut log = (*self.known_log(identity)?).clone();
-        match log.merge(theirs) {
-            MergeOutcome::Unchanged => return Ok(false),
-            MergeOutcome::Extended | MergeOutcome::Replaced => {}
-            MergeOutcome::KeptOurs | MergeOutcome::Conflict | MergeOutcome::DifferentIdentity => {
-                return Err(Refusal::Conflict);
-            }
+    /// The last part of [`Relay::add_entries`], after [`check_entries`] and [`merge_entries`]. Returns whether
+    /// the log here was still this one. Otherwise nothing happens, and both have to be done again.
+    pub fn replace_log(&mut self, ours: &Arc<IdentityLog>, merged: &IdentityLog) -> Result<bool, Refusal> {
+        let identity = merged.id();
+        let now = self.known_log(identity)?;
+        // It's usually the same one in memory, which takes no time to see.
+        if !Arc::ptr_eq(&now, ours) && now.entries() != ours.entries() {
+            return Ok(false);
         }
-        self.store.save_log(&log, recovery_hash(&log))?;
-        for (id, _) in log.devices().filter(|(_, record)| !record.active) {
+        self.store.save_log(merged, recovery_hash(merged))?;
+        for (id, _) in merged.devices().filter(|(_, record)| !record.active) {
             self.store.remove_prekeys(identity, *id)?;
             self.store.remove_push_token(identity, *id)?;
         }

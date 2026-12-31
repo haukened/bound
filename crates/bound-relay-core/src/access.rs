@@ -117,6 +117,11 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Checks who makes a request, given its decoded `Bound-Request` header. `path` includes the
     /// query.
     pub fn check(&mut self, proof: &[u8], method: &str, path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
+        self.check_hashed(proof, method, path, Sha256::digest(body).into(), now)
+    }
+
+    /// The same, given the SHA-256 hash of the body. Hashing a long one doesn't need the relay.
+    pub fn check_hashed(&mut self, proof: &[u8], method: &str, path: &str, body: [u8; 32], now: u64) -> Result<Session, Refusal> {
         let (caller, signature) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
         let log = self.store.log(caller.identity)?.ok_or(Refusal::Unauthorized)?;
         self.check_with(&log, &caller, &signature, method, path, body, now)
@@ -130,10 +135,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         signature: &Signature,
         method: &str,
         path: &str,
-        body: &[u8],
+        body: [u8; 32],
         now: u64,
     ) -> Result<Session, Refusal> {
-        let request = Request { relay: &self.address, method, path, body: Sha256::digest(body).into() };
+        let request = Request { relay: &self.address, method, path, body };
         signed_by_active(log, caller.device, &request_to_sign(&request, caller), signature)?;
         self.is_fresh(caller, now)?;
         Ok(Session { identity: caller.identity, device: caller.device })

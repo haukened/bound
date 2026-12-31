@@ -38,10 +38,14 @@ fn registering_twice_at_the_same_moment_works() {
     let path = "/v2/identities";
     let bodies = [1, 1, 2].map(|code| encode_registration(&[code; 16], &encode_log(log.entries())));
     let proofs = [1, 2, 3].map(|nonce| proof(log.id(), 1, NOW, nonce, ("POST", path, &bodies[usize::from(nonce) - 1])));
-    let started: Vec<_> = proofs.iter().zip(&bodies).map(|(proof, body)| relay.start_registration(proof, path, body, NOW).unwrap()).collect();
-    for (started, body) in started.iter().zip(&bodies) {
+    let started: Vec<_> = proofs
+        .iter()
+        .zip(&bodies)
+        .map(|(proof, body)| relay.start_registration(proof, path, body, Sha256::digest(body).into(), NOW).unwrap())
+        .collect();
+    for started in &started {
         let Registration::New(new) = started else { panic!("known already") };
-        let session = relay.finish_registration(new, &new.check().unwrap(), path, body, NOW).unwrap();
+        let session = relay.finish_registration(new, &new.check().unwrap(), path, NOW).unwrap();
         assert_eq!(session, Session { identity: log.id(), device: id(1) });
     }
     // The second invite is still good.
@@ -85,6 +89,50 @@ fn a_busy_device_leaves_the_others_their_requests() {
     let removed = entries(&revoke(&log, 2, Some(1)), 2);
     assert_eq!(ask(1, 0, ("POST", "/v2/identities/log", &removed)), Ok(one));
     assert_eq!(relay.add_entries(log.id(), &removed), Ok(true));
+}
+
+#[test]
+fn a_log_that_changed_meanwhile_is_merged_again() {
+    let log = two_devices();
+    let (mut relay, _, one, _) = with_identity(&log, limits());
+    let ours = relay.known_log(log.id()).unwrap();
+    let merged = |ours: &IdentityLog, body: &[u8]| merge_entries(ours, &check_entries(ours, body).unwrap().unwrap());
+    let third = enroll(&log, 3, Policy::UNRESTRICTED);
+    let recovered = and(&log, Change::Enroll { device: device(4), policy: Policy::UNRESTRICTED }, &[None, Some(4)]);
+    let [by_device, by_recovery] = [&third, &recovered].map(|longer| merged(&ours, &entries(longer, 2)).unwrap().unwrap());
+    assert_eq!(relay.replace_log(&ours, &by_device), Ok(true));
+    // Both were worked out from the same log. The second doesn't undo the first.
+    assert_eq!(relay.replace_log(&ours, &by_recovery), Ok(false));
+    assert_eq!(read(relay.log_from(&one, 0).unwrap()), third.entries());
+    let ours = relay.known_log(log.id()).unwrap();
+    let by_recovery = merged(&ours, &entries(&recovered, 2)).unwrap().unwrap();
+    assert_eq!(relay.replace_log(&ours, &by_recovery), Ok(true));
+    assert_eq!(read(relay.log_from(&one, 0).unwrap()), recovered.entries());
+    // What it overruled is refused.
+    let ours = relay.known_log(log.id()).unwrap();
+    assert_eq!(merged(&ours, &entries(&third, 2)), Err(Refusal::Conflict));
+}
+
+#[test]
+fn the_recovery_key_vouches_for_entries() {
+    let log = two_devices();
+    let recovered = and(&log, Change::Enroll { device: device(4), policy: Policy::UNRESTRICTED }, &[None, Some(4)]);
+    for from in 0..=2 {
+        assert!(are_vouched_for(&log, &entries(&recovered, from)) && are_vouched_for(&recovered, &entries(&recovered, from)));
+    }
+    assert!(!are_vouched_for(&log, &entries(&enroll(&log, 3, Policy::UNRESTRICTED), 0)), "a device signed that");
+    assert!(!are_vouched_for(&log, &entries(&recovered, 3)), "something is missing before that");
+    assert!(!are_vouched_for(&log, b"x"));
+    // Neither a wrong signature nor another one for the same entry counts.
+    let unsigned = UnsignedEntry::new(recovered.entries()[2].content().clone());
+    let wrong = Signed { by: Signer::Recovery, signature: sign_with(1, unsigned.signed_bytes()) };
+    let right = Signed { by: Signer::Recovery, signature: sign_with(RECOVERY, unsigned.signed_bytes()) };
+    let with = |signed: Signed| {
+        let entry = UnsignedEntry::new(recovered.entries()[2].content().clone()).with_signatures(vec![signed]);
+        encode_log_entries(&LogEntries { first: 2, is_last: true, entries: vec![entry] })
+    };
+    assert!(!are_vouched_for(&log, &with(wrong)));
+    assert!(are_vouched_for(&log, &with(right.clone())) && !are_vouched_for(&recovered, &with(right)));
 }
 
 #[test]
