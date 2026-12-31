@@ -116,10 +116,10 @@ impl Connection {
         self.version
     }
 
-    /// Makes this side like one from before version 2.
+    /// Makes this side like one that has only this version and those before.
     #[cfg(test)]
-    pub(crate) fn be_old(&mut self) {
-        self.protocols = &[b"bound/1"];
+    pub(crate) fn be_old(&mut self, version: usize) {
+        self.protocols = tls::PROTOCOLS.get(tls::PROTOCOLS.len() - version..).unwrap_or_default();
     }
 
     /// Bytes arrived. After an error, send nothing more and close.

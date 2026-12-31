@@ -26,8 +26,8 @@ use crate::Broken;
 
 const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
 /// Both sides must name Bound's protocol, so its connections can't be confused with another's.
-/// The best comes first. Version 2 has more types of message, which version 1 would refuse.
-pub(crate) const PROTOCOLS: &[&[u8]] = &[b"bound/2", b"bound/1"];
+/// The best comes first. Each version has messages that the ones before it would refuse.
+pub(crate) const PROTOCOLS: &[&[u8]] = &[b"bound/3", b"bound/2", b"bound/1"];
 /// Between devices of two people, so that such a connection is never taken for one of the owner's.
 pub(crate) const PERSON_PROTOCOLS: &[&[u8]] = &[b"bound-person/1"];
 /// What comes before a P-256 public key in its standard encoding (SubjectPublicKeyInfo).
@@ -79,6 +79,7 @@ pub(crate) fn listen(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(r
 /// one for an owner's devices.
 pub(crate) fn version(tls: &rustls::Connection, is_person: bool) -> Option<u8> {
     match (tls.alpn_protocol()?, is_person) {
+        (b"bound/3", false) => Some(3),
         (b"bound/2", false) => Some(2),
         (b"bound/1", false) | (b"bound-person/1", true) => Some(1),
         _ => None,
