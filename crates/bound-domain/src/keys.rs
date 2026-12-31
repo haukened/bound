@@ -76,6 +76,13 @@ impl SealingKey {
     pub fn as_bytes(&self) -> &[u8; Self::BYTES] {
         &self.0
     }
+
+    /// What tells each half from others: the whole ML-KEM key, and the point's x coordinate. Two points with
+    /// the same one belong to whoever can use either.
+    pub(crate) fn halves(&self) -> [&[u8]; 2] {
+        let (ml_kem, point) = self.0.split_at(1184);
+        [ml_kem, point.get(1..33).unwrap_or(point)]
+    }
 }
 
 /// The P-256 public key in a QR code, known to be a valid point. It's used for one session only.

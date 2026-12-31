@@ -7,7 +7,7 @@ use ml_dsa::{
     MlDsa65, SigningKey,
     signature::{Keypair as _, Signer as _},
 };
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 
 /// Test keys come from one number, so the same test always produces the same bytes.
 fn key(n: u8) -> &'static SigningKey<MlDsa65> {
@@ -22,14 +22,19 @@ fn sign_with(n: u8, bytes: &[u8]) -> Signature {
 }
 
 /// Nothing is encrypted here, so nobody needs to know how to open what's for these keys. They only have to be
-/// valid: numbers that ML-KEM knows, and the generator of P-256.
+/// valid: numbers that ML-KEM knows, and any point.
 fn sealing(n: u8) -> SealingKey {
-    static POINT: LazyLock<[u8; 65]> = LazyLock::new(|| {
-        let x = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
-        let compressed = [&[3], x.as_slice()].concat();
-        CodeKey::from_compressed(compressed.try_into().unwrap()).unwrap().to_uncompressed()
-    });
-    SealingKey::new(&[&[n, 0, 0].repeat(384)[..], &[n; 32], &*POINT].concat()).unwrap()
+    sealing_from(n, n)
+}
+fn sealing_from(ml_kem: u8, p256: u8) -> SealingKey {
+    // About every second number is the x coordinate of a point.
+    let point = |last| {
+        let mut compressed = [0; 33];
+        (compressed[0], compressed[1], compressed[32]) = (2, p256, last);
+        CodeKey::from_compressed(compressed).ok()
+    };
+    let point = (0..=255).find_map(point).unwrap().to_uncompressed();
+    SealingKey::new(&[&[ml_kem, 0, 0].repeat(384)[..], &[ml_kem; 32], &point].concat()).unwrap()
 }
 
 /// Device `n` has keys 3n, 3n+1 and 3n+2.
@@ -230,12 +235,26 @@ fn a_removal_gives_the_new_secret_to_everyone_who_stays() {
     assert_eq!([0, 3, 4].map(|at| after.secret_number(at)), [0, 0, 1]);
 }
 
+/// The other point with the same x coordinate. Whoever has the private key of one has that of both.
+fn mirrored(key: &SealingKey) -> SealingKey {
+    let (ml_kem, point) = key.as_bytes().split_at(1184);
+    let mut compressed = [3; 33];
+    compressed[1..].copy_from_slice(&point[1..33]);
+    let mirrored = CodeKey::from_compressed(compressed).unwrap().to_uncompressed();
+    assert_ne!(mirrored.as_slice(), point);
+    SealingKey::new(&[ml_kem, &mirrored].concat()).unwrap()
+}
+
 #[test]
 fn keys_cannot_be_shared_between_roles_or_devices() {
     let log = two_devices();
     for spoil in [
         |d: &mut Device| d.admin_key = d.signing_key.clone(),
         |d: &mut Device| d.agreement_key = device(1).agreement_key,
+        |d: &mut Device| d.agreement_key = sealing_from(4, 100),
+        |d: &mut Device| d.agreement_key = sealing_from(100, 4),
+        |d: &mut Device| d.agreement_key = mirrored(&sealing_from(100, 4)),
+        |d: &mut Device| d.agreement_key = sealing_from(100, REC + 10),
         |d: &mut Device| d.admin_key = device(1).admin_key,
         |d: &mut Device| d.admin_key = public(REC),
         |d: &mut Device| d.agreement_key = sealing(REC + 10),
@@ -244,6 +263,16 @@ fn keys_cannot_be_shared_between_roles_or_devices() {
         spoil(&mut d);
         rejects(&log, Change::Enroll { device: d, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)], RejectedEntry::KeyReused);
     }
+}
+
+#[test]
+fn a_removed_device_needs_new_keys_to_return() {
+    let log = with(&two_devices(), revoke(2), &[Dev(1)]);
+    for agreement_key in [sealing(7), sealing_from(7, 100), sealing_from(100, 7)] {
+        let back = Device { agreement_key, ..device(3) };
+        rejects(&log, Change::Enroll { device: back, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)], RejectedEntry::KeyReused);
+    }
+    with(&log, enroll(3), &[Dev(1), Dev(3)]);
 }
 
 #[test]
@@ -440,6 +469,8 @@ fn shared_vectors_match() {
     let approved = next(&base, enroll(3), &[]).content().clone();
     let unproved = sign_only(approved.clone(), &[Dev(1), Dev(3)]);
     let other_key = sign_only(approved, &[Dev(1), Dev(3), Own(4)]);
+    let half = Device { agreement_key: sealing_from(10, 7), ..device(3) };
+    let half = next(&base, Change::Enroll { device: half, policy: Policy::UNRESTRICTED }, &[Dev(1), Dev(3)]);
     let forged = next(&base, revoke(2), &[Rec(NEW_REC)]);
     let restricted = with(&base, restrict(2), &[Dev(1)]);
     let lifted = next(&restricted, Change::SetPolicy { device: device(2).id(), policy: Policy::UNRESTRICTED }, &[Dev(2)]);
@@ -464,6 +495,7 @@ fn shared_vectors_match() {
         ("enrollment nobody approved", add(&base, unapproved)),
         ("new device without proof of its signing key", add(&base, unproved)),
         ("new device that proves another signing key", add(&base, other_key)),
+        ("new device with half of another's agreement key", add(&base, half)),
         ("signed by the wrong recovery key", add(&base, forged)),
         ("restricted device lifts its own restriction", add(&restricted, lifted)),
         ("first entry missing", base.entries()[1..].to_vec()),

@@ -47,7 +47,7 @@ Each entry contains: `version`, `sequence`, `previous_hash`, `time`, `type`, `bo
 - **Hash:** SHA-256 over the label `bound/v2/log-entry` and the encoded entry **without** its signatures. Signing the same entry again therefore doesn't create a conflict. The identity ID is the hash of entry 0.
 - **Signatures** cover the same bytes. An entry has exactly the signatures its type requires, and no others.
 - **`time`** is what the signing device claims. It's only for display and never decides anything.
-- **A device** is listed with its signing, agreement and admin public keys and whether it says they are in secure hardware. Its ID is the SHA-256 hash of its signing key. No key may appear twice in a log, so a removed device returns only with new keys.
+- **A device** is listed with its signing, agreement and admin public keys and whether it says they are in secure hardware. Its ID is the SHA-256 hash of its signing key. No key may appear twice in a log, so a removed device returns only with new keys. For agreement keys that goes for each half: the ML-KEM key, and the x coordinate of the point.
 
 Rules for accepting a log:
 

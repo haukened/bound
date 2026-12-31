@@ -65,8 +65,10 @@ impl Device {
         DeviceId::of(&self.signing_key)
     }
 
-    pub(crate) fn keys(&self) -> [KeyHash; 3] {
-        [self.signing_key.as_bytes().as_slice(), self.agreement_key.as_bytes(), self.admin_key.as_bytes()].map(KeyHash::of)
+    /// Its keys, with the halves of the one that opens on their own.
+    pub(crate) fn keys(&self) -> [KeyHash; 4] {
+        let [ml_kem, p256] = self.agreement_key.halves();
+        [self.signing_key.as_bytes(), ml_kem, p256, self.admin_key.as_bytes()].map(KeyHash::of)
     }
 }
 
@@ -80,8 +82,10 @@ pub struct RecoveryKeys {
 }
 
 impl RecoveryKeys {
-    pub(crate) fn keys(&self) -> [KeyHash; 2] {
-        [self.signing_key.as_bytes().as_slice(), self.agreement_key.as_bytes()].map(KeyHash::of)
+    /// Like [`Device::keys`].
+    pub(crate) fn keys(&self) -> [KeyHash; 3] {
+        let [ml_kem, p256] = self.agreement_key.halves();
+        [self.signing_key.as_bytes(), ml_kem, p256].map(KeyHash::of)
     }
 }
 

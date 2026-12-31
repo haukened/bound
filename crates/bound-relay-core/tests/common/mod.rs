@@ -3,7 +3,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     rc::Rc,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, OnceLock},
 };
 
 use bound_domain::*;
@@ -250,14 +250,19 @@ pub fn sign_with(n: u8, bytes: &[u8]) -> Signature {
     Signature::new(&key(n).sign(bytes).encode()).unwrap()
 }
 /// A key to seal for. Nothing is encrypted here, so it only has to be valid: numbers that ML-KEM knows, and
-/// the generator of P-256.
+/// any point.
 pub fn sealing(n: u8) -> SealingKey {
-    static POINT: LazyLock<[u8; 65]> = LazyLock::new(|| {
-        let x = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
-        let compressed = [&[3], x.as_slice()].concat();
-        CodeKey::from_compressed(compressed.try_into().unwrap()).unwrap().to_uncompressed()
-    });
-    SealingKey::new(&[&[n, 0, 0].repeat(384)[..], &[n; 32], &*POINT].concat()).unwrap()
+    sealing_from(n, n)
+}
+pub fn sealing_from(ml_kem: u8, p256: u8) -> SealingKey {
+    // About every second number is the x coordinate of a point.
+    let point = |last| {
+        let mut compressed = [0; 33];
+        (compressed[0], compressed[1], compressed[32]) = (2, p256, last);
+        CodeKey::from_compressed(compressed).ok()
+    };
+    let point = (0..=255).find_map(point).unwrap().to_uncompressed();
+    SealingKey::new(&[&[ml_kem, 0, 0].repeat(384)[..], &[ml_kem; 32], &point].concat()).unwrap()
 }
 pub fn device(n: u8) -> Device {
     Device {
