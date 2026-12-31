@@ -54,6 +54,8 @@ pub enum PlaceResult {
     DiskFull,
     /// The folder can't be used now. The file waits.
     Unavailable,
+    /// It's a folder that no honest Bound sends. It's deleted.
+    Damaged,
 }
 
 /// The person on the other side of a connection, once their device and note were checked.
@@ -424,9 +426,10 @@ impl Exchange {
         match result {
             PlaceResult::Done => {}
             PlaceResult::Unavailable => return Ok(self.start_next(session, now)),
-            PlaceResult::DiskFull => {
+            PlaceResult::DiskFull | PlaceResult::Damaged => {
                 PartialFile::delete(&self.transfers.file(Direction::Receiving, id));
-                return self.fail(session, id, known, Problem::NoSpace, now);
+                let problem = if result == PlaceResult::DiskFull { Problem::NoSpace } else { Problem::Damaged };
+                return self.fail(session, id, known, problem, now);
             }
         }
         let transfer = known.ok_or(BoundError::Changed)?;

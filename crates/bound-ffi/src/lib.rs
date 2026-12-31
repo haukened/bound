@@ -77,6 +77,12 @@ pub enum BoundError {
     /// There's no key to encrypt a file with for the other device, or for any of a person's. Connecting
     /// to one brings some.
     NoPrekeys,
+    /// Something in a folder can't be read.
+    Unreadable,
+    /// A folder has too many files in it.
+    TooManyItems,
+    /// Something in a folder is in too many other folders, or their names are too long together.
+    PathTooLong,
 }
 
 impl fmt::Display for BoundError {

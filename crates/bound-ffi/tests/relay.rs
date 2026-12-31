@@ -808,6 +808,19 @@ fn a_file_can_arrive_damaged_or_be_lost() {
     mac.place = PlaceResult::Done;
     assert_eq!(mac.visit(usize::MAX, 0), (vec![vec![7; 5]], vec![0]));
 
+    // The app refuses a folder.
+    let refused = outbox.send(&phone, &mac.app, 5).unwrap().id;
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    mac.place = PlaceResult::Damaged;
+    mac.visit(usize::MAX, 0);
+    let failed = TransferStatus::Failed { problem: TransferProblem::Damaged };
+    assert!(mac.status().contains(&failed));
+    mac.place = PlaceResult::Done;
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]), "not again");
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+    let sent = outbox.transfers.list(&outbox.identity, http::now()).unwrap().into_iter().find(|file| file.id == refused).unwrap();
+    assert_eq!((sent.status, relay.parts()), (failed, 0));
+
     // One that waits for an answer stays when the relay loses it, and is sent again.
     mac.saves_automatically = false;
     let lost = outbox.send(&phone, &mac.app, 5).unwrap().id;

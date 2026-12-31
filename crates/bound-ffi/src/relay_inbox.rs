@@ -16,7 +16,7 @@ use crate::{
     nearby::unix_now,
     relay::{Purpose, Running, problem},
     relay_files::{is_soon_after, stored},
-    transfers::{CannotOpen, Claim, TakenIn, sealed_key, sign, write_receipt},
+    transfers::{CannotOpen, Claim, TakenIn, is_folder, sealed_key, sign, write_receipt},
 };
 
 /// The most offers that one connection keeps.
@@ -551,9 +551,9 @@ impl Running {
 
     /// Prepares a request for each part that's missing. They stay good for as long as the claim.
     fn hand_over_downloads(&mut self, id: TransferId, missing: &[(u64, u64)], valid_until: u64) -> Steps {
-        if !self.incoming.find(id)?.is_some_and(|known| known.state == TransferState::Accepted) {
+        let Some(known) = self.incoming.find(id)?.filter(|known| known.state == TransferState::Accepted) else {
             return Ok(vec![self.release(id)]);
-        }
+        };
         let folder = parts_folder(&self.incoming.transfers.file(Direction::Receiving, id));
         match std::fs::create_dir_all(&folder).map_err(FileError::from) {
             Ok(()) => {}
@@ -574,7 +574,11 @@ impl Running {
             });
         }
         // A part is only deleted once what was in it is saved, with the chunk that lies across its end.
-        let space = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().saturating_add(PART_BYTES.get() + CHUNK_BYTES);
+        let mut space = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().saturating_add(PART_BYTES.get() + CHUNK_BYTES);
+        if is_folder(&known) {
+            // It's unpacked while the packed one is still there.
+            space = space.saturating_add(known.size);
+        }
         self.incoming.by_system.get_or_insert_default().insert(id);
         Ok(vec![RelayStep::HandOverDownloads { transfer: id.0.into(), downloads, valid_until, space }])
     }
@@ -730,6 +734,10 @@ impl Running {
             PlaceResult::DiskFull => {
                 self.incoming.transfers.delete_file(Direction::Receiving, id);
                 self.is_full(id)?
+            }
+            PlaceResult::Damaged => {
+                self.incoming.transfers.delete_file(Direction::Receiving, id);
+                self.fail(id, Problem::Damaged)?
             }
         };
         drop(claim);

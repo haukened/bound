@@ -80,12 +80,15 @@ impl Device {
         self.near().recognize(name, tags.clone(), now)
     }
     fn send(&self, to: &Device, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
+        self.send_as("image/heic", to, name, content)
+    }
+    fn send_as(&self, media_type: &str, to: &Device, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
         let path = self.folder.join("original");
         std::fs::write(&path, content).unwrap();
         let file = FileToSend {
             path: path.to_str().unwrap().into(),
             name: name.into(),
-            media_type: "image/heic".into(),
+            media_type: media_type.into(),
             thumbnail: Some(b"small".to_vec()),
             expires_at: now() + 1000,
         };
@@ -339,6 +342,21 @@ fn a_file_from_a_person_waits_for_the_owner_and_arrives_whole() {
 }
 
 /// The connection drops after every possible number of messages, one more each time.
+/// Whatever a person calls it, it's never unpacked.
+#[test]
+fn a_folder_from_a_person_is_a_file() {
+    let [ana, sam] = friends("folder");
+    let sent = ana.send_as("application/vnd.bound.folder+zip", &sam, "Holiday.zip", b"packed").unwrap();
+    assert_eq!((sent.name.as_str(), sent.is_folder), ("Holiday.zip", false));
+    let mut link = Link::new(&ana, &sam);
+    link.run([&ana, &sam]);
+    let [info] = sam.list().try_into().unwrap();
+    assert_eq!((info.name.as_str(), info.is_folder, info.status), ("Holiday.zip", false, TransferStatus::Waiting));
+    sam.accept();
+    link.update([&ana, &sam]);
+    assert_eq!(sam.inbox(), [("Holiday.zip".into(), b"packed".to_vec())]);
+}
+
 #[test]
 fn a_connection_that_keeps_dropping_loses_and_doubles_nothing() {
     let [ana, sam] = friends("drop");

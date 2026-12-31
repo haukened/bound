@@ -5,7 +5,9 @@ mod common;
 
 use std::sync::Arc;
 
+use bound_domain::{Folder, FolderItem, ItemKind};
 use bound_ffi::*;
+use bound_wire::{FOLDER_MEDIA_TYPE, FolderPacker, PackStep};
 use common::*;
 
 #[test]
@@ -253,12 +255,15 @@ impl Peer {
         Self { app, transfers, folder, prekeys: vec![], saves_automatically: false, placing: PlaceResult::Done, meanwhile: None, chunks: usize::MAX }
     }
     fn send(&self, to: &Peer, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
+        self.send_as("image/heic", to, name, content)
+    }
+    fn send_as(&self, media_type: &str, to: &Peer, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
         let path = self.folder.join("original");
         std::fs::write(&path, content).unwrap();
         let file = FileToSend {
             path: path.to_str().unwrap().into(),
             name: name.into(),
-            media_type: "image/heic".into(),
+            media_type: media_type.into(),
             thumbnail: Some(b"small".to_vec()),
             expires_at: now() + 1000,
         };
@@ -307,8 +312,17 @@ impl Peer {
                     .unwrap()
             }
             NearbyStep::SendMore => connection.send_more(),
-            NearbyStep::PlaceFile { path, name, .. } => {
-                if self.placing == PlaceResult::Done {
+            NearbyStep::PlaceFile { transfer, path, name } => {
+                let file = self.transfers.received(transfer).unwrap().unwrap();
+                if file.is_folder {
+                    let (inbox, private) = (self.folder.join("Inbox"), self.folder.join("Private"));
+                    let (inbox, private) = (inbox.to_str().unwrap(), private.to_str().unwrap());
+                    let unpacked = unpack_folder(&path, &file.name, private, None);
+                    self.placing = if unpacked == Err(BoundError::Damaged) { PlaceResult::Damaged } else { PlaceResult::Done };
+                    if self.placing == PlaceResult::Done {
+                        assert_eq!(leave_private(private, inbox, &file.name), Ok(SavedFolder { name: file.name, is_zip: false }));
+                    }
+                } else if self.placing == PlaceResult::Done {
                     place_file(&path, self.folder.join("Inbox").to_str().unwrap(), &name).unwrap();
                 }
                 connection.placed(self.placing).unwrap()
@@ -706,6 +720,100 @@ fn a_full_disk_is_reported_and_leaves_nothing() {
     phone.transfers.retry(sent.id).unwrap();
     exchange(&mut phone, &mut mac, nobody);
     assert_eq!((phone.statuses(), mac.inbox().len()), (vec![TransferStatus::Delivered], 1));
+}
+
+/// A folder with one file in it.
+fn packed_folder(name: &str, content: &[u8]) -> Vec<u8> {
+    let file = ItemKind::File { bytes: content.len() as u64, program: false };
+    let items = vec![FolderItem { path: name.into(), kind: ItemKind::Folder }, FolderItem { path: format!("{name}/a"), kind: file }];
+    let folder = Folder::received(items).unwrap();
+    let (mut packer, mut zip) = (FolderPacker::new(&folder).unwrap(), vec![]);
+    while let Some(step) = packer.next().unwrap() {
+        match step {
+            PackStep::Bytes(bytes) => zip.extend(bytes),
+            PackStep::File(_) => {
+                packer.content(content).unwrap();
+                zip.extend(content);
+            }
+        }
+    }
+    zip
+}
+
+#[test]
+fn a_folder_is_unpacked_and_an_ordinary_zip_is_not() {
+    let (mut phone, mut mac) = peers("folder");
+    mac.saves_automatically = true;
+    let zip = packed_folder("Holiday", b"sand");
+    let sent = phone.send_as(FOLDER_MEDIA_TYPE, &mac, "Holiday.zip", &zip).unwrap();
+    assert_eq!((sent.name.as_str(), sent.is_folder, sent.size), ("Holiday", true, zip.len() as u64));
+    let plain = phone.send_as("application/zip", &mac, "Holiday.zip", &zip).unwrap();
+    assert_eq!((plain.name.as_str(), plain.is_folder), ("Holiday.zip", false));
+    // Not a name that a folder has.
+    let other = phone.send_as(FOLDER_MEDIA_TYPE, &mac, "Holiday.pdf", &zip).unwrap();
+    assert_eq!((other.name.as_str(), other.is_folder), ("Holiday.pdf", false));
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!(phone.statuses(), [TransferStatus::Delivered; 3]);
+    assert_eq!(std::fs::read(mac.folder.join("Inbox/Holiday/a")).unwrap(), b"sand");
+    for name in ["Holiday.zip", "Holiday.pdf"] {
+        assert_eq!(std::fs::read(mac.folder.join("Inbox").join(name)).unwrap(), zip);
+    }
+    assert_eq!(mac.waiting_files(), 0);
+}
+
+#[test]
+fn a_folder_goes_as_it_is_or_not_at_all() {
+    let (mut phone, mut mac) = peers("send-folder");
+    mac.saves_automatically = true;
+    let top = phone.folder.join("Holiday.v1");
+    std::fs::create_dir_all(top.join("empty")).unwrap();
+    std::fs::write(top.join("a"), "sand").unwrap();
+    std::os::unix::fs::symlink("/etc", top.join("out")).unwrap();
+    let to = mac.app.identity().devices().remove(0).id;
+    let find = || FolderToSend::find(top.to_str().unwrap()).unwrap();
+    let send = |folder: &Arc<FolderToSend>| {
+        phone.transfers.send_folder(&phone.app.identity(), to.clone(), folder.clone(), now() + 1000, now(), phone.signer(), Arc::new(Patient))
+    };
+    let folder = find();
+    let info = folder.info();
+    assert_eq!((info.name.as_str(), info.files, info.left_out), ("Holiday.v1", 1, 1));
+    // It may change until it's encrypted, but nobody was told that this one is left out.
+    std::os::unix::fs::symlink("/etc", top.join("out 2")).unwrap();
+    assert_eq!(send(&folder), Err(BoundError::Changed));
+    std::fs::remove_file(top.join("a")).unwrap();
+    std::os::unix::fs::symlink("nowhere", top.join("a")).unwrap();
+    assert_eq!(send(&folder), Err(BoundError::Changed));
+    std::fs::remove_file(top.join("a")).unwrap();
+    std::fs::remove_file(top.join("out 2")).unwrap();
+    std::fs::write(top.join("a"), "sand and sea").unwrap();
+    let sent = send(&folder).unwrap();
+    assert_eq!((sent.name.as_str(), sent.is_folder, sent.media_type.as_str()), ("Holiday.v1", true, FOLDER_MEDIA_TYPE));
+    std::fs::remove_dir_all(&top).unwrap();
+    assert_eq!(send(&folder), Err(BoundError::Unreadable));
+    assert_eq!(phone.waiting_files(), 1);
+
+    exchange(&mut phone, &mut mac, nobody);
+    assert_eq!(phone.statuses(), [TransferStatus::Delivered]);
+    let there = mac.folder.join("Inbox/Holiday.v1");
+    assert_eq!(std::fs::read(there.join("a")).unwrap(), b"sand and sea");
+    assert!(there.join("empty").is_dir());
+    assert_eq!(std::fs::read_dir(&there).unwrap().count(), 2);
+}
+
+#[test]
+fn a_folder_that_no_bound_sends_fails() {
+    let (mut phone, mut mac) = peers("bad-folder");
+    mac.saves_automatically = true;
+    let mut compressed = packed_folder("Holiday", b"sand");
+    compressed[8] = 8;
+    phone.send_as(FOLDER_MEDIA_TYPE, &mac, "Holiday.zip", &compressed).unwrap();
+    phone.send_as(FOLDER_MEDIA_TYPE, &mac, "Work.zip", &packed_folder("Holiday", b"sand")).unwrap();
+    exchange(&mut phone, &mut mac, nobody);
+    // The connection ends after one that fails.
+    exchange(&mut phone, &mut mac, nobody);
+    let failed = TransferStatus::Failed { problem: TransferProblem::Damaged };
+    assert_eq!((phone.statuses(), mac.statuses()), (vec![failed; 2], vec![failed; 2]));
+    assert_eq!((mac.inbox().len(), mac.waiting_files()), (0, 0));
 }
 
 #[test]

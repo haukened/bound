@@ -2,6 +2,7 @@
 //! Nothing outside this crate knows it's SQLite.
 
 mod files;
+mod folders;
 
 use std::{path::Path, time::Duration};
 
@@ -14,6 +15,7 @@ use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Pr
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use files::{FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file};
+pub use folders::{CannotPack, FoundFolder, SavedAs, leave_private, seal_folder, settle_private, unpack_folder};
 
 /// Tells Bound's files from other SQLite files: "Bnd1".
 const APPLICATION_ID: i32 = 0x426e_6431;
