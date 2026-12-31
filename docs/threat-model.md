@@ -2,7 +2,7 @@
 
 Status: draft, not independently reviewed
 
-**v0.1 scope:** one owner with their own devices. Rows about contacts apply from v0.3. Rows about push and updates apply from v0.2.
+**v0.1 scope:** one owner with their own devices. Rows about contacts apply from v0.3. Rows about push and updates apply from v0.2, and rows about folders and files for any device from v0.4.
 
 ## Protected
 
@@ -20,7 +20,7 @@ Status: draft, not independently reviewed
 | Someone who photographs an enrollment QR code | Try to join the session before the owner's device does | Read or alter the owner's session; join without the owner's approval; stay unnoticed if the owner's device also connects |
 | Malicious contact (v0.3) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
 | Thief with a locked device | Attack the operating system | Use the device keys |
-| Thief with an unlocked device | Read saved files; send and accept as the owner until removed | Change the device list or delete the identity without the passcode or biometrics; extract hardware keys |
+| Thief with an unlocked device | Read saved files; send and accept as the owner until removed, also files for any of the owner's devices | Change the device list or delete the identity without the passcode or biometrics; extract hardware keys |
 | Thief who also knows the passcode | Everything above; enroll or remove devices; delete the identity at the relay | Undo a recovery-signed entry (they can pause sending by causing a conflict) |
 | Someone with the recovery key | Take over the identity and enroll devices | Decrypt past or waiting files |
 
@@ -33,7 +33,7 @@ Status: draft, not independently reviewed
 | QR interception | The QR code carries a fresh public key and a one-time secret; approval on the existing device; the secret changes every 5 seconds; a second device using the code stops both | E1-03 |
 | Pairing code sent by email or shown on a website | Connects only to nearby devices | E1-03 |
 | Code that asks for more than it says | Purpose is bound to the channel and shown before approval | E1-03 |
-| Guessing or overhearing a typed code | CPace; one attempt per code | E1-10 |
+| Guessing or overhearing a typed code | CPace; one attempt per code. From v0.4, five wrong answers an hour, however many codes there were | E1-10, E24-03 |
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Somebody else deletes the identity at a relay | Only the admin key can sign it, for one relay and once, and only on a device without limits | E14-08 |
@@ -43,6 +43,10 @@ Status: draft, not independently reviewed
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
 | Harmful filename or content | Safe names without invisible characters, verification, quarantine mark, never auto-open | E5-04, E5-05 |
+| Folder that writes outside its place, or fills the device | Only one form is read, and everything is checked before anything is written: names, levels, the number of items and where each link leads. It's unpacked in a private folder that nothing else uses, links last, and moved in one step. A refused one leaves nothing | E22-01, E22-04 |
+| Programs in a folder | They're kept as they are, with the quarantine mark on a Mac. Bound never runs one | E22-05 |
+| Folder from a person | It's an ordinary file and never unpacked | E22-04 |
+| Older device saves a file for any device unasked | It isn't offered such a file, isn't told of it by the relay and couldn't read it | E23-02, E23-03, E23-04 |
 | Policy bypass by changing route | Policy checked on both ends and before each route | E8-03 |
 | Plaintext left on the phone | Immediate encryption, prompt deletion, no backup | E2-04 |
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
@@ -100,6 +104,9 @@ What stays possible, and joins the known limits if this is approved:
 - If one of two own devices has a version before 0.3, somebody between them on a local network can learn their public keys, but no files.
 - Expiry removes the relay's copy. It cannot erase a file already saved.
 - A compromised operating system on either end defeats the protections there.
+- Names inside a folder aren't changed, or programs in it could stop working. One of the owner's own devices could send misleading ones. They can't lead out of the folder.
+- For a file for any of the owner's devices, the relay learns that several may take it, and which one did. If two take it at the same time, one from the relay and one nearby, while the sending device can't reach the relay, both get it.
+- Somebody nearby can still get in the way of a typed code, but not add a device with it. Scanning isn't affected.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
 - With push, the relay knows each phone's push token, and Apple knows when Bound gets a notification.
 - If iOS shows a push without letting Bound change it first, the words in it are the relay's. It has no **Save** or **Decline**, and tapping it only opens the file in Bound.

@@ -86,6 +86,17 @@ From v0.4. A folder is anything that the system keeps as one, also an app, or a 
 - **People** can't be chosen: "Folders only go to your own devices. Compress it to send it to a person." If the owner started from a person's screen, that's at the top, and nobody is chosen.
 - Nothing is refused because of its kind, and there's no list of what's in it.
 
+## Any of my devices
+
+From v0.4. Each of the owner's other devices asks, and the file is saved on the one where they choose **Save**.
+
+- **"Send to"** has "Any of my devices" as its first row, then "Save it on the one you want", with at least two other devices that may receive. It isn't chosen by itself. Folders can go there too.
+- **On its way** it's one row in Home and History, with the usual words and "Any of my devices" where a device's name would be. Once it's delivered, the device's name is there, and its own screen says "Saved on My Mac". **Send again** has "Any of my devices" chosen already.
+- **The other devices** ask as they do for a file from a person, whatever "Save automatically" says. After that they say "Being saved on My Mac", "Saved on My Mac" or "Declined on My Mac". **Decline** ends it on all of them.
+- **Notifications** say "Sent to any of your devices", then "Delivered to My Mac".
+- **A device with v0.3 or older** shows nothing of it until it's updated. Its screen says "Update Bound on My Mac to get files for any of your devices."
+- **With an older relay** it says "Not sent, update your relay" and goes directly as soon as another device is near.
+
 ## Sending (Mac)
 
 From v0.2. "Send to" is the same screen as on the iPhone, in a sheet.
@@ -218,6 +229,8 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Devices can't reach each other | Not added, My Mac not found | **Retry** |
 | Wi-Fi and Bluetooth both off or not allowed | Not added, Wi-Fi and Bluetooth off | **Settings** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
+| For any device, and none has been near this one yet | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone, then try again." | |
+| For any device, without a relay or with one that's too old for it | Not sent, no device nearby, or Not sent, update your relay. Then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
 | No relay, and Wi-Fi is off on this device | Not sent, Wi-Fi off, then "Turn on Wi-Fi. It will be sent when My Mac is nearby." | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
