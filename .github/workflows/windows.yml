@@ -44,6 +44,10 @@ jobs:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
       - run: cargo run --locked --release && cargo run -q --locked --release keep && cargo run -q --locked --release later && cargo run -q --locked --release several && cargo run -q --locked --release several later
         working-directory: prototypes/windows/keys
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Key check for Windows (x64)
+          path: prototypes/windows/keys/target/release/*.exe
 
   # Calls the core from C#, with nothing from NuGet.
   csharp:

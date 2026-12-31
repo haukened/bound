@@ -1,5 +1,5 @@
 //! Keys that Windows holds. The post-quantum ones are isolated from Windows itself where the PC can do that.
-//! The one that signs messages isn't, as long as Bound signs long ones. The P-256 one can't be, because an isolated key doesn't give the shared secret that Bound needs. Whoever
+//! The P-256 one can't be, because an isolated key doesn't give the shared secret that Bound needs. Whoever
 //! opens something needs both, so taking that one alone is of no use.
 use std::{
     path::Path,
@@ -98,18 +98,20 @@ impl Keys {
         let named = |what: &str| format!("bound-prototype-{device}-{what}");
         let all = |flags| {
             Ok::<_, String>((
+                key(provider, &named("signing"), "ML-DSA", Some("65"), flags)?,
                 key(provider, &named("admin"), "ML-DSA", Some("65"), flags)?,
                 key(provider, &named("ml-kem"), "ML-KEM", Some("768"), flags)?,
             ))
         };
-        let (admin, ml_kem) = all(NCRYPT_USE_VIRTUAL_ISOLATION_FLAG).or_else(|_| all(0))?;
-        let (mut answer, mut size) = ([0u8; 4], 0);
-        // SAFETY: the buffer has the length that's given.
-        let asked = unsafe { NCryptGetProperty(admin.0, NCRYPT_USE_VIRTUAL_ISOLATION_PROPERTY, answer.as_mut_ptr(), 4, &mut size, 0) };
-        // An isolated key only signs short messages, and Bound signs whole lists of keys with this one.
-        let signing = key(provider, &named("signing"), "ML-DSA", Some("65"), 0)?;
+        let (signing, admin, ml_kem) = all(NCRYPT_USE_VIRTUAL_ISOLATION_FLAG).or_else(|_| all(0))?;
+        let is_isolated = [&signing, &admin, &ml_kem].into_iter().all(|key| {
+            let (mut answer, mut size) = ([0u8; 4], 0);
+            // SAFETY: the buffer has the length that's given.
+            let asked = unsafe { NCryptGetProperty(key.0, NCRYPT_USE_VIRTUAL_ISOLATION_PROPERTY, answer.as_mut_ptr(), 4, &mut size, 0) };
+            asked == 0 && answer != [0; 4]
+        });
         let p256 = key(provider, &named("p256"), "ECDH_P256", None, 0)?;
-        Ok(Self { signing, admin, ml_kem, p256, provider, is_isolated: asked == 0 && answer != [0; 4] })
+        Ok(Self { signing, admin, ml_kem, p256, provider, is_isolated })
     }
 
     pub fn place(&self) -> &'static str {
