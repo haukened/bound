@@ -22,11 +22,11 @@ function Find($parent, $name, $kind, $seconds = 30) {
         if ($process.HasExited) { throw "Bound ended with $($process.ExitCode) before '$name' was there." }
         Start-Sleep -Milliseconds 100
     }
-    if ($window) { Picture 'problem'; Tell }
+    if ($window) { Picture 'problem'; Show-All }
     throw "There's no '$name'."
 }
 function Press($name) { (Find $window $name 'Button').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-function Type($name, $text) { (Find $window $name 'Edit').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
+function Fill-In($name, $text) { (Find $window $name 'Edit').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
 function Picture($name) {
     Start-Sleep -Milliseconds 700
     $area = $window.Current.BoundingRectangle
@@ -35,7 +35,7 @@ function Picture($name) {
     $image.Save((Join-Path $Pictures "$name.png"))
 }
 # What a screen reader finds, and whether anything that can be used has no name.
-function Tell {
+function Show-All {
     foreach ($one in $window.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
         $kind = $one.Current.ControlType.ProgrammaticName -replace 'ControlType\.'
         if (-not $one.Current.Name -and $one.Current.IsKeyboardFocusable) { Write-Host "  NO NAME: $kind $($one.Current.AutomationId)" }
@@ -54,8 +54,8 @@ try {
     Write-Host "The window was there after $($clock.ElapsedMilliseconds) ms."
     $null = Find $window 'Set up' 'Button'
     Write-Host "It could be used after $($clock.ElapsedMilliseconds) ms."
-    Picture '1-welcome'; Tell
-    Press 'Set up'; Type 'Name' 'Work PC'; Picture '2-name'; Press 'Continue'
+    Picture '1-welcome'; Show-All
+    Press 'Set up'; Fill-In 'Name' 'Work PC'; Picture '2-name'; Press 'Continue'
 
     Press 'Add device'
     $join = Run @($other, 'join', 'Second PC') 'join.log'
@@ -64,7 +64,7 @@ try {
         Start-Sleep -Milliseconds 200
         $digits = [regex]::Match([string](Get-Content (Join-Path $folder 'join.log') -Raw), 'Digits: (\d{8})').Groups[1].Value
     }
-    Type 'Code, 8 digits' $digits; Picture '3-code'; Press 'Continue'
+    Fill-In 'Code, 8 digits' $digits; Picture '3-code'; Press 'Continue'
     $null = Find $window 'Add Second PC?'; Picture '4-ask'; Press 'Add'
     $null = Find $window 'Second PC'; $join.WaitForExit()
 
@@ -81,7 +81,7 @@ try {
     $null = Find $window 'To Second PC, Delivered'
     $receive.WaitForExit()
     if ((Get-Content (Join-Path $other 'Received\From here.txt')) -ne 'Hello from a window') { throw 'The file changed.' }
-    Picture '5-home'; Tell
+    Picture '5-home'; Show-All
     Write-Host "Memory: $([int]((Get-Process -Id $process.Id).WorkingSet64 / 1MB)) MB."
 } finally {
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }
