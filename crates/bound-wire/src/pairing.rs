@@ -6,13 +6,13 @@ use minicbor::Decoder;
 
 use crate::{
     base45,
-    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_code_key},
     relay::{Invite, decode_invite, encode_invite},
 };
 
-const DEVICE: &str = "BOUND1D:";
-const PERSON: &str = "BOUND1P:";
-const RELAY: &str = "BOUND1R:";
+const DEVICE: &str = "BOUND2D:";
+const PERSON: &str = "BOUND2P:";
+const RELAY: &str = "BOUND2R:";
 
 /// The longest code accepted.
 pub const MAX_CODE_CHARACTERS: usize = 199;
@@ -26,6 +26,8 @@ pub enum UnreadableCode {
     NotBound,
     /// Made by a newer version of Bound.
     NewerVersion,
+    /// Made by a version of Bound before 0.5.0, which this one can't talk to.
+    OlderVersion,
     /// A Bound code, but for another purpose, such as adding a person instead of a device.
     OtherPurpose,
     /// A Bound code with contents that make no sense.
@@ -107,7 +109,11 @@ fn contents(text: &str, wanted: &str, others: &[&str], longest: usize) -> Result
         return Err(UnreadableCode::OtherPurpose);
     }
     let Some(encoded) = text.strip_prefix(wanted) else {
-        return Err(if is_newer(text) { UnreadableCode::NewerVersion } else { UnreadableCode::NotBound });
+        return Err(match version(text) {
+            Some(1) => UnreadableCode::OlderVersion,
+            Some(3..) => UnreadableCode::NewerVersion,
+            _ => UnreadableCode::NotBound,
+        });
     };
     if text.len() > longest {
         return Err(UnreadableCode::Damaged);
@@ -115,10 +121,10 @@ fn contents(text: &str, wanted: &str, others: &[&str], longest: usize) -> Result
     base45::decode(encoded).ok_or(UnreadableCode::Damaged)
 }
 
-/// Whether the prefix is `BOUND`, a version above 1, then `D`, `P` or `R`.
-fn is_newer(text: &str) -> bool {
-    let version = text.strip_prefix("BOUND").and_then(|rest| rest.split_once(':')).and_then(|(start, _)| start.strip_suffix(['D', 'P', 'R']));
-    version.is_some_and(|v| !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()) && v.parse::<u16>().is_ok_and(|v| v > 1))
+/// The version in a prefix: `BOUND`, the version, then `D`, `P` or `R`.
+fn version(text: &str) -> Option<u16> {
+    let version = text.strip_prefix("BOUND").and_then(|rest| rest.split_once(':')).and_then(|(start, _)| start.strip_suffix(['D', 'P', 'R']))?;
+    if version.starts_with('0') || !version.bytes().all(|b| b.is_ascii_digit()) { None } else { version.parse().ok() }
 }
 
 fn write_invitation(e: &mut Writer, invitation: &Invitation) -> Written {
@@ -136,7 +142,7 @@ fn write_invitation(e: &mut Writer, invitation: &Invitation) -> Written {
 }
 
 fn read_invitation(d: &mut Decoder) -> Result<Invitation, UnreadableCode> {
-    let key = read_key(d)?;
+    let key = read_code_key(d)?;
     let secret = Secret(exact(d.bytes()?)?);
     let session = SessionId(exact(d.bytes()?)?);
     let count = d.array()?.ok_or(UnreadableCode::Damaged)?;

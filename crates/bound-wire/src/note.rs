@@ -7,7 +7,7 @@ use bound_domain::{
 use minicbor::{Decoder, data::Type};
 
 use crate::{
-    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key, read_name},
+    cbor::{Malformed, SEALED_SECRET_BYTES, Writer, Written, encode, exact, expect_array, read_name, read_sealing_key, read_signature},
     decode_log, encode_log,
     padding::{pad, unpad},
     prekeys::{UnsignedPrekeys, decode_prekeys, encode_prekeys},
@@ -15,22 +15,20 @@ use crate::{
     sync::{LogHead, decode_log_head, encode_log_head},
 };
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// Tells a fallback for a person from a batch of prekeys.
-const FALLBACK_VERSION: u8 = 2;
+const FALLBACK_VERSION: u8 = 3;
 /// The largest log in a note. A longer one only travels directly.
 pub const MAX_NOTE_LOG_BYTES: usize = 512 * 1024;
 /// The largest sealed note.
-pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
+pub const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
 /// The largest contents. Sealed for the most devices, they still fit in a note.
-pub const MAX_NOTE_CONTENTS_BYTES: usize = MAX_NOTE_BYTES - 8 * 1024 - 128;
+pub const MAX_NOTE_CONTENTS_BYTES: usize = MAX_NOTE_BYTES - 48 * 1024;
 /// The most devices a log can have at once.
 const MAX_READERS: usize = 32;
 /// Sealed notes are for a multiple of this many devices, so that the number says less.
 const READERS_STEP: usize = 4;
 const PADDING: usize = 4096;
-/// A key share, a key and a tag.
-const SEALED_KEY_BYTES: usize = 65 + 32 + 16;
 
 /// A batch with its device's signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +85,7 @@ pub fn encode_note_contents(note: &NoteContents) -> Vec<u8> {
         write_numbered(e, &note.nearby)?;
         e.array(note.prekeys.len() as u64)?;
         for SignedPrekeys { batch, signature } in &note.prekeys {
-            e.array(2)?.bytes(&encode_prekeys(batch))?.bytes(&signature.0)?;
+            e.array(2)?.bytes(&encode_prekeys(batch))?.bytes(signature.as_bytes())?;
         }
         write_fallbacks(e, &note.fallbacks)?;
         e.array(2)?.bytes(&encode_log_head(&note.seen_log))?.u64(note.seen_nearby.map_or(0, Number::get))?.ok()
@@ -120,7 +118,7 @@ pub fn decode_note_contents(bytes: &[u8]) -> Result<NoteContents, Malformed> {
     }
     let prekeys = read_up_to(d, MAX_READERS, |d| {
         expect_array(d, 2)?;
-        Ok(SignedPrekeys { batch: decode_prekeys(d.bytes()?)?, signature: Signature(exact(d.bytes()?)?) })
+        Ok(SignedPrekeys { batch: decode_prekeys(d.bytes()?)?, signature: read_signature(d)? })
     })?;
     let fits = |signed: &SignedPrekeys| signed.batch.device == device && !signed.batch.is_fallback;
     if !prekeys.iter().all(fits) || !prekeys.is_sorted_by(|a, b| a.batch.sender < b.batch.sender) {
@@ -140,19 +138,19 @@ pub fn decode_note_contents(bytes: &[u8]) -> Result<NoteContents, Malformed> {
 /// What the writing device signs, given whom the note is from and for, and its encoded contents.
 pub fn note_to_sign(writer: EntryHash, reader: EntryHash, contents: &[u8]) -> Vec<u8> {
     let fields = encode(|e| e.array(3)?.bytes(&writer.0)?.bytes(&reader.0)?.bytes(contents)?.ok());
-    [b"bound/v1/person/note".as_slice(), &fields].concat()
+    [b"bound/v2/person/note".as_slice(), &fields].concat()
 }
 
 /// Joins a note's encoded contents with the signature.
 pub fn encode_signed_note(contents: &[u8], signature: &Signature) -> Vec<u8> {
-    encode(|e| e.array(2)?.bytes(contents)?.bytes(&signature.0)?.ok())
+    encode(|e| e.array(2)?.bytes(contents)?.bytes(signature.as_bytes())?.ok())
 }
 
 /// Splits a note into its contents and the signature. Neither is checked yet.
 pub fn decode_signed_note(bytes: &[u8]) -> Result<(&[u8], Signature), Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 2)?;
-    let (contents, signature) = (d.bytes()?, Signature(exact(d.bytes()?)?));
+    let (contents, signature) = (d.bytes()?, read_signature(d)?);
     if contents.len() > MAX_NOTE_CONTENTS_BYTES {
         return Err(Malformed::TooLarge);
     }
@@ -161,7 +159,7 @@ pub fn decode_signed_note(bytes: &[u8]) -> Result<(&[u8], Signature), Malformed>
 
 /// What a fallback's device signs.
 pub fn fallback_to_sign(fallback: &Fallback) -> Vec<u8> {
-    [b"bound/v1/person/fallback".as_slice(), &encode(|e| write_fallback(e, fallback))].concat()
+    [b"bound/v2/person/fallback".as_slice(), &encode(|e| write_fallback(e, fallback))].concat()
 }
 
 /// A note as a relay keeps it.
@@ -202,7 +200,7 @@ pub fn decode_sealed_note(bytes: &[u8]) -> Result<SealedNote, Malformed> {
     if length != Some(3) {
         return Err(Malformed::Invalid);
     }
-    let keys = read_up_to(d, MAX_READERS, |d| Ok(exact::<SEALED_KEY_BYTES>(d.bytes()?)?.to_vec()))?;
+    let keys = read_up_to(d, MAX_READERS, |d| Ok(exact::<SEALED_SECRET_BYTES>(d.bytes()?)?.to_vec()))?;
     let note = SealedNote { keys, ciphertext: d.bytes()?.into() };
     let padded = note.ciphertext.len().checked_sub(16).ok_or(Malformed::Invalid)?;
     if note.keys.len() != SealedNote::keys_for(note.keys.len()) || padded == 0 || !padded.is_multiple_of(PADDING) {
@@ -254,14 +252,16 @@ pub(crate) fn read_number(d: &mut Decoder) -> Result<Number, Malformed> {
 
 pub(crate) fn write_fallbacks(e: &mut Writer, fallbacks: &[SignedFallback]) -> Written {
     e.array(fallbacks.len() as u64)?;
-    fallbacks.iter().try_for_each(|signed| e.array(2)?.bytes(&encode(|e| write_fallback(e, &signed.fallback)))?.bytes(&signed.signature.0)?.ok())
+    fallbacks
+        .iter()
+        .try_for_each(|signed| e.array(2)?.bytes(&encode(|e| write_fallback(e, &signed.fallback)))?.bytes(signed.signature.as_bytes())?.ok())
 }
 
 /// At most one for each device, in order of their IDs.
 pub(crate) fn read_fallbacks(d: &mut Decoder) -> Result<Vec<SignedFallback>, Malformed> {
     let fallbacks = read_up_to(d, MAX_READERS, |d| {
         expect_array(d, 2)?;
-        Ok(SignedFallback { fallback: read_fallback(d.bytes()?)?, signature: Signature(exact(d.bytes()?)?) })
+        Ok(SignedFallback { fallback: read_fallback(d.bytes()?)?, signature: read_signature(d)? })
     })?;
     if fallbacks.is_sorted_by(|a, b| a.fallback.device < b.fallback.device) { Ok(fallbacks) } else { Err(Malformed::Invalid) }
 }
@@ -281,7 +281,7 @@ fn read_fallback(bytes: &[u8]) -> Result<Fallback, Malformed> {
     if length != Some(5) {
         return Err(Malformed::Invalid);
     }
-    Ok(Fallback { device: DeviceId(exact(d.bytes()?)?), reader: EntryHash(exact(d.bytes()?)?), time: d.u64()?, key: read_key(d)? })
+    Ok(Fallback { device: DeviceId(exact(d.bytes()?)?), reader: EntryHash(exact(d.bytes()?)?), time: d.u64()?, key: read_sealing_key(d)? })
 }
 
 pub(crate) fn read_optional<'b, T>(d: &mut Decoder<'b>, read: impl FnOnce(&mut Decoder<'b>) -> Result<T, Malformed>) -> Result<Option<T>, Malformed> {

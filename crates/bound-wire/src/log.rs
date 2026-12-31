@@ -1,21 +1,22 @@
 use alloc::vec::Vec;
 
 use bound_domain::{
-    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, MAX_LOG_ENTRIES, Policy, RecoveryKeys, SealedSecret, Signature, Signed,
-    Signer,
+    Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, MAX_LOG_ENTRIES, Policy, RecoveryKeys, SealedSecret, Signed, Signer,
 };
 use minicbor::{Decoder, data::Type};
 
-use crate::cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key};
+use crate::cbor::{
+    Malformed, SEALED_SECRET_BYTES, Writer, Written, encode, exact, expect_array, read_sealing_key, read_signature, read_verifying_key,
+};
 
-const VERSION: u8 = 1;
-const LABEL: &[u8] = b"bound/v1/log-entry";
+const VERSION: u8 = 2;
+const LABEL: &[u8] = b"bound/v2/log-entry";
 
+/// The largest list of entries. Every log that the rules allow is shorter: 128 entries that add or
+/// remove one of 16 devices in turn, then as many that remove one of 32.
+pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 /// The largest entry accepted.
 pub const MAX_ENTRY_BYTES: usize = 64 * 1024;
-/// An owner secret as HPKE seals it: a key share, the secret and a tag. If other lengths were
-/// accepted, a thief could make removals so large that they fill the log.
-const SEALED_SECRET_BYTES: usize = 65 + 32 + 16;
 /// The longest encrypted name or relay address. Real ones are at most 284 bytes.
 const MAX_SEALED_TEXT_BYTES: usize = 512;
 
@@ -32,7 +33,7 @@ impl UnsignedEntry {
         Self { content, signed_bytes }
     }
 
-    /// What every signer signs, with ECDSA P-256 and SHA-256.
+    /// What every signer signs, with ML-DSA-65.
     pub fn signed_bytes(&self) -> &[u8] {
         &self.signed_bytes
     }
@@ -102,7 +103,7 @@ fn write_entry(e: &mut Writer, entry: &Entry) -> Written {
     for signed in entry.signatures() {
         e.array(2)?;
         write_signer(e, signed.by)?;
-        e.bytes(&signed.signature.0)?;
+        e.bytes(signed.signature.as_bytes())?;
     }
     Ok(())
 }
@@ -190,7 +191,7 @@ fn read_entry(d: &mut Decoder) -> Result<Entry, Malformed> {
     let mut signatures = Vec::new();
     for _ in 0..count {
         expect_array(d, 2)?;
-        signatures.push(Signed { by: read_signer(d)?, signature: Signature(exact(d.bytes()?)?) });
+        signatures.push(Signed { by: read_signer(d)?, signature: read_signature(d)? });
     }
     let signed_bytes = signed_bytes(&content);
     Ok(Entry::from_encoded(content, signed_bytes, signatures))
@@ -235,7 +236,7 @@ fn read_signer(d: &mut Decoder) -> Result<Signer, Malformed> {
 }
 
 fn read_recovery(d: &mut Decoder) -> Result<RecoveryKeys, Malformed> {
-    Ok(RecoveryKeys { signing_key: read_key(d)?, agreement_key: read_key(d)? })
+    Ok(RecoveryKeys { signing_key: read_verifying_key(d)?, agreement_key: read_sealing_key(d)? })
 }
 
 /// One or more owner secrets, sealed together for the recovery key.
@@ -263,9 +264,9 @@ fn read_sealed_secrets(d: &mut Decoder) -> Result<Vec<SealedSecret>, Malformed> 
 fn read_device(d: &mut Decoder) -> Result<Device, Malformed> {
     expect_array(d, 5)?;
     Ok(Device {
-        signing_key: read_key(d)?,
-        agreement_key: read_key(d)?,
-        admin_key: read_key(d)?,
+        signing_key: read_verifying_key(d)?,
+        agreement_key: read_sealing_key(d)?,
+        admin_key: read_verifying_key(d)?,
         protection: match d.u8()? {
             0 => KeyProtection::Hardware,
             1 => KeyProtection::Software,

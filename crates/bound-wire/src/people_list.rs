@@ -8,15 +8,15 @@ use bound_domain::{
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_name},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_name, read_signature},
     decode_log, encode_log,
     note::{read_drop, read_fallbacks, read_number, read_numbered, read_optional, read_up_to, write_drop, write_fallbacks, write_numbered},
     padding::{pad, unpad},
 };
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// The largest encrypted list.
-pub const MAX_PEOPLE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_PEOPLE_BYTES: usize = 16 * 1024 * 1024;
 const PADDING: usize = 64 * 1024;
 /// The largest list before padding, which adds at least 4 bytes, and encryption, which adds 28.
 const MAX_ENCODED_BYTES: usize = MAX_PEOPLE_BYTES - PADDING - 4;
@@ -48,14 +48,14 @@ impl<T> UnsignedPart<T> {
 /// What other people call the identity `owner`, as its device `by` says.
 pub fn own_name_part(owner: EntryHash, number: Number, by: DeviceId, name: DeviceName) -> UnsignedPart<DeviceName> {
     let fields = encode(|e| e.array(4)?.bytes(&owner.0)?.u64(number.get())?.str(name.as_str())?.bytes(&by.0)?.ok());
-    UnsignedPart { number, by, content: name, signed_bytes: [b"bound/v1/person/own-name".as_slice(), &fields].concat() }
+    UnsignedPart { number, by, content: name, signed_bytes: [b"bound/v2/person/own-name".as_slice(), &fields].concat() }
 }
 
 /// That the identity `owner` added or removed `person`, as its device `by` says.
 pub fn standing_part(owner: EntryHash, person: EntryHash, number: Number, by: DeviceId, standing: Standing) -> UnsignedPart<Standing> {
     let fields =
         encode(|e| e.array(6)?.bytes(&owner.0)?.bytes(&person.0)?.u64(number.get())?.bool(standing.added)?.u64(standing.time)?.bytes(&by.0)?.ok());
-    UnsignedPart { number, by, content: standing, signed_bytes: [b"bound/v1/person/standing".as_slice(), &fields].concat() }
+    UnsignedPart { number, by, content: standing, signed_bytes: [b"bound/v2/person/standing".as_slice(), &fields].concat() }
 }
 
 /// What the identity `owner` knows of `person`, as its device `by` says.
@@ -66,7 +66,7 @@ pub fn details_part(owner: EntryHash, person: EntryHash, number: Number, by: Dev
         write_keys(e, &details)?;
         e.bytes(&by.0)?.ok()
     });
-    UnsignedPart { number, by, content: details, signed_bytes: [b"bound/v1/person/details".as_slice(), &fields].concat() }
+    UnsignedPart { number, by, content: details, signed_bytes: [b"bound/v2/person/details".as_slice(), &fields].concat() }
 }
 
 /// Encodes a list. If it would be too large, the longest logs are left out until it isn't. A log
@@ -173,7 +173,7 @@ fn write_people(e: &mut Writer, people: &People, logs: &BTreeMap<EntryHash, Vec<
 }
 
 fn write_signature<T>(e: &mut Writer, part: &SignedPart<T>) -> Written {
-    e.bytes(&part.by().0)?.bytes(&part.signature().0)?.ok()
+    e.bytes(&part.by().0)?.bytes(part.signature().as_bytes())?.ok()
 }
 
 fn write_names(e: &mut Writer, details: &Details) -> Written {
@@ -203,7 +203,7 @@ fn write_keys(e: &mut Writer, details: &Details) -> Written {
 /// Reads who signed a part, and the signature.
 fn read_signed<T>(d: &mut Decoder, part: impl FnOnce(DeviceId) -> UnsignedPart<T>) -> Result<SignedPart<T>, Malformed> {
     let by = DeviceId(exact(d.bytes()?)?);
-    Ok(part(by).with_signature(Signature(exact(d.bytes()?)?)))
+    Ok(part(by).with_signature(read_signature(d)?))
 }
 
 fn read_person(d: &mut Decoder, owner: EntryHash, identity: EntryHash) -> Result<Person, Malformed> {

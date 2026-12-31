@@ -3,15 +3,15 @@
 
 use bound_domain::*;
 use bound_wire::*;
-use p256::ecdsa::SigningKey;
 
 const BOTH: &[&str] = &["fe80::1c2d:3e4f:5a6b:7c8d", "192.168.1.20"];
 
 fn invitation(ips: &[&str]) -> Invitation {
-    let key = SigningKey::from_slice(&[7; 32]).unwrap();
-    let key = key.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap();
+    // The generator of P-256.
+    let x = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
+    let key = [&[3], x.as_slice()].concat().try_into().unwrap();
     let addresses = ips.iter().map(|ip| Address::new(ip.parse().unwrap(), 50_123).unwrap()).collect();
-    Invitation::new(PublicKey::from_compressed(key).unwrap(), Secret([8; 32]), SessionId([9; 16]), addresses).unwrap()
+    Invitation::new(CodeKey::from_compressed(key).unwrap(), Secret([8; 32]), SessionId([9; 16]), addresses).unwrap()
 }
 fn device(role: Role, ips: &[&str]) -> DeviceCode {
     DeviceCode { role, invitation: invitation(ips) }
@@ -52,7 +52,7 @@ fn device_fields(addresses: &[&[u8]]) -> Vec<u8> {
     b
 }
 fn read_fields(fields: &[u8]) -> Result<DeviceCode, UnreadableCode> {
-    read_device_code(&format!("BOUND1D:{}", base45(fields)))
+    read_device_code(&format!("BOUND2D:{}", base45(fields)))
 }
 
 #[test]
@@ -73,8 +73,8 @@ fn a_code_for_one_purpose_never_serves_the_other() {
     assert_eq!(read_person_code(&d), Err(UnreadableCode::OtherPurpose));
     assert_eq!(read_device_code(&p), Err(UnreadableCode::OtherPurpose));
     // Changing the prefix doesn't help.
-    assert_eq!(read_person_code(&d.replacen("1D:", "1P:", 1)), Err(UnreadableCode::Damaged));
-    assert_eq!(read_device_code(&p.replacen("1P:", "1D:", 1)), Err(UnreadableCode::Damaged));
+    assert_eq!(read_person_code(&d.replacen("2D:", "2P:", 1)), Err(UnreadableCode::Damaged));
+    assert_eq!(read_device_code(&p.replacen("2P:", "2D:", 1)), Err(UnreadableCode::Damaged));
 }
 
 #[test]
@@ -83,35 +83,40 @@ fn other_codes_are_not_bound_codes() {
     for text in [
         "",
         "BOUND",
-        "BOUND1D",
-        "BOUND1X:00",
+        "BOUND2D",
+        "BOUND2X:00",
         "BOUND0D:00",
         "BOUND01D:00",
         "BOUND+2D:00",
         "BOUNDD:00",
-        " BOUND1D:00",
-        "https://example.com/BOUND1D:00",
+        " BOUND2D:00",
+        "https://example.com/BOUND2D:00",
         &lowercase,
     ] {
         assert_eq!(read_device_code(text), Err(UnreadableCode::NotBound), "{text}");
         assert_eq!(read_person_code(text), Err(UnreadableCode::NotBound), "{text}");
     }
-    for text in ["BOUND2D:anything", "BOUND2P:", "BOUND13D:00"] {
+    for text in ["BOUND3D:anything", "BOUND3P:", "BOUND13D:00"] {
         assert_eq!(read_device_code(text), Err(UnreadableCode::NewerVersion), "{text}");
         assert_eq!(read_person_code(text), Err(UnreadableCode::NewerVersion), "{text}");
+    }
+    for text in ["BOUND1D:anything", "BOUND1P:", "BOUND1R:00"] {
+        assert_eq!(read_device_code(text), Err(UnreadableCode::OlderVersion), "{text}");
+        assert_eq!(read_person_code(text), Err(UnreadableCode::OlderVersion), "{text}");
+        assert_eq!(read_relay_code(text).err(), Some(UnreadableCode::OlderVersion), "{text}");
     }
 }
 
 #[test]
 fn damaged_codes_are_refused() {
     let text = write_device_code(&device(Role::Existing, BOTH));
-    for end in "BOUND1D:".len()..text.len() {
+    for end in "BOUND2D:".len()..text.len() {
         assert_eq!(read_device_code(&text[..end]), Err(UnreadableCode::Damaged), "cut at {end}");
     }
     for extra in ["0", "00", "000", " ", "é"] {
         assert_eq!(read_device_code(&format!("{text}{extra}")), Err(UnreadableCode::Damaged));
     }
-    assert_eq!(read_device_code(&format!("BOUND1D:{}", "0".repeat(100_000))), Err(UnreadableCode::Damaged));
+    assert_eq!(read_device_code(&format!("BOUND2D:{}", "0".repeat(100_000))), Err(UnreadableCode::Damaged));
 }
 
 #[test]
@@ -158,8 +163,9 @@ fn shared_vectors_match() {
         ("person", "person", p.clone()),
         ("person's code while adding a device", "device", p.clone()),
         ("device's code while adding a person", "person", d.clone()),
-        ("person's code with a device's prefix", "device", p.replacen("1P:", "1D:", 1)),
-        ("newer version", "device", d.replacen("BOUND1", "BOUND2", 1)),
+        ("person's code with a device's prefix", "device", p.replacen("2P:", "2D:", 1)),
+        ("newer version", "device", d.replacen("BOUND2", "BOUND3", 1)),
+        ("older version", "device", d.replacen("BOUND2", "BOUND1", 1)),
         ("last character missing", "device", d[..d.len() - 1].into()),
         ("a link", "device", "https://example.com".into()),
     ];
@@ -186,7 +192,7 @@ fn shared_vectors_match() {
             format!("    {{\"name\": \"{name}\", \"adding\": \"{adding}\", {result},\n     \"code\": \"{text}\"}}")
         })
         .collect();
-    let json = format!("{{\n  \"format\": \"pairing-code\",\n  \"version\": 1,\n  \"cases\": [\n{}\n  ]\n}}\n", lines.join(",\n"));
+    let json = format!("{{\n  \"format\": \"pairing-code\",\n  \"version\": 2,\n  \"cases\": [\n{}\n  ]\n}}\n", lines.join(",\n"));
 
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/pairing-code.json");
     if std::env::var_os("BOUND_WRITE_VECTORS").is_some() {
@@ -201,12 +207,12 @@ fn a_relay_code_is_never_a_pairing_code() {
     // An invite can't be printed, so that its code never ends up in a log.
     let read = |text: &str| read_relay_code(text).map(|invite| encode_invite(&invite));
     let text = write_relay_code(&invite);
-    assert_eq!(text, format!("BOUND1R:{}", base45(&encode_invite(&invite))));
+    assert_eq!(text, format!("BOUND2R:{}", base45(&encode_invite(&invite))));
     assert_eq!(read(&text), Ok(encode_invite(&invite)));
     assert_eq!(read_device_code(&text), Err(UnreadableCode::OtherPurpose));
     assert_eq!(read_person_code(&text), Err(UnreadableCode::OtherPurpose));
     assert_eq!(read(&write_person_code(&person(BOTH))), Err(UnreadableCode::OtherPurpose));
-    assert_eq!(read(&text.replace("BOUND1R", "BOUND2R")), Err(UnreadableCode::NewerVersion));
+    assert_eq!(read(&text.replace("BOUND2R", "BOUND3R")), Err(UnreadableCode::NewerVersion));
     assert_eq!(read("https://relay.example"), Err(UnreadableCode::NotBound));
     assert_eq!(read(&text[..text.len() - 3]), Err(UnreadableCode::Damaged));
     let longest = Invite { relay: format!("https://{}", "a".repeat(MAX_RELAY_ADDRESS_BYTES - 8)), code: [7; 16] };

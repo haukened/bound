@@ -31,6 +31,6 @@ What somebody records today must stay secret when P-256 is broken, and the first
 ## Alternatives
 
 - **`aws-lc-rs`:** tested more, and in the apps already for TLS. But it's C and assembly, needs the standard library, and would come into the relay's image next to `ring`. Two libraries for one thing would be two chances for a mistake.
-- **`fips204` or `libcrux-ml-dsa`:** also Rust without the standard library. The first is by one person. The second is partly verified, but its version numbers say that it isn't finished.
+- **`fips204` or `libcrux-ml-dsa`:** also Rust without the standard library. The first is a smaller project. The second is partly verified, but its version numbers say that it isn't finished.
 - **ECDSA next to ML-DSA:** two sets of keys and two rules for every check, for something an update can repair.
 - **Keys in hardware through the library:** `hpke` would need a way to call out to the platform for ML-KEM and P-256.

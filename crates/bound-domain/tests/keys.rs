@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use bound_domain::*;
-use ml_dsa::{MlDsa65, SigningKey, signature::{Keypair, Signer}};
+use ml_dsa::{
+    MlDsa65, SigningKey,
+    signature::{Keypair, Signer},
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 

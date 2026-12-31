@@ -1,18 +1,18 @@
 //! What devices say to a relay about people, and what somebody who was given a drop says there.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, DropId, PublicKey, Signature, TransferId};
+use bound_domain::{DeviceId, DropId, Signature, TransferId, VerifyingKey};
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_signature, read_verifying_key},
     note::{read_optional, read_up_to},
     people_list::MAX_PEOPLE_BYTES,
     relay::{Inbox, Request, read_inbox, read_transfers, start, write_inbox, write_transfers},
 };
 
-const VERSION: u8 = 1;
-const MAX_SMALL_BYTES: usize = 2048;
+const VERSION: u8 = 2;
+const MAX_SMALL_BYTES: usize = 4096;
 /// The most drops that an identity can have at its relay.
 pub const MAX_DROPS: usize = 1250;
 /// The most notes that each side can leave at a drop.
@@ -37,19 +37,19 @@ pub fn drop_request_to_sign(request: &Request, caller: &DropCaller) -> Vec<u8> {
         e.array(7)?.str(request.relay)?.str(request.method)?.str(request.path)?.bytes(&request.body)?;
         e.bytes(&caller.drop.0)?.u64(caller.time)?.bytes(&caller.nonce)?.ok()
     });
-    [b"bound/v1/relay/drop".as_slice(), &fields].concat()
+    [b"bound/v2/relay/drop".as_slice(), &fields].concat()
 }
 
 /// Encodes who makes a request with a drop's key, for its header.
 pub fn encode_drop_caller(caller: &DropCaller, signature: &Signature) -> Vec<u8> {
-    encode(|e| e.array(5)?.u8(VERSION)?.bytes(&caller.drop.0)?.u64(caller.time)?.bytes(&caller.nonce)?.bytes(&signature.0)?.ok())
+    encode(|e| e.array(5)?.u8(VERSION)?.bytes(&caller.drop.0)?.u64(caller.time)?.bytes(&caller.nonce)?.bytes(signature.as_bytes())?.ok())
 }
 
 /// Decodes who makes a request with a drop's key. The signature is checked elsewhere.
 pub fn decode_drop_caller(bytes: &[u8]) -> Result<(DropCaller, Signature), Malformed> {
     let d = &mut start(bytes, MAX_SMALL_BYTES, 5)?;
     let caller = DropCaller { drop: DropId(exact(d.bytes()?)?), time: d.u64()?, nonce: exact(d.bytes()?)? };
-    let signature = Signature(exact(d.bytes()?)?);
+    let signature = read_signature(d)?;
     if encode_drop_caller(&caller, &signature) == bytes { Ok((caller, signature)) } else { Err(Malformed::NotCanonical) }
 }
 
@@ -108,13 +108,13 @@ fn read_list(d: &mut Decoder) -> Result<Vec<u8>, Malformed> {
 }
 
 /// Encodes the key of a new drop. The path has its ID.
-pub fn encode_new_drop(key: &PublicKey) -> Vec<u8> {
+pub fn encode_new_drop(key: &VerifyingKey) -> Vec<u8> {
     encode(|e| e.array(2)?.u8(VERSION)?.bytes(key.as_bytes())?.ok())
 }
 
 /// Decodes the key of a new drop.
-pub fn decode_new_drop(bytes: &[u8]) -> Result<PublicKey, Malformed> {
-    let key = read_key(&mut start(bytes, MAX_SMALL_BYTES, 2)?)?;
+pub fn decode_new_drop(bytes: &[u8]) -> Result<VerifyingKey, Malformed> {
+    let key = read_verifying_key(&mut start(bytes, MAX_SMALL_BYTES, 2)?)?;
     if encode_new_drop(&key) == bytes { Ok(key) } else { Err(Malformed::NotCanonical) }
 }
 

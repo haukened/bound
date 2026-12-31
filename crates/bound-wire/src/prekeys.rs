@@ -1,12 +1,12 @@
 //! Batches of prekeys that devices publish.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, PublicKey, Signature};
+use bound_domain::{DeviceId, SealingKey, Signature};
 use minicbor::Decoder;
 
-use crate::cbor::{Malformed, encode, exact, expect_array, read_key};
+use crate::cbor::{Malformed, encode, exact, expect_array, read_sealing_key, read_signature};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// The most keys in a batch.
 pub const MAX_PREKEYS: usize = 100;
 
@@ -22,7 +22,7 @@ pub struct UnsignedPrekeys {
     /// Whether this is the one key to use when the others have run out.
     pub is_fallback: bool,
     /// The keys.
-    pub keys: Vec<PublicKey>,
+    pub keys: Vec<SealingKey>,
 }
 
 /// Encodes a batch.
@@ -51,7 +51,7 @@ pub fn decode_prekeys(bytes: &[u8]) -> Result<UnsignedPrekeys, Malformed> {
     if !(1..=most).contains(&count) {
         return Err(Malformed::Invalid);
     }
-    let keys = (0..count).map(|_| read_key(d)).collect::<Result<_, _>>()?;
+    let keys = (0..count).map(|_| read_sealing_key(d)).collect::<Result<_, _>>()?;
     let batch = UnsignedPrekeys { device, sender, time, is_fallback, keys };
     if encode_prekeys(&batch) == bytes { Ok(batch) } else { Err(Malformed::NotCanonical) }
 }
@@ -93,18 +93,18 @@ pub fn decode_prekeys_left(bytes: &[u8]) -> Result<PrekeysLeft, Malformed> {
 
 /// What a device signs for an encoded batch.
 pub fn prekeys_to_sign(batch: &[u8]) -> Vec<u8> {
-    [b"bound/v1/prekeys".as_slice(), batch].concat()
+    [b"bound/v2/prekeys".as_slice(), batch].concat()
 }
 
 /// Joins an encoded batch with its signature.
 pub fn encode_signed_prekeys(batch: &[u8], signature: &Signature) -> Vec<u8> {
-    encode(|e| e.array(2)?.bytes(batch)?.bytes(&signature.0)?.ok())
+    encode(|e| e.array(2)?.bytes(batch)?.bytes(signature.as_bytes())?.ok())
 }
 
 /// Splits a batch from its signature. Neither is checked yet.
 pub fn decode_signed_prekeys(bytes: &[u8]) -> Result<(&[u8], Signature), Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 2)?;
-    let (batch, signature) = (d.bytes()?, Signature(exact(d.bytes()?)?));
+    let (batch, signature) = (d.bytes()?, read_signature(d)?);
     if encode_signed_prekeys(batch, &signature) == bytes { Ok((batch, signature)) } else { Err(Malformed::NotCanonical) }
 }

@@ -113,7 +113,8 @@ impl IdentityLog {
         if content.previous != EntryHash::NONE {
             return Err(RejectedEntry::WrongPrevious);
         }
-        let mut log = Self { devices: BTreeMap::new(), recovery: recovery.clone(), used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
+        let mut log =
+            Self { devices: BTreeMap::new(), recovery: recovery.clone(), used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
         log.claim_keys(&recovery.keys())?;
         log.claim_keys(&device.keys())?;
         check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key.clone()), (Signer::Recovery, recovery.signing_key.clone())])?;

@@ -3,25 +3,41 @@
 
 use bound_domain::*;
 use bound_wire::*;
-use p256::ecdsa::{SigningKey, signature::Signer as _};
+use ml_dsa::{
+    MlDsa65, SigningKey,
+    signature::{Keypair as _, Signer as _},
+};
+use std::sync::{LazyLock, OnceLock};
 
 /// Test keys come from one number, so the same test always produces the same bytes.
-struct Key(SigningKey);
-impl Key {
-    fn new(n: u8) -> Self {
-        Self(SigningKey::from_slice(&[n; 32]).unwrap())
-    }
-    fn public(&self) -> PublicKey {
-        PublicKey::from_compressed(self.0.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
-    }
+fn key(n: u8) -> &'static SigningKey<MlDsa65> {
+    static KEYS: [OnceLock<SigningKey<MlDsa65>>; 256] = [const { OnceLock::new() }; 256];
+    KEYS[usize::from(n)].get_or_init(|| SigningKey::from_seed(&[n; 32].into()))
+}
+fn public(n: u8) -> VerifyingKey {
+    VerifyingKey::new(&key(n).verifying_key().encode()).unwrap()
+}
+fn sign_with(n: u8, bytes: &[u8]) -> Signature {
+    Signature::new(&key(n).sign(bytes).encode()).unwrap()
+}
+
+/// Nothing is encrypted here, so nobody needs to know how to open what's for these keys. They only have to be
+/// valid: numbers that ML-KEM knows, and the generator of P-256.
+fn sealing(n: u8) -> SealingKey {
+    static POINT: LazyLock<[u8; 65]> = LazyLock::new(|| {
+        let x = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
+        let compressed = [&[3], x.as_slice()].concat();
+        CodeKey::from_compressed(compressed.try_into().unwrap()).unwrap().to_uncompressed()
+    });
+    SealingKey::new(&[&[n, 0, 0].repeat(384)[..], &[n; 32], &*POINT].concat()).unwrap()
 }
 
 /// Device `n` has keys 3n, 3n+1 and 3n+2.
 fn device(n: u8) -> Device {
     Device {
-        signing_key: Key::new(3 * n).public(),
-        agreement_key: Key::new(3 * n + 1).public(),
-        admin_key: Key::new(3 * n + 2).public(),
+        signing_key: public(3 * n),
+        agreement_key: sealing(3 * n + 1),
+        admin_key: public(3 * n + 2),
         protection: KeyProtection::Hardware,
         sealed_name: vec![n; 40],
     }
@@ -46,12 +62,11 @@ fn sign(content: EntryContent, by: &[By]) -> Entry {
         .iter()
         .map(|b| {
             let (by, key) = match b {
-                Dev(n) => (Signer::Device(device(*n).id()), Key::new(3 * n + 2)),
-                Rec(n) => (Signer::Recovery, Key::new(*n)),
-                New(n) => (Signer::NewRecovery, Key::new(*n)),
+                Dev(n) => (Signer::Device(device(*n).id()), 3 * n + 2),
+                Rec(n) => (Signer::Recovery, *n),
+                New(n) => (Signer::NewRecovery, *n),
             };
-            let s: p256::ecdsa::Signature = key.0.sign(unsigned.signed_bytes());
-            Signed { by, signature: Signature(s.to_bytes().into()) }
+            Signed { by, signature: sign_with(key, unsigned.signed_bytes()) }
         })
         .collect();
     unsigned.with_signatures(signatures)
@@ -61,20 +76,20 @@ fn next(log: &IdentityLog, mut change: Change, by: &[By]) -> Entry {
     if let Change::Revoke { device, sealed_secrets } = &mut change
         && sealed_secrets.is_empty()
     {
-        *sealed_secrets = log.readers_without(device).map(|to| SealedSecret { to, sealed: vec![9; 113] }).collect();
+        *sealed_secrets = log.readers_without(device).map(|to| SealedSecret { to, sealed: vec![9; 1201] }).collect();
     }
     let sequence = log.entries().len() as u64;
     sign(EntryContent { sequence, previous: log.head(), claimed_time: 1_800_000_000 + sequence, change }, by)
 }
 
 fn create(n: u8) -> Entry {
-    let change = Change::Create { device: device(n), recovery: recovery(REC), sealed_secrets: vec![8; 113] };
+    let change = Change::Create { device: device(n), recovery: recovery(REC), sealed_secrets: vec![8; 1201] };
     sign(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time: 1_800_000_000, change }, &[Dev(n), Rec(REC)])
 }
 
 /// Recovery key `n` signs with key n, and opens secrets with key n + 10.
 fn recovery(n: u8) -> RecoveryKeys {
-    RecoveryKeys { signing_key: Key::new(n).public(), agreement_key: Key::new(n + 10).public() }
+    RecoveryKeys { signing_key: public(n), agreement_key: sealing(n + 10) }
 }
 
 fn enroll(n: u8) -> Change {
@@ -88,7 +103,7 @@ fn restrict(n: u8) -> Change {
     Change::SetPolicy { device: device(n).id(), policy: Policy { may_use_relay: false, ..Policy::UNRESTRICTED } }
 }
 fn replace_recovery() -> Change {
-    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; 113] }
+    Change::ReplaceRecoveryKey { recovery: recovery(NEW_REC), sealed_secrets: vec![8; 1201] }
 }
 
 /// Device 1, plus each step in turn.
@@ -207,10 +222,11 @@ fn a_removal_gives_the_new_secret_to_everyone_who_stays() {
 fn keys_cannot_be_shared_between_roles_or_devices() {
     let log = two_devices();
     for spoil in [
-        |d: &mut Device| d.agreement_key = d.admin_key,
+        |d: &mut Device| d.admin_key = d.signing_key.clone(),
         |d: &mut Device| d.agreement_key = device(1).agreement_key,
-        |d: &mut Device| d.agreement_key = Key::new(REC).public(),
-        |d: &mut Device| d.agreement_key = Key::new(REC + 10).public(),
+        |d: &mut Device| d.admin_key = device(1).admin_key,
+        |d: &mut Device| d.admin_key = public(REC),
+        |d: &mut Device| d.agreement_key = sealing(REC + 10),
     ] {
         let mut d = device(3);
         spoil(&mut d);
@@ -268,10 +284,9 @@ fn signing_the_same_change_again_is_not_a_conflict() {
     let a = with(&base, revoke(2), &[Dev(1)]);
     let content = a.entries()[2].content().clone();
     let unsigned = UnsignedEntry::new(content);
-    // The mirrored form of an ECDSA signature is different bytes but just as valid.
-    let s: p256::ecdsa::Signature = Key::new(5).0.sign(unsigned.signed_bytes());
-    let mirrored = p256::ecdsa::Signature::from_scalars(s.r().to_bytes(), (-*s.s()).to_bytes()).unwrap();
-    let signature = Signature(mirrored.to_bytes().into());
+    // Hardware mixes randomness into every signature, so signing twice gives different bytes.
+    let signature = key(5).expanded_key().sign_internal(&[&[0, 0], unsigned.signed_bytes()], &[1; 32].into());
+    let signature = Signature::new(&signature.encode()).unwrap();
     let mut b = base.clone();
     b.append(unsigned.with_signatures(vec![Signed { by: Signer::Device(device(1).id()), signature }])).unwrap();
     assert_ne!(a, b);
@@ -336,27 +351,37 @@ fn no_changed_or_shortened_entry_is_accepted() {
         }
         assert!(decode_entry(&[&bytes[..], &[0]].concat()).is_err());
         // Verifying is slow, so entries past the first two try every third byte.
-        for at in (0..bytes.len()).step_by(if i < 2 { 1 } else { 3 }) {
-            let mut changed = bytes.clone();
-            changed[at] ^= 1;
-            let Ok(changed) = decode_entry(&changed) else { continue };
-            let mut entries = log.entries()[..=i].to_vec();
-            entries[i] = changed;
-            assert!(IdentityLog::from_entries(entries).is_err(), "entry {i} of {last} accepted with byte {at} changed");
-        }
+        let step = if i < 2 { 1 } else { 3 };
+        std::thread::scope(|threads| {
+            for first in 0..4 {
+                let (log, bytes) = (&log, &bytes);
+                threads.spawn(move || {
+                    for at in (first * step..bytes.len()).step_by(4 * step) {
+                        let mut changed = bytes.clone();
+                        changed[at] ^= 1;
+                        let Ok(changed) = decode_entry(&changed) else { continue };
+                        let mut entries = log.entries()[..=i].to_vec();
+                        entries[i] = changed;
+                        assert!(IdentityLog::from_entries(entries).is_err(), "entry {i} of {last} accepted with byte {at} changed");
+                    }
+                });
+            }
+        });
     }
 }
 
 #[test]
 fn only_one_encoding_is_accepted() {
     let bytes = encode_entry(&create(1));
-    // The version, written in two bytes instead of one: 01 becomes 18 01.
-    assert_eq!(bytes[..3], [0x82, 0x86, 0x01]);
-    let longer = [&bytes[..2], &[0x18, 0x01], &bytes[3..]].concat();
+    // The version, written in two bytes instead of one: 02 becomes 18 02.
+    assert_eq!(bytes[..3], [0x82, 0x86, 2]);
+    let longer = [&bytes[..2], &[0x18, 2], &bytes[3..]].concat();
     assert_eq!(decode_entry(&longer), Err(Malformed::NotCanonical));
-    let mut version_2 = bytes.clone();
-    version_2[2] = 2;
-    assert_eq!(decode_entry(&version_2), Err(Malformed::UnknownVersion));
+    for other in [1, 3] {
+        let mut changed = bytes.clone();
+        changed[2] = other;
+        assert_eq!(decode_entry(&changed), Err(Malformed::UnknownVersion));
+    }
     assert_eq!(decode_entry(&vec![0; MAX_ENTRY_BYTES + 1]), Err(Malformed::TooLarge));
     // Claims 4 billion entries without having any.
     assert_eq!(decode_log(&[0x9a, 0xff, 0xff, 0xff, 0xff]), Err(Malformed::TooLarge));
@@ -378,12 +403,14 @@ fn shared_vectors_match() {
     let good = encode_log(base.entries());
     // The log and its first entry are lists, and so is the entry's content, which starts with its version.
     let mut newer = good.clone();
-    assert_eq!(newer[..4], [0x82, 0x82, 0x86, 1]);
-    newer[3] = 2;
+    assert_eq!(newer[..4], [0x82, 0x82, 0x86, 2]);
+    newer[3] = 3;
+    let mut older = good.clone();
+    older[3] = 1;
     let full = (3..=MAX_DEVICES as u8).fold(two_devices(), |log, n| with(&log, enroll(n), &[Dev(1), Dev(n)]));
     let newcomer = MAX_DEVICES as u8 + 1;
     let one_more = |by| add(&full, next(&full, enroll(newcomer), &[by, Dev(newcomer)]));
-    let short = base.readers_without(&device(2).id()).map(|to| SealedSecret { to, sealed: vec![9; 112] }).collect();
+    let short = base.readers_without(&device(2).id()).map(|to| SealedSecret { to, sealed: vec![9; 1200] }).collect();
     let short = next(&base, Change::Revoke { device: device(2).id(), sealed_secrets: short }, &[Dev(1)]);
     let logs = [
         ("every kind of entry", every.entries().to_vec()),
@@ -399,11 +426,12 @@ fn shared_vectors_match() {
     let mut cases = logs.map(|(name, entries)| (name, encode_log(&entries))).to_vec();
     cases.extend([
         ("newer version", newer),
+        ("older version", older),
         ("last byte missing", good[..good.len() - 1].to_vec()),
         ("another encoding of the same log", [&[0x98, 2], &good[1..]].concat()),
     ]);
     let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let mut json = String::from("{\n  \"format\": \"identity-log\",\n  \"version\": 1,\n  \"cases\": [\n");
+    let mut json = String::from("{\n  \"format\": \"identity-log\",\n  \"version\": 2,\n  \"cases\": [\n");
     for (i, (name, bytes)) in cases.iter().enumerate() {
         let result = match decode_log(bytes).map(IdentityLog::from_entries) {
             Err(why) => format!("\"valid\": false, \"reason\": \"{why:?}\""),

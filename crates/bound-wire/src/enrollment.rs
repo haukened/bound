@@ -4,17 +4,17 @@ use bound_domain::{DeviceName, Entry, KeyProtection, NewDevice, OwnerSecret, Sig
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, encode, exact, read_key, read_name},
+    cbor::{Malformed, encode, exact, read_name, read_sealing_key, read_signature, read_verifying_key},
     decode_entry, decode_log, encode_entry, encode_log,
+    log::MAX_LOG_BYTES,
 };
 
-/// The largest message accepted, before encryption. It must hold a whole log.
-pub const MAX_ENROLLMENT_BYTES: usize = 2 * 1024 * 1024;
+/// The largest message accepted, before encryption. It must hold a whole log and an entry.
+pub const MAX_ENROLLMENT_BYTES: usize = MAX_LOG_BYTES + 128 * 1024;
 
 /// What two devices say while one joins the other's identity. The channel is already private and
 /// delivers each message once and in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(clippy::large_enum_variant, reason = "only one exists at a time")]
 pub enum EnrollmentMessage {
     /// The existing device introduces itself.
     ExistingHello(DeviceName),
@@ -58,9 +58,9 @@ pub fn encode_enrollment(message: &EnrollmentMessage) -> Vec<u8> {
                     KeyProtection::Software => 1,
                 })?,
             EnrollmentMessage::Offer { log, entry } => e.array(3)?.u8(2)?.bytes(&encode_log(log))?.bytes(&encode_entry(entry))?,
-            EnrollmentMessage::Accepted(signature) => e.array(2)?.u8(3)?.bytes(&signature.0)?,
+            EnrollmentMessage::Accepted(signature) => e.array(2)?.u8(3)?.bytes(signature.as_bytes())?,
             EnrollmentMessage::Welcome(signature, secrets) => {
-                e.array(3)?.u8(4)?.bytes(&signature.0)?.array(secrets.len() as u64)?;
+                e.array(3)?.u8(4)?.bytes(signature.as_bytes())?.array(secrets.len() as u64)?;
                 for secret in secrets {
                     e.bytes(&secret.0)?;
                 }
@@ -86,9 +86,9 @@ pub fn decode_enrollment(bytes: &[u8]) -> Result<EnrollmentMessage, Malformed> {
         (1, 6) => EnrollmentMessage::NewHello(
             read_name(d)?,
             NewDevice {
-                signing_key: read_key(d)?,
-                agreement_key: read_key(d)?,
-                admin_key: read_key(d)?,
+                signing_key: read_verifying_key(d)?,
+                agreement_key: read_sealing_key(d)?,
+                admin_key: read_verifying_key(d)?,
                 protection: match d.u8()? {
                     0 => KeyProtection::Hardware,
                     1 => KeyProtection::Software,
@@ -97,9 +97,9 @@ pub fn decode_enrollment(bytes: &[u8]) -> Result<EnrollmentMessage, Malformed> {
             },
         ),
         (2, 3) => EnrollmentMessage::Offer { log: decode_log(d.bytes()?)?, entry: decode_entry(d.bytes()?)? },
-        (3, 2) => EnrollmentMessage::Accepted(Signature(exact(d.bytes()?)?)),
+        (3, 2) => EnrollmentMessage::Accepted(read_signature(d)?),
         (4, 3) => {
-            let signature = Signature(exact(d.bytes()?)?);
+            let signature = read_signature(d)?;
             let count = d.array()?.ok_or(Malformed::NotCanonical)?;
             EnrollmentMessage::Welcome(signature, (0..count).map(|_| Ok(OwnerSecret(exact(d.bytes()?)?))).collect::<Result<_, Malformed>>()?)
         }
