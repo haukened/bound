@@ -73,7 +73,6 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 - If something is stopping a queued file, show the reason instead of "Sending" ([below](#errors)). Bound still sends it when it can.
 - A file over the cellular limit shows "Waiting for Wi-Fi" and **Send now**. With cellular use off there's no **Send now**.
 - On the iPhone, notifications say "Sent to MacBook Pro", "Delivered to MacBook Pro" or "Not delivered to MacBook Pro" while Bound isn't on screen. Bound asks for permission once the first file is on its way.
-- A folder says "Not sent, folders can't be sent".
 - After the share sheet closes, "Sent" and later results appear as notifications if allowed, and always in History. Notifications on the lock screen don't include filenames by default.
 
 ## Sending a folder
