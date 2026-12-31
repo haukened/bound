@@ -76,8 +76,8 @@ public sealed partial class MainWindow : Window
 
     private void Show()
     {
-        Problem.IsOpen = shown?.problem is not null;
-        Problem.Message = shown?.problem ?? "";
+        Problem.IsOpen = shown?.Problem is not null;
+        Problem.Message = shown?.Problem ?? "";
         revealed.Clear();
         (string, Action)? none = null;
         (string, Action) cancel = ("Cancel", () => { step = Step.None; engine?.StopAdding(); });
@@ -86,31 +86,31 @@ public sealed partial class MainWindow : Window
             case null:
                 Buttons(none, none, none);
                 break;
-            case { adding: Adding.Digits { digits: var digits } }:
+            case { Adding: Adding.Digits { Code: var digits } }:
                 SetTitle("Enter this code", "On your other device.");
                 Reveal(Digits);
                 Digits.Text = $"{digits[..4]} {digits[4..]}";
                 AutomationProperties.SetName(Digits, string.Join(' ', digits.ToCharArray()));
                 Buttons(none, none, cancel);
                 break;
-            case { adding: Adding.Looking }:
+            case { Adding: Adding.Looking }:
                 SetTitle("Connecting");
                 Reveal(Busy);
                 Buttons(none, none, cancel);
                 break;
-            case { adding: Adding.Asking { name: var name } }:
-                if (shown.isSetUp) SetTitle($"Add {name}?", "It joins your devices."); else SetTitle($"Join {name}?");
-                Buttons((shown.isSetUp ? "Add" : "Join", () => engine?.Answer(true)), none, ("Cancel", () => engine?.Answer(false)));
+            case { Adding: Adding.Asking { Name: var name } }:
+                if (shown.IsSetUp) SetTitle($"Add {name}?", "It joins your devices."); else SetTitle($"Join {name}?");
+                Buttons((shown.IsSetUp ? "Add" : "Join", () => engine?.Answer(true)), none, ("Cancel", () => engine?.Answer(false)));
                 break;
-            case { adding: Adding.WaitingFor { name: var name } }:
+            case { Adding: Adding.WaitingFor { Name: var name } }:
                 SetTitle($"Approve on {name}");
                 Buttons(none, none, cancel);
                 break;
-            case { isSetUp: false } when step == Step.None:
+            case { IsSetUp: false } when step == Step.None:
                 Reveal(Wordmark);
                 Buttons(("Set up", () => step = Step.NameNew), ("Add this PC", () => step = Step.NameToJoin), none);
                 break;
-            case { isSetUp: false }:
+            case { IsSetUp: false }:
                 SetTitle("Name this PC");
                 Reveal(NameField);
                 var isNew = step == Step.NameNew;
@@ -121,7 +121,7 @@ public sealed partial class MainWindow : Window
                 }), none, cancel);
                 Main.IsEnabled = NameField.Text.Trim() != "";
                 break;
-            case { isSetUp: true } when step == Step.EnterCode:
+            case { IsSetUp: true } when step == Step.EnterCode:
                 SetTitle("Enter code");
                 Reveal(CodeField);
                 Buttons(("Continue", () =>
@@ -143,13 +143,13 @@ public sealed partial class MainWindow : Window
 
     private void Home(Shown shown)
     {
-        var others = shown.devices.Where(device => !device.isThisDevice).ToList();
+        var others = shown.Devices.Where(device => !device.IsThisDevice).ToList();
         SetTitle(others.Count == 0 ? "No devices" : "Home");
         if (others.Count > 0) Reveal(DeviceGroup);
-        Fill(DeviceList, others.Select(device => new DeviceRow(Convert.ToHexString(device.id), device.name, device.isNearby ? "Nearby" : "")).ToList());
+        Fill(DeviceList, others.Select(device => new DeviceRow(Convert.ToHexString(device.Id), device.Name, device.IsNearby ? "Nearby" : "")).ToList());
         if (DeviceList.SelectedItem is null && others.Count == 1) DeviceList.SelectedIndex = 0;
-        if (shown.files.Length > 0) Reveal(FileGroup);
-        Fill(FileRows, shown.files.Select(Row).ToList());
+        if (shown.Files.Length > 0) Reveal(FileGroup);
+        Fill(FileRows, shown.Files.Select(Row).ToList());
         (string, Action) add = ("Add device", () => step = Step.EnterCode);
         if (others.Count == 0) Buttons(add, null, null); else Buttons(("Send", () => _ = Send()), add, null);
         Chosen(this, null);
@@ -157,15 +157,15 @@ public sealed partial class MainWindow : Window
 
     private static FileRow Row(ShownFile file)
     {
-        var state = file.state switch
+        var state = file.State switch
         {
-            FileState.Moving => $"{100 * file.done / Math.Max(file.size, 1)}%",
-            FileState.Done => file.isSending ? "Delivered" : "Received",
+            FileState.Moving => $"{100 * file.Done / Math.Max(file.Size, 1)}%",
+            FileState.Done => file.IsSending ? "Delivered" : "Received",
             FileState.Failed => "Not delivered",
             _ => "Waiting",
         };
-        var detail = $"{(file.isSending ? "To" : "From")} {file.device}, {state}";
-        return new(file.name, detail, 100.0 * file.done / Math.Max(file.size, 1), file.state == FileState.Moving ? Visibility.Visible : Visibility.Collapsed);
+        var detail = $"{(file.IsSending ? "To" : "From")} {file.Device}, {state}";
+        return new(file.Name, detail, 100.0 * file.Done / Math.Max(file.Size, 1), file.State == FileState.Moving ? Visibility.Visible : Visibility.Collapsed);
     }
 
     /// <summary>Changes only the rows that are different, so that the choice and a screen reader stay where they are.</summary>

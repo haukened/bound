@@ -11,6 +11,10 @@ publish = false
 [lib]
 crate-type = ["lib", "cdylib"]
 
+[[bin]]
+name = "bound-engine"
+path = "src/main.rs"
+
 [dependencies]
 bound-ffi = { path = "../../../crates/bound-ffi" }
 mdns-sd = "0.20"

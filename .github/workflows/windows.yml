@@ -69,7 +69,7 @@ jobs:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
       - run: cargo build --locked --release
         working-directory: prototypes/windows/engine
-      - run: ./try.sh target/release/bound-windows-engine.exe
+      - run: ./try.sh target/release/bound-engine.exe
         timeout-minutes: 5
         working-directory: prototypes/windows/engine
       - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
@@ -79,7 +79,7 @@ jobs:
           dotnet publish -c Release -r win-x64 -p:Platform=x64 -o "$RUNNER_TEMP/Bound"
           du -sh "$RUNNER_TEMP/Bound"
         working-directory: prototypes/windows/app
-      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\engine\target\release\bound-windows-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
+      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\engine\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
         shell: pwsh
         timeout-minutes: 6
         working-directory: prototypes/windows/app

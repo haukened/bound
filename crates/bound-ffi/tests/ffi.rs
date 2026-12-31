@@ -933,7 +933,7 @@ fn files_without_a_record_are_deleted_after_a_while() {
     make(&mac, "Outbox/cc", true);
     mac.restart();
     assert_eq!(mac.waiting_files(), 1, "a new one can still be in use");
-    std::fs::File::open(phone.folder.join("Outbox").join(&known)).unwrap().set_modified(old).unwrap();
+    std::fs::File::options().write(true).open(phone.folder.join("Outbox").join(&known)).unwrap().set_modified(old).unwrap();
     let mut phone = phone;
     phone.restart();
     assert_eq!(phone.waiting_files(), 1);

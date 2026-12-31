@@ -239,7 +239,7 @@ impl Work {
                 if let Some(name) = &name {
                     self.net.advertise(Service::Pairing, name, self.ports.1)?;
                 }
-                self.adding = pairing.digits().map(|digits| Adding::Digits { digits });
+                self.adding = pairing.digits().map(|digits| Adding::Digits { code: digits });
                 self.pair = Some(Pair { pairing, name, connections: BTreeSet::new(), is_connecting: false, finished: None });
             }
             Asked::TypeDigits(digits, name) => {

@@ -19,13 +19,13 @@ Check("a new store has no identity", store.Identity(keys, []) is null);
 var signer = new Signer(signing);
 var made = BoundFfiMethods.NewIdentity(keys, "Prüfgerät 💻", 100, signer);
 Check("the core asked C# to sign", signer.Calls == 1);
-Check("there are 24 recovery words", made.words.Length == 24);
-var secret = made.change.NewSecret()!;
-using var identity = made.change.Finish(store, admin.SignData(made.change.ToSign()));
-Check("the device has its name", identity.Devices() is [{ name: "Prüfgerät 💻", isThisDevice: true }]);
+Check("there are 24 recovery words", made.Words.Length == 24);
+var secret = made.Change.NewSecret()!;
+using var identity = made.Change.Finish(store, admin.SignData(made.Change.ToSign()));
+Check("the device has its name", identity.Devices() is [{ Name: "Prüfgerät 💻", IsThisDevice: true }]);
 
-using var again = store.Identity(keys, [secret.bytes])!;
-Check("it's the same identity after loading", again.Id().SequenceEqual(identity.Id()) && again.RecoveryKeyId() == made.keyId);
+using var again = store.Identity(keys, [secret.Bytes])!;
+Check("it's the same identity after loading", again.Id().SequenceEqual(identity.Id()) && again.RecoveryKeyId() == made.KeyId);
 
 Check("an empty name is refused as such", Refused(() => BoundFfiMethods.NewIdentity(keys, " ", 100, signer)) is BoundException.Invalid);
 Check("a signer that can't sign is reported", Refused(() => BoundFfiMethods.NewIdentity(keys, "PC", 100, new Signer(null))) is BoundException.Unavailable);

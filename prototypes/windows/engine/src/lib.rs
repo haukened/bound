@@ -78,7 +78,7 @@ pub enum FileState {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Adding {
     /// The other device has to type these.
-    Digits { digits: String },
+    Digits { code: String },
     /// The digits are typed here, and the other device isn't found yet.
     Looking,
     /// Is this the device? Call `answer`.

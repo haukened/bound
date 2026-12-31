@@ -11,11 +11,11 @@ use std::{
 
 use bound_windows_engine::{Adding, Engine, FileState, Screen, Shown};
 
-const HELP: &str = "bound-windows-engine FOLDER setup NAME     start an identity
-bound-windows-engine FOLDER join NAME      show digits, and join the device that types them
-bound-windows-engine FOLDER add DIGITS     add the device that shows these digits
-bound-windows-engine FOLDER send FILE      send a file to the other device, and wait until it's there
-bound-windows-engine FOLDER receive        wait for a file, and save it";
+const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
+bound-engine FOLDER join NAME      show digits, and join the device that types them
+bound-engine FOLDER add DIGITS     add the device that shows these digits
+bound-engine FOLDER send FILE      send a file to the other device, and wait until it's there
+bound-engine FOLDER receive        wait for a file, and save it";
 
 struct Bell(Sender<()>);
 impl Screen for Bell {
@@ -61,7 +61,7 @@ fn main() {
         ("join", [name]) => {
             engine.show_digits((*name).into());
             let digits =
-                wait(&engine, &changes, 10, |shown| if let Some(Adding::Digits { digits }) = &shown.adding { Some(digits.clone()) } else { None });
+                wait(&engine, &changes, 10, |shown| if let Some(Adding::Digits { code }) = &shown.adding { Some(code.clone()) } else { None });
             println!("Digits: {digits}");
             agree(&engine, &changes);
         }
