@@ -154,7 +154,7 @@ mod probe {
         }
     }
 
-    /// Opens several isolated keys at once, as Bound does, and finds out which of them sign and when.
+    /// Opens several isolated keys at once, as Bound does, and finds out how long a message they sign.
     pub fn several(is_later: bool) {
         let provider = wide("Microsoft Software Key Storage Provider");
         let mut handle = 0;
@@ -179,28 +179,26 @@ mod probe {
             std::mem::ManuallyDrop::new(Key(key))
         });
         let [one, two, _] = &kept;
-        let try_out = |when: &str| {
-            for (name, key) in [("one", one), ("two", two)] {
-                for bytes in [32, 100, 146, 1000, 10_000, 100_000] {
-                    for flags in [0, SILENT] {
-                        let (message, mut signature, mut size) = (vec![7u8; bytes], vec![0u8; 3309], 0);
-                        // SAFETY: the buffers have the lengths given.
-                        let done = check(unsafe {
-                            NCryptSignHash(key.0, null(), message.as_ptr(), bytes as u32, signature.as_mut_ptr(), 3309, &mut size, flags)
-                        });
-                        say(&format!("{when}: {name} signs {bytes} bytes, flags {flags:#x}"), done);
-                    }
-                }
-            }
+        let signs = |key: &Key, bytes: usize| {
+            let (message, mut signature, mut size) = (vec![7u8; bytes], vec![0u8; 3309], 0);
+            // SAFETY: the buffers have the lengths given.
+            check(unsafe { NCryptSignHash(key.0, null(), message.as_ptr(), bytes as u32, signature.as_mut_ptr(), 3309, &mut size, SILENT) })
         };
-        try_out("at first");
-        say("one is exported", export(one, "PQDSAPUBLICBLOB"));
-        try_out("after exporting one");
-        say("one is isolated", is_isolated(one));
-        try_out("after asking whether one is isolated");
-        std::thread::scope(|scope| scope.spawn(|| try_out("on another thread")).join()).ok();
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        try_out("after three seconds");
+        for key in [&**one, &**two] {
+            let (mut most, mut too_long) = (32, 1_000_000);
+            while too_long - most > 1 {
+                let middle = (most + too_long) / 2;
+                if signs(key, middle).is_ok() { most = middle } else { too_long = middle }
+            }
+            println!("  the longest message it signs has {most} bytes");
+            let begun = std::time::Instant::now();
+            let all: Result<Vec<_>, _> = (0..100).map(|_| signs(key, 1000)).collect();
+            say(&format!("  100 signatures take {} ms", begun.elapsed().as_millis()), all);
+        }
+        let software = Place(handle, 0);
+        if let Some(key) = say("has a key in software", make(software, "ML-DSA", Some("65"))) {
+            say("  signs a million bytes", signs(&key, 1_000_000));
+        }
         // The first run leaves the keys for the later ones. The runner is thrown away afterwards.
         for key in &kept {
             // SAFETY: the handle isn't used after this.

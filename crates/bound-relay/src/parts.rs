@@ -77,7 +77,7 @@ impl DiskParts {
         on_disk(move || {
             match fs::create_dir(&folder) {
                 // Without this, a power loss could take the whole folder with it.
-                Ok(()) => fs::File::open(&all)?.sync_all()?,
+                Ok(()) => sync_folder(&all)?,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
@@ -96,6 +96,11 @@ impl DiskParts {
 }
 
 /// Works on the disk to the end, even if nobody waits for it anymore.
+/// Makes sure that the names in a folder are on the disk. Windows doesn't do that for folders.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    if cfg!(unix) { fs::File::open(folder)?.sync_all() } else { Ok(()) }
+}
+
 async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, NotSaved> + Send + 'static) -> Result<T, NotSaved> {
     tokio::task::spawn_blocking(work).await.unwrap_or(Err(NotSaved::Broken))
 }
@@ -134,7 +139,7 @@ impl NewPart {
             file.sync_all()?;
             fs::rename(&self.path, &self.place)?;
             // Without this, the file could be there under neither name.
-            Ok(fs::File::open(&self.folder)?.sync_all()?)
+            Ok(sync_folder(&self.folder)?)
         })
         .await
     }
