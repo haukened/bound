@@ -828,6 +828,8 @@ impl Running {
 pub(crate) fn problem(status: u16, body: &[u8]) -> RelayProblem {
     match (status, body) {
         (401, b"wrong_time") => RelayProblem::WrongTime,
+        // The connection broke off, and the system sent the same request once more.
+        (401, b"replayed") => RelayProblem::Offline,
         (403, b"bad_invite") => RelayProblem::CodeUsed,
         (401 | 403 | 404, _) => RelayProblem::Refused,
         (429 | 500.., _) => RelayProblem::Offline,

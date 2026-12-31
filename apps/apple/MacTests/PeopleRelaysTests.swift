@@ -272,6 +272,30 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         try await wait(for: "both") { self.sent("Before.pdf").status == .delivered && self.sent("Last.pdf").status == .delivered }
     }
 
+    /// The connection breaks off while the relay waits with its answer. The system then sends the same request
+    /// again by itself, which the relay refuses.
+    func testTheRelayIsBackAfterAMoment() async throws {
+        let place = try XCTUnwrap(ProcessInfo.processInfo.environment["BOUND_TEST_RELAY"]), relay = try SlowRelay(to: place)
+        setenv("BOUND_TEST_RELAY", relay.address, 1)
+        defer {
+            setenv("BOUND_TEST_RELAY", place, 1)
+            relay.stop()
+        }
+        try await useOwnRelay()
+        phone.goAway()
+        try phone.useOnlyRelay()
+        try await wait(for: "both to be there") { self.phone.isOnline && self.model.nearby.devices.isEmpty }
+        // A request for news waits there now.
+        try await Task.sleep(for: .seconds(1))
+        relay.turn(off: true)
+        relay.turn(off: false)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(model.relay.status, .online, "one lost connection is normal")
+        XCTAssertTrue(phone.isOnline)
+        _ = try phone.send(write(1000, as: "Lease.pdf"), mediaType: "application/pdf")
+        try await wait(for: "the question") { self.model.files.waiting.count == 1 }
+    }
+
     /// The iPhone changes the owner's relay and goes away, so only the Mac can say so at the old one.
     func testEveryDeviceSaysThatTheRelayChanged() async throws {
         try await useOwnRelay()

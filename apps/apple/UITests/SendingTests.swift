@@ -127,8 +127,12 @@ final class SendingTests: AppTestCase {
         files.buttons["Share"].firstMatch.tap()
         let bound = files.cells["Bound"].firstMatch
         XCTAssertTrue(bound.waitForExistence(timeout: 30))
+        // While it still moves in, a tap does nothing.
+        Thread.sleep(forTimeInterval: 2)
         bound.tap()
-        XCTAssertTrue(files.staticTexts["Not sent, folders can't be sent"].waitForExistence(timeout: 30))
+        let told = files.staticTexts["Not sent, folders can't be sent"].waitForExistence(timeout: 30)
+        if !told { capture("49-share-folder-missing") }
+        XCTAssertTrue(told, "Files shows \(files.staticTexts.allElementsBoundByIndex.map(\.label)), Bound still offered: \(bound.exists)")
         capture("49-share-folder")
         files.buttons["Close"].firstMatch.tap()
         XCTAssertEqual(mac.files.count, 0)
