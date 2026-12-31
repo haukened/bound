@@ -4,7 +4,7 @@
 	classes = {};
 	objectVersion = 77;
 	objects = {
-		B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B000000000000000000000AC, B000000000000000000000B0, ); path = "Shared"; sourceTree = "<group>"; };
+		B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B000000000000000000000AC, B000000000000000000000B0, B000000000000000000000B1, ); path = "Shared"; sourceTree = "<group>"; };
 		B00000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B000000000000000000000AD, ); path = "iPhone"; sourceTree = "<group>"; };
 		B00000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = "Mac"; sourceTree = "<group>"; };
 		B00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; name = Bindings; path = "Generated/Swift"; sourceTree = "<group>"; };
@@ -151,7 +151,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Bound;
 				CODE_SIGN_ENTITLEMENTS = "Config/iPhone-Extension.entitlements";
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				SKIP_INSTALL = YES;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
 			}; name = Debug; };
@@ -164,7 +163,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Bound;
 				CODE_SIGN_ENTITLEMENTS = "Config/iPhone-Extension.entitlements";
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				SKIP_INSTALL = YES;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
 			}; name = Release; };
@@ -211,6 +209,8 @@
 		B000000000000000000000AC = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Core/Inbox.swift, Core/Keychain.swift, Core/OwnKeys.swift, Core/Vault.swift, Core/Words.swift, ); target = B000000000000000000000A6; };
 		/* The other device in the tests has keys of the same kind, in software. */
 		B000000000000000000000B0 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Core/Keychain.swift, Core/OwnKeys.swift, ); target = B00000000000000000000020; };
+		/* iOS shows the app's icon for the share sheet, so a second copy of it would only take room. */
+		B000000000000000000000B1 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (AppIcon.icon, ); target = B00000000000000000000047; };
 		B000000000000000000000AD = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (NoticeKind.swift, SavesAutomatically.swift, ); target = B000000000000000000000A6; };
 		/* Simulators can't start that process, so debug builds of the app can do its work. Release builds leave these out. */
 		B000000000000000000000AF = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (NoticeService.swift, PushedFile.swift, ); target = B0000000000000000000000E; };

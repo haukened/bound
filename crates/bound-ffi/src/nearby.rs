@@ -47,7 +47,8 @@ pub struct OpenedFileKey {
     pub prekey: Vec<u8>,
 }
 
-/// The private halves of new prekeys.
+/// The private halves of new prekeys. Two sets for the same sender can be made in the same second, so they
+/// need more than what's in here to be kept apart.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct NewPrekeySecrets {
     /// The device that may send with them.

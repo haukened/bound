@@ -4,7 +4,8 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --locked -p bound-relay
+COPY .cargo ./.cargo
+RUN CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p bound-relay
 RUN mkdir /empty
 
 FROM scratch
