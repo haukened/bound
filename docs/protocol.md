@@ -678,7 +678,7 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 - A relay that doesn't know about people ignores `people=1` and answers with five fields. A relay that does leaves files from people out of the list for a device that doesn't ask with `people=1`, as it couldn't read them.
 - In the inbox, `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days: first the claimed ones, then the others, the newest first. So the other devices can say who took a file.
 - `PUT /v1/people` also succeeds if the relay has exactly this list already, as the first answer may be lost. The list doesn't count toward the owner's share, and works with people turned off.
-- An identity can have 250 drops, a drop 32 notes for each side, and a note 1 MiB. Notes count toward the drop's share, which has room for them besides the files. `room left` is the largest encrypted file that still fits.
+- An identity can have 1,250 drops, a drop 32 notes for each side, and a note 1 MiB. Notes count toward the drop's share, which has room for them besides the files. `room left` is the largest encrypted file that still fits.
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
 - A deleted drop answers `401` with `removed` for 30 days, which isn't treated as an attack. The app then stops asking.
 

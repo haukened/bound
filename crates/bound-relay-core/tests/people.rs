@@ -268,7 +268,7 @@ fn drops_need_the_right_key_and_there_are_only_so_many() {
         let key = p256::ecdsa::SigningKey::from_slice(&seed).unwrap();
         PublicKey::from_compressed(key.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
     };
-    for key in (2..250).map(many) {
+    for key in (2..1250).map(many) {
         relay.make_drop(&one, DropId::of(&key), &encode_new_drop(&key)).unwrap();
     }
     assert_eq!(make(&mut relay, &one, 102), Err(Refusal::TooMany));
