@@ -118,25 +118,10 @@ final class SendingTests: AppTestCase {
         let mac = try pairWithMac()
         defer { mac.stop() }
         mac.savesAutomatically = true
-        let (files, name) = (FileManager.default, "Trip \(UUID().uuidString.prefix(6))")
-        let original = try onMyiPhone().appending(path: name), tool = original.appending(path: "Parts/tool").path
+        let files = FileManager.default, original = try makeFolder(), name = original.lastPathComponent
         defer { try? files.removeItem(at: original) }
-        try files.createDirectory(at: original.appending(path: "Parts"), withIntermediateDirectories: true)
-        try Data("#!/bin/sh".utf8).write(to: URL(filePath: tool))
-        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool)
-        try files.createSymbolicLink(atPath: original.appending(path: "latest").path, withDestinationPath: "Parts/tool")
-        try files.createSymbolicLink(atPath: original.appending(path: "outside").path, withDestinationPath: "/etc")
 
-        app.buttons["Send"].tap()
-        XCTAssertTrue(app.buttons["Folder"].waitForExistence(timeout: 30))
-        capture("90-send-menu")
-        app.buttons["Folder"].tap()
-        browse(to: name, in: app).tap()
-        Thread.sleep(forTimeInterval: 2)
-        capture("91-picker")
-        // While the bar above still moves, a tap does nothing.
-        for _ in 0..<3 where !app.staticTexts["Send to"].waitForExistence(timeout: 5) { app.buttons["Open"].firstMatch.tap() }
-        XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
+        pick(folder: name)
         XCTAssertTrue(app.staticTexts["\(name), 1 file, 9 bytes"].exists || app.staticTexts[name].exists)
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '1 item will be left out'")).firstMatch.exists)
         capture("92-folder-send-to")
@@ -167,24 +152,5 @@ final class SendingTests: AppTestCase {
         filesApp.buttons["Close"].firstMatch.tap()
         XCTAssertEqual(mac.files.count, 1)
         filesApp.terminate()
-    }
-
-    /// Where the Files app keeps what isn't in any app's folder.
-    private func onMyiPhone() throws -> URL {
-        let groups = URL(filePath: ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"]!).appending(path: "Containers/Shared/AppGroup")
-        let all = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil).map { $0.appending(path: "File Provider Storage") }
-        return try XCTUnwrap(all.first { FileManager.default.fileExists(atPath: $0.path) })
-    }
-
-    /// Finds a folder in the Files app or its picker.
-    private func browse(to name: String, in files: XCUIApplication) -> XCUIElement {
-        let there = { (name: String) in files.cells.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch }
-        for _ in 0..<4 where !there(name).waitForExistence(timeout: 5) {
-            if there("On My iPhone").exists { there("On My iPhone").tap() } else { files.buttons["Browse"].firstMatch.tap() }
-        }
-        XCTAssertTrue(there(name).waitForExistence(timeout: 30))
-        // While it still moves in, a tap does nothing.
-        Thread.sleep(forTimeInterval: 2)
-        return there(name)
     }
 }

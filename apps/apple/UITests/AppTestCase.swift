@@ -263,6 +263,18 @@ class AppTestCase: XCTestCase {
         wait(for: "\(name) to finish") { device.finished }
     }
 
+    /// The same with a tablet as well. All three have met.
+    func pairWithMacAndTablet() throws -> (mac: OtherDevice, tablet: OtherDevice) {
+        let mac = try pairWithMac(), tablet = try OtherDevice()
+        app.tabBars.buttons["You"].tap()
+        try add(tablet, "Tablet")
+        app.tabBars.buttons["Home"].tap()
+        try tablet.meetOthers()
+        wait(for: "keys to encrypt files with") { tablet.hasPrekeys && tablet.isNearAnother }
+        XCTAssertTrue(app.buttons["Tablet, Software keys, Nearby"].waitForExistence(timeout: 30))
+        return (mac, tablet)
+    }
+
     /// Sets the app up, adds a Mac, and has both find each other.
     func pairWithMac() throws -> OtherDevice {
         createIdentity()
@@ -282,6 +294,56 @@ class AppTestCase: XCTestCase {
 }
 
 extension AppTestCase {
+    /// A folder in Files with a tool, a link to it, and a link that leads outside.
+    func makeFolder() throws -> URL {
+        let files = FileManager.default, folder = try onMyiPhone().appending(path: "Trip \(UUID().uuidString.prefix(6))")
+        let tool = folder.appending(path: "Parts/tool").path
+        try files.createDirectory(at: folder.appending(path: "Parts"), withIntermediateDirectories: true)
+        try Data("#!/bin/sh".utf8).write(to: URL(filePath: tool))
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool)
+        try files.createSymbolicLink(atPath: folder.appending(path: "latest").path, withDestinationPath: "Parts/tool")
+        try files.createSymbolicLink(atPath: folder.appending(path: "outside").path, withDestinationPath: "/etc")
+        return folder
+    }
+
+    /// Picks a folder to send, up to "Send to".
+    func pick(folder name: String) {
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["Folder"].waitForExistence(timeout: 30))
+        capture("90-send-menu")
+        app.buttons["Folder"].tap()
+        browse(to: name, in: app).tap()
+        Thread.sleep(forTimeInterval: 2)
+        capture("91-picker")
+        // While the bar above still moves, a tap does nothing.
+        for _ in 0..<3 where !app.staticTexts["Send to"].waitForExistence(timeout: 5) { app.buttons["Open"].firstMatch.tap() }
+        XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
+    }
+
+    /// Where the Files app keeps what isn't in any app's folder.
+    func onMyiPhone() throws -> URL {
+        let groups = URL(filePath: ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"]!).appending(path: "Containers/Shared/AppGroup")
+        let all = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)
+        // iCloud Drive and Photos have a folder like this too.
+        let local = all.first {
+            let about = NSDictionary(contentsOf: $0.appending(path: ".com.apple.mobile_container_manager.metadata.plist"))
+            return about?["MCMMetadataIdentifier"] as? String == "group.com.apple.FileProvider.LocalStorage"
+        }
+        return try XCTUnwrap(local).appending(path: "File Provider Storage")
+    }
+
+    /// Finds a folder in the Files app or its picker.
+    func browse(to name: String, in files: XCUIApplication) -> XCUIElement {
+        let there = { (name: String) in files.cells.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch }
+        for _ in 0..<4 where !there(name).waitForExistence(timeout: 5) {
+            if there("On My iPhone").exists { there("On My iPhone").tap() } else { files.buttons["Browse"].firstMatch.tap() }
+        }
+        XCTAssertTrue(there(name).waitForExistence(timeout: 30))
+        // While it still moves in, a tap does nothing.
+        Thread.sleep(forTimeInterval: 2)
+        return there(name)
+    }
+
     /// Photos starts at the newest ones, so with many the first is above the screen.
     func tapPhotos(_ count: Int, in photos: XCUIApplication) {
         let all = photos.images.matching(identifier: "PXGGridLayout-Info")

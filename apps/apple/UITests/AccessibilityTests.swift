@@ -42,6 +42,20 @@ final class AccessibilityTests: AppTestCase {
         try visitPeopleFarAway(relay: 4)
     }
 
+    func testAnyDevice() throws { try visitAnyDevice() }
+
+    func testAnyDeviceWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitAnyDevice()
+    }
+
+    func testFolders() throws { try visitFolders() }
+
+    func testFoldersWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitFolders()
+    }
+
     func testDeletion() throws { try visitDeletion(relay: 4) }
 
     func testDeletionWithTheLargestText() throws {
@@ -218,6 +232,72 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertEqual(problems, [])
     }
 
+    /// Sends to any of two other devices, and is asked by one of them.
+    private func visitAnyDevice() throws {
+        let (mac, tablet) = try pairWithMacAndTablet()
+        defer { for device in [mac, tablet] { device.stop() } }
+        pickPhoto()
+        waitForSendTo()
+        audit("send-to-any")
+        reach(app.buttons["Any of my devices, Save it on the one you want"].firstMatch).tap()
+        send()
+        wait(for: "both to ask") { [mac, tablet].allSatisfy { $0.files.first?.status == .waiting } }
+        audit("sending-to-any")
+        try tablet.accept(tablet.files[0])
+        XCTAssertTrue(app.staticTexts["Saved on Tablet"].waitForExistence(timeout: 30))
+        audit("saved-on-one")
+        XCTAssertEqual(problems, [])
+    }
+
+    /// Sends a folder to a device, with a person who can't be chosen, and gets it back.
+    private func visitFolders() throws {
+        let mac = try pairWithMac(), sam = try OtherDevice(person: "Sam"), original = try makeFolder(), name = original.lastPathComponent
+        defer {
+            for device in [mac, sam] { device.stop() }
+            try? FileManager.default.removeItem(at: original)
+        }
+        openPeople()
+        try add(person: sam, "Sam")
+        app.buttons["Done"].tap()
+        app.tabBars.buttons["Home"].tap()
+        pick(folder: name)
+        waitForSendTo()
+        audit("send-folder")
+        let why = app.staticTexts["Folders only go to your own devices. Compress it to send it to a person."]
+        _ = reach(why)
+        XCTAssertTrue(why.isHittable)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sam'")).firstMatch.isEnabled)
+        audit("send-folder-people")
+        send()
+        wait(for: "the offer") { mac.files.first?.status == .waiting }
+        try mac.accept(mac.files[0])
+        XCTAssertTrue(app.staticTexts["Delivered"].waitForExistence(timeout: 30))
+        audit("folder-delivered")
+        reach(app.buttons["Done"]).tap()
+
+        _ = try mac.send(folder: mac.place(of: name))
+        let save = app.buttons["Save \(name)"]
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        audit("folder-waiting")
+        reach(save).tap()
+        let received = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS 'Received'", name)).firstMatch
+        XCTAssertTrue(received.waitForExistence(timeout: 30))
+        reach(received).tap()
+        XCTAssertTrue(app.buttons["Open in Files"].waitForExistence(timeout: 30))
+        audit("folder-received")
+        XCTAssertEqual(problems, [])
+    }
+
+    /// While the sheet slides in, contrast is measured in the wrong places.
+    private func waitForSendTo() {
+        let title = app.staticTexts["Send to"]
+        var place = CGRect.zero
+        wait(for: "the sheet to stand still") {
+            defer { place = title.frame }
+            return title.frame == place
+        }
+    }
+
     /// Sends something to a person who's near, and gets something from them.
     private func visitPeopleNearby() throws {
         createIdentity()
@@ -239,13 +319,7 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 30))
         audit("person-near")
         pickPhoto()
-        // While the sheet slides in, contrast is measured in the wrong places.
-        let title = app.staticTexts["Send to"]
-        var place = CGRect.zero
-        wait(for: "the sheet to stand still") {
-            defer { place = title.frame }
-            return title.frame == place
-        }
+        waitForSendTo()
         audit("send-to-person")
         send()
         wait(for: "the offer") { sam.files.first?.status == .waiting }
