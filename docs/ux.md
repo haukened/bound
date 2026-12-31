@@ -51,7 +51,7 @@ Three tabs: Home, History and You. [People](#people) joins them in v0.3.
 - **With nothing paired,** Home says "No devices" with **Add a device**.
 - **A file's own screen** has a preview, the name, the device, and the status or progress, with its action from the table below.
 - **Relay** is a row in You, with its status. It opens a screen with the address, status and storage used, such as "1.2 of 20 GB", with **Remove**. The statuses are "Connecting", "Online", "Offline", "Not allowed" and "Clock is wrong", and from v0.3 "Doesn't know you". The last three also say what to do.
-- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, the privacy policy, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2". From v0.3, the last row is [**Delete my identity**](#deleting-your-identity), in red.
+- **Settings** is a row in You, and on the Mac a screen of its own. It has "Save automatically", "Files expire after", "Cellular use" with its limit (iPhone), notifications, help, the privacy policy, "Licenses" with those of the libraries in Bound, "Debug logging" and the version, as reports need it: "Bound 0.3.0 (75), macOS 26.2". From v0.3, the last row is [**Delete my identity**](#deleting-your-identity), in red.
 - **Debug logging** says "Off after 24 hours" while it's on. Once there's a log, **Share log** shows all of it below "It has no names, files or addresses. Anyone can read it once it's in a public report.", with **Share**.
 
 ## Sending (share sheet)

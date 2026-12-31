@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- True, because Bound brings its own encryption besides Apple's. See docs/licensing-and-release.md. -->
+	<!-- False, although Bound has its own encryption besides Apple's, because Apple needs no documents for it. See docs/licensing-and-release.md. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSBonjourServices</key>
@@ -11,9 +11,9 @@
 		<string>_bound._tcp</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Adds devices without shared Wi-Fi.</string>
+	<string>Adds devices and people without shared Wi-Fi.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Scans the codes of your devices and your relay.</string>
+	<string>Scans the codes of devices, people and your relay.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Finds your devices and people nearby.</string>
 	<!-- Shows the Bound folder in the Files app. Means nothing on a Mac. The other half of it,
