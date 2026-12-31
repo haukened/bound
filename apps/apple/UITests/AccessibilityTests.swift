@@ -393,17 +393,30 @@ final class AccessibilityTests: AppTestCase {
             // With large text, some of it is behind the buttons at the bottom, which counts as poor
             // contrast. The colours are the same at every size.
             let isLarge = !app.launchArguments.isEmpty, tabs = app.tabBars.firstMatch
+            var covered: [String] = []
             try app.performAccessibilityAudit(for: isLarge ? .all.subtracting(.contrast) : .all) { issue in
                 // A button that can't be used yet is meant to look faint.
                 if issue.auditType == .contrast, issue.element?.isEnabled == false { return true }
                 // The last rows of a long screen can be behind the tabs or fade just above them, where contrast
-                // is measured in vain.
-                if issue.auditType == .contrast, let element = issue.element, tabs.exists, element.frame.maxY > tabs.frame.minY - 40,
-                   !tabs.buttons[element.label].exists { return true }
+                // is measured in vain. They get another look below.
+                if issue.auditType == .contrast, let element = issue.element, tabs.exists, tabs.isHittable,
+                   element.frame.maxY > tabs.frame.minY - 40, !tabs.buttons[element.label].exists {
+                    covered.append(element.label)
+                    return true
+                }
                 self.problems.append("\(screen): \(issue.compactDescription) \(issue.element?.label ?? "")")
                 // All of them are reported at the end.
                 return true
             }
+            guard !covered.isEmpty else { return }
+            app.swipeUp()
+            try app.performAccessibilityAudit(for: .contrast) { issue in
+                if let label = issue.element?.label, covered.contains(label), issue.element?.isEnabled != false {
+                    self.problems.append("\(screen), scrolled up: \(issue.compactDescription) \(label)")
+                }
+                return true
+            }
+            app.swipeDown()
         } catch {
             problems.append("\(screen): \(error)")
         }
