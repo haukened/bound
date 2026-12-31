@@ -96,9 +96,11 @@ async fn ask(to: SocketAddr, method: &str, path: &str, headers: &[(&str, String)
     let mut stream = TcpStream::connect(to).await.unwrap();
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: relay\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     headers.iter().for_each(|(name, value)| head += &format!("{name}: {value}\r\n"));
-    stream.write_all(format!("{head}\r\n").as_bytes()).await.unwrap();
-    // The relay may answer before it has everything.
-    let _ = stream.write_all(body).await;
+    // The relay may answer before it has everything. If the rest came after it closed, the answer would be
+    // lost, so a short body goes along with the head.
+    let (first, rest) = body.split_at(body.len().min(16 * 1024));
+    stream.write_all(&[format!("{head}\r\n").as_bytes(), first].concat()).await.unwrap();
+    let _ = stream.write_all(rest).await;
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply).await.unwrap();
     let end = reply.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap();
