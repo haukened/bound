@@ -278,6 +278,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sha3 0.11.0",
+ "shake",
 ]
 
 [[package]]
@@ -344,6 +345,7 @@ dependencies = [
  "ipnet",
  "jiff",
  "ml-dsa",
+ "p256",
  "qrcode",
  "ring",
  "rusqlite",

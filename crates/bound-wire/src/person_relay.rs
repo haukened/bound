@@ -203,7 +203,7 @@ pub struct Settled {
     pub fate: Fate,
 }
 
-/// What a relay has from people, or for the list of them. Only for a device that asks for it.
+/// What a relay has from people, or for the list of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PeopleInbox {
     /// The SHA-256 of the encrypted list, if there's one.
@@ -213,15 +213,6 @@ pub struct PeopleInbox {
     pub notes: Vec<(DropId, u64)>,
     /// What this owner's devices did with files from people lately.
     pub settled: Vec<Settled>,
-}
-
-/// Encodes what a relay has for a device that knows about people.
-pub fn encode_people_inbox(inbox: &Inbox, people: &PeopleInbox) -> Vec<u8> {
-    encode(|e| {
-        e.array(6)?;
-        write_inbox(e, inbox)?;
-        write_people(e, people)
-    })
 }
 
 fn write_people(e: &mut Writer, people: &PeopleInbox) -> Written {
@@ -238,14 +229,6 @@ fn write_people(e: &mut Writer, people: &PeopleInbox) -> Written {
 fn write_settled(e: &mut Writer, settled: &[Settled]) -> Written {
     e.array(settled.len() as u64)?;
     settled.iter().try_for_each(|one| e.array(3)?.bytes(&one.transfer.0)?.bytes(&one.device.0)?.u8(one.fate.number())?.ok())
-}
-
-/// Decodes what a relay has for a device that knows about people.
-pub fn decode_people_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox), Malformed> {
-    let d = &mut Decoder::new(bytes);
-    expect_array(d, 6)?;
-    let (inbox, people) = (read_inbox(d)?, read_people(d)?);
-    if encode_people_inbox(&inbox, &people) == bytes { Ok((inbox, people)) } else { Err(Malformed::NotCanonical) }
 }
 
 fn read_people(d: &mut Decoder) -> Result<PeopleInbox, Malformed> {
@@ -268,8 +251,7 @@ fn read_settled(d: &mut Decoder) -> Result<Vec<Settled>, Malformed> {
     })
 }
 
-/// What a relay has of files for any of the owner's devices. Only for a device that asks for it. That
-/// it's there tells the device that the relay takes such files.
+/// What a relay has of files for any of the owner's devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnyInbox {
     /// Those that wait for the device, oldest first. They aren't in [`Inbox::waiting`].
@@ -278,8 +260,8 @@ pub struct AnyInbox {
     pub settled: Vec<Settled>,
 }
 
-/// Encodes what a relay has for a device that knows about people and about files for any device.
-pub fn encode_any_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> Vec<u8> {
+/// Encodes what a relay has for a device.
+pub fn encode_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> Vec<u8> {
     encode(|e| {
         e.array(7)?;
         write_inbox(e, inbox)?;
@@ -290,12 +272,12 @@ pub fn encode_any_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> 
     })
 }
 
-/// Decodes what a relay has for a device that knows about people and about files for any device.
-pub fn decode_any_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox, AnyInbox), Malformed> {
+/// Decodes what a relay has for a device.
+pub fn decode_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox, AnyInbox), Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 7)?;
     let (inbox, people) = (read_inbox(d)?, read_people(d)?);
     expect_array(d, 2)?;
     let any = AnyInbox { waiting: read_transfers(d)?, settled: read_settled(d)? };
-    if encode_any_inbox(&inbox, &people, &any) == bytes { Ok((inbox, people, any)) } else { Err(Malformed::NotCanonical) }
+    if encode_inbox(&inbox, &people, &any) == bytes { Ok((inbox, people, any)) } else { Err(Malformed::NotCanonical) }
 }

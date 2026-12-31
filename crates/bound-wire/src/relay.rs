@@ -341,14 +341,6 @@ pub struct Inbox {
     pub over: u64,
 }
 
-/// Encodes what a relay has for a device.
-pub fn encode_inbox(inbox: &Inbox) -> Vec<u8> {
-    encode(|e| {
-        e.array(5)?;
-        write_inbox(e, inbox)
-    })
-}
-
 pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
     e.u64(inbox.newest)?;
     write_transfers(e, &inbox.waiting)?;
@@ -360,14 +352,6 @@ pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
 pub(crate) fn write_transfers(e: &mut Writer, transfers: &[TransferId]) -> Written {
     e.array(transfers.len() as u64)?;
     transfers.iter().try_for_each(|id| e.bytes(&id.0)?.ok())
-}
-
-/// Decodes what a relay has for a device.
-pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
-    let d = &mut Decoder::new(bytes);
-    expect_array(d, 5)?;
-    let inbox = read_inbox(d)?;
-    if encode_inbox(&inbox) == bytes { Ok(inbox) } else { Err(Malformed::NotCanonical) }
 }
 
 pub(crate) fn read_inbox(d: &mut Decoder) -> Result<Inbox, Malformed> {

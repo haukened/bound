@@ -124,7 +124,8 @@ fn everything_reads_back_and_has_one_encoding() {
     let left = PrekeysLeft { one_time: 100, fallback: None };
     let log = LogHead { sequence: 3, hash: EntryHash([7; 32]) };
     let inbox = Inbox { newest: 9, waiting: vec![TransferId([8; 16])], log, prekeys: vec![(DeviceId([2; 32]), left)], over: 4 };
-    assert_eq!(decode_inbox(&encode_inbox(&inbox)), Ok(inbox));
+    let (people, any) = (PeopleInbox::default(), AnyInbox::default());
+    assert_eq!(decode_inbox(&encode_inbox(&inbox, &people, &any)), Ok((inbox, people, any)));
 
     use RelayStatus::*;
     for status in [Uploading(vec![0, 7]), Uploading(vec![]), Stored, Claimed, Expired, Cancelled, Answered(vec![1, 2])] {

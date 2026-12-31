@@ -56,10 +56,10 @@ fn every_limit_holds() {
     assert!(decode_drop_status(&encode_drop_status(&status(32))).is_ok());
     assert_eq!(decode_drop_status(&encode_drop_status(&status(33))), Err(Malformed::TooLarge));
     let drops = |count: u16| (0..count).map(|n| (DropId(core::array::from_fn(|at| if at < 2 { n.to_be_bytes()[at] } else { 0 })), 1)).collect();
-    let inbox_with = |count| encode_people_inbox(&inbox(), &PeopleInbox { notes: drops(count), ..people(0, 100) });
-    assert!(decode_people_inbox(&inbox_with(1250)).is_ok());
-    assert_eq!(decode_people_inbox(&inbox_with(1251)), Err(Malformed::TooLarge));
-    assert_eq!(decode_people_inbox(&encode_people_inbox(&inbox(), &people(1, 101))), Err(Malformed::TooLarge));
+    let inbox_with = |count| encode_inbox(&inbox(), &PeopleInbox { notes: drops(count), ..people(0, 100) }, &AnyInbox::default());
+    assert!(decode_inbox(&inbox_with(1250)).is_ok());
+    assert_eq!(decode_inbox(&inbox_with(1251)), Err(Malformed::TooLarge));
+    assert_eq!(decode_inbox(&encode_inbox(&inbox(), &people(1, 101), &AnyInbox::default())), Err(Malformed::TooLarge));
     assert!(decode_settled(&encode_settled(&settled(100))).is_ok());
     assert_eq!(decode_settled(&encode_settled(&settled(101))), Err(Malformed::TooLarge));
 
@@ -192,17 +192,17 @@ fn relay_vectors_match() {
     ];
     cases.push(body("a drop with two notes", "drop status", &good_status, &fields));
 
-    let good_inbox = encode_people_inbox(&inbox(), &people(2, 3));
-    assert_eq!(decode_people_inbox(&good_inbox), Ok((inbox(), people(2, 3))));
-    only_whole(&good_inbox, decode_people_inbox);
+    let good_inbox = encode_inbox(&inbox(), &people(2, 3), &AnyInbox::default());
+    assert_eq!(decode_inbox(&good_inbox), Ok((inbox(), people(2, 3), AnyInbox::default())));
+    only_whole(&good_inbox, decode_inbox);
     let fields = [
         ("list_hash", quoted(&[6; 32])),
         ("notes", list(people(2, 3).notes.iter().map(|(drop, number)| format!("[{}, {number}]", quoted(&drop.0))))),
         ("settled", settled_fields(&settled(3))),
     ];
     cases.push(body("an inbox with people", "inbox", &good_inbox, &fields));
-    let empty = encode_people_inbox(&inbox(), &PeopleInbox::default());
-    assert!(decode_people_inbox(&empty).is_ok());
+    let empty = encode_inbox(&inbox(), &PeopleInbox::default(), &AnyInbox::default());
+    assert!(decode_inbox(&empty).is_ok());
     let fields = [("list_hash", "null".into()), ("notes", "[]".into()), ("settled", "[]".into())];
     cases.push(body("an inbox without people yet", "inbox", &empty, &fields));
 
@@ -218,16 +218,14 @@ fn relay_vectors_match() {
     refused(&mut cases, "slots out of order", "drop status", &backwards, decode_drop_status(&backwards), Malformed::Invalid);
     let many = encode_drop_status(&status(33));
     refused(&mut cases, "33 notes", "drop status", &many, decode_drop_status(&many), Malformed::TooLarge);
-    let own = encode_inbox(&inbox());
-    refused(&mut cases, "an inbox without the sixth field", "inbox", &own, decode_people_inbox(&own), Malformed::Invalid);
     let mut twice = people(1, 0);
     twice.notes.push(twice.notes[0]);
-    let twice = encode_people_inbox(&inbox(), &twice);
-    refused(&mut cases, "a drop twice", "inbox", &twice, decode_people_inbox(&twice), Malformed::Invalid);
-    let last = good_inbox.len() - 1;
+    let twice = encode_inbox(&inbox(), &twice, &AnyInbox::default());
+    refused(&mut cases, "a drop twice", "inbox", &twice, decode_inbox(&twice), Malformed::Invalid);
+    // Before the two empty lists of files for any device.
+    let last = good_inbox.len() - 4;
     let unknown = changed(&good_inbox, last, 2, 3);
-    refused(&mut cases, "an unknown state", "inbox", &unknown, decode_people_inbox(&unknown), Malformed::Invalid);
-    assert_eq!(decode_inbox(&good_inbox), Err(Malformed::Invalid), "older apps never get this");
+    refused(&mut cases, "an unknown state", "inbox", &unknown, decode_inbox(&unknown), Malformed::Invalid);
     check_vectors("person-relay", &cases);
 }
 

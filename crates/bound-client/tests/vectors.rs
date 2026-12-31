@@ -10,7 +10,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::*;
-use common::{Counting, check_vectors, device, hex, name, open_sealed, public, sealing, sign};
+use common::{Counting, agreement_key_fields, check_vectors, device, hex, name, open_sealed, public, sealing, sign};
 use sha2::{Digest, Sha256};
 
 const PHONE: u8 = 1;
@@ -102,9 +102,9 @@ fn transfers_match() {
     let (small, empty) = (send(1, 5, "Ünï.HEIC", Some(vec![0xff, 0xd8, 0xff])), send(2, 0, "Empty", None));
     let large = send(3, 2 * CHUNK_BYTES + 9, "Photo.heic", None);
     let keys = format!(
-        "\"sender_signing_key\": \"{}\",\n     \"agreement_private_key\": \"{}\", \"prekey_private_key\": \"{}\"",
+        "\"sender_signing_key\": \"{}\",\n     {}, \"prekey_private_key\": \"{}\"",
         hex(public(PHONE).as_bytes()),
-        hex(&[MAC + 1; 32]),
+        agreement_key_fields(MAC + 1),
         hex(&PREKEY.0)
     );
     let mut cases = vec![];
@@ -210,11 +210,11 @@ fn person_cases(own: &Sent) -> Vec<String> {
     assert_eq!(receive_as_ana(&encoded, &log()), Ok(id(PHONE)));
     let known = |person: &IdentityLog| {
         format!(
-            "\"recipient\": \"{}\", \"drop\": \"{}\",\n     \"sender_log\": \"{}\",\n     \"agreement_private_key\": \"{}\", \"prekey_private_key\": \"{}\"",
+            "\"recipient\": \"{}\", \"drop\": \"{}\",\n     \"sender_log\": \"{}\",\n     {}, \"prekey_private_key\": \"{}\"",
             hex(&ana().id().0),
             hex(&DROP.0),
             hex(&encode_log(person.entries())),
-            hex(&[ANA + 1; 32]),
+            agreement_key_fields(ANA + 1),
             hex(&PREKEY.0)
         )
     };
@@ -313,9 +313,9 @@ fn any_cases(own: &Sent) -> Vec<String> {
     let encoded = encode_offer(&offer);
     let keys = |device: u8| {
         format!(
-            "\"sender_signing_key\": \"{}\",\n     \"agreement_private_key\": \"{}\", \"prekey_private_key\": \"{}\"",
+            "\"sender_signing_key\": \"{}\",\n     {}, \"prekey_private_key\": \"{}\"",
             hex(public(PHONE).as_bytes()),
-            hex(&[device + 1; 32]),
+            agreement_key_fields(device + 1),
             hex(&PREKEY.0)
         )
     };

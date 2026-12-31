@@ -161,23 +161,27 @@ fn vectors_match() {
             ("settled", list(settled)),
         ]
     };
-    let good = encode_any_inbox(&inbox, &people, &any);
+    // Two empty lists.
+    let without_the_last = |mut bytes: Vec<u8>| {
+        assert_eq!(bytes.split_off(bytes.len() - 3), [0x82, 0x80, 0x80]);
+        changed(&bytes, 0, 0x87, 0x86)
+    };
+    let good = encode_inbox(&inbox, &people, &any);
     let mut cases = vec![];
     for (name, any) in [("an inbox with files for any device", any), ("an inbox without any yet", AnyInbox::default())] {
-        let bytes = encode_any_inbox(&inbox, &people, &any);
-        assert_eq!(decode_any_inbox(&bytes), Ok((inbox.clone(), people.clone(), any.clone())));
-        assert!((0..bytes.len()).all(|at| decode_any_inbox(&bytes[..at]).is_err()) && decode_any_inbox(&[&bytes[..], &[0]].concat()).is_err());
-        assert!(decode_people_inbox(&bytes).is_err() && decode_inbox(&bytes).is_err(), "older apps never get this");
+        let bytes = encode_inbox(&inbox, &people, &any);
+        assert_eq!(decode_inbox(&bytes), Ok((inbox.clone(), people.clone(), any.clone())));
+        assert!((0..bytes.len()).all(|at| decode_inbox(&bytes[..at]).is_err()) && decode_inbox(&[&bytes[..], &[0]].concat()).is_err());
         cases.push(case(name, None, &fields(&bytes, &any)));
     }
     let many =
         AnyInbox { waiting: vec![], settled: vec![Settled { transfer: TransferId([1; 16]), device: DeviceId([9; 32]), fate: Fate::Claimed }; 101] };
     for (name, bytes) in [
-        ("an inbox without the seventh field", encode_people_inbox(&inbox, &people)),
+        ("an inbox without the last field", without_the_last(encode_inbox(&inbox, &people, &AnyInbox::default()))),
         ("an unknown state", changed(&good, good.len() - 1, 2, 3)),
-        ("101 files that are over", encode_any_inbox(&inbox, &people, &many)),
+        ("101 files that are over", encode_inbox(&inbox, &people, &many)),
     ] {
-        let why = decode_any_inbox(&bytes).unwrap_err();
+        let why = decode_inbox(&bytes).unwrap_err();
         cases.push(case(name, Some(format!("{why:?}")), &[("what", "\"inbox\"".into()), ("bytes", quoted(&bytes))]));
     }
 

@@ -12,7 +12,7 @@
      "bytes": "87088150010101010101010101010101010101015824820258200202020202020202020202020202020202020202020202020202020202020202800483f68080828080",
      "waiting": [],
      "settled": []},
-    {"name": "an inbox without the seventh field", "valid": false, "reason": "Invalid",
+    {"name": "an inbox without the last field", "valid": false, "reason": "Invalid",
      "what": "inbox",
      "bytes": "86088150010101010101010101010101010101015824820258200202020202020202020202020202020202020202020202020202020202020202800483f68080"},
     {"name": "an unknown state", "valid": false, "reason": "Invalid",

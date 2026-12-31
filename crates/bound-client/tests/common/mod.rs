@@ -9,12 +9,22 @@ use core::time::Duration;
 use bound_client::{ML_KEM_SHARE_BYTES, NewIdentity, P256_SHARE_BYTES, PrekeySecret, remove_device};
 use bound_domain::*;
 use bound_wire::UnsignedEntry;
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::MlKem768P256, setup_receiver};
+use hpke::{
+    Deserializable, Kem as _, OpModeR, Serializable as _,
+    aead::AesGcm256,
+    kdf::HkdfSha256,
+    kem::{DhP256HkdfSha256, MlKem768, MlKem768P256},
+    setup_receiver,
+};
 use ml_dsa::{
     MlDsa65, SigningKey,
     signature::{Keypair as _, Signer as _},
 };
 use rand_core::UnwrapErr;
+use shake::{
+    Shake256,
+    digest::{ExtendableOutput as _, Update as _, XofReader as _},
+};
 use std::sync::OnceLock;
 
 pub fn rng() -> UnwrapErr<getrandom::SysRng> {
@@ -73,6 +83,25 @@ pub fn sign(n: u8, bytes: &[u8]) -> Signature {
 pub fn sealing(n: u8) -> SealingKey {
     static KEYS: [OnceLock<SealingKey>; 256] = [const { OnceLock::new() }; 256];
     KEYS[usize::from(n)].get_or_init(|| PrekeySecret([n; 32]).public().unwrap().0).clone()
+}
+/// The private half as fields of a test vector: the seed, and the two keys that it becomes. Not every
+/// implementation has the hash for that.
+pub fn agreement_key_fields(n: u8) -> String {
+    let mut stream = Shake256::default().chain([n; 32]).finalize_xof();
+    let (mut ml_kem, mut p256) = ([0; 64], [0; 32]);
+    stream.read(&mut ml_kem);
+    // The next 32 bytes would count if these were no valid key, which practically never happens.
+    stream.read(&mut p256);
+    let first = <MlKem768 as hpke::Kem>::PrivateKey::from_bytes(&ml_kem).unwrap();
+    let second = <DhP256HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&p256).unwrap();
+    let public = [MlKem768::sk_to_pk(&first).to_bytes().as_slice(), &DhP256HkdfSha256::sk_to_pk(&second).to_bytes()].concat();
+    assert_eq!(public, sealing(n).as_bytes());
+    format!(
+        "\"agreement_private_key\": \"{}\",\n     \"agreement_ml_kem_seed\": \"{}\",\n     \"agreement_p256_private_key\": \"{}\"",
+        hex(&[n; 32]),
+        hex(&ml_kem),
+        hex(&p256)
+    )
 }
 /// What a device's secure hardware and [`bound_client::open_with_halves`] do together.
 pub fn open_sealed(n: u8, info: &[u8], context: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {

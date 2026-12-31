@@ -27,7 +27,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
 | `relay.json` | See below |
 
-**Randomness.** Signatures and HPKE use random numbers, so another implementation doesn't get the same bytes when it signs or seals. It must accept or open these. Where a private key is given, use it to open what was sealed. An `agreement_private_key` or `prekey_private_key` is the seed of an MLKEM768-P256 key, 32 bytes, and an `ml_kem_private_key` that of an ML-KEM-768 key, 64 bytes. The keys here are for tests only.
+**Randomness.** Signatures and HPKE use random numbers, so another implementation doesn't get the same bytes when it signs or seals. It must accept or open these. Where a private key is given, use it to open what was sealed. An `agreement_private_key` or `prekey_private_key` is the seed of an MLKEM768-P256 key, 32 bytes. `agreement_ml_kem_seed`, 64 bytes, and `agreement_p256_private_key`, 32 bytes, are the two keys that SHAKE256 makes of the first, for implementations that lack it. And an `ml_kem_private_key` is the seed of an ML-KEM-768 key, 64 bytes. The keys here are for tests only.
 
 ## Transfers
 

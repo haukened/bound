@@ -240,8 +240,8 @@ fn shared_vectors_match() {
     let sealed = sealed_secrets(&finish(removal, PHONE).unwrap(), id(PHONE), 0).unwrap().remove(0).1;
     assert_eq!(open_as(PHONE, &sealed).unwrap(), secret.0);
     cases.push(format!(
-        "    {{\"name\": \"secret sealed for a device\", \"agreement_private_key\": \"{}\", \"secret\": \"{}\",\n     \"sealed\": \"{}\"}}",
-        hex(&[PHONE + 1; 32]),
+        "    {{\"name\": \"secret sealed for a device\", {}, \"secret\": \"{}\",\n     \"sealed\": \"{}\"}}",
+        common::agreement_key_fields(PHONE + 1),
         hex(&secret.0),
         hex(&sealed)
     ));
