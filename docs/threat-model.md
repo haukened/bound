@@ -62,7 +62,7 @@ Status: draft, not independently reviewed
 
 ### People (v0.3)
 
-> **Experimental.** Nobody outside the project has checked the cryptography for sending to other people, so a mistake in it could break any control below. The project's [own check](checks/v0.3-cryptography.md) isn't an independent review. This part changes nothing for v0.1 and v0.2.
+> **Experimental.** Nobody outside the project has checked the cryptography for sending to other people, so a mistake in it could break any control below. The project's own checks of [v0.3](checks/v0.3-cryptography.md) and [v0.5](checks/v0.5-cryptography.md) aren't an independent review. This part changes nothing for v0.1 and v0.2.
 
 | Threat | Control | Stories |
 |---|---|---|

@@ -51,7 +51,7 @@ If it says **Wrong code**, check the digits, and that both of you chose **Add a 
 
 ## Sending to people is experimental
 
-Nobody outside the project has checked the cryptography for this yet. A mistake in it could let others read what you send or learn who you know, so don't send anything that must stay secret. The project's [own check](checks/v0.3-cryptography.md) has the details.
+Nobody outside the project has checked the cryptography for this yet. A mistake in it could let others read what you send or learn who you know, so don't send anything that must stay secret. The project's own checks of [v0.3](checks/v0.3-cryptography.md) and [v0.5](checks/v0.5-cryptography.md) have the details.
 
 ## Adding a person
 
