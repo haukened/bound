@@ -6,8 +6,9 @@ import UniformTypeIdentifiers
 extension TransferInfo {
     /// "3.2 MB"
     var shownSize: String { Int64(clamping: size).formatted(.byteCount(style: .file)) }
-    /// "Photo", "Video" or the kind of document
+    /// "Folder", "Photo", "Video" or the kind of document
     var kind: String {
+        if isFolder { return "Folder" }
         let type = UTType(mimeType: mediaType)
         if type?.conforms(to: .image) == true { return "Photo" }
         if type?.conforms(to: .movie) == true { return "Video" }

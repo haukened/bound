@@ -19,6 +19,7 @@ struct BoundApp: App {
         let notices = Notices(files: model.files, open: showWindow)
         self.notices = notices
         PickedFile.discardLeftovers()
+        FolderInbox.settleLeftovers()
         model.files.refreshed = { [weak notices, weak model] in
             guard let model, case .ready = model.stage else { return }
             notices?.update(name: model.name)

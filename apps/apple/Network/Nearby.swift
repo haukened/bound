@@ -24,9 +24,11 @@ protocol NearbyStorage: Sendable {
 struct ArrivedFile: Sendable {
     let transfer: Data
     let path: String
-    let name: String
+    var name: String
     /// What the sender says it is.
     var mediaType: String?
+    /// A packed folder from one of the owner's devices. `name` is the folder's own.
+    var isFolder = false
 }
 
 /// Who's on the other side: one of the owner's devices, or any device of a person.

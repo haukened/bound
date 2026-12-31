@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 private let log = Log("inbox")
 
-/// Saves photos and videos in Photos, and everything else in the Files app.
+/// Saves photos and videos in Photos, and everything else in the Files app, also a folder full of photos.
 struct PhoneInbox: Inbox {
     nonisolated(unsafe) static let settings = UserDefaults(suiteName: appGroup)
 
@@ -31,6 +31,7 @@ struct PhoneInbox: Inbox {
 
     func place(_ file: ArrivedFile) async throws {
         guard Self.entry(of: file.transfer) == nil else { return }
+        if file.isFolder { return try saveUnpacked(file) }
         for way in Way.allCases where Self.hasLeft(file, by: way) { return Self.remember(file, way) }
         if let type = Self.libraryType(name: file.name, mediaType: file.mediaType), try await saveInPhotos(file, as: type) { return }
         try saveInFiles(file)
@@ -77,6 +78,14 @@ struct PhoneInbox: Inbox {
         }
     }
 
+    private func saveUnpacked(_ file: ArrivedFile) throws {
+        try Self.makeCopies()
+        try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        let place = unpackingPlace(of: file.transfer, in: Self.copies)
+        Self.remember(try saveFolder(file, by: place, in: Self.folder), for: file.transfer)
+        try? FileManager.default.removeItem(at: place)
+    }
+
     /// What Photos should take it as, or `nil` if it isn't a photo or video.
     private static func libraryType(name: String, mediaType: String?) -> UTType? {
         guard let said = mediaType.flatMap({ UTType(mimeType: $0) }), said.isForPhotos else { return nil }
@@ -103,14 +112,19 @@ struct PhoneInbox: Inbox {
         copies.appending(path: file.transfer.map { String(format: "%02x", $0) }.joined() + "-\(way)")
     }
 
+    private static func makeCopies() throws {
+        try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
+        var folder = copies, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+    }
+
     private static func copy(_ file: ArrivedFile, for way: Way) throws -> URL {
         let (files, place) = (FileManager.default, place(of: file, for: way))
         let new = place.appendingPathExtension("new")
         for old in [place, new] where files.fileExists(atPath: old.path) { try files.removeItem(at: old) }
+        try makeCopies()
         try files.createDirectory(at: new, withIntermediateDirectories: true)
-        var folder = copies, values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
         let copy = new.appending(path: file.name)
         try files.copyItem(at: URL(filePath: file.path), to: copy)
         // Files arrive while the iPhone is locked too, as long as it was unlocked once.
@@ -129,6 +143,7 @@ struct PhoneInbox: Inbox {
 
     /// Deletes what a crash left behind, once no sender can still ask about it.
     static func discardLeftovers() {
+        settleUnpacking(in: copies, for: folder) { remember($0, for: $1) }
         let old = (try? FileManager.default.contentsOfDirectory(at: copies, includingPropertiesForKeys: [.creationDateKey])) ?? []
         for copy in old {
             let made = try? copy.resourceValues(forKeys: [.creationDateKey]).creationDate
@@ -138,7 +153,8 @@ struct PhoneInbox: Inbox {
 
     // MARK: Where files are
 
-    /// Each entry has the transfer, the way it went, and its name in the Bound folder.
+    /// Each entry has the transfer, the way it went, and its name in the Bound folder. "zip" comes after that
+    /// if it's a folder that stayed packed.
     private static var entries: [[String]] { settings?.array(forKey: Setting.saved) as? [[String]] ?? [] }
     private static let writing = Mutex(())
 
@@ -152,15 +168,26 @@ struct PhoneInbox: Inbox {
         // A test stops Bound at the worst moment.
         if ProcessInfo.processInfo.environment["BOUND_TEST_STOP"] != nil { _exit(1) }
         #endif
-        // Two files can be saved at the same time.
-        writing.withLock { _ in
-            settings?.set(Array((entries + [[file.transfer.base64EncodedString(), way.rawValue, name]]).suffix(2000)), forKey: Setting.saved)
-        }
+        add([file.transfer.base64EncodedString(), way.rawValue, name])
         discardCopy(of: file, for: way)
     }
 
+    private static func remember(_ saved: SavedFolder, for transfer: Data) {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BOUND_TEST_STOP"] != nil { _exit(1) }
+        #endif
+        add([transfer.base64EncodedString(), Way.files.rawValue, saved.name] + (saved.isZip ? ["zip"] : []))
+    }
+
+    private static func add(_ entry: [String]) {
+        // Two files can be saved at the same time.
+        writing.withLock { _ in settings?.set(Array((entries + [entry]).suffix(2000)), forKey: Setting.saved) }
+    }
+
+    func isSavedAsZip(_ file: TransferInfo) -> Bool { file.isFolder && savedPlace(of: file) != nil && (Self.entry(of: file.id)?.count ?? 0) > 3 }
+
     func savedPlace(of file: TransferInfo) -> SavedPlace? {
-        guard file.status == .delivered, !file.isSending, let entry = Self.entry(of: file.id), entry.count == 3 else { return nil }
+        guard file.status == .delivered, !file.isSending, let entry = Self.entry(of: file.id), entry.count >= 3 else { return nil }
         guard entry[1] == Way.files.rawValue else { return .photos }
         let place = Self.folder.appending(path: entry[2])
         return .files(!entry[2].isEmpty && FileManager.default.fileExists(atPath: place.path) ? place : nil)

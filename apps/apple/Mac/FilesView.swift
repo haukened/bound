@@ -66,7 +66,9 @@ struct ListedFile: View {
                 ChooseFolderButton(label: "Choose folder")
             }
         } else if FolderInbox.place(of: file) != nil {
-            Button { FolderInbox.showInFinder(file) } label: { FileRow(file: file) {} }
+            Button { FolderInbox.showInFinder(file) } label: {
+                FileRow(file: file, detail: deviceInbox.isSavedAsZip(file) ? "Saved as a ZIP\n\(cannotHold)" : nil) {}
+            }
                 .buttonStyle(.plain)
                 .help("Show in Finder")
                 .accessibilityHint("Shows it in Finder")

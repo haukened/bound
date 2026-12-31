@@ -17,6 +17,8 @@ protocol Inbox: Sendable {
     func place(_ file: ArrivedFile) async throws
     /// Where a file was saved, if that's known.
     func savedPlace(of file: TransferInfo) -> SavedPlace?
+    /// Whether this device couldn't hold a folder as it is, and has the ZIP.
+    func isSavedAsZip(_ file: TransferInfo) -> Bool
     /// Forgets where files were saved.
     func forgetPlaces()
 }
@@ -31,4 +33,5 @@ extension Inbox {
     var looksAfterKeys: Bool { canReceive }
     func prepare(for file: TransferInfo) async {}
     func savedPlace(of file: TransferInfo) -> SavedPlace? { nil }
+    func isSavedAsZip(_ file: TransferInfo) -> Bool { false }
 }

@@ -364,8 +364,8 @@ extension TransferInfo {
         case .failed(.cannotOpen): isSending ? "Not delivered, can't be opened" : "Not received, can't be opened"
         case .failed(.damaged): isSending ? "Not delivered, file damaged" : "Not received, file damaged"
         case .failed(.noSpace) where isSending: "Not delivered, storage full"
-        // While it's put together, one of its parts is there twice.
-        case .failed(.noSpace): missingSpace(for: size, besides: 65 << 20).map { "Not saved, \($0) needed" } ?? "Not saved, storage full"
+        // While it's put together, one of its parts is there twice. A folder is unpacked besides.
+        case .failed(.noSpace): missingSpace(for: isFolder ? size * 2 : size, besides: 65 << 20).map { "Not saved, \($0) needed" } ?? "Not saved, storage full"
         }
     }
 

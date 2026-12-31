@@ -220,6 +220,17 @@ final class OtherDevice {
         return sent
     }
 
+    func send(folder: URL) throws -> TransferInfo {
+        let other = identity!.devices().first { !$0.isThisDevice }!
+        let now = UInt64(Date.now.timeIntervalSince1970)
+        let sent = try storage.kept.sendFolder(
+            identity: identity!, device: other.id, folder: .find(path: folder.path), expiresAt: now + 3600, now: now,
+            signer: Signer(key: keys[0]), progress: Patient()
+        )
+        updateTransfers()
+        return sent
+    }
+
     /// Sends a file to somebody else.
     func send(_ file: URL, to person: Data, mediaType: String, thumbnail: Data? = nil) throws -> TransferInfo {
         let now = UInt64(Date.now.timeIntervalSince1970)
@@ -340,6 +351,7 @@ final class OtherDevice {
         get { storage.savesAutomatically }
         set { storage.savesAutomatically = newValue }
     }
+    func place(of name: String) -> URL { storage.inbox.appending(path: name) }
     func content(of name: String) -> Data? { try? Data(contentsOf: storage.inbox.appending(path: name)) }
     func accept(_ file: TransferInfo) throws {
         try storage.kept.accept(id: file.id)
@@ -347,6 +359,10 @@ final class OtherDevice {
     }
     func decline(_ file: TransferInfo) throws {
         try storage.kept.decline(identity: identity!, signer: Signer(key: keys[0]), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
+        updateTransfers()
+    }
+    func retry(_ file: TransferInfo) throws {
+        try storage.kept.retry(id: file.id)
         updateTransfers()
     }
     func cancel(_ file: TransferInfo) throws {
@@ -529,12 +545,22 @@ private final class Storage: NearbyStorage, RelayStorage {
         }
     }
     func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
-        _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
-        return try connection.placed(result: .done)
+        try connection.placed(result: place(file))
     }
     func place(_ file: ArrivedFile, on connection: RelayConnection) throws -> [RelayStep] {
-        _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
-        return connection.placed(result: .done)
+        try connection.placed(result: place(file))
+    }
+    private func place(_ file: ArrivedFile) throws -> PlaceResult {
+        var file = file
+        if let known = try kept.received(id: file.transfer), known.isFolder {
+            file.name = known.name
+            let hidden = inbox.appending(path: ".unpacking")
+            _ = try saveFolder(file, by: hidden, in: inbox)
+            try FileManager.default.removeItem(at: hidden)
+        } else {
+            _ = try placeFile(path: file.path, folder: inbox.path, name: file.name)
+        }
+        return .done
     }
 
     func sayPrekeysLeft(on connection: NearbyConnection) throws -> [NearbyStep] { try connection.sayPrekeysLeft(store: store) }
