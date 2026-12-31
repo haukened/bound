@@ -243,7 +243,7 @@ A small version that closes what v0.3.0 left open, and allows more people. Its s
 
 ## v0.4.0
 
-> **Built, and not tried on real devices yet.** It's released once v0.3 has worked with a second person.
+> **Built, and not tried on real devices yet.** It goes to testers only. The first public release is [v0.5.0](#v050).
 
 **Goal:** you drop a project folder on Bound, and it's on your other Mac as it was, links and programs included. You send a document to "Any of my devices", and save it on the one you use next. Two people in one room add a device each, and both work.
 
@@ -282,6 +282,78 @@ P22 takes a second Mac, and P21 four devices. The simulator can't answer them.
 | 2026-12-31 | A file for any of the owner's devices is never saved by itself. All ask, one saves it, and **Decline** ends it on all ([0013](decisions/0013-files-for-any-device-have-a-version-of-their-own.md)) |
 | 2026-12-31 | Such files don't show on devices with v0.2 or v0.3 until they're updated |
 | 2026-12-31 | A single program file isn't marked as one on arrival. In a folder it is |
+
+## v0.5.0
+
+> **Approved on 2026-12-31, not built yet.** The first public release waits for it.
+
+**Goal:** nothing Bound protects depends on P-256 alone. What somebody records today stays secret when P-256 is broken.
+
+**Builds on:** 0.4.0.
+
+### v0.5.0: why
+
+US agencies asked on December 30, 2026 for a quick move away from P-256 and Ed25519 ([statement](https://www.cisa.gov/news-events/news/usg-follow-joint-statement-post-quantum-cryptography)). NIST calls P-256 deprecated now and disallows it after 2027. P-384 becomes deprecated after 2028, and the Secure Enclave has no P-384 keys, so Bound skips it.
+
+### v0.5.0: hybrid or native
+
+| Part | Choice | Why |
+|---|---|---|
+| Keeping things secret | **Hybrid:** ML-KEM-768 and P-256 together | A mistake here can't be repaired: whoever copied a file keeps the copy. ML-KEM and its libraries are young. With both, an attacker has to break both. It costs about 65 bytes for each key, and Bound's TLS already works like this |
+| Signatures | **Native:** ML-DSA-65 alone | A signature only has to hold while it's checked, so an update can repair a mistake. Two signatures would mean two sets of keys and two rules for every check |
+| Typed codes | **Hybrid:** CPace, then ML-KEM inside its channel | I know of no finished standard for a post-quantum exchange with a short code. CPace proves the code at that moment, and ML-KEM keeps the recording secret later |
+
+### v0.5.0: what changes
+
+| Part | Now | 0.5.0 |
+|---|---|---|
+| File contents | AES-256-GCM, SHA-256 | The same |
+| Locking a file's key to a device (prekey and hardware key) | P-256 | MLKEM768-P256, both hardware keys in the Secure Enclave |
+| Owner secrets, and notes to people | P-256 | MLKEM768-P256 |
+| Device, admin and recovery signatures, receipts, requests to the relay | ECDSA P-256 | ML-DSA-65, in the Secure Enclave |
+| Recovery key | 24 words | 24 words. They make the new kinds of keys |
+| QR code | P-256 with a secret of 256 bits in the code | The same size. The secret already protects a recording, because it's never sent. ML-KEM is added inside the channel |
+| Typed code | CPace with P-256 | The same 8 digits, with ML-KEM inside |
+| Connections between own devices | X25519MLKEM768, preferred | Required. ML-DSA proves who it is |
+| Connections to people nearby | P-256 | Hybrid, and ML-DSA proves who it is |
+| Relay | Checks P-256 signatures | Checks ML-DSA-65 |
+
+**What stays, because others decide it:** Apple's push service wants a P-256 signature. Mac updates use the updater's Ed25519 signature next to Apple's own. Websites' certificates belong to the certificate authorities. None of them protects a file's contents, but the update signature protects the app itself, so it's listed as a known limit.
+
+### v0.5.0: starting afresh
+
+Every key changes, and with them the ID of every device and person.
+
+**0.5.0 starts afresh.** Everyone sets up Bound again, gets new recovery words, and adds their devices and people again. Files already saved stay. Bound then never has to accept the old keys, so nobody can push it back to them, and there's no second set of rules to keep for years.
+
+That's only reasonable while there are a few testers. **So the public release waits for 0.5.0.** After one, identities would have to be carried over, which is more work and more to get wrong.
+
+### v0.5.0: steps
+
+| Milestone | Done when |
+|---|---|
+| **M17 Prototypes** | The questions below are answered on a real iPhone and Mac |
+| **M18 Keys and identity** | Devices with the new keys are set up, added, removed and recovered. The new formats have test vectors |
+| **M19 Files and people** | Files, folders, files for any device, notes and receipts go directly and through the relay, with the new keys |
+| **M20 Connections and codes** | Own devices, people nearby, QR and typed codes |
+| **M21 Ready** | The old keys are gone from the code, except for what's listed above. The documents are true, and a written check like the one for 0.3 is done |
+
+### v0.5.0: prototypes
+
+| # | Question | If it fails |
+|---|---|---|
+| P23 | How long do ML-KEM and ML-DSA take in the Secure Enclave, also in the share sheet and on a locked iPhone? Does one Face ID cover a change? | Fewer signatures, or some keys in software, which the owner decides |
+| P24 | Do keys in the Secure Enclave and our Rust library give the same result, against the official test values? | No release without it |
+| P25 | Is there one well-tested Rust library for ML-DSA that works in the apps and in the relay? `aws-lc-rs`, which the apps already have, includes it | The relay uses another library, tested against the first |
+| P26 | Does everything still fit? | Changed limits, or keys sent once and named by their hash |
+
+**On P26:** keys and signatures grow a lot. A public key for signing goes from 33 bytes to 1,952, a signature from 64 to 3,309, and a wrapped file key from about 200 bytes to about 2,500. Files hardly notice. The device list, batches of prekeys, notes, Bluetooth and the headers of relay requests do.
+
+### v0.5.0: risks
+
+- The hybrid's standard is still a draft ([draft-ietf-hpke-pq](https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/)). If it changes, the format gets a new number.
+- Our library can't use keys in the Secure Enclave for the hybrid by itself, so a small part that joins the two results is ours. It's checked against the library and the official test values.
+- The new libraries have had less testing than P-256's.
 
 ## Risks
 
