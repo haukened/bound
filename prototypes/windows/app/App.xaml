@@ -1,14 +1,6 @@
 <Application x:Class="Bound.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Application.Resources>
     <ResourceDictionary>
-      <!-- What Windows draws itself, such as a field that has the keyboard, is in Bound's blue too. -->
-      <Color x:Key="SystemAccentColor">#1D3FE0</Color>
-      <Color x:Key="SystemAccentColorLight1">#5B76F0</Color>
-      <Color x:Key="SystemAccentColorLight2">#93AAFF</Color>
-      <Color x:Key="SystemAccentColorLight3">#C4D0FF</Color>
-      <Color x:Key="SystemAccentColorDark1">#1D3FE0</Color>
-      <Color x:Key="SystemAccentColorDark2">#1733B8</Color>
-      <Color x:Key="SystemAccentColorDark3">#102590</Color>
       <ResourceDictionary.MergedDictionaries>
         <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
       </ResourceDictionary.MergedDictionaries>
@@ -51,6 +43,14 @@
           <SolidColorBrush x:Key="BoundOnCobalt" Color="{ThemeResource SystemColorHighlightTextColor}" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
+      <!-- What Windows draws itself, such as a field that has the keyboard, is in Bound's blue too. -->
+      <Color x:Key="SystemAccentColor">#1D3FE0</Color>
+      <Color x:Key="SystemAccentColorLight1">#5B76F0</Color>
+      <Color x:Key="SystemAccentColorLight2">#93AAFF</Color>
+      <Color x:Key="SystemAccentColorLight3">#C4D0FF</Color>
+      <Color x:Key="SystemAccentColorDark1">#1D3FE0</Color>
+      <Color x:Key="SystemAccentColorDark2">#1733B8</Color>
+      <Color x:Key="SystemAccentColorDark3">#102590</Color>
       <Style x:Key="SoftButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
         <Setter Property="CornerRadius" Value="16" />
         <Setter Property="MinHeight" Value="32" />
