@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 
+private let log = Log("keys")
+
 /// This device's private keys. They are in Secure Enclave wherever there is one, and then what's kept here
 /// is useless on any other device.
 struct OwnKeys: Codable, Sendable {
@@ -76,7 +78,7 @@ struct OwnKeys: Codable, Sendable {
     /// Signs with the key that works in the background. It never signs changes to the owner's devices.
     func sign(_ message: Data) throws -> Data {
         guard inHardware else { return try MLDSA65.PrivateKey(integrityCheckedRepresentation: signing).signature(for: message) }
-        return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: signing).signature(for: message)
+        return try timed("Signed, in ms") { try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: signing).signature(for: message) }
     }
 
     /// Opens an owner secret that another device sealed for this one.
@@ -110,10 +112,12 @@ struct OwnKeys: Codable, Sendable {
         let forMLKEM = Data(share.prefix(1088))
         guard share.count == 1088 + 65, let theirs = try? P256.KeyAgreement.PublicKey(x963Representation: share.dropFirst(1088)) else { return nil }
         let (one, other): (SymmetricKey, SharedSecret) = if inHardware {
-            try (
-                SecureEnclave.MLKEM768.PrivateKey(dataRepresentation: mlKem).decapsulate(forMLKEM),
-                SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: point).sharedSecretFromKeyAgreement(with: theirs)
-            )
+            try timed("Opened, in ms") {
+                try (
+                    SecureEnclave.MLKEM768.PrivateKey(dataRepresentation: mlKem).decapsulate(forMLKEM),
+                    SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: point).sharedSecretFromKeyAgreement(with: theirs)
+                )
+            }
         } else {
             try (
                 MLKEM768.PrivateKey(integrityCheckedRepresentation: mlKem).decapsulate(forMLKEM),
@@ -124,6 +128,13 @@ struct OwnKeys: Codable, Sendable {
             purpose: purpose, encapsulatedKey: share, ciphertext: sealed, context: context,
             mlKem: one.withUnsafeBytes { Data($0) }, p256: other.withUnsafeBytes { Data($0) }, ownPoint: ownPoint()
         )
+    }
+
+    /// Secure hardware takes its time, and how long differs between devices.
+    private func timed<Result>(_ what: StaticString, _ work: () throws -> Result) rethrows -> Result {
+        let start = ContinuousClock.now
+        defer { log.debug(what, .number(Int((ContinuousClock.now - start) / .milliseconds(1)))) }
+        return try work()
     }
 
     private func ownPoint() throws -> Data {
