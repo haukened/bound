@@ -162,7 +162,8 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         try await send(write(70_000_000, as: "Huge.mov"))
         try await wait(for: "the refusal") { self.model.status(of: self.sent("Huge.mov")) == "Not sent, too large" }
         try await take("114-too-large", fileScreen("Huge.mov"))
-        for name in ["First.mov", "Another.mov"] {
+        // The relay takes 60 MB from Ana, and keeps 128 MiB free for her notes, which files can use too.
+        for name in ["First.mov", "Another.mov", "Third.mov", "Fourth.mov"] {
             try await send(write(45_000_000, as: name))
             try await wait(for: "the file to be sent") { self.sent(name).isSent }
         }

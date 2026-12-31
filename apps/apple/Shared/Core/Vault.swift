@@ -67,8 +67,9 @@ actor Vault: NearbyStorage, RelayStorage {
         // Nothing made with the keys from before 0.5.0 works with any device now. Saved files stay.
         if inbox.looksAfterKeys, try keychain.has(Item.oldKeys) {
             if try keychain.has(Item.keys) {
-                // An older Bound was opened again meanwhile. What's set up now stays.
-                try keychain.delete(Item.oldKeys)
+                // An older Bound was opened again meanwhile. What's set up now stays, and opens even if this fails.
+                // Then the next time does it.
+                try? keychain.delete(Item.oldKeys)
             } else {
                 log.notice("Has to be set up again")
                 FreshStart.isNeeded = true
