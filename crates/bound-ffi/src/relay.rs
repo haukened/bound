@@ -459,6 +459,12 @@ impl RelayConnection {
         vec![running.ask_inbox(0)]
     }
 
+    /// Whether the relay takes files for any of the owner's devices. `None` before `Connected`, unless this
+    /// process has heard it from the relay before. An older relay doesn't, and `TooOld` says so for each file.
+    pub fn takes_files_for_any(&self) -> Option<bool> {
+        self.lock().files.knows_any
+    }
+
     /// Asks how much of the relay is in use.
     pub fn ask_usage(&self) -> Vec<RelayStep> {
         vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
@@ -466,7 +472,8 @@ impl RelayConnection {
 
     /// Has the relay tell this device about files through Apple. Call on `Connected` with the bytes
     /// that Apple gave the app, whenever they changed and at least every 30 days. `PushTokenSaved` or
-    /// `NoPush` follows.
+    /// `NoPush` follows. Also call it once `takes_files_for_any` is `true` for the first time at this relay,
+    /// or it won't tell this device about those.
     pub fn save_push_token(&self, token: &[u8]) -> Result<Vec<RelayStep>, BoundError> {
         if token.is_empty() || token.len() > MAX_PUSH_TOKEN_BYTES {
             return Err(BoundError::Invalid);

@@ -509,7 +509,15 @@ fn the_system_only_gets_what_the_relay_takes_and_the_owner_wants() {
     relay.is_before_any = true;
     let id = send(&phone, "One.txt", b"one").unwrap().id;
     assert_eq!(with_system(&phone, &relay).len(), 0);
+    let takes_any = |relay: &TestRelay| {
+        let mut visit = Visit::home(&tablet, relay);
+        let before = visit.connection.takes_files_for_any();
+        assert!(visit.run_for(usize::MAX));
+        [before, visit.connection.takes_files_for_any()]
+    };
+    assert_eq!(takes_any(&relay)[1], Some(false));
     relay.is_before_any = false;
+    assert_eq!([takes_any(&relay), takes_any(&relay)], [[None, Some(true)], [Some(true); 2]]);
     let uploads = with_system(&phone, &relay);
     assert!(!uploads.is_empty());
     for (_, upload) in &uploads {
