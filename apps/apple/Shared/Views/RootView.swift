@@ -37,7 +37,9 @@ struct RootView<Main: View>: View {
         case .loading: Color.boundBackground
         case .new: SetupView()
         case .ready(let identity):
-            if let words = model.words {
+            if let deletion = model.deletion {
+                DeletionView(deletion: deletion)
+            } else if let words = model.words {
                 RecoveryKeyView(words: words, identityID: identity.id())
             } else if model.hasRecovered {
                 Screen("Recovered") {

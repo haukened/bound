@@ -4,7 +4,7 @@ import UserNotifications
 /// Tells the owner about files while Bound's window is closed.
 @MainActor
 final class Notices: NSObject {
-    static let setting = "notifies"
+    nonisolated static let setting = "notifies"
 
     private let files: FilesModel
     private let open: () -> Void

@@ -42,6 +42,7 @@ struct SettingsView: View {
             RecoveryKeyCard()
             RelayCard()
             HelpCard()
+            DeleteIdentityCard()
         } buttons: {}
     }
 }

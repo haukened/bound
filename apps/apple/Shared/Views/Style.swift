@@ -161,7 +161,7 @@ struct Row<Trailing: View>: View {
     var detail: String?
     /// Goes at the end of the line, or below the title if the text is very large.
     var value: String?
-    /// Whether tapping it removes something. The value says so, in red.
+    /// Whether tapping it removes something. The value says so, in red, or the title if there's no value.
     var removes = false
     /// Whether tapping it does what the value says.
     var acts = false
@@ -176,7 +176,7 @@ struct Row<Trailing: View>: View {
                 Image(systemName: symbol).foregroundStyle(Color.boundText).frame(width: symbolWidth).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.body.weight(.semibold))
+                Text(title).font(.body.weight(.semibold)).foregroundStyle(removes && value == nil ? Color.boundRed : .boundText)
                 if let detail { secondary(detail) }
                 if let value, textSize.isAccessibilitySize { secondary(value, valueColor) }
             }

@@ -1,9 +1,11 @@
 import Foundation
+import LocalAuthentication
 import Observation
-import Synchronization
-#if os(iOS)
-import UserNotifications
+#if os(macOS)
+import ServiceManagement
 #endif
+import Synchronization
+import UserNotifications
 
 /// For errors only. Never log names, words, keys or secrets.
 private let log = Log("app")
@@ -50,6 +52,13 @@ final class AppModel {
     private(set) var offersRelay = false
     /// This device just got the owner's identity back.
     private(set) var hasRecovered = false
+    /// Deleting the owner's identity, from their yes until nothing is left here.
+    enum Deletion: Equatable {
+        case running
+        /// These relays may still have it. There are none if it broke off, such as when Bound was closed.
+        case stopped([Vault.RelayLeft])
+    }
+    private(set) var deletion: Deletion?
 
     /// The owner's other devices on this network.
     let nearby: Nearby
@@ -133,7 +142,7 @@ final class AppModel {
             #endif
             return .relay
         case (nil, .offline): return .relayOffline
-        case (nil, .refused), (nil, .wrongTime), (nil, .turnedOff): return away
+        case (nil, .refused), (nil, .unknown), (nil, .wrongTime), (nil, .turnedOff): return away
         }
     }
 
@@ -157,7 +166,7 @@ final class AppModel {
         switch peopleRelays.problems.first(where: { $0.key.person == person && (isSomewhere || $0.key.relay == known.relay) })?.value {
         case .offline, .damaged: return .relayOffline
         case .wrongTime: return .wrongTime
-        case .refused, .codeUsed: return .unknown
+        case .refused, .codeUsed, .unknown: return .unknown
         case nil: break
         }
         #if os(iOS)
@@ -235,7 +244,11 @@ final class AppModel {
     func load() async {
         log.debug("Opening")
         do {
-            guard let opened = try await vault.open() else { return stage = .new }
+            guard let opened = try await vault.open() else {
+                (seenChanges, deletion) = ([:], nil)
+                return stage = .new
+            }
+            if deletion == nil, DeletionMark.now == .asked { deletion = .stopped([]) }
             await show(opened)
         } catch {
             log.error("Opening failed", .error(error))
@@ -435,6 +448,76 @@ final class AppModel {
         }
     }
 
+    /// Deletes the owner's identity at every relay that may have it, and then everything here.
+    func deleteIdentity() async {
+        await run("Not deleted") {
+            let context = try await confirmOwner("delete your identity")
+            try await self.deleteIdentity(confirmed: context)
+        }
+    }
+
+    /// The relays come first, as that takes the keys.
+    func deleteIdentity(confirmed context: sending LAContext) async throws {
+        DeletionMark.now = .asked
+        deletion = .running
+        await stopEverything()
+        do {
+            let left = try await vault.deleteAtRelays(confirmed: context)
+            guard left.isEmpty else { return deletion = .stopped(left) }
+        } catch {
+            deletion = .stopped([])
+            throw error
+        }
+        try await erase()
+    }
+
+    /// Doesn't wait for relays that can't be asked.
+    func deleteOnlyHere() async {
+        await run("Not deleted") {
+            _ = try await confirmOwner("delete your identity")
+            try await self.erase()
+        }
+    }
+
+    /// Keeps the identity, or what's left of it.
+    func stopDeleting() async {
+        guard !busy else { return }
+        (DeletionMark.now, deletion) = (nil, nil)
+        await load()
+    }
+
+    /// Leaves nothing of the owner on this device but the files that were saved. Bound is as if new then.
+    func erase() async throws {
+        await stopEverything()
+        PickedFile.discardLeftovers()
+        // Tests on a Mac share these with the owner's own Bound.
+        var isOwn = true
+        #if os(macOS)
+        isOwn = profile == nil
+        if isOwn { try? await SMAppService.mainApp.unregister() }
+        #endif
+        if isOwn { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+        do { try await vault.erase() } catch {
+            // Opening Bound again goes on with it.
+            deletion = nil
+            stage = .failed
+            throw error
+        }
+        files.forgetAll()
+        (people, addedPerson, asksOwnName, words) = (nil, nil, false, nil)
+        (justAdded, offersRelay, hasRecovered, recoveryKeySaved) = (nil, false, false, true)
+        (seenChanges, deletion, stage) = ([:], nil, .new)
+    }
+
+    private func stopEverything() async {
+        disconnect()
+        #if os(iOS)
+        // Also what an earlier launch or the share sheet began.
+        _ = await SystemUploads.shared.transfers()
+        SystemUploads.shared.takeBackAll()
+        #endif
+    }
+
     /// Asks a relay to let the owner in, and then has all the owner's devices use it. Returns whether
     /// it worked.
     func addRelay(_ code: RelayCode) async -> Bool {
@@ -469,7 +552,7 @@ final class AppModel {
         case .offline: Problem(title: "Not added, relay offline", detail: nil)
         case .codeUsed: Problem(title: "Not added, code expired", detail: "Get a new code from the relay.")
         case .wrongTime: Problem(title: "Not added, clock is wrong", detail: "Check the date and time on this \(deviceKind).")
-        case .refused, .damaged: Problem(title: "Not added, relay refused", detail: nil)
+        case .refused, .damaged, .unknown: Problem(title: "Not added, relay refused", detail: nil)
         }
     }
 
@@ -641,6 +724,8 @@ final class AppModel {
         await loadPeople()
         stage = .ready(opened.identity)
         await files.refresh()
+        // Until that's settled, nothing may go to a relay or come from it.
+        guard deletion == nil else { return }
         if let signer = try? await vault.signer(), !inBackground {
             relay.use(opened.identity, signer: signer)
             peopleRelays.use(opened.identity, signer: signer, people: Set(people?.people.map(\.id) ?? []))
@@ -703,11 +788,16 @@ private extension PersonDeviceChange {
 }
 
 private enum SeenChanges {
+    /// `Vault.erase` knows it too.
     private static let key = "seenDevices" + (profile.map { "-\($0)" } ?? "")
 
     static var saved: [Data: [String]] {
         get { (UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]).reduce(into: [:]) { $0[Data(base64Encoded: $1.key) ?? Data()] = $1.value } }
-        set { UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: newValue.map { ($0.key.base64EncodedString(), $0.value) }), forKey: key) }
+        set {
+            // The share sheet has a place of its own, which the app can't clear. It doesn't show them.
+            guard deviceInbox.canReceive, !newValue.isEmpty else { return UserDefaults.standard.removeObject(forKey: key) }
+            UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: newValue.map { ($0.key.base64EncodedString(), $0.value) }), forKey: key)
+        }
     }
 }
 

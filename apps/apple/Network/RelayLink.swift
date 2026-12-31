@@ -34,6 +34,8 @@ protocol RelayStorage: Sendable {
 final class RelayLink: RelayCarrier {
     enum Status {
         case connecting, online, offline, refused, wrongTime
+        /// It doesn't know the identity any more. The owner deleted it on another device, or the operator did.
+        case unknown
         /// The owner keeps this device away from the relay.
         case turnedOff
     }
@@ -481,6 +483,13 @@ final class RelayLink: RelayCarrier {
         case .refused, .codeUsed:
             status = .refused
             connectAgain(in: 600)
+        case .unknown:
+            status = .unknown
+            #if os(iOS)
+            // It has to be told again if the owner is let in once more.
+            PushRecord.forget()
+            #endif
+            connectAgain(in: 600)
         case .damaged:
             status = .offline
             connectAgain(in: 600)
@@ -564,6 +573,8 @@ final class Farewell: RelayCarrier {
             if let relay { PushRecord.forget(at: relay) }
             finish(.distantFuture)
         #endif
+        // Then nobody can read it there.
+        case .ended(.unknown): finish(.distantFuture)
         case .ended(let problem):
             log.notice("Not left", .state(problem))
             finish(.now + Self.pause)

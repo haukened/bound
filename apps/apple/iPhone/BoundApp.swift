@@ -155,6 +155,7 @@ private struct HomeView: View {
         let recent = recent
         Screen(others.isEmpty && !model.canSend ? "No devices" : "Home") {
             ConflictCard(identity: identity)
+            ForgottenCard()
             if !waiting.isEmpty { WaitingList(files: waiting) }
             if !others.isEmpty {
                 VStack(alignment: .leading, spacing: Space.small) {

@@ -27,6 +27,7 @@ struct SettingsView: View {
             }
             ShownToPeopleCard()
             HelpCard()
+            DeleteIdentityCard()
         } buttons: {}
     }
 }

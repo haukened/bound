@@ -1,3 +1,4 @@
+import LocalAuthentication
 import Network
 import SwiftUI
 import UserNotifications
@@ -370,6 +371,84 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         XCTAssertTrue(relay.asked[0].contains("Bound-Drop: proof"))
         XCTAssertFalse(relay.asked.joined().contains("Bound-Request"))
         XCTAssertFalse(relay.asked.joined().localizedCaseInsensitiveContains("cookie"))
+    }
+
+    /// The relay is offline at first, and Bound is closed before it's back.
+    func testDeleteTheIdentity() async throws {
+        let place = try XCTUnwrap(ProcessInfo.processInfo.environment["BOUND_TEST_RELAY"])
+        defer { setenv("BOUND_TEST_RELAY", place, 1) }
+        try await useOwnRelay()
+        try await meetSam()
+        phone.goAway()
+        try await send(write(1000, as: "Lease.pdf"))
+        let kept = FolderInbox.usual.appending(path: "Kept.txt")
+        try FileManager.default.createDirectory(at: FolderInbox.usual, withIntermediateDirectories: true)
+        try Data("kept".utf8).write(to: kept)
+        try FileManager.default.createDirectory(at: ownFolder("before-1"), withIntermediateDirectories: true)
+        FolderInbox.settings.set(true, forKey: FolderInbox.Setting.savesAutomatically)
+        FolderInbox.settings.set(3600, forKey: Lifetime.setting)
+        try DebugLog.start()
+        try await capture("150", [("delete", AnyView(NavigationStack { DeleteIdentityView(identity: identity) }), CGSize(width: 640, height: 560))])
+
+        setenv("BOUND_TEST_RELAY", "http://localhost:1", 1)
+        try await model.deleteIdentity(confirmed: LAContext())
+        let left = AppModel.Deletion.stopped([.init(name: "relay.example", why: .offline)])
+        XCTAssertEqual(model.deletion, left)
+        try await capture("151", [("not-deleted", AnyView(DeletionView(deletion: left)), CGSize(width: 640, height: 560))])
+        try await restart()
+        XCTAssertEqual(model.deletion, .stopped([]))
+        XCTAssertNil(model.relay.address, "it isn't used until this is settled")
+
+        setenv("BOUND_TEST_RELAY", place, 1)
+        try await model.deleteIdentity(confirmed: LAContext())
+        guard case .new = model.stage else { return XCTFail("still set up") }
+        try await expectNothingLeft()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+
+        // Her phone says so, and doesn't bring her back.
+        try phone.useRelays()
+        try await wait(for: "the phone to hear") { self.phone.isForgotten }
+        _ = try await model.vault.create(named: "My Mac", confirmed: LAContext())
+        await model.load()
+        XCTAssertEqual(identity.devices().count, 1)
+        XCTAssertNil(model.deletion)
+        XCTAssertTrue(model.files.all.isEmpty && model.people?.people.isEmpty == true)
+    }
+
+    /// Bound was stopped while it deleted what's on this Mac.
+    func testGoOnDeletingAfterACrash() async throws {
+        FolderInbox.settings.set(3600, forKey: Lifetime.setting)
+        await model.moved(toBackground: true)
+        // Otherwise it would still use the keychain, which Bound after a crash can't.
+        try await Task.sleep(for: .seconds(1))
+        DeletionMark.now = .erasing
+        model = AppModel(makeLink: network.makeLink, makePairingLink: table.makeLink)
+        await model.load()
+        guard case .new = model.stage else { return XCTFail("still set up") }
+        try await expectNothingLeft()
+    }
+
+    func testSettingUpAgainKeepsNoData() async throws {
+        try FileManager.default.createDirectory(at: ownFolder("before-1"), withIntermediateDirectories: true)
+        await model.moved(toBackground: true)
+        try await model.vault.leave()
+        XCTAssertEqual(try ownFolders(), [])
+    }
+
+    private func expectNothingLeft() async throws {
+        let opened = try await Vault(inbox: deviceInbox).open()
+        XCTAssertNil(opened)
+        XCTAssertEqual(try Keychain(service: "us.hauken.bound-\(profile!)".lowercased()).names(), [])
+        XCTAssertEqual(try ownFolders(), [])
+        let settings = FolderInbox.settings.persistentDomain(forName: "us.hauken.bound.\(profile!)") ?? [:]
+        XCTAssertEqual(settings.keys.sorted(), [])
+        XCTAssertNil(UserDefaults.standard.object(forKey: "seenDevices-\(profile!)"))
+        XCTAssertNil(DebugLog.file)
+    }
+
+    private func ownFolder(_ end: String) -> URL { .applicationSupportDirectory.appending(path: "Bound-\(profile!)-\(end)") }
+    private func ownFolders() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: URL.applicationSupportDirectory.path).filter { $0.hasPrefix("Bound-\(profile!)") }
     }
 
     // MARK: - What the tests have in common

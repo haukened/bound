@@ -15,7 +15,7 @@ enum UpdateRules {
     @MainActor
     static func activity(of model: AppModel, _ toSend: ToSend, hasWindow: Bool) -> Activity {
         Activity(
-            hasWindow: hasWindow, isMoving: model.files.isMoving, isSending: toSend.isBusy,
+            hasWindow: hasWindow, isMoving: model.files.isMoving || model.deletion == .running, isSending: toSend.isBusy,
             isWaitingForOwner: !model.files.waiting.isEmpty, isAddingDevice: model.pairing != nil
         )
     }

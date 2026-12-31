@@ -4,6 +4,20 @@ import LocalAuthentication
 
 private let log = Log("storage")
 
+/// How far deleting the owner's identity has come. It's kept, in case Bound is stopped meanwhile.
+enum DeletionMark: String {
+    /// The owner said yes. Some relays may have deleted it, and here everything is still there.
+    case asked
+    /// Every relay that could has deleted it, or the owner doesn't want to wait for them.
+    case erasing
+
+    static let key = "deletion" + (profile.map { "-\($0)" } ?? "")
+    static var now: Self? {
+        get { Lifetime.settings?.string(forKey: key).flatMap(Self.init) }
+        set { Lifetime.settings?.set(newValue?.rawValue, forKey: key) }
+    }
+}
+
 /// Everything Bound keeps on this device: keys and secrets in the keychain, the rest in SQLite.
 actor Vault: NearbyStorage, RelayStorage {
     struct Opened: Sendable {
@@ -35,6 +49,11 @@ actor Vault: NearbyStorage, RelayStorage {
 
     /// What this device is set up as, or `nil` if it isn't.
     func open() throws -> Opened? {
+        if DeletionMark.now == .erasing {
+            // Bound was stopped halfway. Only the app itself goes on with it.
+            guard inbox.looksAfterKeys else { return nil }
+            try erase()
+        }
         // Without keys, any data came from another device and is of no use to this one.
         guard let keys = try savedKeys() else { return nil }
         let secrets = try keychain.names().filter { $0.hasPrefix(Item.secret) }.sorted().compactMap { try keychain.read($0) }
@@ -230,6 +249,7 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     private func save(_ secrets: [NewPrekeySecrets], most: Int = mostBatches) throws -> Bool {
+        guard try savedKeys() != nil else { throw BoundError.Unavailable }
         for batch in secrets {
             // Far more than any device needs. One that keeps asking gets no more.
             guard try keychain.names().filter({ $0.hasPrefix(Item.prekeys(from: batch.sender)) }).count < most else { return false }
@@ -361,14 +381,71 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     /// Forgets the identity this device is in, so that it can be set up again.
-    func leave() throws {
-        try startOver(leaving: true)
+    func leave() throws { try clear() }
+
+    struct RelayLeft: Equatable {
+        let name: String
+        let why: NotDeleted
+    }
+
+    /// Deletes the identity at every relay that may have it, and returns those where it may still be.
+    func deleteAtRelays(confirmed context: LAContext) async throws -> [RelayLeft] {
+        let (keys, identity) = try current()
+        var left: [RelayLeft] = []
+        for relay in identity.deletions(signer: OwnSigner(keys)) {
+            var step = relay.start()
+            while step != .gone {
+                switch step {
+                case .ask(let request):
+                    let answer = try? await RelayWeb.shared.send(request)
+                    step = relay.answered(status: answer?.status, body: answer?.body ?? Data())
+                case .confirm(let bytes): step = try relay.confirmed(signature: keys.signChange(bytes, confirmed: context))
+                case .failed(let why):
+                    log.notice("Not deleted at a relay", .state(why))
+                    left.append(RelayLeft(name: relay.name(), why: why))
+                    step = .gone
+                case .gone: break
+                }
+            }
+        }
+        return left
+    }
+
+    /// Deletes everything about the owner on this device, but not the files that were saved.
+    func erase() throws {
+        DeletionMark.now = .erasing
+        try clear()
+        DebugLog.forget()
+        Self.forgetSettings()
+        DeletionMark.now = nil
+    }
+
+    private static func forgetSettings() {
+        let suffix = profile.map { "-\($0)" } ?? ""
+        #if os(iOS)
+        // The marks that notifications have are random too, and iOS knows them.
+        let kept = [DeletionMark.key, SystemUploads.namesKey, "notice-mark" + suffix, "test"]
+        let shared = UserDefaults(suiteName: appGroup)
+        for key in shared?.dictionaryRepresentation().keys.map(\.self) ?? [] where key.contains(suffix) || suffix.isEmpty {
+            if !kept.contains(key) { shared?.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.removeObject(forKey: "cleared" + suffix)
+        #else
+        // macOS and the updater keep theirs in the same place.
+        let own = [
+            FolderInbox.Setting.folder, FolderInbox.Setting.savesAutomatically, FolderInbox.Setting.isChosen, FolderInbox.Setting.saved,
+            Lifetime.setting, ShownToPeople.setting, Notices.setting, farewellsKey,
+        ]
+        for key in own { FolderInbox.settings.removeObject(forKey: key) }
+        #endif
+        UserDefaults.standard.removeObject(forKey: "seenDevices" + suffix)
     }
 
     /// Saves what both devices agreed on, and returns what to do next.
     func finish(_ pairing: Pairing, saving secrets: [NewSecret]) throws -> [PairingStep] {
         // As in setup, the log comes last.
         if let joiningKeys { try keychain.save(PropertyListEncoder().encode(joiningKeys), as: Item.keys) }
+        guard try savedKeys() != nil else { throw BoundError.Unavailable }
         for secret in secrets { try save(secret) }
         let steps = try pairing.save(store: openStore())
         joiningKeys = nil
@@ -400,25 +477,23 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     /// Clears what an unfinished setup or a deleted app left behind, or an identity this device was
-    /// removed from. Touches a working one only when `leaving` it.
-    private func startOver(leaving: Bool = false) throws {
-        if !leaving, let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
-        try? forgetFiles()
-        (store, openTransfers) = (nil, nil)
-        try keychain.deleteAll()
-        guard FileManager.default.fileExists(atPath: folder.path) else { return }
-        // A log from another device could still help with recovery, so it's kept.
-        let old = folder.deletingLastPathComponent().appending(path: "\(folder.lastPathComponent)-before-\(UUID().uuidString)")
-        try FileManager.default.moveItem(at: folder, to: old)
-        try excludeFromBackup(old)
+    /// removed from. Never touches a working one.
+    private func startOver() throws {
+        if let opened = try open(), !opened.identity.isRemoved() { throw BoundError.Changed }
+        try clear()
     }
 
-    /// Forgets every file, but leaves those that were saved.
-    private func forgetFiles() throws {
+    /// Deletes the keys, then everything else that's kept for an identity, but not the files that were saved.
+    private func clear() throws {
         inbox.forgetPlaces()
-        guard FileManager.default.fileExists(atPath: folder.path) else { return }
-        for name in ["Outbox", "Arriving", "Thumbnails"] { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
-        try transfers().forgetAll()
+        (store, openTransfers, joiningKeys) = (nil, nil, nil)
+        try keychain.deleteAll()
+        let (files, place, old) = (FileManager.default, folder.deletingLastPathComponent(), "\(folder.lastPathComponent)-before-")
+        // Something may still write to it. Under another name, nothing new gets in.
+        if files.fileExists(atPath: folder.path) { try files.moveItem(at: folder, to: place.appending(path: old + UUID().uuidString)) }
+        // Bound used to keep these.
+        guard files.fileExists(atPath: place.path) else { return }
+        for name in try files.contentsOfDirectory(atPath: place.path) where name.hasPrefix(old) { try files.removeItem(at: place.appending(path: name)) }
     }
 
     /// Every file on its way to or from this device.
@@ -431,6 +506,8 @@ actor Vault: NearbyStorage, RelayStorage {
 
     private func openStore() throws -> BoundStore {
         if let store { return store }
+        // Whatever still goes on after everything was deleted mustn't bring anything back.
+        guard try savedKeys() != nil else { throw BoundError.Unavailable }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try excludeFromBackup(folder)
         let opened = try BoundStore.open(path: folder.appending(path: "bound.sqlite").path)
