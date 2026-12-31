@@ -104,3 +104,84 @@ fn codes_say_what_they_are_for() {
     let identity = new.change.finish(&store, sign(31, &new.change)).unwrap();
     assert_eq!(PairingParty::person(identity, &store, Arc::new(TestSigner(31))).err(), Some(BoundError::Invalid), "no name yet");
 }
+
+/// Carries messages between somebody who types and somebody who shows, until neither says anything.
+fn exchange_steps(typed: &Pairing, shown: &Pairing) -> Vec<PairingStep> {
+    let (mut to_typed, mut to_shown) = (shown.opened(1), typed.opened(1));
+    let mut seen = vec![];
+    while !to_typed.is_empty() || !to_shown.is_empty() {
+        let (from_shown, from_typed) = (std::mem::take(&mut to_typed), std::mem::take(&mut to_shown));
+        for step in from_shown {
+            if let PairingStep::Send { bytes, .. } = step {
+                to_shown.extend(typed.received(1, &bytes));
+            }
+        }
+        for step in from_typed {
+            if let PairingStep::Send { bytes, .. } = &step {
+                to_typed.extend(shown.received(1, bytes));
+            }
+            seen.push(step);
+        }
+    }
+    seen
+}
+
+#[test]
+fn after_five_wrong_codes_only_a_scan_works() {
+    let (mut ana, mut sam) = (person("wrong-ana", 1, "Ana"), person("wrong-sam", 11, "Sam"));
+    let settings = Arc::new(Settings::default());
+    let show = |sam: &App| Pairing::show_digits(&party(sam), vec![], vec![]).unwrap();
+    let wrong = |shown: &Pairing| {
+        let mut digits = shown.digits().unwrap().into_bytes();
+        digits[7] = if digits[7] == b'0' { b'1' } else { b'0' };
+        String::from_utf8(digits).unwrap()
+    };
+    let try_wrong = |ana: &App, sam: &App, settings: &Arc<Settings>| {
+        let shown = show(sam);
+        let typed = Pairing::typed(&party(ana), &wrong(&shown), settings.clone(), None).unwrap();
+        assert_eq!(exchange_steps(&typed, &shown).last(), Some(&PairingStep::Ended { ending: PairingEnding::WrongCode }));
+    };
+    for _ in 0..4 {
+        try_wrong(&ana, &sam, &settings);
+    }
+    let four = settings.kept();
+
+    // Silence isn't counted, and neither is a right code, even if nobody is added in the end.
+    let shown = show(&sam);
+    let typed = Pairing::typed(&party(&ana), &wrong(&shown), settings.clone(), None).unwrap();
+    typed.opened(1);
+    typed.closed(1);
+    assert_eq!(typed.cancel(), [PairingStep::Ended { ending: PairingEnding::Cancelled }]);
+    let typed = Pairing::typed(&party(&ana), &shown.digits().unwrap(), settings.clone(), None).unwrap();
+    assert!(exchange_steps(&typed, &shown).iter().any(|step| matches!(step, PairingStep::AskToAddPerson { .. } | PairingStep::WaitFor { .. })));
+    typed.cancel();
+    assert_eq!(settings.kept(), four);
+
+    // One that began before the fifth doesn't get a sixth.
+    let shown = show(&sam);
+    let late = Pairing::typed(&party(&ana), &wrong(&shown), settings.clone(), None).unwrap();
+    try_wrong(&ana, &sam, &settings);
+    let ended = exchange_steps(&late, &shown);
+    assert_eq!(ended.last(), Some(&PairingStep::Ended { ending: PairingEnding::TooManyWrongCodes }));
+
+    // Bound was closed in between.
+    let settings = Arc::new(Settings(settings.kept().into()));
+    let refused = Pairing::typed(&party(&ana), &show(&sam).digits().unwrap(), settings.clone(), None);
+    assert_eq!(refused.err(), Some(CodeError::TooManyWrongCodes));
+    add(&mut ana, &mut sam, false);
+    assert_eq!(names(&ana), ["Sam"]);
+}
+
+#[test]
+fn a_right_code_starts_the_count_again() {
+    let (mut ana, mut sam) = (person("right-ana", 1, "Ana"), person("right-sam", 11, "Sam"));
+    let settings = Arc::new(Settings::default());
+    let shown = Pairing::show_digits(&party(&sam), vec![], vec![]).unwrap();
+    let digits = shown.digits().unwrap();
+    let other = if digits.ends_with('0') { "1" } else { "0" };
+    let typed = Pairing::typed(&party(&ana), &format!("{}{other}", &digits[..7]), settings.clone(), None).unwrap();
+    exchange_steps(&typed, &shown);
+    assert!(!settings.kept().is_empty());
+    add_counting(&mut ana, &mut sam, settings.clone());
+    assert!(settings.kept().is_empty());
+}

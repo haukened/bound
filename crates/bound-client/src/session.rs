@@ -110,8 +110,9 @@ pub enum Step {
     Send(ConnectionId, Vec<u8>),
     /// Close this connection, once everything before is sent.
     Close(ConnectionId),
-    /// An answer to the typed code is there. Call [`PairingSession::check_answer`]. This comes at most once
-    /// in a session, because each answer that's checked is a guess at the code.
+    /// An answer to the typed code is there. Count it in [`crate::WrongCodes`] and call
+    /// [`PairingSession::check_answer`], or [`PairingSession::refuse_answer`] if there are too many. This
+    /// comes at most once in a session, because each answer that's checked is a guess at the code.
     CheckAnswer,
     /// Stop showing the code, because a device has used it.
     HideCode,
@@ -165,6 +166,8 @@ pub enum Ending {
     /// The answer to the typed code was wrong, but another device nearby showed a code that begins the
     /// same. [`PairingSession::typed_again`] with the same code tries that one first.
     WrongCodeOthersNear,
+    /// There were too many wrong codes lately, so the answer wasn't checked.
+    TooManyWrongCodes,
     /// A second device knew the code. Warn the user, because someone may be interfering.
     CodeUsedTwice,
     /// Five minutes passed.
@@ -449,6 +452,16 @@ impl PairingSession {
                 steps
             }
         }
+    }
+
+    /// Ends the session instead of checking the answer.
+    pub fn refuse_answer(&mut self) -> Vec<Step> {
+        if self.over || self.has_joined() { Vec::new() } else { self.end(Ending::TooManyWrongCodes) }
+    }
+
+    /// Whether the other device has proved that it saw the same code.
+    pub fn has_joined(&self) -> bool {
+        self.channel.is_some()
     }
 
     /// The user agreed to what [`Step::AskToAdd`], [`Step::AskToJoin`] or [`Step::AskToAddPerson`] asked.

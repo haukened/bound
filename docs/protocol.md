@@ -124,6 +124,7 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 - **At most one answer is checked each time the code is typed,** because each check is a guess at the code. If it's wrong, the attempt ends, whoever else is there. If it's right, the typing device closes all other connections, and from then on only accepts the same device again.
 - If the same code is typed again, devices whose answer wasn't checked come first, with the same share as before. Others wait for them for up to 10 seconds.
 - A connection that names no session within a turn's time, or stays silent for two turns, is closed. The device can come back on a new one.
+- After five wrong answers within an hour, the typing device takes no typed code until the first of them is an hour old. A QR code still works. It counts an answer before it checks it, and takes that back if it was right. Silence doesn't count. The count starts again once a device or person was added with a typed code. It's kept in the app's settings and goes by the time since the device started, so setting the clock doesn't change it. After a restart it goes by the clock, but nobody waits for longer than an hour after that.
 - If no answer could be checked before the session expires, the user learns whether any device was there at all.
 
 The messages are the same as in v0.1, and the showing device does nothing differently.

@@ -35,15 +35,37 @@ pub fn party(app: &App) -> Arc<PairingParty> {
     PairingParty::person(app.identity(), &app.store, signer(app)).unwrap()
 }
 
+/// What an app keeps in its settings, on a device that never restarts.
+#[derive(Default)]
+pub struct Settings(pub std::sync::Mutex<Vec<u8>>);
+impl WrongCodeCount for Settings {
+    fn kept(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+    fn keep(&self, count: Vec<u8>) {
+        *self.0.lock().unwrap() = count;
+    }
+    fn uptime(&self) -> Uptime {
+        Uptime { restart: "one".into(), seconds: 1_000 }
+    }
+}
+
 /// The first scans the second's code, or types their digits.
 pub fn add(one: &mut App, two: &mut App, with_digits: bool) {
-    let (scanned, shown) = if with_digits {
-        let shown = Pairing::show_digits(&party(two), vec![], vec![]).unwrap();
-        (Pairing::typed(&party(one), &shown.digits().unwrap(), None).unwrap(), shown)
-    } else {
-        let shown = Pairing::show_code(&party(two)).unwrap();
-        (Pairing::scanned(&party(one), &shown.code_text(vec![]).unwrap()).unwrap(), shown)
-    };
+    if with_digits {
+        return add_counting(one, two, Arc::new(Settings::default()));
+    }
+    let shown = Pairing::show_code(&party(two)).unwrap();
+    let scanned = Pairing::scanned(&party(one), &shown.code_text(vec![]).unwrap()).unwrap();
+    add_with(one, two, scanned, shown);
+}
+/// The first types the second's digits, and counts wrong ones here.
+pub fn add_counting(one: &mut App, two: &mut App, count: Arc<Settings>) {
+    let shown = Pairing::show_digits(&party(two), vec![], vec![]).unwrap();
+    let typed = Pairing::typed(&party(one), &shown.digits().unwrap(), count, None).unwrap();
+    add_with(one, two, typed, shown);
+}
+fn add_with(one: &mut App, two: &mut App, scanned: Arc<Pairing>, shown: Arc<Pairing>) {
     (one.pairing, two.pairing) = (Some(scanned), Some(shown));
     (one.finished, two.finished) = (false, false);
     assert_eq!(one.pairing().added_person(), None);
