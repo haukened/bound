@@ -2,32 +2,40 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 
-/// This device's three private keys. They are in Secure Enclave wherever there is one, and then
-/// `blobs` are useless on any other device.
+/// This device's private keys. They are in Secure Enclave wherever there is one, and then what's kept here
+/// is useless on any other device.
 struct OwnKeys: Codable, Sendable {
     private let inHardware: Bool
+    /// ML-DSA-65.
     private let signing: Data
-    private let agreement: Data
     private let admin: Data
+    /// ML-KEM-768 and P-256. What's sealed for this device opens only with both.
+    private let mlKem: Data
+    private let point: Data
 
     /// Makes new keys. The admin key works only after Face ID, Touch ID or the passcode.
     static func make() throws -> OwnKeys {
-        guard SecureEnclave.isAvailable else {
-            return OwnKeys(
-                inHardware: false,
-                signing: P256.Signing.PrivateKey().rawRepresentation,
-                agreement: P256.KeyAgreement.PrivateKey().rawRepresentation,
-                admin: P256.Signing.PrivateKey().rawRepresentation
-            )
-        }
+        guard SecureEnclave.isAvailable else { return try inSoftware() }
         let background = try access(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage)
         let present = try canCheckPresence
             ? access(kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence]) : background
         return try OwnKeys(
             inHardware: true,
-            signing: SecureEnclave.P256.Signing.PrivateKey(accessControl: background).dataRepresentation,
-            agreement: SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: background).dataRepresentation,
-            admin: SecureEnclave.P256.Signing.PrivateKey(accessControl: present).dataRepresentation
+            signing: SecureEnclave.MLDSA65.PrivateKey(accessControl: background).dataRepresentation,
+            admin: SecureEnclave.MLDSA65.PrivateKey(accessControl: present).dataRepresentation,
+            mlKem: SecureEnclave.MLKEM768.PrivateKey(accessControl: background).dataRepresentation,
+            point: SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: background).dataRepresentation
+        )
+    }
+
+    /// For a Mac without Secure Enclave, and for tests.
+    static func inSoftware() throws -> OwnKeys {
+        try OwnKeys(
+            inHardware: false,
+            signing: MLDSA65.PrivateKey().integrityCheckedRepresentation,
+            admin: MLDSA65.PrivateKey().integrityCheckedRepresentation,
+            mlKem: MLKEM768.PrivateKey().integrityCheckedRepresentation,
+            point: P256.KeyAgreement.PrivateKey().rawRepresentation
         )
     }
 
@@ -44,16 +52,16 @@ struct OwnKeys: Codable, Sendable {
     func publicKeys() throws -> DeviceKeys {
         guard inHardware else {
             return try DeviceKeys(
-                signing: P256.Signing.PrivateKey(rawRepresentation: signing).publicKey.x963Representation,
-                agreement: P256.KeyAgreement.PrivateKey(rawRepresentation: agreement).publicKey.x963Representation,
-                admin: P256.Signing.PrivateKey(rawRepresentation: admin).publicKey.x963Representation,
+                signing: MLDSA65.PrivateKey(integrityCheckedRepresentation: signing).publicKey.rawRepresentation,
+                agreement: MLKEM768.PrivateKey(integrityCheckedRepresentation: mlKem).publicKey.rawRepresentation + ownPoint(),
+                admin: MLDSA65.PrivateKey(integrityCheckedRepresentation: admin).publicKey.rawRepresentation,
                 inHardware: false
             )
         }
         return try DeviceKeys(
-            signing: SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: signing).publicKey.x963Representation,
-            agreement: SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: agreement).publicKey.x963Representation,
-            admin: SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: admin).publicKey.x963Representation,
+            signing: SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: signing).publicKey.rawRepresentation,
+            agreement: SecureEnclave.MLKEM768.PrivateKey(dataRepresentation: mlKem).publicKey.rawRepresentation + ownPoint(),
+            admin: SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: admin).publicKey.rawRepresentation,
             inHardware: true
         )
     }
@@ -61,62 +69,66 @@ struct OwnKeys: Codable, Sendable {
     /// Signs a change to the owner's devices. `context` must already be confirmed by the owner.
     /// Secure Enclave checks that itself. For software keys, only this app does.
     func signChange(_ bytes: Data, confirmed context: LAContext) throws -> Data {
-        guard inHardware else {
-            return try P256.Signing.PrivateKey(rawRepresentation: admin).signature(for: bytes).rawRepresentation
-        }
-        let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: admin, authenticationContext: context)
-        return try key.signature(for: bytes).rawRepresentation
+        guard inHardware else { return try MLDSA65.PrivateKey(integrityCheckedRepresentation: admin).signature(for: bytes) }
+        return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: admin, authenticationContext: context).signature(for: bytes)
     }
 
     /// Signs with the key that works in the background. It never signs changes to the owner's devices.
     func sign(_ message: Data) throws -> Data {
-        guard inHardware else {
-            return try P256.Signing.PrivateKey(rawRepresentation: signing).signature(for: message).rawRepresentation
-        }
-        return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: signing).signature(for: message).rawRepresentation
+        guard inHardware else { return try MLDSA65.PrivateKey(integrityCheckedRepresentation: signing).signature(for: message) }
+        return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: signing).signature(for: message)
     }
 
     /// Opens an owner secret that another device sealed for this one.
     /// Returns nothing if it isn't a secret for this device. Throws if the hardware refuses, as it may be
     /// locked.
     func open(_ secret: SealedOwnerSecret) throws -> NewSecret? {
-        guard (try? P256.KeyAgreement.PublicKey(x963Representation: secret.encapsulatedKey)) != nil else { return nil }
-        do {
-            let bytes = try open(secret.ciphertext, share: secret.encapsulatedKey, info: Data("bound/v1/owner-secrets".utf8))
-            return bytes.count == 32 ? NewSecret(number: secret.number, bytes: bytes) : nil
-        } catch CryptoKitError.authenticationFailure {
-            return nil
-        }
+        guard let bytes = try open(secret.ciphertext, share: secret.encapsulatedKey, for: .ownerSecret), bytes.count == 32 else { return nil }
+        return NewSecret(number: secret.number, bytes: bytes)
     }
 
     /// Opens the outer seal of a file key.
     func open(_ key: SealedFileKey) throws -> Data {
-        try open(key.ciphertext, share: key.encapsulatedKey, info: Data("bound/v1/transfer/device".utf8), context: key.context)
+        guard let bytes = try open(key.ciphertext, share: key.encapsulatedKey, for: .fileKey, context: key.context) else {
+            throw CryptoKitError.authenticationFailure
+        }
+        return bytes
     }
 
     /// Opens the key of a note that a person's device left. It's sealed for each of the owner's devices, and
     /// the others can't be told apart from it. Returns nothing if none is for this one.
     func open(_ keys: [SealedNoteKey], context: Data) throws -> Data? {
-        for key in keys where (try? P256.KeyAgreement.PublicKey(x963Representation: key.encapsulatedKey)) != nil {
-            do { return try open(key.ciphertext, share: key.encapsulatedKey, info: Data("bound/v1/person/note".utf8), context: context) } catch CryptoKitError.authenticationFailure {}
+        for key in keys {
+            if let bytes = try open(key.ciphertext, share: key.encapsulatedKey, for: .noteKey, context: context) { return bytes }
         }
         return nil
     }
 
-    private func open(_ sealed: Data, share: Data, info: Data, context: Data = Data()) throws -> Data {
-        let suite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
-        var recipient = if inHardware {
-            try HPKE.Recipient(
-                privateKey: SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: agreement),
-                ciphersuite: suite, info: info, encapsulatedKey: share
+    /// Each private key does its part here, and the core joins the two results. Returns nothing if this
+    /// wasn't sealed for this device, or somebody altered it.
+    private func open(_ sealed: Data, share: Data, for purpose: SealedFor, context: Data = Data()) throws -> Data? {
+        let forMLKEM = Data(share.prefix(1088))
+        guard share.count == 1088 + 65, let theirs = try? P256.KeyAgreement.PublicKey(x963Representation: share.dropFirst(1088)) else { return nil }
+        let (one, other): (SymmetricKey, SharedSecret) = if inHardware {
+            try (
+                SecureEnclave.MLKEM768.PrivateKey(dataRepresentation: mlKem).decapsulate(forMLKEM),
+                SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: point).sharedSecretFromKeyAgreement(with: theirs)
             )
         } else {
-            try HPKE.Recipient(
-                privateKey: P256.KeyAgreement.PrivateKey(rawRepresentation: agreement),
-                ciphersuite: suite, info: info, encapsulatedKey: share
+            try (
+                MLKEM768.PrivateKey(integrityCheckedRepresentation: mlKem).decapsulate(forMLKEM),
+                P256.KeyAgreement.PrivateKey(rawRepresentation: point).sharedSecretFromKeyAgreement(with: theirs)
             )
         }
-        return try recipient.open(sealed, authenticating: context)
+        return try openSealed(
+            purpose: purpose, encapsulatedKey: share, ciphertext: sealed, context: context,
+            mlKem: one.withUnsafeBytes { Data($0) }, p256: other.withUnsafeBytes { Data($0) }, ownPoint: ownPoint()
+        )
+    }
+
+    private func ownPoint() throws -> Data {
+        guard inHardware else { return try P256.KeyAgreement.PrivateKey(rawRepresentation: point).publicKey.x963Representation }
+        return try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: point).publicKey.x963Representation
     }
 
     private static func access(_ when: CFString, _ flags: SecAccessControlCreateFlags) throws -> SecAccessControl {

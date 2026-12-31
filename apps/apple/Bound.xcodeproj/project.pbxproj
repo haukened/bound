@@ -4,7 +4,7 @@
 	classes = {};
 	objectVersion = 77;
 	objects = {
-		B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B000000000000000000000AC, ); path = "Shared"; sourceTree = "<group>"; };
+		B00000000000000000000001 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B000000000000000000000AC, B000000000000000000000B0, ); path = "Shared"; sourceTree = "<group>"; };
 		B00000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (B000000000000000000000AD, ); path = "iPhone"; sourceTree = "<group>"; };
 		B00000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = "Mac"; sourceTree = "<group>"; };
 		B00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; name = Bindings; path = "Generated/Swift"; sourceTree = "<group>"; };
@@ -209,6 +209,8 @@
 		B000000000000000000000AB = {isa = PBXTargetDependency; target = B000000000000000000000A6; targetProxy = B000000000000000000000AA; };
 		/* The few files that notifications need too. Views and most of the app would take memory that they lack. */
 		B000000000000000000000AC = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Core/Inbox.swift, Core/Keychain.swift, Core/OwnKeys.swift, Core/Vault.swift, Core/Words.swift, ); target = B000000000000000000000A6; };
+		/* The other device in the tests has keys of the same kind, in software. */
+		B000000000000000000000B0 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Core/Keychain.swift, Core/OwnKeys.swift, ); target = B00000000000000000000020; };
 		B000000000000000000000AD = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (NoticeKind.swift, SavesAutomatically.swift, ); target = B000000000000000000000A6; };
 		/* Simulators can't start that process, so debug builds of the app can do its work. Release builds leave these out. */
 		B000000000000000000000AF = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (NoticeService.swift, PushedFile.swift, ); target = B0000000000000000000000E; };
