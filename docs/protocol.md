@@ -252,6 +252,91 @@ Through a relay, a device publishes new batches when its inbox says that another
 
 If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
+## Folders
+
+From v0.4, between an owner's own devices only. A folder is sent as one file, a ZIP with the media type `application/vnd.bound.folder+zip`. The name in the manifest is the folder's own name with `.zip` after it, so that a device with an older version saves a ZIP that any program opens. From a person, the media type means nothing, and the file stays a ZIP.
+
+**There is one form.** The same folder always gives the same bytes, and they don't say when or by whom it was packed. A reader works out what Bound would have written for what it finds, and refuses the whole ZIP if a byte differs.
+
+### Names, links and limits
+
+A path is the top folder's own name, then the names down to the item, with `/` between them. The sender and the recipient judge with the same code:
+
+- The first item is the top folder. Every other item is in a folder that's an item too, also an empty one. Nothing is in a file or a link.
+- A name is UTF-8, 1 to 255 bytes, isn't `.` or `..`, and has no `/` and no zero byte. It's kept exactly, also if it can mislead. So it's never used as a path: a device opens each folder from the one above.
+- At most 100,000 items, 64 names in a path, and 800 bytes for a path. The top folder counts in all three.
+- Items are in order of their paths, compared byte by byte as if `/` came before every other byte. So a folder comes right before what's in it, and no path comes twice.
+- An item is a folder, a file, a program (a file that its owner may run) or a link. Nothing else about it is kept.
+
+**A link leads inside** if its path, followed name by name from the folder that the link is in, ends at an item without ever leaving the top folder:
+
+- An empty name, as in `a//b` or `a/`, and `.` stay where they are. `..` goes to the folder above, and from the top folder it leads out. Before each of these and each name there must be a folder.
+- A link on the way is followed first. At most 32 links are followed in all, counting the first, because macOS stops there too. A circle therefore never ends well.
+- An empty path, an absolute one, one with a zero byte and one over 800 bytes lead nowhere. So does a path that leaves the folder and comes back, as in `../Holiday/a`, because the folder can get another name.
+- A name must be spelled as the item's is. A disk that takes `A` for `a` makes no difference here.
+- A link can end at a folder that it's in, or at the top folder. Whoever goes through the items must not follow links.
+
+The sender leaves out links that don't lead inside, and says how many. The recipient refuses the whole folder because of one.
+
+### The ZIP
+
+Nothing is compressed, encrypted or split, and there are no comments. Numbers are little-endian. For each item, in order:
+
+| Bytes | Field | Value |
+|---|---|---|
+| 4 | Signature | `0x04034b50` |
+| 2 | Version needed | 45 if this header has an extra field, otherwise 20 |
+| 2 | Flags | `0x0808` for files and programs: UTF-8 names, checksum after the content. `0x0800` for folders and links |
+| 2 | Method | 0 |
+| 2, 2 | Time, date | 0, `0x0021`, which is 1 January 1980 |
+| 4 | CRC-32 | Of a link's path. 0 for all others |
+| 4, 4 | Compressed and real size | The size, twice. `0xffffffff` if it's that or more |
+| 2, 2 | Length of the name and of the extra field | |
+| | Name | The path. A folder's has a `/` at the end |
+| | Extra field | Only if the size is `0xffffffff` or more: `0x0001`, 16, and the size twice with 8 bytes each |
+| | Content | Of a file, or the path in a link |
+
+After the content of a file or program, also of an empty one: `0x08074b50`, the CRC-32 of the content, and the size twice. The sizes have 8 bytes each if there's an extra field, otherwise 4.
+
+Then the directory, with the items in the same order:
+
+| Bytes | Field | Value |
+|---|---|---|
+| 4 | Signature | `0x02014b50` |
+| 2 | Made by | `0x032d`: Unix, version 4.5 |
+| 2 | Version needed | 45 if this entry has an extra field, otherwise 20 |
+| 2, 2, 2, 2 | Flags, method, time, date | As above |
+| 4 | CRC-32 | Of the content or the link's path. 0 for a folder |
+| 4, 4, 2, 2 | Sizes and lengths | As above |
+| 2, 2, 2 | Comment, disk, internal attributes | 0 |
+| 4 | External attributes | Folder `0x41ed0010`, file `0x81a40000`, program `0x81ed0000`, link `0xa1ff0000` |
+| 4 | Where the item starts | `0xffffffff` if it's that or more |
+| | Name | As above |
+| | Extra field | `0x0001`, its length, the size twice if it's `0xffffffff` or more, and where the item starts if that is. 8 bytes each. Left out if it would be empty |
+
+At the end come the usual 22 bytes, with all disks 0 and no comment. If there are 65,535 items or more, or the directory is `0xffffffff` bytes or more or starts there or later, a Zip64 record of 56 bytes (length field 44, made by `0x032d`, version 45) and its locator of 20 bytes come before that. The old fields that are too small then have all bits set, and the others keep their values.
+
+**Packing** reads each file once. All lengths are known from looking at the folder, so the length of the ZIP is known before anything is encrypted. If a file turns out longer or shorter, nothing is sent.
+
+**Reading** starts once the whole file has arrived and its signature and hash were checked:
+
+1. Read the end and the directory, then all that's before and after each item's content, and the paths in links. Compare each byte, and judge names, limits and links. Nothing is written before that.
+2. Copy the files' contents, and compare each with its CRC-32. If one differs, refuse the whole folder.
+
+### What other programs do with it
+
+Tried on macOS 26 with folders in folders, umlauts in both Unicode forms, emoji, hidden and empty items, programs, links through links, and a file full of ZIP signatures:
+
+| Program | Result |
+|---|---|
+| `ditto`, which uses the same system library as the Finder's Archive Utility | Every byte, name, link and program as packed. 70,000 items too. It goes through the ZIP from the start, and began unpacking a file over 4 GB, but wasn't left to finish |
+| `unzip` | The same. It also checked 70,000 items and a file of 4.4 GB with a program and a link after it |
+| `bsdtar` | The same, but it writes `ü` as `u` with two dots, which the Mac's disk takes for the same name. Reading from a pipe, it can't know what's a program or a link, as that's only at the end |
+| Python's `zipfile` | Reads all of it, also 70,000 items and over 4 GB |
+
+- **The sizes are in front of each file although the checksum comes after it.** The ZIP specification wants zeros there. With zeros, `bsdtar` lost every file's content when it read from a pipe. With the sizes, all of the programs above are right. Java's `ZipInputStream` is known to refuse uncompressed files with the checksum after them.
+- **Not tried yet:** unpacking over 4 GB with the Finder, and the iPhone's Files.
+
 ## LAN
 
 **Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes. It waits up to 2 minutes more, at random, so that not all devices do it at the same moment.
@@ -740,4 +825,4 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 
 ## Compatibility
 
-`test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, receipts and invalid cases. Every implementation must pass all of them.
+`test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, folders, receipts and invalid cases. Every implementation must pass all of them.

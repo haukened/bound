@@ -128,7 +128,7 @@ One repository holds everything, because clients and relay share a protocol that
 ```
 crates/
   bound-domain/      identity log, policy, transfer rules, signature checks
-  bound-wire/        encodings, transfer file layout, LAN messages
+  bound-wire/        encodings, transfer file layout, packed folders, LAN messages
   bound-client/      use cases, transfer states, ports, effects
   bound-lan/         direct connections: greeting, TLS, comparing logs; no I/O
   bound-store/       The client's data in SQLite, and its files on disk
