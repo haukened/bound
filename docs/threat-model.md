@@ -37,11 +37,11 @@ Status: draft, not independently reviewed
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
-| Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys | E3-01 |
+| Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys; keys from before a removal count for 90 days | E3-01 |
 | Somebody between two devices on a local network | From v0.3, everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
-| Harmful filename or content | Safe names, verification, quarantine mark, never auto-open | E5-04, E5-05 |
+| Harmful filename or content | Safe names without invisible characters, verification, quarantine mark, never auto-open | E5-04, E5-05 |
 | Policy bypass by changing route | Policy checked on both ends and before each route | E8-03 |
 | Plaintext left on the phone | Immediate encryption, prompt deletion, no backup | E2-04 |
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
@@ -49,6 +49,7 @@ Status: draft, not independently reviewed
 | Metrics reveal activity | Totals only, on an internal port | E7-08 |
 | Push messages reveal something | They say only "A file is waiting", with a random ID. The phone fetches and decrypts the rest itself | E12-01 |
 | Unwanted pushes | Only a completely stored file causes one, and at most 10 files an hour from one person. No request asks for a push | E12-02, E17-04 |
+| Push with false words or buttons | The phone shows its own text, takes only the transfer's ID from a push, and adds names and buttons after checking the offer. **Save** and **Decline** count only in a notification that Bound made on that phone | E12-01 |
 | Stolen push key | Limited to Bound at Apple, never logged, and revocable. It opens nothing | E12-02 |
 | False updates of the Mac app | The app and the list of versions are both signed, with a key that isn't on GitHub | E13-03 |
 | Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |
@@ -88,6 +89,7 @@ What stays possible, and joins the known limits if this is approved:
 - "Zero knowledge" is not an accurate description of the relay. Say **end-to-end encrypted: the relay can't read your files**.
 - Someone who photographs a QR code, connects first **and** blocks the owner's own device from connecting is added if the owner approves anyway. The owner's device never shows that it's waiting for approval, which is the only sign.
 - Removing a device isn't immediate for devices that are offline or served by a dishonest relay.
+- A removed device can recognize the owner's other devices nearby for up to 90 days after each of them learned of the removal, which is also how it hears that it was removed. A device that hasn't learned of it goes on answering.
 - A removed device keeps files it already saved, and could open waiting files that were already wrapped for it if it obtained them.
 - Someone with a leaked recovery key can mislead devices or contacts that haven't seen its replacement.
 - A thief who has a device and knows its passcode can add and remove devices until the owner removes that device, or overrules it with the recovery key. This can also pause sending.
@@ -97,6 +99,7 @@ What stays possible, and joins the known limits if this is approved:
 - A compromised operating system on either end defeats the protections there.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
 - With push, the relay knows each phone's push token, and Apple knows when Bound gets a notification.
+- If iOS shows a push without letting Bound change it first, the words in it are the relay's. It has no **Save** or **Decline**, and tapping it only opens the file in Bound.
 - Whoever controls the place where Mac updates are published can hold them back, but not change them.
 - Whoever has the key that signs Mac updates, and that place, can replace Bound on every Mac that updates itself.
 - Bound's encryption isn't resistant to future quantum computers. The format reserves a hybrid option.

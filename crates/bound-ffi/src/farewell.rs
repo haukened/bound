@@ -36,7 +36,14 @@ impl Identity {
                 continue;
             }
             seen.push(relay);
-            left.push(Arc::new(Self { log, me: self.me, secrets: self.secrets.clone(), contacts: self.contacts.clone(), conflicting: None }));
+            left.push(Arc::new(Self {
+                log,
+                me: self.me,
+                secrets: self.secrets.clone(),
+                replaced: self.replaced.clone(),
+                contacts: self.contacts.clone(),
+                conflicting: None,
+            }));
         }
         left
     }

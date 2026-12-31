@@ -75,8 +75,8 @@ fn nonce_in(name: &str) -> Option<[u8; NONCE]> {
 }
 
 /// Which of the owner's secrets made this name, if any. Accepts the periods before and after, as
-/// clocks differ and names linger. Older secrets count too, so that a device that missed a removal
-/// can still be found and told.
+/// clocks differ and names linger. Pass only the secrets from [`oldest_secret`](crate::oldest_secret) on:
+/// older ones let a device that missed a removal be found and told, but a removed device has them too.
 pub fn recognize(name: &str, secrets: &[OwnerSecret], now: u64) -> Option<usize> {
     let bytes = unhex(name)?;
     let (nonce, found) = bytes.split_first_chunk::<NONCE>()?;
@@ -143,7 +143,7 @@ impl Greeting {
         Ok(self.mac(&discovery_key(secret)?, OWN, self.connecting)?.finalize().into_bytes().to_vec())
     }
 
-    /// Which secret the other side proved that it knows.
+    /// Which secret the other side proved that it knows. The same secrets count as for [`recognize`].
     pub fn check(&self, proof: &[u8], secrets: &[OwnerSecret]) -> Option<usize> {
         secrets.iter().rposition(|secret| discovery_key(secret).is_ok_and(|key| self.is_proof(proof, &key, OWN)))
     }

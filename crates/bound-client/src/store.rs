@@ -62,6 +62,15 @@ pub trait ContactStore {
     fn note_contact(&mut self, device: DeviceId, contact: Contact) -> Result<(), StoreError>;
 }
 
+/// Remembers since when this device knows of each removal of an own device.
+pub trait RemovalStore {
+    /// Each entry that removed a device, and the time in seconds since 1970.
+    fn removals_learned(&self) -> Result<Vec<(EntryHash, u64)>, StoreError>;
+
+    /// Notes these. If there's an earlier time for one, that stays.
+    fn note_removals_learned(&mut self, removals: &[(EntryHash, u64)]) -> Result<(), StoreError>;
+}
+
 /// Keeps the prekeys that other devices made for this one.
 pub trait PrekeyStore {
     /// What's left of this device's prekeys.
@@ -416,6 +425,45 @@ pub fn may_miss_a_removal(log: &IdentityLog, head: Option<EntryHash>) -> bool {
     let known = head.and_then(|head| log.entries().iter().position(|entry| entry.hash() == head));
     let removal = log.entries().iter().rposition(|entry| matches!(entry.content().change, Change::Revoke { .. }));
     removal.is_some_and(|removal| known.is_none_or(|known| known < removal))
+}
+
+/// How long an owner secret still counts nearby after this device learned of the removal that replaced it.
+const OLD_SECRET_LASTS: u64 = 90 * 24 * 60 * 60;
+
+/// Since when this device knows that each of the owner's secrets was replaced, oldest first. Notes what's
+/// new. Call it whenever the log was loaded or saved.
+///
+/// Only this device's clock counts, as a thief could sign a removal with any time. If the clock was ahead
+/// back then, the time is put right here. A device that joined after a removal takes the time in the entry
+/// instead, if that's earlier, or every new device would let old secrets count again.
+pub fn secrets_replaced(store: &mut impl RemovalStore, log: &IdentityLog, me: DeviceId, now: u64) -> Result<Vec<u64>, StoreError> {
+    let known = store.removals_learned()?;
+    let is_joining = |change: &Change| matches!(change, Change::Enroll { device, .. } if device.id() == me);
+    let joined = log.entries().iter().position(|entry| is_joining(&entry.content().change)).unwrap_or_default();
+    let (mut times, mut new) = (Vec::new(), Vec::new());
+    for (at, entry) in log.entries().iter().enumerate().filter(|(_, entry)| matches!(entry.content().change, Change::Revoke { .. })) {
+        let before = known.iter().find(|(hash, _)| *hash == entry.hash()).map(|(_, time)| *time);
+        let time = match before {
+            None if at < joined => now.min(entry.content().claimed_time),
+            None => now,
+            Some(time) => time.min(now),
+        };
+        if before != Some(time) {
+            new.push((entry.hash(), time));
+        }
+        times.push(time);
+    }
+    if !new.is_empty() {
+        // If that fails, such as on a full disk, it's noted the next time.
+        let _ = store.note_removals_learned(&new);
+    }
+    Ok(times)
+}
+
+/// The first of the owner's secrets that still counts nearby, given what [`secrets_replaced`] returned.
+/// The newest always does.
+pub fn oldest_secret(replaced: &[u64], now: u64) -> usize {
+    replaced.iter().rposition(|time| now.saturating_sub(*time) >= OLD_SECRET_LASTS).map_or(0, |last| last + 1)
 }
 
 /// Why there's no usable identity.

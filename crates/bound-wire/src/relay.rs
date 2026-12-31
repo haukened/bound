@@ -251,6 +251,14 @@ pub fn decode_push_token(bytes: &[u8]) -> Result<Vec<u8>, Malformed> {
     if encode_push_token(&token) == bytes { Ok(token) } else { Err(Malformed::NotCanonical) }
 }
 
+/// Whether this is how a relay writes its address: `https`, a host in lowercase, and a port if it's an
+/// unusual one. With a path or a user name, requests could go elsewhere than the address seems to say.
+pub fn is_relay_address(address: &str) -> bool {
+    let is_plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b".-:[]".contains(&c);
+    let host = address.strip_prefix("https://").filter(|_| address.len() <= MAX_RELAY_ADDRESS_BYTES);
+    host.is_some_and(|host| !host.is_empty() && host.bytes().all(is_plain))
+}
+
 /// Encodes an invite.
 pub fn encode_invite(invite: &Invite) -> Vec<u8> {
     encode(|e| e.array(3)?.u8(VERSION)?.str(&invite.relay)?.bytes(&invite.code)?.ok())
@@ -260,7 +268,7 @@ pub fn encode_invite(invite: &Invite) -> Vec<u8> {
 pub fn decode_invite(bytes: &[u8]) -> Result<Invite, Malformed> {
     let d = &mut start(bytes, MAX_PROOF_BYTES, 3)?;
     let invite = Invite { relay: d.str()?.into(), code: exact(d.bytes()?)? };
-    if invite.relay.len() > MAX_RELAY_ADDRESS_BYTES || !invite.relay.starts_with("https://") {
+    if !is_relay_address(&invite.relay) {
         return Err(Malformed::Invalid);
     }
     if encode_invite(&invite) == bytes { Ok(invite) } else { Err(Malformed::NotCanonical) }

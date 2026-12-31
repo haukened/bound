@@ -395,11 +395,11 @@ fn save_person(store: &BoundStore, keeper: &Keeper, new: &NewPerson) -> Result<A
     people.save(&mut *store, Some(new), &mut rng())?;
     let shown = |id: &EntryHash| {
         let details = people.everybody().get(id)?.details.as_ref()?.details.content();
-        Some(details.own_name_for_them.as_ref().unwrap_or(&details.name).as_str())
+        Some(details.own_name_for_them.as_ref().unwrap_or(&details.name).shown())
     };
     let others = people.everybody().iter().map(|(id, _)| id).filter(|id| **id != new.person);
-    let same_name = others.filter(|id| shown(id) == Some(new.name.as_str())).map(|id| id.0.into()).collect();
-    Ok(AddedPerson { id: new.person.0.into(), name: new.name.as_str().into(), same_name })
+    let same_name = others.filter(|id| shown(id) == Some(new.name.shown())).map(|id| id.0.into()).collect();
+    Ok(AddedPerson { id: new.person.0.into(), name: new.name.shown(), same_name })
 }
 
 impl Pairing {
@@ -429,12 +429,10 @@ impl Running {
             Step::Send(connection, bytes) => PairingStep::Send { connection, bytes },
             Step::Close(connection) => PairingStep::Close { connection },
             Step::HideCode => PairingStep::HideCode,
-            Step::AskToAdd { name, protection } => {
-                PairingStep::AskToAdd { name: name.as_str().into(), in_hardware: protection == KeyProtection::Hardware }
-            }
-            Step::AskToJoin(name) => PairingStep::AskToJoin { name: name.as_str().into() },
-            Step::AskToAddPerson { name, is_known } => PairingStep::AskToAddPerson { name: name.as_str().into(), is_known },
-            Step::WaitFor(name) => PairingStep::WaitFor { name: name.as_str().into() },
+            Step::AskToAdd { name, protection } => PairingStep::AskToAdd { name: name.shown(), in_hardware: protection == KeyProtection::Hardware },
+            Step::AskToJoin(name) => PairingStep::AskToJoin { name: name.shown() },
+            Step::AskToAddPerson { name, is_known } => PairingStep::AskToAddPerson { name: name.shown(), is_known },
+            Step::WaitFor(name) => PairingStep::WaitFor { name: name.shown() },
             Step::Sign(bytes) => PairingStep::Sign { bytes },
             Step::SaveLog(log) => {
                 self.to_save = Some(ToSave::Log(log));

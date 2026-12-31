@@ -104,7 +104,7 @@ impl Identity {
                 devices_not_updated.push(device.0.into());
             }
         }
-        let own_name = people.everybody().own_name().map(|name| name.content().as_str().into());
+        let own_name = people.everybody().own_name().map(|name| name.content().shown());
         Ok(People { own_name, people: infos, devices_not_updated })
     }
 
@@ -219,7 +219,7 @@ pub(crate) fn change(store: &BoundStore, keeper: Keeper, act: impl Fn(&mut OwnPe
 fn describe(id: &EntryHash, standing: &Standing, known: &KnownPerson, needs_approval: bool, notes: &[LastNote]) -> PersonInfo {
     let details = known.details.content();
     let log = known.log.logs().first();
-    let now_called = newest(notes).map(|note| &note.name).filter(|name| **name != details.name);
+    let now_called = newest(notes).map(|note| &note.name).filter(|name| name.shown() != details.name.shown());
     let changes = log.into_iter().flat_map(|log| log.entries().iter().skip(1)).filter_map(|entry| {
         let kind = match entry.content().change {
             Change::Enroll { .. } if entry.is_recovery_signed() => PersonDeviceChangeKind::AddedWithRecoveryKey,
@@ -232,16 +232,16 @@ fn describe(id: &EntryHash, standing: &Standing, known: &KnownPerson, needs_appr
     });
     PersonInfo {
         id: id.0.into(),
-        name: details.own_name_for_them.as_ref().unwrap_or(&details.name).as_str().into(),
-        their_name: details.name.as_str().into(),
-        new_name: now_called.map(|name| name.as_str().into()),
+        name: details.own_name_for_them.as_ref().unwrap_or(&details.name).shown(),
+        their_name: details.name.shown(),
+        new_name: now_called.map(DeviceName::shown),
         status: match status(&known.log) {
             PersonStatus::Ready if needs_approval => PersonStatus::NeedsApproval,
             status => status,
         },
         added: standing.time,
         last_contact: notes.iter().map(|note| note.read_at).max(),
-        relay: details.their_drop.relay.as_deref().map(shown),
+        relay: details.their_drop.relay.as_deref().filter(|relay| bound_client::is_relay_address(relay)).map(shown),
         devices: log.map_or(0, |log| crate::number(log.devices().filter(|(_, record)| record.active).count())),
         changes: changes.collect(),
     }

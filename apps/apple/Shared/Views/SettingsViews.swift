@@ -26,18 +26,16 @@ struct ShownToPeopleCard: View {
     }
 }
 
-/// Which Bound this is, and the log for finding out what's wrong with it. Needs a `NavigationStack`
-/// around it.
+/// Pages to read, which Bound this is, and the log for finding out what's wrong with it. Needs a
+/// `NavigationStack` around it.
 struct HelpCard: View {
     @State private var isOn = DebugLog.isOn
     @State private var hasLog = DebugLog.file != nil
 
     var body: some View {
         Card {
-            SwiftUI.Link(destination: URL(string: "https://github.com/haukened/bound/blob/main/docs/help.md")!) {
-                Row(title: "Help") { Image(systemName: "arrow.up.right").foregroundStyle(Color.boundTextSecondary).accessibilityHidden(true) }
-            }
-            .buttonStyle(.plain)
+            page("Help", "help")
+            page("Privacy policy", "privacy")
             SwitchRow(title: "Debug logging", detail: isOn ? "Off after 24 hours" : nil, isOn: Binding(get: { isOn }, set: turn))
             if hasLog {
                 NavigationLink {
@@ -51,6 +49,13 @@ struct HelpCard: View {
                 .accessibilityElement(children: .combine)
         }
         .onAppear(perform: look)
+    }
+
+    private func page(_ title: String, _ name: String) -> some View {
+        SwiftUI.Link(destination: URL(string: "https://github.com/haukened/bound/blob/main/docs/\(name).md")!) {
+            Row(title: title) { Image(systemName: "arrow.up.right").foregroundStyle(Color.boundTextSecondary).accessibilityHidden(true) }
+        }
+        .buttonStyle(.plain)
     }
 
     private func turn(on: Bool) {

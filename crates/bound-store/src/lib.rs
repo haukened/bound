@@ -7,8 +7,8 @@ use std::{path::Path, time::Duration};
 
 use bound_client::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, Fate, IdentityStore, LastNote, ListAtRelay, LogHead, NoteSlot, Other,
-    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, Settled,
-    StoreError, Transfer, TransferStore,
+    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo,
+    Settled, StoreError, Transfer, TransferStore,
 };
 use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -133,6 +133,10 @@ const UPGRADES: &[&str] = &[
         device BLOB NOT NULL CHECK (length(device) = 32),
         fate INTEGER NOT NULL
     ) STRICT;",
+    "CREATE TABLE removal_learned (
+        entry BLOB PRIMARY KEY CHECK (length(entry) = 32),
+        time INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// A client's data in a SQLite file.
@@ -212,6 +216,23 @@ impl ContactStore for SqliteStore {
         let time = i64::try_from(contact.time).unwrap_or(i64::MAX);
         self.0.execute(sql, params![device.0, time, contact.head.map(|head| head.0)]).map_err(failed)?;
         Ok(())
+    }
+}
+
+impl RemovalStore for SqliteStore {
+    fn removals_learned(&self) -> Result<Vec<(EntryHash, u64)>, StoreError> {
+        let mut query = self.0.prepare("SELECT entry, time FROM removal_learned").map_err(failed)?;
+        let read = |row: &rusqlite::Row| Ok((EntryHash(row.get(0)?), unsigned(row, 1)?));
+        query.query_map([], read).map_err(failed)?.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    fn note_removals_learned(&mut self, removals: &[(EntryHash, u64)]) -> Result<(), StoreError> {
+        let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let sql = "INSERT INTO removal_learned (entry, time) VALUES (?1, ?2) ON CONFLICT DO UPDATE SET time = min(time, excluded.time)";
+        for (removal, time) in removals {
+            change.execute(sql, params![removal.0, i64::try_from(*time).unwrap_or(i64::MAX)]).map_err(failed)?;
+        }
+        change.commit().map_err(failed)
     }
 }
 
@@ -740,5 +761,22 @@ mod tests {
         for ending in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
         }
+    }
+
+    /// How many steps the first builds of v0.3 have.
+    const V0_3: usize = 9;
+
+    #[test]
+    fn data_from_v0_3_stays() {
+        let mut db = Connection::open_in_memory().unwrap();
+        upgrade(&mut db, &UPGRADES[..V0_3]).unwrap();
+        let mut old = SqliteStore(db);
+        old.save(None, sample(1)).unwrap();
+        old.note_people_read(7).unwrap();
+        let mut new = old;
+        upgrade(&mut new.0, UPGRADES).unwrap();
+        assert_eq!((new.load(), new.people_read_at(), new.removals_learned()), (Ok(Some(sample(1))), Ok(Some(7)), Ok(vec![])));
+        new.note_removals_learned(&[(EntryHash([1; 32]), 5)]).unwrap();
+        assert_eq!(new.removals_learned(), Ok(vec![(EntryHash([1; 32]), 5)]));
     }
 }

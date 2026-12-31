@@ -42,6 +42,7 @@ fn number(n: u32) -> SavedLog {
 fn it_keeps_the_rules_for_stores() {
     store_tests::check(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     store_tests::check_contacts(&mut SqliteStore::open(&Folder::new().file()).unwrap());
+    store_tests::check_removals(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     store_tests::check_conflicts(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     store_tests::check_transfers(&mut SqliteStore::open(&Folder::new().file()).unwrap());
     let secrets = NewPrekeys::one_time(DeviceId([1; 32]), DeviceId([2; 32]), 1, &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap().secrets;

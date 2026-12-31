@@ -314,6 +314,17 @@ final class ReceivingTests: AppTestCase {
         XCTAssertEqual(try inFiles(large.lastPathComponent), try Data(contentsOf: large))
         XCTAssertEqual(relay.asked.map { $0.suffix(2) }, ["/1", "/2", "/2"])
 
+        // What comes from another address doesn't count, even if it's right.
+        let moved = try writeRandom("Moved \(tag).pdf", size: 3_000_000)
+        try send(moved)
+        XCTAssertTrue(save(moved).waitForExistence(timeout: 60))
+        relay.startAfresh()
+        relay.redirect(1)
+        save(moved).tap()
+        try waitForDelivery(atMost: 180)
+        XCTAssertEqual(try inFiles(moved.lastPathComponent), try Data(contentsOf: moved))
+        XCTAssertEqual(relay.asked.map { $0.split(separator: "/").last }, ["1", "1?elsewhere", "1"])
+
         // Someone changes a byte, each time.
         let changed = try writeRandom("Changed \(tag).pdf", size: 3_000_000)
         try send(changed)

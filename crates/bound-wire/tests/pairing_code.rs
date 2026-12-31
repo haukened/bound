@@ -211,6 +211,10 @@ fn a_relay_code_is_never_a_pairing_code() {
     assert_eq!(read(&text[..text.len() - 3]), Err(UnreadableCode::Damaged));
     let longest = Invite { relay: format!("https://{}", "a".repeat(MAX_RELAY_ADDRESS_BYTES - 8)), code: [7; 16] };
     assert_eq!(read(&write_relay_code(&longest)), Ok(encode_invite(&longest)));
+    // A code can't send requests elsewhere than its address seems to say.
+    for relay in ["https://relay.example@other.example", "https://relay.example/path", "https://relay.example#", "https://Relay.example"] {
+        assert_eq!(read(&write_relay_code(&Invite { relay: relay.into(), code: [7; 16] })), Err(UnreadableCode::Damaged), "{relay}");
+    }
 }
 
 #[test]

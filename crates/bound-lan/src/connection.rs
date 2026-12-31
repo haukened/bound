@@ -24,7 +24,7 @@ const GREETING_BYTES: usize = 32;
 /// Which side this is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// This device connected, after recognizing a name made with the secret of this number.
+    /// This device connected, after recognizing a name made with the secret at this place in [`Secrets::own`].
     Connecting(usize),
     /// This device connected to another person's, after recognizing a tag made with the nearby key of
     /// this number.
@@ -36,7 +36,7 @@ pub enum Role {
 /// What this side can prove, and accepts as a proof.
 #[derive(Clone, Default)]
 pub struct Secrets {
-    /// The owner's secrets, oldest first.
+    /// The owner's secrets that still count nearby, oldest first.
     pub own: Vec<OwnerSecret>,
     /// Nearby keys. For [`Role::ToPerson`], the ones that people made for this owner. For
     /// [`Role::Listening`], the ones that the owner made for them.

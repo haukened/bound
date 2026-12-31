@@ -7,6 +7,7 @@ use bound_domain::*;
 fn ordinary_names_are_kept() {
     for name in ["My Mac", "Kitchen iPad", "Zoë’s iPhone", "李的手机", "👩‍💻 laptop", "a"] {
         assert_eq!(DeviceName::new(name).unwrap().as_str(), name);
+        assert_eq!(DeviceName::new(name).unwrap().shown(), name);
     }
 }
 
@@ -25,6 +26,12 @@ fn misleading_names_are_refused_or_cleaned() {
     for (name, clean) in cases {
         assert_eq!(DeviceName::new(name), None, "{name:?}");
         assert_eq!(DeviceName::cleaned(name).as_ref().map(DeviceName::as_str), clean, "{name:?}");
+    }
+    // Older versions let these through, so they're only left out where somebody reads them.
+    for (name, shown) in [("Sam\u{200C}", "Sam"), ("Sam\u{2800}", "Sam"), ("S\u{E0061}am", "Sam"), ("\u{2800}", "?")] {
+        assert_eq!(DeviceName::new(name).unwrap().as_str(), name);
+        assert_eq!(DeviceName::new(name).unwrap().shown(), shown, "{name:?}");
+        assert_eq!(DeviceName::cleaned(name).map_or("?".into(), |name| name.shown()), shown, "{name:?}");
     }
     let long = "é".repeat(65);
     assert_eq!(DeviceName::new(&long), None);

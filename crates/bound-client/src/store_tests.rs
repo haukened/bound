@@ -7,8 +7,8 @@ use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Pr
 
 use crate::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, Fate, IdentityStore, LastNote, ListAtRelay, LogHead, NoteSlot, Other,
-    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, Settled,
-    StoreError, Transfer, TransferStore,
+    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo,
+    Settled, StoreError, Transfer, TransferStore,
 };
 
 /// Keeps data only as long as the program runs.
@@ -21,6 +21,7 @@ pub struct MemoryStore(
     Vec<KeptTransfer>,
     KeptPeople,
     KeptAtRelay,
+    BTreeMap<EntryHash, u64>,
 );
 
 #[derive(Clone, Default)]
@@ -69,6 +70,20 @@ impl ContactStore for MemoryStore {
     fn note_contact(&mut self, device: DeviceId, contact: Contact) -> Result<(), StoreError> {
         let head = contact.head.or(self.1.get(&device).and_then(|before| before.head));
         self.1.insert(device, Contact { head, ..contact });
+        Ok(())
+    }
+}
+
+impl RemovalStore for MemoryStore {
+    fn removals_learned(&self) -> Result<Vec<(EntryHash, u64)>, StoreError> {
+        Ok(self.7.iter().map(|(removal, time)| (*removal, *time)).collect())
+    }
+
+    fn note_removals_learned(&mut self, removals: &[(EntryHash, u64)]) -> Result<(), StoreError> {
+        for (removal, time) in removals {
+            let known = self.7.entry(*removal).or_insert(*time);
+            *known = (*known).min(*time);
+        }
         Ok(())
     }
 }
@@ -562,6 +577,17 @@ pub fn check_contacts(store: &mut impl ContactStore) {
     let mut found = store.contacts().unwrap();
     found.sort_by_key(|(device, _)| *device);
     assert_eq!(found, [(one, Contact { time: 300, head: Some(head) }), (two, Contact { time: 100, head: None })]);
+}
+
+/// Runs every check on when removals were learned of, on an empty store.
+pub fn check_removals(store: &mut impl RemovalStore) {
+    let (one, two) = (EntryHash([1; 32]), EntryHash([2; 32]));
+    assert_eq!(store.removals_learned(), Ok(vec![]));
+    store.note_removals_learned(&[(one, 200), (two, 300)]).unwrap();
+    store.note_removals_learned(&[(one, 100), (two, 400)]).unwrap();
+    let mut found = store.removals_learned().unwrap();
+    found.sort();
+    assert_eq!(found, [(one, 100), (two, 300)], "the earlier time stays");
 }
 
 /// Runs every check on an empty store.
