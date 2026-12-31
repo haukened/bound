@@ -32,7 +32,7 @@ It can't read files, their names, or the names of devices and people. It keeps o
 | What Apple needs to notify your iPhone | Until you turn notifications off, or 90 days after Bound last renewed it |
 | Network addresses of requests that it refused | As long as its operator keeps logs |
 
-**Delete my identity** also deletes everything about you at your relay and at those you used before, except lines in its logs. If one can't be reached or is too old, Bound says so. Then ask its operator to remove you. For mine, ask me. Copies can stay in backups for a while.
+**Delete my identity** also deletes everything about you at your relay and at those you used before, except lines in its logs. If one can't be reached or is too old, Bound says so. Then ask its operator to remove you. For mine, ask me. Copies can stay in my relay's backups for up to 12 months. For another relay, ask its operator.
 
 Only leaving a relay doesn't delete your IDs there.
 
