@@ -7,8 +7,6 @@ struct ScanView<Cancel: View>: View {
     let title: String
     /// Where the code is, for VoiceOver.
     let place: String
-    /// What to know before using it.
-    var note: String?
     /// Returns whether to stop.
     let found: (String) -> Bool
     let enterCode: () -> Void
@@ -16,7 +14,6 @@ struct ScanView<Cancel: View>: View {
     var showCode: (() -> Void)?
     @ViewBuilder let cancel: Cancel
     @Environment(\.openURL) private var openURL
-    @Environment(\.dynamicTypeSize) private var textSize
     @State private var allowed: Bool?
 
     var body: some View {
@@ -25,13 +22,12 @@ struct ScanView<Cancel: View>: View {
                 Group {
                     if allowed == true { Camera(found: found) } else { Color.clear }
                 }
-                .frame(height: height)
+                .frame(height: 440)
                 .background(Color(red: 0x2A / 255, green: 0x2F / 255, blue: 0x3D / 255))
                 .clipShape(.rect(cornerRadius: Space.corner))
                 .accessibilityElement()
                 .accessibilityLabel("Camera. Point it at the code \(place).")
             }
-            if let note { Text(note) }
         } buttons: {
             if allowed == false {
                 Button("Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }.buttonStyle(.boundMain)
@@ -45,9 +41,6 @@ struct ScanView<Cancel: View>: View {
         .task(id: allowed) { if allowed == true { await ScannedInTest.useOnce(found) } }
         #endif
     }
-
-    /// Leaves room for the note, which nobody would scroll to.
-    private var height: CGFloat { note == nil ? 440 : textSize.isAccessibilitySize ? 200 : 320 }
 }
 
 #if DEBUG

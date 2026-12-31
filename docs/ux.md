@@ -268,7 +268,6 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 | Result, on both | "Sam added" | **Done**, **Send a file** |
 | Result, if there are others | "Sam added", then "Did they replace one of these?" Only if the name is the same as somebody's | **Keep both**, and **Remove** on the row |
 
-- Until somebody outside the project has reviewed it, the screens with the camera and with the moving code say below it: "Experimental. Nobody outside the project has checked the encryption for sending to people yet."
 - One person shows and the other scans. Either can do either, and one scan is enough for both.
 - Two computers use the 8-digit code, as for devices.
 - "Add a person" shows only codes for a person and accepts only those. The title says which one it is, and the code's prefix and channel make sure of it.

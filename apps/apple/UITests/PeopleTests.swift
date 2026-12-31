@@ -23,9 +23,6 @@ final class PeopleTests: AppTestCase {
         // The other person types what this iPhone shows.
         allowCamera()
         XCTAssertTrue(app.staticTexts["Add a person"].exists)
-        let experimental = app.staticTexts["Experimental. Nobody outside the project has checked the encryption for sending to people yet."]
-        XCTAssertTrue(experimental.exists)
-        XCTAssertLessThanOrEqual(experimental.frame.maxY, app.buttons["Show my code"].frame.minY, "All of it is visible")
         capture("72-scan")
         app.buttons["Show my code"].tap()
         XCTAssertTrue(app.staticTexts["Scan with Bound on their phone"].waitForExistence(timeout: 30))
