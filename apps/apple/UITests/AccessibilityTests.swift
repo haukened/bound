@@ -401,6 +401,24 @@ final class AccessibilityTests: AppTestCase {
         type(wrong.dropLast() + (wrong.last == "0" ? "1" : "0"))
         XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
         audit("warning")
+
+        // Four more, and no typed code is taken any more.
+        for _ in 0..<4 {
+            reach(app.buttons["Start again"]).tap()
+            reach(app.buttons["Cancel"]).tap()
+            XCTAssertTrue(app.buttons["Add a person"].waitForExistence(timeout: 30))
+            app.buttons["Add a person"].tap()
+            let wrong = try sam.showDigitsToPerson()
+            type(wrong.dropLast() + (wrong.last == "0" ? "1" : "0"))
+            XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
+        }
+        reach(app.buttons["Start again"]).tap()
+        reach(app.buttons["Cancel"]).tap()
+        XCTAssertTrue(app.buttons["Add a person"].waitForExistence(timeout: 30))
+        app.buttons["Add a person"].tap()
+        try type(sam.showDigitsToPerson())
+        XCTAssertTrue(app.staticTexts["Not added, too many wrong codes"].waitForExistence(timeout: 30))
+        audit("too-many-codes")
         XCTAssertEqual(problems, [])
     }
 
