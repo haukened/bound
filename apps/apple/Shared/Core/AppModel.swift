@@ -108,7 +108,8 @@ final class AppModel {
         }
         nearby.askTheirRelay = { model?.peopleRelays.hurry($0) }
         nearby.askOwnRelay = { model?.relay.updateTransfers() }
-        peopleRelays.tooLate = { files.problem = Problem(title: "Not cancelled, already received", detail: nil) }
+        let tooLate = { files.problem = Problem(title: "Not cancelled, already received", detail: nil) }
+        (relay.tooLate, peopleRelays.tooLate) = (tooLate, tooLate)
         #if os(iOS)
         SystemUploads.shared.moved = { files.noteLeft($2, of: $0, isSending: $1) }
         #endif
@@ -122,10 +123,21 @@ final class AppModel {
     /// Whether a file's device can be reached now, and how.
     func reach(of file: TransferInfo) -> TransferInfo.Reach {
         if let person = file.person { return reach(of: person, for: file) }
+        if file.isForAny, file.isSending { return reachOfAny(for: file) }
         guard case .ready(let identity) = stage, let (sender, receiver) = identity.ends(of: file) else { return file.isSending ? .away : .removed }
         guard sender.rules.sends, receiver.rules.receives else { return .turnedOff }
         if nearby.devices.contains(file.device) { return .nearby }
         if relay.address != nil, !sender.rules.usesRelay || !receiver.rules.usesRelay { return .onlyNearby }
+        return reachThroughRelay(file)
+    }
+
+    /// Whether any of the owner's other devices can be reached, for a file that each of them can take.
+    private func reachOfAny(for file: TransferInfo) -> TransferInfo.Reach {
+        guard case .ready(let identity) = stage, let rules = identity.devices().first(where: \.isThisDevice)?.rules else { return .away }
+        guard rules.sends else { return .turnedOff }
+        let others = identity.receivers
+        if others.contains(where: { nearby.devices.contains($0.id) && !nearby.tooOldForAny.contains($0.id) }) { return .nearby }
+        if relay.address != nil, !others.isEmpty, !rules.usesRelay || !others.contains(where: \.rules.usesRelay) { return .onlyNearby }
         return reachThroughRelay(file)
     }
 
@@ -134,13 +146,13 @@ final class AppModel {
         // What this device receives has to be on the relay already.
         let canUseRelay = file.isSending ? file.relayCopy != .over : file.relayCopy == .something
         guard relay.address != nil, canUseRelay else { return away }
-        switch (relay.notTaken[file.id], relay.status) {
+        // The core forgets what a relay said once that one was updated.
+        switch (file.isForAny ? file.refusal : relay.notTaken[file.id], relay.status) {
         case (.full, _): return .relayFull
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
         // Only other people's relays say so.
         case (.gone, _): return .gone
-        // Only for a file to any device, which nothing here sends yet.
-        case (.tooOld, _): return away
+        case (.tooOld, _): return .relayTooOld
         case (nil, .online), (nil, .connecting):
             #if os(iOS)
             if relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
@@ -196,7 +208,13 @@ final class AppModel {
     /// What to call whoever sent a file or gets it: a person, or one of the owner's devices.
     func name(of file: TransferInfo) -> String {
         if let person = file.person { return people?.people.first { $0.id == person }?.name ?? "Removed person" }
+        if file.isForAny, file.isSending { return (file.status.isOver ? placeElsewhere(of: file) : nil) ?? Receiver.any.name }
         return if case .ready(let identity) = stage { identity.name(of: file.device) } else { "Removed device" }
+    }
+
+    /// The same after "Sent to" or "Not delivered to".
+    func nameInNotice(of file: TransferInfo) -> String {
+        file.isForAny && file.isSending && (file.elsewhere == nil || !file.status.isOver) ? "any of your devices" : name(of: file)
     }
 
     /// A few words about where a file is.
@@ -204,7 +222,7 @@ final class AppModel {
         file.shownStatus(with: name(of: file), elsewhere: placeElsewhere(of: file), reach: reach(of: file))
     }
 
-    /// What another of the owner's devices does or did with a person's file.
+    /// What another of the owner's devices does or did with a file that both could take.
     func statusElsewhere(of file: TransferInfo) -> String? { file.shownElsewhere(on: placeElsewhere(of: file)) }
 
     private func placeElsewhere(of file: TransferInfo) -> String? {
@@ -294,7 +312,13 @@ final class AppModel {
 
     /// Whether something would stand still if Bound was closed now.
     private var needsTime: Bool {
-        files.isMoving || relay.isBusy || files.isWaitingForRelay && !relay.hasSettled || peopleRelays.isBusy || waitsForTheirRelay
+        files.isMoving || relay.isBusy || files.isWaitingForRelay && !relay.hasSettled || peopleRelays.isBusy || waitsForTheirRelay || waitsForOwnRelay
+    }
+
+    /// Whether the owner's relay has yet to say if it takes files for any device. Until then, iOS doesn't get them.
+    private var waitsForOwnRelay: Bool {
+        guard relay.address != nil, relay.status == .connecting, relay.takesFilesForAny == nil else { return false }
+        return files.all.contains { $0.isForAny && $0.isSending && $0.status == .waiting && $0.relayCopy == .nothing }
     }
 
     /// Whether iOS doesn't have a file yet that could go to somebody's relay. That has to answer first.
@@ -309,6 +333,7 @@ final class AppModel {
 
     /// Before the share sheet goes: iOS carries on with whatever it has by then.
     func handOver() async {
+        for _ in 0..<50 where waitsForOwnRelay { try? await Task.sleep(for: .milliseconds(100)) }
         await relay.handOver()
         peopleRelays.hurry()
         for _ in 0..<50 where waitsForTheirRelay { try? await Task.sleep(for: .milliseconds(100)) }

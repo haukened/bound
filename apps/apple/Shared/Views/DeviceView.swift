@@ -43,6 +43,9 @@ struct DeviceView: View {
             }
             .disabled(!canChange || model.busy)
             if model.nearby.tooOldForPeople.contains(device.id) { Text("Update Bound on \(device.shownName) to get files from people.") }
+            if model.nearby.tooOldForAny.contains(device.id), identity?.canSendToAny() == true {
+                Text("Update Bound on \(device.shownName) to get files for any of your devices.")
+            }
             if !canChange { Text("This \(deviceKind) has limits, so it can't change your devices. Use another one.") }
         } buttons: {
             if let identity, identity.receivers.contains(where: { $0.id == device.id }) { SendButton(identity: identity, receiver: .device(device)) }

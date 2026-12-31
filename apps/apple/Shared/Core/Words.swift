@@ -18,7 +18,7 @@ extension TransferInfo {
     var shownDetails: String { "\(name), \(kind.lowercasedUnlessShort), \(shownSize)" }
     /// It waits for the owner's answer, and can still be had.
     var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over && !isTaken && elsewhere?.state != .saving }
-    /// What another of the owner's devices does or did with a person's file. `device` is what that one is called.
+    /// What another of the owner's devices does or did with a file that both could take. `device` is what that one is called.
     func shownElsewhere(on device: String?) -> String? {
         let place = device ?? "another device"
         return switch (status, elsewhere?.state) {

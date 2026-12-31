@@ -126,7 +126,11 @@ final class FilesModel {
     }
 
     func hasWork(with other: OtherSide) -> Bool {
-        all.contains { $0.otherSide == other && ($0.isSending ? $0.status == .waiting : $0.status == .accepted) }
+        all.contains { file in
+            guard file.isSending else { return file.otherSide == other && file.status == .accepted }
+            let isForOther = if file.isForAny, case .device = other { true } else { file.otherSide == other }
+            return isForOther && file.status == .waiting
+        }
     }
 
     /// What became of a file that should be sent.
@@ -165,7 +169,14 @@ final class FilesModel {
                             progress: Patient()
                         )
                     }
+                case .any where file.folder != nil:
+                    try reading(file.url) {
+                        try transfers.sendFolderToAny(
+                            identity: identity, folder: file.folder!, expiresAt: toSend.expiresAt, now: now(), signer: signer, progress: Patient()
+                        )
+                    }
                 case .person where file.folder != nil: throw BoundError.NotAllowed
+                case .any: try transfers.sendToAny(identity: identity, file: toSend, now: now(), signer: signer, progress: Patient())
                 case .device(let device):
                     try transfers.send(identity: identity, device: device.id, file: toSend, now: now(), signer: signer, progress: Patient())
                 case .person(let person):
@@ -176,14 +187,21 @@ final class FilesModel {
             update()
             return .sent(sent)
         } catch BoundError.NoPrekeys {
-            if case .person = receiver {
+            switch receiver {
+            case .person:
                 isDone = false
                 return .waitsForKeys
+            case .device(let device):
+                problem = .init(
+                    title: "Not sent, \(device.shownName) not nearby",
+                    detail: "Open Bound on \(device.shownName) near this \(deviceKind), then try again."
+                )
+            case .any:
+                problem = .init(
+                    title: "Not sent, no device nearby",
+                    detail: "Open Bound on another of your devices near this \(deviceKind), then try again."
+                )
             }
-            problem = .init(
-                title: "Not sent, \(receiver.name) not nearby",
-                detail: "Open Bound on \(receiver.name) near this \(deviceKind), then try again."
-            )
         } catch BoundError.NotAllowed where receiver.isPerson {
             // Something changed since they were chosen.
             problem = .init(title: "Not sent, sending to \(receiver.name) paused", detail: nil)
@@ -237,18 +255,24 @@ final class FilesModel {
     }
 }
 
-/// Whom a file can go to: one of the owner's devices, or a person, whichever device they use.
+/// Whom a file can go to: one of the owner's devices, whichever of them the owner saves it on, or a person,
+/// whichever device they use.
 enum Receiver: Sendable {
-    case device(DeviceInfo), person(PersonInfo)
+    case any, device(DeviceInfo), person(PersonInfo)
+
+    /// No device or person has this one.
+    static let anyID = Data("any".utf8)
 
     var id: Data {
         switch self {
+        case .any: Self.anyID
         case .device(let device): device.id
         case .person(let person): person.id
         }
     }
     var name: String {
         switch self {
+        case .any: "Any of my devices"
         case .device(let device): device.shownName
         case .person(let person): person.name
         }
@@ -315,6 +339,8 @@ extension TransferInfo {
     /// How its device can be reached now, or why it can't.
     enum Reach: Equatable {
         case nearby, relay, relayOffline, relayFull, away
+        /// The owner's relay doesn't know files for any device.
+        case relayTooOld
         /// The owner keeps one of the two away from the relay.
         case onlyNearby
         /// Wi-Fi is off on this device, and nothing else would do.
@@ -358,9 +384,12 @@ extension TransferInfo {
             case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
             case .tooLarge(nil): "Not sent, too large"
             case .needsWiFi: "Waiting for Wi-Fi"
+            case .relayTooOld: "Not sent, update your relay"
+            case .turnedOff where isForAny: "Not sent, sending is turned off"
             case .turnedOff: "Not sent, turned off for \(name)"
             case .paused: "Not sent, sending paused"
             case .noWiFi: "Not sent, Wi-Fi off"
+            case .away where isForAny, .onlyNearby where isForAny, .removed where isForAny: "Not sent, no device nearby"
             case .away, .onlyNearby, .removed: "Not sent, \(name) not nearby"
             }
         case .waiting where reach == .removed || relayCopy == .over && !isNearby: "No longer available"
@@ -373,7 +402,7 @@ extension TransferInfo {
             case .paused: "Not received, sending paused"
             case .noWiFi: "Not received, Wi-Fi off"
             case .needsWiFi: "Waiting for Wi-Fi"
-            case .away, .onlyNearby, .relayFull, .tooLarge, .removed, .gone, .unknown, .wrongTime: "Not received, \(name) not nearby"
+            case .away, .onlyNearby, .relayFull, .relayTooOld, .tooLarge, .removed, .gone, .unknown, .wrongTime: "Not received, \(name) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"

@@ -58,7 +58,7 @@ final class Notices: NSObject {
         for file in files where known[file.key] != now[file.key] {
             let (before, state) = (known[file.key], now[file.key])
             if file.isSending {
-                guard let before, let title = SentState(file).news(since: before.sent, name: model.name(of: file)) else { continue }
+                guard let before, let title = SentState(file).news(since: before.sent, name: model.nameInNotice(of: file)) else { continue }
                 let content = UNMutableNotificationContent()
                 (content.title, content.body, content.categoryIdentifier) = (title, file.name, NoticeKind.sent.category)
                 if SentState(file).isWorthASound { content.sound = .default }

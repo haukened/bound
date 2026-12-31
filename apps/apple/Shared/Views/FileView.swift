@@ -22,7 +22,7 @@ struct FileView: View {
             FilePicture(path: file.thumbnail, kind: file.kind, size: 160)
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.name).font(.body.weight(.semibold))
-                Text("\(file.isSending ? "To" : "From") \(name)").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+                Text(file.isSending ? "To \(file.isForAny ? "any of my devices" : name)" : "From \(name)").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
             }
             .accessibilityElement(children: .combine)
             if let part = model.files.part(of: file) {
@@ -32,7 +32,10 @@ struct FileView: View {
                         .font(.subheadline).monospacedDigit().foregroundStyle(Color.boundTextSecondary)
                 }
             }
-            if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, name, file.person) { Text(advice) }
+            if file.isForAny, file.status == .delivered, file.elsewhere != nil { Text("Saved on \(name)") }
+            if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, file.isForAny ? "another of your devices" : name, file) {
+                Text(advice)
+            }
             if receiver(of: file) != nil { Text("Choose the \(file.isFolder ? "folder" : "file") again. Bound didn't keep a copy.") }
         } buttons: {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
@@ -59,20 +62,23 @@ struct FileView: View {
     private func receiver(of file: TransferInfo) -> Receiver? {
         guard close == nil, file.isSending, file.needsAnother else { return nil }
         if let person = file.person { return model.receivingPeople.first { $0.id == person && $0.status == .ready }.map(Receiver.person) }
+        if file.isForAny { return identity.canSendToAny() ? .any : nil }
         return identity.receivers.first { $0.id == file.device }.map(Receiver.device)
     }
 
     /// Only where there's something to do.
-    private func advice(_ reach: TransferInfo.Reach, _ name: String, _ person: Data?) -> String? {
-        switch reach {
+    private func advice(_ reach: TransferInfo.Reach, _ name: String, _ file: TransferInfo) -> String? {
+        let person = file.person
+        return switch reach {
         case .away where person != nil: model.nearAdvice("\(name) has no relay.")
         case .onlyNearby where person != nil: model.nearAdvice("The relay is off for this \(deviceKind).")
         case .unknown: "Open Bound near each other."
         case .wrongTime: "Check the date and time on this \(deviceKind)."
-        case .away: "Open Bound on \(name) near this \(deviceKind). It will be sent then."
+        case .away, .relayTooOld: "Open Bound on \(name) near this \(deviceKind). It will be sent then."
         case .noWiFi: "Turn on Wi-Fi. It will be sent when \(name) is nearby."
+        case .onlyNearby where file.isForAny: "The relay is off for some of your devices. Open Bound on \(name) near this \(deviceKind)."
         case .onlyNearby: "The relay is off for one of your devices. Open Bound on \(name) near this \(deviceKind)."
-        case .turnedOff: person == nil ? "Change it in \(name), under Devices." : "Change it on another of your devices."
+        case .turnedOff: person == nil && !file.isForAny ? "Change it in \(name), under Devices." : "Change it on another of your devices."
         case .paused: "Open \(name) in People."
         case .tooLarge: "Send it when \(name) is nearby."
         case .needsWiFi, .nearby, .relay, .relayOffline, .relayFull, .removed, .gone: nil

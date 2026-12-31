@@ -220,6 +220,15 @@ final class OtherDevice {
         return sent
     }
 
+    /// Sends a file to whichever of the owner's other devices it's saved on.
+    func sendToAny(_ file: URL, mediaType: String) throws -> TransferInfo {
+        let now = UInt64(Date.now.timeIntervalSince1970)
+        let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: nil, expiresAt: now + 3600)
+        let sent = try storage.kept.sendToAny(identity: identity!, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient())
+        updateTransfers()
+        return sent
+    }
+
     func send(folder: URL) throws -> TransferInfo {
         let other = identity!.devices().first { !$0.isThisDevice }!
         let now = UInt64(Date.now.timeIntervalSince1970)
@@ -247,13 +256,17 @@ final class OtherDevice {
         let nearby = Nearby(
             storage: storage, changed: { [weak self] in self?.reload() },
             hasWork: { [weak self] other in
-                self?.files.contains { $0.otherSide == other && $0.status == ($0.isSending ? .waiting : .accepted) } == true
+                self?.files.contains { file in
+                    let isForOther = if file.isForAny, file.isSending, case .device = other { true } else { file.otherSide == other }
+                    return isForOther && file.status == (file.isSending ? .waiting : .accepted)
+                } == true
             },
             makeLink: makeLink
         )
         self.nearby = nearby
         nearby.devicesChanged = { [weak self] in self?.updateTransfers() }
         nearby.askTheirRelay = { [weak self] in self?.peopleRelays?.hurry($0) }
+        nearby.askOwnRelay = { [weak self] in self?.relay?.updateTransfers() }
         try load()
         tellOthers()
     }

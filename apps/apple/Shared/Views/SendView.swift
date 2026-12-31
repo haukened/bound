@@ -32,6 +32,7 @@ struct SendView: View {
 
     /// As it is now, unless nothing can be sent there any more.
     private var receiver: Receiver? {
+        if chosen == Receiver.anyID { return identity.canSendToAny() ? .any : nil }
         if let device = identity.receivers.first(where: { $0.id == chosen }) { return .device(device) }
         return model.receivingPeople.first { $0.id == chosen && $0.status == .ready }.map(Receiver.person)
     }
@@ -81,6 +82,9 @@ struct SendView: View {
                 // With nobody else, there's nothing to tell apart.
                 group(people.isEmpty ? nil : "Devices") {
                     Card {
+                        if identity.canSendToAny() {
+                            choiceRow(Receiver.anyID, Receiver.any.name, "Save it on the one you want", symbol: "macbook.and.iphone")
+                        }
                         ForEach(devices, id: \.id) { device in
                             choiceRow(device.id, device.shownName, model.nearby.devices.contains(device.id) ? "Nearby" : nil, symbol: device.symbol)
                         }
