@@ -366,6 +366,10 @@ fn recovery_says_what_is_wrong() {
     let answered = |status, body: &[u8]| Recovery::start(&words, "relay.example").unwrap().answered(status, body).err();
     assert_eq!(answered(503, b"stopping"), Some(RecoveryError::Offline));
     assert_eq!(answered(429, b"too_many"), Some(RecoveryError::Offline));
+    // What a relay from before v0.5 says to everything.
+    assert_eq!(answered(404, b""), Some(RecoveryError::TooOld));
+    assert_eq!(registration_problem(404, b""), Some(RelayProblem::TooOld));
+    assert_eq!(registration_problem(404, b"<html>"), Some(RelayProblem::Refused));
     assert_eq!(answered(200, b"<html>"), Some(RecoveryError::Damaged));
     // A relay that answers with someone else's identity.
     let (_, theirs) = relay.ask(&Recovery::start(&words, "relay.example").unwrap().request(now()).unwrap());

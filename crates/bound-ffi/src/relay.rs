@@ -822,6 +822,10 @@ impl Running {
                         if !core::mem::replace(&mut self.is_connected, true) {
                             steps.insert(0, RelayStep::Connected);
                         }
+                        // The owner leaves this relay, and all is said.
+                        if self.farewell.is_some() {
+                            return Ok(steps);
+                        }
                         steps.extend(self.look_at_people(people)?);
                         steps.extend(self.look(&inbox)?);
                         return Ok(steps);

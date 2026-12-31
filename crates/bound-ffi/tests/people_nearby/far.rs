@@ -740,11 +740,11 @@ fn own_devices_share_people_through_their_relay() {
     let mut kim = somebody("list-kim", 21, "Kim");
     add(&mut mac.app, &mut kim, false);
     let mut at_mac = Visit::home(&mac, &relay);
-    at_mac.run_until(|step| matches!(step, RelayStep::Ask { request } if request.method == "PUT" && request.url.ends_with("/v1/people")));
+    at_mac.run_until(|step| matches!(step, RelayStep::Ask { request } if request.method == "PUT" && request.url.ends_with("/v2/people")));
     sync(&phone, &relay);
     assert!(at_mac.run_for(usize::MAX));
     drop(at_mac);
-    assert!(relay.take_asked().contains(&("Bound-Request PUT /v1/people".into(), 409)));
+    assert!(relay.take_asked().contains(&("Bound-Request PUT /v2/people".into(), 409)));
     sync(&phone, &relay);
     for device in [&phone, &mac] {
         let mut names = names(&device.app);
@@ -843,8 +843,8 @@ fn a_file_from_an_unknown_device_waits_for_its_note() {
     let mac = with_another("unknown-mac", 4, &mut ana);
     mac.send(&sam, "One.txt", b"one").unwrap();
     visit(&mac, &relay);
-    let hide = |_: &RelayRequest, (status, body): Answer| match bound_wire::decode_any_inbox(&body) {
-        Ok((inbox, people, any)) => (status, bound_wire::encode_any_inbox(&inbox, &bound_wire::PeopleInbox { notes: vec![], ..people }, &any)),
+    let hide = |_: &RelayRequest, (status, body): Answer| match bound_wire::decode_inbox(&body) {
+        Ok((inbox, people, any)) => (status, bound_wire::encode_inbox(&inbox, &bound_wire::PeopleInbox { notes: vec![], ..people }, &any)),
         Err(_) => (status, body),
     };
     let mut at_home = Visit::home(&sam, &relay);
@@ -924,17 +924,18 @@ fn a_relay_cannot_bring_anything_back() {
 }
 
 #[test]
-fn a_relay_from_before_people_goes_on_for_own_devices() {
+fn a_relay_that_is_too_old_does_nothing_until_it_is_updated() {
     let mut relay = TestRelay::named("far-old", "sams");
-    relay.is_old = true;
     let [ana, sam] = friends_at("old", None, Some(&relay));
-    let told = sync(&sam, &relay);
-    assert_eq!(told.iter().filter(|step| **step == RelayStep::RelayTooOld).count(), 1);
-    assert!(told.contains(&RelayStep::Connected) && !told.iter().any(|step| matches!(step, RelayStep::Ended { .. })));
-    assert!(relay.take_asked().iter().all(|(asked, _)| !asked.contains("/v1/people") && !asked.contains("/v1/drops")));
+    sync(&sam, &relay);
+    relay.is_old = true;
+    let too_old = [RelayStep::Ended { problem: RelayProblem::TooOld }];
+    assert!(sync(&sam, &relay) == too_old);
     ana.send(&sam, "One.txt", b"one").unwrap();
-    assert!(visit(&ana, &relay) == [RelayStep::Ended { problem: RelayProblem::Refused }]);
-    assert_eq!(ana.statuses(), WAITING);
+    relay.take_asked();
+    assert!(visit(&ana, &relay) == too_old);
+    assert_eq!((ana.statuses(), relay.take_asked().len()), (WAITING.into(), 1));
+    assert!(Visit::away(&ana, &relay).is_none(), "it's left alone for a while");
     // Near each other, all works.
     let mut near = link(&ana, &sam);
     sam.accept();
@@ -944,8 +945,7 @@ fn a_relay_from_before_people_goes_on_for_own_devices() {
     // Sam updates the relay.
     relay.is_old = false;
     ana.send(&sam, "Two.txt", b"two").unwrap();
-    assert!(!sync(&sam, &relay).contains(&RelayStep::RelayTooOld));
-    assert!(Visit::away(&ana, &relay).is_none());
+    assert!(sync(&sam, &relay).contains(&RelayStep::Connected));
     visit_later(&ana, &relay, 11 * 60);
     sync(&sam, &relay);
     assert_eq!(sam.list()[0].status, TransferStatus::Waiting);
@@ -1079,7 +1079,7 @@ fn after_a_recovery_nothing_goes_to_people_until_they_were_looked_through() {
     home.update();
     let asked = relay.take_asked();
     let by_sam: Vec<_> = asked.iter().filter(|(asked, _)| asked.starts_with("Bound-Request ")).collect();
-    assert!(!by_sam.is_empty() && by_sam.iter().all(|(asked, _)| !asked.contains("/v1/drops")), "{by_sam:?}");
+    assert!(!by_sam.is_empty() && by_sam.iter().all(|(asked, _)| !asked.contains("/v2/drops")), "{by_sam:?}");
     is_quiet(&new);
     drop(home);
 

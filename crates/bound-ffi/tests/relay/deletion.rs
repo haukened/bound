@@ -84,7 +84,7 @@ fn a_deletion_works_once_and_can_be_tried_again() {
     assert_eq!(relay.count("identity"), 1);
     assert!(relay.delete(&deletion, 3) == DeletionStep::Gone);
 
-    assert_eq!(deletion.confirmed(vec![0; 64]).err(), Some(BoundError::Finished));
+    assert_eq!(deletion.confirmed(vec![0; 3309]).err(), Some(BoundError::Finished));
     assert_eq!(deletion.confirmed(vec![0; 5]).err(), Some(BoundError::Invalid));
 }
 

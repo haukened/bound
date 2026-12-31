@@ -379,8 +379,7 @@ fn a_farewell_that_fails_is_said_again() {
 
 #[test]
 fn a_relay_without_people_can_still_be_left() {
-    let mut old = TestRelay::named("far-left-old", "old");
-    old.is_old = true;
+    let old = TestRelay::named("far-left-nobody", "old");
     let [_ana, sam] = friends_at("left-old", None, Some(&old));
     sync(&sam, &old);
     move_to(&sam.app, None);

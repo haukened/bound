@@ -13,22 +13,48 @@ pub mod relay;
 use std::sync::Arc;
 
 use bound_ffi::*;
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
-use p256::ecdsa::{SigningKey, signature::Signer};
+use hpke::{Deserializable, Kem, Serializable, kem::MlKem768};
+use ml_dsa::{
+    MlDsa65, SigningKey,
+    signature::{Keypair, Signer},
+};
+use p256::{PublicKey, SecretKey, ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point};
+use shake::{
+    Shake256,
+    digest::{ExtendableOutput, Update, XofReader},
+};
 
-pub fn key(n: u8) -> SigningKey {
-    SigningKey::from_slice(&[n; 32]).unwrap()
+fn key(n: u8) -> SigningKey<MlDsa65> {
+    SigningKey::from_seed(&[n; 32].into())
+}
+/// The public half of a key that signs.
+pub fn signing_key(n: u8) -> Vec<u8> {
+    key(n).verifying_key().encode().to_vec()
+}
+pub fn sign_with(n: u8, bytes: &[u8]) -> Vec<u8> {
+    key(n).sign(bytes).encode().to_vec()
+}
+/// The two private keys that a device has in secure hardware to open what's encrypted for it.
+fn agreement_keys(n: u8) -> (<MlKem768 as Kem>::PrivateKey, SecretKey) {
+    let mut stream = Shake256::default().chain([n; 32]).finalize_xof();
+    let (mut ml_kem, mut p256) = ([0; 64], [0; 32]);
+    stream.read(&mut ml_kem);
+    stream.read(&mut p256);
+    (<MlKem768 as Kem>::PrivateKey::from_bytes(&ml_kem).unwrap(), SecretKey::from_slice(&p256).unwrap())
+}
+fn own_point(key: &SecretKey) -> Vec<u8> {
+    key.public_key().to_sec1_point(false).as_bytes().to_vec()
 }
 pub fn keys(first: u8) -> DeviceKeys {
-    let public = |n| key(n).verifying_key().to_sec1_point(false).as_bytes().to_vec();
-    DeviceKeys { signing: public(first), agreement: public(first + 1), admin: public(first + 2), in_hardware: true }
+    let (ml_kem, p256) = agreement_keys(first + 1);
+    let agreement = [MlKem768::sk_to_pk(&ml_kem).to_bytes().to_vec(), own_point(&p256)].concat();
+    DeviceKeys { signing: signing_key(first), agreement, admin: signing_key(first + 2), in_hardware: true }
 }
 pub fn sign(first: u8, change: &PendingChange) -> Vec<u8> {
     sign_bytes(first, &change.to_sign())
 }
 pub fn sign_bytes(first: u8, bytes: &[u8]) -> Vec<u8> {
-    let signature: p256::ecdsa::Signature = key(first + 2).sign(bytes);
-    signature.to_bytes().to_vec()
+    sign_with(first + 2, bytes)
 }
 pub fn store(test: &str) -> (Arc<BoundStore>, String) {
     let path = std::env::temp_dir().join(format!("bound-ffi-{test}-{}.sqlite", std::process::id()));
@@ -114,8 +140,7 @@ pub fn pair(phone: &mut App, new: &mut App, name: &str) {
 pub struct TestSigner(pub u8);
 impl DeviceSigner for TestSigner {
     fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
-        let signature: p256::ecdsa::Signature = key(self.0).sign(&message);
-        Some(signature.to_bytes().to_vec())
+        Some(sign_with(self.0, &message))
     }
 }
 
@@ -172,19 +197,21 @@ pub fn open_file_key(first_key: u8, prekeys: &[NewPrekeySecrets], key: &SealedFi
 
 /// What only this device's agreement key can open.
 pub fn open_inner(first_key: u8, key: &SealedFileKey) -> Vec<u8> {
-    open_sealed(first_key, (&key.encapsulated_key, &key.ciphertext), b"bound/v1/transfer/device", &key.context).unwrap()
+    open(first_key, SealedFor::FileKey, (&key.encapsulated_key, &key.ciphertext), &key.context).unwrap()
 }
 
 /// A note's key, if one of these is for this device.
 #[allow(dead_code)]
 pub fn open_note_key(first_key: u8, keys: &[SealedNoteKey], context: &[u8]) -> Option<Vec<u8>> {
-    keys.iter().find_map(|key| open_sealed(first_key, (&key.encapsulated_key, &key.ciphertext), b"bound/v1/person/note", context))
+    keys.iter().find_map(|key| open(first_key, SealedFor::NoteKey, (&key.encapsulated_key, &key.ciphertext), context))
 }
 
-fn open_sealed(first_key: u8, (share, ciphertext): (&[u8], &[u8]), info: &[u8], context: &[u8]) -> Option<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
-    let own = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first_key + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(share).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &own, &share, info).unwrap();
-    receiver.open(ciphertext, context).ok()
+/// Does what the platform does: one step with each private key, and the rest is Bound's.
+pub fn open(first_key: u8, purpose: SealedFor, (share, ciphertext): (&[u8], &[u8]), context: &[u8]) -> Option<Vec<u8>> {
+    let (ml_kem, p256) = agreement_keys(first_key + 1);
+    let (for_ml_kem, for_p256) = share.split_at(1088);
+    let first = MlKem768::decap(&ml_kem, None, &<MlKem768 as Kem>::EncappedKey::from_bytes(for_ml_kem).unwrap()).unwrap();
+    let second = diffie_hellman(p256.to_nonzero_scalar(), PublicKey::from_sec1_bytes(for_p256).unwrap().as_affine());
+    let (first, second) = (first.0.to_vec(), second.raw_secret_bytes().to_vec());
+    open_sealed(purpose, share.into(), ciphertext.into(), context.into(), first, second, own_point(&p256))
 }
