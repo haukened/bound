@@ -1,7 +1,8 @@
 //! Opening a channel with a code someone types.
 //!
 //! The showing device sends its session ID. The typing device answers with its share, the showing
-//! device with its own share and a proof that it knows the code, and the typing device with its proof.
+//! device with its own share and a proof that it knows the code, and the typing device with its proof and
+//! its key for the [`crate::Channel`].
 //!
 //! The proofs are HMACs, not just a message that decrypts: one AES-GCM ciphertext can be made to
 //! decrypt under many keys, which would let someone try many codes at once.
@@ -14,7 +15,7 @@ use rand_core::CryptoRng;
 use sha2::Sha256;
 
 use crate::{
-    channel::{Channel, End, Refused},
+    channel::{Channel, First, InsideKey, Refused},
     cpace::{Agreed, Run, Share},
     pairing::{Purpose, SESSION_LASTS, random},
 };
@@ -47,7 +48,7 @@ enum State {
     Taken {
         share: Share,
         answer: Vec<u8>,
-        proof: [u8; 32],
+        proof: Vec<u8>,
     },
     Over,
 }
@@ -131,17 +132,19 @@ impl ShownDigits {
         }
     }
 
-    /// Handles the other device's proof. A wrong one ends the session.
-    pub fn receive_proof(&mut self, proof: &[u8], now: Duration) -> Result<AfterProof, Refused> {
+    /// Handles the other device's proof, with its key. A wrong one ends the session.
+    pub fn receive_proof(&mut self, proof: &[u8], rng: &mut impl CryptoRng, now: Duration) -> Result<AfterProof, Refused> {
         self.end_if_late(now);
         match core::mem::replace(&mut self.state, State::Over) {
             State::Guessed { share, answer, agreed } => {
-                let Ok(proof) = <[u8; 32]>::try_from(proof) else { return Ok(AfterProof::WrongCode) };
-                if agreed.check(&share, &proof).is_err() {
+                let Some((tag, key)) = proof.split_first_chunk::<32>() else { return Ok(AfterProof::WrongCode) };
+                if agreed.check(&share, tag).is_err() {
                     return Ok(AfterProof::WrongCode);
                 }
-                let channel = open(End::Showing, &agreed)?;
-                self.state = State::Taken { share, answer, proof };
+                // The other device knows the code, but somebody may have changed the rest.
+                let first = first(&agreed)?;
+                let Ok(channel) = first.open_key(key).and_then(|key| first.answer(&key, rng)) else { return Ok(AfterProof::WrongCode) };
+                self.state = State::Taken { share, answer, proof: proof.into() };
                 Ok(AfterProof::Joined(channel))
             }
             before => {
@@ -163,6 +166,7 @@ impl ShownDigits {
 pub struct TypedAttempt {
     run: Run,
     share: Share,
+    inside: InsideKey,
 }
 
 impl TypedAttempt {
@@ -170,7 +174,7 @@ impl TypedAttempt {
     /// that shows the code, not this one.
     pub fn start(purpose: Purpose, code: &TypedCode, session: SessionId, rng: &mut impl CryptoRng) -> Result<Self, Refused> {
         let run = Run::start(code.secret(), &context(purpose, code), &session.0, rng)?;
-        Ok(Self { share: *run.share(), run })
+        Ok(Self { share: *run.share(), run, inside: InsideKey::new(rng) })
     }
 
     /// What to send first.
@@ -178,13 +182,16 @@ impl TypedAttempt {
         &self.share
     }
 
-    /// Checks the answer. Returns the channel, and the proof to send before using it.
-    pub fn finish(self, answer: &[u8]) -> Result<(Channel, [u8; 32]), WrongCode> {
+    /// Checks the answer. Returns the channel, and the proof with this device's key to send before
+    /// using it.
+    pub fn finish(self, answer: &[u8]) -> Result<(Channel, Vec<u8>), WrongCode> {
         let (theirs, proof) = answer.split_first_chunk().ok_or(WrongCode)?;
         let agreed = self.run.finish(theirs, true).map_err(|_| WrongCode)?;
         agreed.check(theirs, proof).map_err(|_| WrongCode)?;
-        let channel = open(End::Joining, &agreed).map_err(|_| WrongCode)?;
-        Ok((channel, agreed.proof(&self.share).map_err(|_| WrongCode)?))
+        let first = first(&agreed).map_err(|_| WrongCode)?;
+        let key = first.seal_key(&self.inside).map_err(|_| WrongCode)?;
+        let proof = agreed.proof(&self.share).map_err(|_| WrongCode)?;
+        Ok((first.wait(self.inside), [proof.as_slice(), &key].concat()))
     }
 }
 
@@ -200,7 +207,7 @@ fn context(purpose: Purpose, code: &TypedCode) -> Vec<u8> {
     [purpose.label(), code.public()].concat()
 }
 
-fn open(end: End, agreed: &Agreed) -> Result<Channel, Refused> {
+fn first(agreed: &Agreed) -> Result<First, Refused> {
     let keys = Hkdf::<Sha256>::new(None, &agreed.key);
-    Channel::new(end, |label, out| keys.expand(label, out).map_err(|_| Refused))
+    First::new(|label, out| keys.expand(label, out).map_err(|_| Refused))
 }

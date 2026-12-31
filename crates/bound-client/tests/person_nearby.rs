@@ -90,7 +90,7 @@ fn versions_with_long_tags_find_the_first_120() {
     let is_found = |record: &[Vec<u8>], key: &NearbyKey| {
         use hmac::{Hmac, KeyInit, Mac};
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key.0).unwrap();
-        for part in [&b"bound/v1/person/name"[..], &ANA.0, &(NOW / PERIOD_SECONDS).to_be_bytes(), &nonce] {
+        for part in [&b"bound/v2/person/name"[..], &ANA.0, &(NOW / PERIOD_SECONDS).to_be_bytes(), &nonce] {
             mac.update(part);
         }
         record.iter().any(|entry| entry.chunks(8).any(|tag| tag == &mac.clone().finalize().into_bytes()[..8]))

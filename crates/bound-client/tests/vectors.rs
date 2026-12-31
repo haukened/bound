@@ -10,8 +10,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::*;
-use common::{Counting, check_vectors, device, hex, name, public, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{Counting, check_vectors, device, hex, name, open_sealed, public, sealing, sign};
 use sha2::{Digest, Sha256};
 
 const PHONE: u8 = 1;
@@ -70,7 +69,7 @@ fn send(number: u8, size: u64, file_name: &str, thumbnail: Option<Vec<u8>>) -> S
 }
 
 fn offer(key: &FileKey, preamble: Preamble, manifest: &Manifest, signed_by: u8) -> Offer {
-    let keys = vec![wrap_key(key, &preamble, id(MAC), &public(MAC + 1), &PREKEY.public().unwrap(), &mut Counting(0)).unwrap()];
+    let keys = vec![wrap_key(key, &preamble, id(MAC), &sealing(MAC + 1), &PREKEY.public().unwrap(), &mut Counting(0)).unwrap()];
     let signature = sign(signed_by, &manifest_to_sign(&preamble, &keys, manifest).unwrap());
     Offer { manifest: seal_manifest(key, manifest, &signature).unwrap(), preamble, keys }
 }
@@ -81,12 +80,8 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 /// What the Mac's secure hardware would do.
 fn open_outer(offer: &Offer) -> Option<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
     let sealed = wrapped_for(offer, id(MAC)).unwrap().1;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[MAC + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
-    receiver.open(&sealed[65..], &wrapping_context(offer)).ok()
+    open_sealed(MAC + 1, WRAPPING_INFO, &wrapping_context(offer), sealed)
 }
 
 /// Receives like the Mac. The chunks arrive in this order. Says where it stopped, and why.
@@ -147,8 +142,8 @@ fn transfers_match() {
     let one = &small.chunks;
     let all = encode_offer(&large.offer);
     for (name, offer, chunks, order) in [
-        ("newer version", changed(4, 1, 2), one, vec![0]),
-        ("unknown suite", changed(5, 1, 2), one, vec![0]),
+        ("newer version", changed(4, 2, 3), one, vec![0]),
+        ("unknown suite", changed(5, 2, 3), one, vec![0]),
         ("last byte of the offer missing", encoded[..encoded.len() - 1].to_vec(), one, vec![0]),
         ("manifest shorter than the preamble says", encode_offer(&short), one, vec![0]),
         ("another encoding of the same offer", [&[0x98, 3], &encoded[1..]].concat(), one, vec![0]),
@@ -196,12 +191,8 @@ fn send_to_ana(from: &IdentityLog, by: u8, drop: DropId, signed_by: u8) -> SentT
 }
 
 fn open_outer_by(offer: &Offer, device: u8) -> Option<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
     let sealed = wrapped_for(offer, id(device))?.1;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[device + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
-    receiver.open(&sealed[65..], &wrapping_context(offer)).ok()
+    open_sealed(device + 1, WRAPPING_INFO, &wrapping_context(offer), sealed)
 }
 
 /// Receives like Ana's first device, which gave the drop to the person with this log.
@@ -256,7 +247,7 @@ fn person_cases(own: &Sent) -> Vec<String> {
     let mut passed_on = sent.offer.clone();
     passed_on.preamble.recipient = EntryHash([9; 32]);
     let lock = |keys: &[WrappedKey], preamble: &Preamble| -> Vec<WrappedKey> {
-        let key_of = |device| public(if device == id(ANA) { ANA + 1 } else { ANA + 4 });
+        let key_of = |device| sealing(if device == id(ANA) { ANA + 1 } else { ANA + 4 });
         keys.iter()
             .map(|one| wrap_key(&key, preamble, one.device, &key_of(one.device), &PREKEY.public().unwrap(), &mut Counting(9)).unwrap())
             .collect()
@@ -278,7 +269,7 @@ fn person_cases(own: &Sent) -> Vec<String> {
         cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", known(&person), hex(&offer)));
     }
     // And the other way round.
-    let refused = receive(&encoded, &[], &[]).expect_err("version 2 between own devices");
+    let refused = receive(&encoded, &[], &[]).expect_err("a person's between own devices");
     let name = "between own devices, but for a person";
     cases.push(format!(
         "    {{\"name\": \"{name}\", \"valid\": false, {refused}, \"sender_signing_key\": \"{}\",\n     \"offer\": \"{}\"}}",
@@ -357,7 +348,7 @@ fn any_cases(own: &Sent) -> Vec<String> {
         let mut other = offer.clone();
         other.preamble.sender = sender;
         for one in &mut other.keys {
-            let agreement_key = public(if one.device == id(MAC) { MAC + 1 } else { TABLET + 1 });
+            let agreement_key = sealing(if one.device == id(MAC) { MAC + 1 } else { TABLET + 1 });
             *one = wrap_key(&key, &other.preamble, one.device, &agreement_key, &PREKEY.public().unwrap(), &mut Counting(120)).unwrap();
         }
         other
@@ -366,14 +357,14 @@ fn any_cases(own: &Sent) -> Vec<String> {
     for (name, offer) in [
         ("for any device, but for one", encode_offer(&own.offer)),
         ("for any device, but for a person", for_person),
-        ("for any device, newer version", common::changed(&encoded, 4, 3, 4)),
+        ("for any device, newer version", common::changed(&encoded, 4, 2, 3)),
         ("for any device, signed by another device", encode_offer(&send_to_any(MAC).0)),
         ("for any device, sent by another device than the one that signed", encode_offer(&relabelled(Sender::ForAny(id(TABLET))))),
     ] {
         let refused = receive_as_any(&offer, MAC).expect_err(name);
         cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", keys(MAC), hex(&offer)));
     }
-    // And the other way round: neither as it is, nor with its version changed.
+    // And the other way round: neither as it is, nor with its kind changed.
     let name = "for one device, but for any";
     let refused = receive(&encoded, &[], &[]).expect_err(name);
     cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", keys(MAC), hex(&encoded)));
@@ -430,7 +421,7 @@ fn receipts_match() {
     let good = signed(&delivered, MAC);
     let other = write_receipt(&send(2, 0, "Empty", None).offer, id(MAC), Outcome::Delivered, NOW).0;
     for (name, bytes) in [
-        ("newer version", signed(&changed(1, 1, 2), MAC)),
+        ("newer version", signed(&changed(1, 2, 3), MAC)),
         ("unknown result", signed(&changed(53, 0, 3), MAC)),
         ("delivered with a problem", signed(&changed(54, 0xf6, 1), MAC)),
         ("last byte missing", good[..good.len() - 1].to_vec()),
@@ -456,7 +447,7 @@ fn receipts_match() {
 
 /// Prekeys of the Mac, for the phone.
 fn batch(is_fallback: bool, keys: &[u8]) -> Vec<u8> {
-    let keys = keys.iter().map(|n| public(*n)).collect();
+    let keys = keys.iter().map(|n| sealing(*n)).collect();
     encode_prekeys(&UnsignedPrekeys { device: id(MAC), sender: id(PHONE), time: NOW, is_fallback, keys })
 }
 fn signed_batch(batch: &[u8], by: u8) -> Vec<u8> {
@@ -484,7 +475,7 @@ fn prekeys_match() {
     }
     let good = batch(false, &[40, 41]);
     let mut newer = good.clone();
-    newer[1] = 2;
+    newer[1] = 3;
     let whole = signed_batch(&good, MAC);
     for (name, bytes) in [
         ("newer version", signed_batch(&newer, MAC)),
@@ -529,16 +520,16 @@ fn relay_requests_match() {
         change(&mut bytes);
         (header.0, write_header(&bytes))
     };
-    let newer = |bytes: &mut Vec<u8>| bytes[1] = 2;
+    let newer = |bytes: &mut Vec<u8>| bytes[1] = 3;
     let shorter = |bytes: &mut Vec<u8>| bytes.truncate(bytes.len() - 1);
 
     let invite = Invite { relay: RELAY.into(), code: [6; 16] };
     let registration = RelayRequest::registration(&invite, &log, id(PHONE), NOW, &mut Counting(200));
     let header = ("Bound-Request", registration.header(&sign(PHONE, &registration.to_sign())));
-    let registered = case("registration", header, "POST", "/v1/identities", &registration.body, "ok");
+    let registered = case("registration", header, "POST", "/v2/identities", &registration.body, "ok");
     let mut cases = vec![registered.replacen("{", &format!("{{\"setup_code\": \"{}\",\n     ", write_relay_code(&invite)), 1)];
 
-    let inbox = "/v1/inbox?after=0";
+    let inbox = "/v2/inbox?after=0";
     let mut get = |name: &str, header, path: &str, answer: &str| cases.push(case(name, header, "GET", path, &[], answer));
     let first = ask(RELAY, PHONE, PHONE, "GET", inbox, &[], NOW);
     get("request", first.clone(), inbox, "ok");
@@ -546,7 +537,7 @@ fn relay_requests_match() {
     let other = ask(RELAY, PHONE, PHONE, "GET", inbox, &[], NOW);
     get("newer version", edit(&other, newer), inbox, "malformed");
     get("last byte missing", edit(&other, shorter), inbox, "malformed");
-    get("for another path", other, "/v1/inbox?after=1", "unauthorized");
+    get("for another path", other, "/v2/inbox?after=1", "unauthorized");
     get("signed by another device", ask(RELAY, PHONE, MAC, "GET", inbox, &[], NOW), inbox, "unauthorized");
     get("for another relay", ask("https://other.example", PHONE, PHONE, "GET", inbox, &[], NOW), inbox, "unauthorized");
     get("five minutes ago", ask(RELAY, PHONE, PHONE, "GET", inbox, &[], NOW - 300), inbox, "ok");

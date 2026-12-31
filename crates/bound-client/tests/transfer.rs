@@ -106,7 +106,7 @@ fn headers_have_one_encoding() {
     let bytes = encode_preamble(&preamble);
     assert_eq!(decode_preamble(&bytes), Ok(preamble));
     let mut newer = bytes.clone();
-    newer[1] = 2;
+    newer[1] = 3;
     assert_eq!(decode_preamble(&newer), Err(Malformed::UnknownVersion));
     assert!(decode_preamble(&[bytes.as_slice(), &[0]].concat()).is_err() && decode_preamble(&bytes[..40]).is_err());
 
@@ -116,8 +116,8 @@ fn headers_have_one_encoding() {
 
     let encoded = encode_manifest(&manifest).unwrap();
     assert_eq!(decode_manifest(&encoded), Ok(manifest));
-    let mut padded = write_signed_manifest(&encoded, &Signature([1; 64])).unwrap();
-    assert_eq!(read_signed_manifest(&padded), Ok((encoded.as_slice(), Signature([1; 64]))));
+    let mut padded = write_signed_manifest(&encoded, &Signature::new(&[1; Signature::BYTES]).unwrap()).unwrap();
+    assert_eq!(read_signed_manifest(&padded), Ok((encoded.as_slice(), Signature::new(&[1; Signature::BYTES]).unwrap())));
     *padded.last_mut().unwrap() = 1;
     assert!(read_signed_manifest(&padded).is_err());
 }

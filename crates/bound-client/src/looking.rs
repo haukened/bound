@@ -73,7 +73,7 @@ enum State {
         session: SessionId,
         share: Vec<u8>,
         answer: Vec<u8>,
-        proof: [u8; 32],
+        proof: Vec<u8>,
     },
     Over,
 }
@@ -90,7 +90,7 @@ pub(crate) enum Move {
 
 /// What the one answer showed.
 pub(crate) enum Checked {
-    Right { id: ConnectionId, channel: Channel, proof: [u8; 32] },
+    Right { id: ConnectionId, channel: Channel, proof: Vec<u8> },
     Wrong { id: ConnectionId, others_near: bool },
 }
 
@@ -171,14 +171,14 @@ impl Looking {
 
     /// Whoever's turn it is answers, or somebody whose turn it was. Returns the proof to send again if it's
     /// the right device after a dropped connection.
-    pub(crate) fn answered(&mut self, id: ConnectionId, body: &[u8]) -> Result<Option<[u8; 32]>, Refused> {
+    pub(crate) fn answered(&mut self, id: ConnectionId, body: &[u8]) -> Result<Option<Vec<u8>>, Refused> {
         let link = self.links.iter_mut().find(|link| link.id == id && link.asked && link.answer.is_none()).ok_or(Refused)?;
         match &self.state {
             State::Looking | State::Chosen { .. } => {
                 link.answer = Some(body.into());
                 Ok(None)
             }
-            State::Proved { answer, proof, .. } if answer == body => Ok(Some(*proof)),
+            State::Proved { answer, proof, .. } if answer == body => Ok(Some(proof.clone())),
             State::Proved { .. } | State::Over => Err(Refused),
         }
     }
@@ -264,7 +264,7 @@ impl Looking {
             let others_near = self.devices.iter().any(|device| device.heard && !device.was_checked);
             return Some(Checked::Wrong { id, others_near });
         };
-        self.state = State::Proved { session, share, answer, proof };
+        self.state = State::Proved { session, share, answer, proof: proof.clone() };
         Some(Checked::Right { id, channel, proof })
     }
 }

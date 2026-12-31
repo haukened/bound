@@ -51,7 +51,7 @@ fn two_people_add_each_other() {
         let details = sam.details(ana_id).unwrap();
         assert_eq!((details.name.as_str(), details.their_fallbacks.len()), ("Ana", 1));
         let people = ana.people();
-        let fallback = Prekey(details.their_fallbacks[0].fallback.key);
+        let fallback = Prekey(details.their_fallbacks[0].fallback.key.clone());
         let sealed = ana.store.person_prekey(sam_id, fallback.id()).unwrap().unwrap();
         assert_eq!(people.open_prekey(sam_id, &sealed).unwrap().public().unwrap(), fallback);
         assert_eq!(sealed.sender, None);
@@ -227,7 +227,7 @@ fn a_proof_from_another_session_is_worth_nothing() {
     let log = signed.clone();
     kim.sign = Arc::new(move |bytes| {
         log.lock().unwrap().push(sign(21, bytes));
-        log.lock().unwrap().last().copied()
+        log.lock().unwrap().last().cloned()
     });
     let mut world = World::new(sam(), kim, false);
     world.connect();
@@ -235,8 +235,8 @@ fn a_proof_from_another_session_is_worth_nothing() {
     world.assert_added();
 
     // The proof is the first thing that Kim's phone signs in a session.
-    let proof = signed.lock().unwrap()[0];
-    let mut world = World::new(sam(), liar(&kims, 21, Arc::new(move |_| Some(proof))), false);
+    let proof = signed.lock().unwrap()[0].clone();
+    let mut world = World::new(sam(), liar(&kims, 21, Arc::new(move |_| Some(proof.clone()))), false);
     world.connect();
     world.run();
     assert_eq!(world.seen[0], ["hide", "Failed"]);

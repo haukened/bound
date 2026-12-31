@@ -6,8 +6,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::encode_preamble;
-use common::{public, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{open_sealed, public, rng, sealing, sign};
 
 const MAC: u8 = 4;
 
@@ -27,11 +26,7 @@ fn preamble() -> Preamble {
 }
 /// What the Mac's secure hardware would do.
 fn open_outer(sealed: &[u8], preamble: &Preamble, key: u8) -> Option<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[key; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
-    receiver.open(&sealed[65..], &encode_preamble(preamble)).ok()
+    open_sealed(key, WRAPPING_INFO, &encode_preamble(preamble), sealed)
 }
 
 #[test]
@@ -58,8 +53,8 @@ fn opening_a_file_key_takes_the_hardware_key_and_the_prekey() {
     let secrets = NewPrekeys::one_time(id(MAC), id(1), 100, &mut rng()).unwrap().secrets;
     let (file_key, preamble) = (FileKey::new(&mut rng()), preamble());
     let prekey = secrets[0].public().unwrap();
-    let wrapped = wrap_key(&file_key, &preamble, id(MAC), &public(MAC + 1), &prekey, &mut rng()).unwrap();
-    assert_eq!((wrapped.device, wrapped.prekey, wrapped.sealed.len()), (id(MAC), prekey.id(), 194));
+    let wrapped = wrap_key(&file_key, &preamble, id(MAC), &sealing(MAC + 1), &prekey, &mut rng()).unwrap();
+    assert_eq!((wrapped.device, wrapped.prekey, wrapped.sealed.len()), (id(MAC), prekey.id(), 2370));
 
     let inner = open_outer(&wrapped.sealed, &preamble, MAC + 1).unwrap();
     assert_eq!(unwrap_key(&inner, &preamble, &secrets[0]), Ok(file_key));

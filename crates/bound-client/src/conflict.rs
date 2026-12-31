@@ -43,7 +43,7 @@ fn signed_instead(entry: &Entry, recovery: &RecoveryKey) -> Result<Entry, Refuse
     let mut signatures = vec![Signed { by: Signer::Recovery, signature: recovery.sign(entry.signed_bytes())? }];
     // A new device also signed that it wants to join.
     if let Change::Enroll { device, .. } = &entry.content().change {
-        signatures.extend(entry.signatures().iter().filter(|signed| signed.by == Signer::Device(device.id())));
+        signatures.extend(entry.signatures().iter().filter(|signed| signed.by == Signer::Device(device.id())).cloned());
     }
     Ok(UnsignedEntry::new(entry.content().clone()).with_signatures(signatures))
 }

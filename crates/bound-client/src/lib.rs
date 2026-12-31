@@ -13,7 +13,7 @@ mod discovery;
 mod enrollment;
 mod envelope;
 mod file_names;
-pub mod hybrid;
+mod hybrid;
 mod identity;
 mod looking;
 mod notes;
@@ -28,6 +28,7 @@ mod relay;
 mod secrets;
 mod sending;
 mod session;
+mod software_key;
 mod store;
 #[cfg(feature = "store-tests")]
 pub mod store_tests;
@@ -52,6 +53,7 @@ pub use discovery::{Advertisement, Greeting, MAX_RECORDS, MAX_TAG_ENTRIES, PERIO
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use envelope::Envelope;
 pub use file_names::{numbered_file_name, safe_file_name};
+pub use hybrid::{Halves, ML_KEM_SHARE_BYTES, P256_SHARE_BYTES, Sealed, open_with_halves, seal_to, shares};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
@@ -71,7 +73,7 @@ pub use relay::{
     Deletion, LogAtRelay, LogFromRelay, MergedLog, PartToFetch, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay,
     prekeys_path, push_path, read_relay_address, recovery_request, relay_address, transfer_path, whole_log,
 };
-pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
+pub use secrets::{SECRETS_INFO, discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use sending::{CannotSend, FileInfo, Sealing, any_receivers};
 pub use session::{Carrier, ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{

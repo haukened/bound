@@ -12,8 +12,8 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `identity-secrets.json` | Recovery words to keys, keys from an owner secret, sealed names and relay, and a secret sealed for a device's agreement key |
 | `enrollment.json` | Messages for adding a device |
 | `pairing-code.json` | QR codes |
-| `pairing-channel.json` | The channel after a QR code. `binding` is only for people |
-| `typed-code.json` | The channel after a typed code. `binding` is only for people |
+| `pairing-channel.json` | The channel after a QR code. `first_message` has the sealed `ml_kem_private_key`'s public half, and `answer` is message 0 of the side that shows the code. `binding` is only for people |
+| `typed-code.json` | The channel after a typed code. `proof` goes on with the sealed public half of `ml_kem_private_key`, and `ml_kem_answer` is message 0 of the side that shows the code. `binding` is only for people |
 | `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
 | `person-note.json` | A drop's ID, fallbacks, notes and sealed notes. See below |
 | `person-list.json` | The list of people. See below |
@@ -27,7 +27,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
 | `relay.json` | See below |
 
-**Randomness.** Signatures and HPKE use random numbers, so another implementation doesn't get the same bytes when it signs or seals. It must accept or open these. Where a private key is given, use it to open what was sealed. The keys here are for tests only.
+**Randomness.** Signatures and HPKE use random numbers, so another implementation doesn't get the same bytes when it signs or seals. It must accept or open these. Where a private key is given, use it to open what was sealed. An `agreement_private_key` or `prekey_private_key` is the seed of an MLKEM768-P256 key, 32 bytes, and an `ml_kem_private_key` that of an ML-KEM-768 key, 64 bytes. The keys here are for tests only.
 
 ## Transfers
 
@@ -38,9 +38,9 @@ Byte `i` of each file is `i` modulo 251.
 3. Open the manifest, check its signature with `sender_signing_key`, and compare its fields.
 4. Encrypt the file with `file_key`. `chunk_hashes` has the SHA-256 of each encrypted chunk with its tag. If there's only one, `payload` is the chunk itself.
 
-A case called "for a person" is a file from another person, with version 2. It has the same steps, with these differences. `recipient` is the reader's identity, and `drop` is the one that it gave to the person whose log is `sender_log`. The signature is by `sender_device`, which must be active in that log. It's named in the manifest, after that person's identity.
+A case called "for a person" is a file from another person, of kind 1. It has the same steps, with these differences. `recipient` is the reader's identity, and `drop` is the one that it gave to the person whose log is `sender_log`. The signature is by `sender_device`, which must be active in that log. It's named in the manifest, after that person's identity.
 
-A case that starts with "for any device" is for whichever of the owner's other devices takes it, with version 3. The steps are the same, and each device has its own keys for the same `offer`. Decode it as that version, as only a reader that expects one is meant to accept it. The same goes for "for one device" and "for a person".
+A case that starts with "for any device" is for whichever of the owner's other devices takes it, of kind 2. The steps are the same, and each device has its own keys for the same `offer`. Decode it as that kind, as only a reader that expects one is meant to accept it. The same goes for "for one device" and "for a person".
 
 In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arrive, in this order. `refused_at` is the step that must fail: `offer`, `wrapped key`, `manifest` or `chunks`. A file that ends early fails at `chunks`.
 

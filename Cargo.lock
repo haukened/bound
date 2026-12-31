@@ -272,8 +272,10 @@ dependencies = [
  "hkdf",
  "hmac",
  "hpke",
+ "ml-dsa",
  "p256",
  "rand_core",
+ "serde_json",
  "sha2",
  "sha3 0.11.0",
 ]
@@ -341,7 +343,7 @@ dependencies = [
  "h2",
  "ipnet",
  "jiff",
- "p256",
+ "ml-dsa",
  "qrcode",
  "ring",
  "rusqlite",
@@ -361,7 +363,7 @@ version = "0.1.0"
 dependencies = [
  "bound-domain",
  "bound-wire",
- "p256",
+ "ml-dsa",
  "sha2",
 ]
 
@@ -383,7 +385,7 @@ version = "0.1.0"
 dependencies = [
  "bound-domain",
  "minicbor",
- "p256",
+ "ml-dsa",
 ]
 
 [[package]]

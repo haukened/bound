@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::*;
-use common::{Counting, case, changed, check_vectors, id, list, log_of, public, quoted, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{Counting, case, changed, check_vectors, id, list, log_of, open_sealed, public, quoted, rng, sign};
 
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
@@ -42,12 +41,8 @@ fn send(log: &IdentityLog, to: &[u8]) -> (Offer, Vec<u8>) {
 }
 /// Opens the offer with a device's own keys. Its agreement key is the one after its signing key.
 fn open(log: &IdentityLog, offer: &Offer, device: u8) -> Option<Opened> {
-    type Kem = DhP256HkdfSha256;
     let (_, sealed) = wrapped_for(offer, id(device))?;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[device + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
-    let inner = receiver.open(&sealed[65..], &wrapping_context(offer)).ok()?;
+    let inner = open_sealed(device + 1, WRAPPING_INFO, &wrapping_context(offer), sealed)?;
     Opened::new(log, offer, &inner, &prekey(device)).ok()
 }
 fn devices(offer: &Offer) -> Vec<DeviceId> {
@@ -118,20 +113,20 @@ fn devices_that_come_or_go_later_do_not_get_it() {
 }
 
 #[test]
-fn the_version_says_so_and_not_the_number_of_keys() {
+fn the_kind_says_so_and_not_the_number_of_keys() {
     let log = owner();
     let offer = send(&log, &[MAC]).0;
     assert_eq!(offer.keys.len(), 1);
     assert_eq!(offer.preamble.sender, Sender::ForAny(id(PHONE)));
     let bytes = encode_offer(&offer);
     assert_eq!(decode_offer_for_any(&bytes), Ok(offer.clone()));
-    assert_eq!(decode_offer(&bytes), Err(Malformed::UnknownVersion));
-    assert_eq!(decode_person_offer(&bytes), Err(Malformed::UnknownVersion));
+    assert_eq!(decode_offer(&bytes), Err(Malformed::Invalid));
+    assert_eq!(decode_person_offer(&bytes), Err(Malformed::Invalid));
 
     // Whoever can open it can lock its key again as if it were for one device, but can't sign that.
     let mut as_own = offer;
     as_own.preamble.sender = id(PHONE).into();
-    assert_eq!(decode_offer_for_any(&encode_offer(&as_own)), Err(Malformed::UnknownVersion));
+    assert_eq!(decode_offer_for_any(&encode_offer(&as_own)), Err(Malformed::Invalid));
     assert!(open(&log, &as_own, MAC).is_none());
 }
 

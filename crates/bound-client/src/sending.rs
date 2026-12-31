@@ -2,7 +2,7 @@
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 use bound_domain::{
-    DeviceId, DropId, EntryHash, IdentityLog, Manifest, PART_BYTES, Preamble, PublicKey, Sender, SentBy, Signature, TransferId, encrypted_bytes,
+    DeviceId, DropId, EntryHash, IdentityLog, Manifest, PART_BYTES, Preamble, SealingKey, Sender, SentBy, Signature, TransferId, encrypted_bytes,
 };
 use bound_wire::Offer;
 use rand_core::CryptoRng;
@@ -120,7 +120,7 @@ impl Sealing {
     fn start(
         (sender, by): (Sender, Option<SentBy>),
         recipient: EntryHash,
-        to: &[(DeviceId, &PublicKey, &Prekey)],
+        to: &[(DeviceId, &SealingKey, &Prekey)],
         file: FileInfo,
         expires_at: u64,
         rng: &mut impl CryptoRng,
@@ -206,7 +206,7 @@ pub fn any_receivers(log: &IdentityLog, me: DeviceId) -> impl Iterator<Item = De
 
 /// The receiver's agreement key, if both devices belong to the owner and the policy lets one send
 /// to the other. Both sides check this, each time.
-pub(crate) fn may_transfer(log: &IdentityLog, from: DeviceId, to: DeviceId) -> Option<&PublicKey> {
+pub(crate) fn may_transfer(log: &IdentityLog, from: DeviceId, to: DeviceId) -> Option<&SealingKey> {
     let (sender, receiver) = (log.active(&from)?, log.active(&to)?);
     (from != to && sender.policy.may_send && receiver.policy.may_receive).then_some(&receiver.device.agreement_key)
 }

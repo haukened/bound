@@ -13,7 +13,7 @@ const NOW: u64 = 1_800_000_000;
 const RELAY: &str = "https://relay.example";
 
 fn key() -> DropKey {
-    DropKey::new(&DropSeed([31; 32])).unwrap()
+    DropKey::new(&DropSeed([31; 32]))
 }
 fn status(notes: u8) -> DropStatus {
     let notes = (0..notes).map(|n| (NoteSlot([n; 16]), u64::from(n) + 5)).collect();
@@ -45,7 +45,7 @@ fn a_request_with_a_drops_key_is_for_one_relay_and_path() {
     let request = DropRequest::new(RELAY, &key(), ("GET", path.clone(), Vec::new()), NOW, &mut rng()).unwrap();
     assert_eq!(check(&request, RELAY, &path).unwrap().time, NOW);
     assert!(check(&request, "https://other.example", &path).is_none() && check(&request, RELAY, &format!("{path}?after=1")).is_none());
-    let other = DropKey::new(&DropSeed([32; 32])).unwrap();
+    let other = DropKey::new(&DropSeed([32; 32]));
     assert!(check(&DropRequest::new(RELAY, &other, ("GET", path.clone(), Vec::new()), NOW, &mut rng()).unwrap(), RELAY, &path).is_none());
     // One device's header can't be used as a drop's, or the other way round.
     assert!(decode_caller(&read_header(&request.header).unwrap()).is_err());
@@ -133,9 +133,9 @@ fn relay_vectors_match() {
         ];
         cases.push(case(name, None, &fields));
         assert!(check(&request, RELAY, &path).is_some());
-        assert!(check(&request, RELAY, "/v1/people").is_none());
+        assert!(check(&request, RELAY, "/v2/people").is_none());
         let mut fields = fields;
-        fields[3].1 = "\"/v1/people\"".into();
+        fields[3].1 = "\"/v2/people\"".into();
         cases.push(case(&format!("{name}, but on another path"), Some("Refused".into()), &fields));
     }
 
@@ -153,7 +153,7 @@ fn relay_vectors_match() {
     let decoded = read_header(&header).unwrap();
     let (uploaded, signature) = decode_person_part(&decoded).unwrap();
     assert!(is_signed_by(&key().public().unwrap(), &part_to_sign(&uploaded), &signature));
-    assert_eq!(decode_upload_part(&decoded).map(|_| ()), Err(Malformed::UnknownVersion));
+    assert_eq!(decode_upload_part(&decoded).map(|_| ()), Err(Malformed::Invalid));
     let part_fields = [
         ("what", "\"part\"".to_owned()),
         ("path", format!("\"{}\"", part.path())),
@@ -208,7 +208,7 @@ fn relay_vectors_match() {
 
     let no_list = encode_people_update(&PeopleUpdate { previous: None, list: Vec::new() });
     refused(&mut cases, "an empty list", "people update", &no_list, decode_people_update(&no_list), Malformed::Invalid);
-    let newer = changed(&no_list, 1, 1, 2);
+    let newer = changed(&no_list, 1, 2, 3);
     refused(&mut cases, "a newer version", "people update", &newer, decode_people_update(&newer), Malformed::UnknownVersion);
     let not_a_key = changed(&new_drop, 4, new_drop[4], 5);
     refused(&mut cases, "not a key", "new drop", &not_a_key, decode_new_drop(&not_a_key), Malformed::Invalid);
@@ -239,7 +239,7 @@ fn lan_vectors_match() {
     only_whole(&taken, decode_taken);
     cases.push(body("taken", "12", &taken, &[("transfer", quoted(&[1; 16]))]));
 
-    let note = encode_signed_note(b"contents", &Signature([2; 64]));
+    let note = encode_signed_note(b"contents", &Signature::new(&[2; Signature::BYTES]).unwrap());
     only_whole(&note, |bytes| decode_signed_note(bytes).map(|_| ()));
     cases.push(body("a note", "13", &note, &[("contents", quoted(b"contents")), ("signature", quoted(&[2; 64]))]));
 

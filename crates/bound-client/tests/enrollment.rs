@@ -251,10 +251,12 @@ fn a_scan_ends_with_both_devices_in_the_log() {
     assert_eq!(code.role, Role::New);
 
     let mut phone = Approval::new(phone_id());
-    let (mut phones_end, first) = join_device(&code, &Approval::hello(name("My iPhone")), &mut rng()).unwrap();
-    let Ok(Connected::Joined { channel: mut macs_end, hello }) = shown.receive_first(&first, at(1)) else { panic!() };
+    let (mut phones_end, first) = join_device(&code, &mut rng()).unwrap();
+    let Ok(Connected::Joined(mut macs_end)) = shown.receive_first(&first, &mut rng(), at(1)) else { panic!() };
+    assert_eq!(phones_end.open(&macs_end.sent()[0]), Ok(None));
 
     let mut mac = Joining::new(device(4), true);
+    let hello = send(&mut phones_end, &mut macs_end, &Approval::hello(name("My iPhone")));
     assert_eq!(mac.receive(&hello), Ok(JoiningStep::Ask(name("My iPhone"))));
     let macs_hello = send(&mut macs_end, &mut phones_end, &mac.hello(name("My Mac")));
     phone.receive(&macs_hello, &log).unwrap();

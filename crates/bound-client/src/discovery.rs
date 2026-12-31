@@ -89,7 +89,7 @@ pub fn recognize_person(name: &str, entries: &[Vec<u8>], people: &[(EntryHash, N
 }
 
 fn person_tag(key: &NearbyKey, advertiser: EntryHash, period: u64, nonce: &[u8; NONCE]) -> Result<[u8; PERSON_TAG], Refused> {
-    let mac = mac(&key.0, &[b"bound/v1/person/name", &advertiser.0, &period.to_be_bytes(), nonce])?;
+    let mac = mac(&key.0, &[b"bound/v2/person/name", &advertiser.0, &period.to_be_bytes(), nonce])?;
     mac.finalize().into_bytes().first_chunk().copied().ok_or(Refused)
 }
 
@@ -116,13 +116,13 @@ pub fn recognize(name: &str, secrets: &[OwnerSecret], now: u64) -> Option<usize>
 }
 
 fn tag(secret: &OwnerSecret, period: u64, nonce: &[u8; NONCE]) -> Result<Hmac<Sha256>, Refused> {
-    mac(&discovery_key(secret)?, &[b"bound/v1/discovery/name", &period.to_be_bytes(), nonce])
+    mac(&discovery_key(secret)?, &[b"bound/v2/discovery/name", &period.to_be_bytes(), nonce])
 }
 
-const OWN: [&[u8]; 2] = [b"bound/v1/lan/connecting", b"bound/v1/lan/listening"];
-const PERSON: [&[u8]; 2] = [b"bound/v1/person/connecting", b"bound/v1/person/listening"];
-const OWN_KEYS: [&[u8]; 2] = [b"bound/v1/lan/connecting/key", b"bound/v1/lan/listening/key"];
-const PERSON_KEYS: [&[u8]; 2] = [b"bound/v1/person/connecting/key", b"bound/v1/person/listening/key"];
+const OWN: [&[u8]; 2] = [b"bound/v2/lan/connecting", b"bound/v2/lan/listening"];
+const PERSON: [&[u8]; 2] = [b"bound/v2/person/connecting", b"bound/v2/person/listening"];
+const OWN_KEYS: [&[u8]; 2] = [b"bound/v2/lan/connecting/key", b"bound/v2/lan/listening/key"];
+const PERSON_KEYS: [&[u8]; 2] = [b"bound/v2/person/connecting/key", b"bound/v2/person/listening/key"];
 
 /// The end of a nonce from a device that puts TLS in an [`Envelope`]. Versions before 0.3 see only a
 /// random nonce. The proofs cover it, so nobody in between can take it away.

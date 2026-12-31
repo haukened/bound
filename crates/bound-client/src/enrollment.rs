@@ -76,7 +76,7 @@ impl Approval {
             }
             (ApprovalState::Offered(entry, own), Message::Accepted(signature)) => {
                 let Change::Enroll { device, .. } = &entry.content().change else { return Err(Failed) };
-                let entry = with_both(&entry, (self.me, own), (device.id(), signature));
+                let entry = with_both(&entry, (self.me, own.clone()), (device.id(), signature));
                 let mut log = log.clone();
                 log.append(entry).map_err(|_| Failed)?;
                 self.state = ApprovalState::Added(own);
@@ -129,7 +129,7 @@ impl Approval {
     /// The message to send after saving the log. `secrets` are all the owner's, oldest first.
     pub fn welcome(&self, secrets: Vec<OwnerSecret>) -> Result<Vec<u8>, Failed> {
         match self.state {
-            ApprovalState::Added(own) if !secrets.is_empty() => Ok(encode_enrollment(&Message::Welcome(own, secrets))),
+            ApprovalState::Added(ref own) if !secrets.is_empty() => Ok(encode_enrollment(&Message::Welcome(own.clone(), secrets))),
             _ => Err(Failed),
         }
     }
@@ -256,7 +256,7 @@ impl Joining {
         if !is_signed_by(&self.me.admin_key, entry.signed_bytes(), &signature) {
             return Err(Failed);
         }
-        self.state = JoiningState::AwaitingWelcome(log, entry, signature);
+        self.state = JoiningState::AwaitingWelcome(log, entry, signature.clone());
         Ok(encode_enrollment(&Message::Accepted(signature)))
     }
 

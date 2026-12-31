@@ -6,7 +6,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
 };
 use bound_domain::{
-    CHUNK_BYTES, CHUNK_OVERHEAD, DeviceId, DropId, EntryHash, IdentityLog, Manifest, Preamble, PublicKey, Sender, SentBy, Signature, WrappedKey,
+    CHUNK_BYTES, CHUNK_OVERHEAD, DeviceId, DropId, EntryHash, IdentityLog, Manifest, Preamble, Sender, SentBy, Signature, VerifyingKey, WrappedKey,
     chunks, encrypted_bytes, is_signed_by,
 };
 use bound_wire::{
@@ -19,12 +19,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{channel::Refused, pairing::random};
 
-/// The label of the manifest's key, and of its signature between own devices.
-const MANIFEST: &[u8] = b"bound/v1/transfer/manifest";
-/// The label of the signature for another person.
-const PERSON_MANIFEST: &[u8] = b"bound/v2/transfer/manifest";
-/// The label of the signature for any own device.
-const ANY_MANIFEST: &[u8] = b"bound/v3/transfer/manifest";
+/// The label of the manifest's key and of its signature. The preamble, which is signed as well, says who it's for.
+const MANIFEST: &[u8] = b"bound/v2/transfer/manifest";
 
 /// Opens one transfer's file and manifest. New for every transfer, which is why nonces can count.
 #[derive(Clone, PartialEq, Eq)]
@@ -59,7 +55,7 @@ impl Payload {
     /// For a file of this size.
     pub fn new(key: &FileKey, size: u64) -> Result<Self, Refused> {
         encrypted_bytes(size).ok_or(Refused)?;
-        Ok(Self { cipher: Box::new(key.cipher(b"bound/v1/transfer/payload")?), size })
+        Ok(Self { cipher: Box::new(key.cipher(b"bound/v2/transfer/payload")?), size })
     }
 
     /// How many chunks there are.
@@ -136,7 +132,7 @@ pub(crate) fn seal_by(key: &FileKey, manifest: &Manifest, by: Option<&SentBy>, s
 }
 
 /// Decrypts the manifest, and checks that this sender made it for this transfer.
-pub fn open_manifest(key: &FileKey, preamble: &Preamble, keys: &[WrappedKey], sender: &PublicKey, sealed: &[u8]) -> Result<Manifest, Refused> {
+pub fn open_manifest(key: &FileKey, preamble: &Preamble, keys: &[WrappedKey], sender: &VerifyingKey, sealed: &[u8]) -> Result<Manifest, Refused> {
     if preamble.sender.device() != Some(DeviceId::of(sender)) {
         return Err(Refused);
     }
@@ -188,12 +184,7 @@ fn fitting(preamble: &Preamble, manifest: Manifest) -> Result<Manifest, Refused>
 }
 
 fn signed_part(preamble: &Preamble, keys: &[WrappedKey], encoded: &[u8]) -> Vec<u8> {
-    let label = match preamble.sender {
-        Sender::Device(_) => MANIFEST,
-        Sender::Drop(_) => PERSON_MANIFEST,
-        Sender::ForAny(_) => ANY_MANIFEST,
-    };
-    [label, &header_hash(preamble, keys), encoded].concat()
+    [MANIFEST, &header_hash(preamble, keys), encoded].concat()
 }
 
 /// Each part says where it ends, so joining them can't be ambiguous.

@@ -37,7 +37,7 @@ pub fn check_person(
     device: DeviceId,
     signature: &Signature,
 ) -> Result<(), Refused> {
-    let key = log.active(&device).filter(|_| log.id() != me).ok_or(Refused)?.device.signing_key;
+    let key = log.active(&device).filter(|_| log.id() != me).ok_or(Refused)?.device.signing_key.clone();
     let signed = proof(channel, !showed_code, (log.id(), device), me);
     if is_signed_by(&key, &signed, signature) { Ok(()) } else { Err(Refused) }
 }

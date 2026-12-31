@@ -22,7 +22,7 @@ fn the_memory_store_keeps_the_rules() {
     check_transfers(&mut MemoryStore::default());
     let secrets = NewPrekeys::one_time(DeviceId([1; 32]), DeviceId([2; 32]), 1, &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap().secrets;
     let prekeys: Vec<_> = secrets.iter().take(5).map(|secret| secret.public().unwrap()).collect();
-    check_people(&mut MemoryStore::default(), prekeys[0]);
+    check_people(&mut MemoryStore::default(), prekeys[0].clone());
     check_prekeys(&mut MemoryStore::default(), prekeys.as_slice().try_into().unwrap());
 }
 

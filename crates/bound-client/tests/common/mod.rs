@@ -6,11 +6,16 @@ pub mod owners;
 
 use core::time::Duration;
 
-use bound_client::{NewIdentity, remove_device};
+use bound_client::{ML_KEM_SHARE_BYTES, NewIdentity, P256_SHARE_BYTES, PrekeySecret, remove_device};
 use bound_domain::*;
 use bound_wire::UnsignedEntry;
-use p256::ecdsa::{SigningKey, signature::Signer as _};
+use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::MlKem768P256, setup_receiver};
+use ml_dsa::{
+    MlDsa65, SigningKey,
+    signature::{Keypair as _, Signer as _},
+};
 use rand_core::UnwrapErr;
+use std::sync::OnceLock;
 
 pub fn rng() -> UnwrapErr<getrandom::SysRng> {
     UnwrapErr(getrandom::SysRng)
@@ -45,7 +50,7 @@ impl rand_core::TryCryptoRng for Counting {}
 
 /// Compares with the file other implementations test against, or writes it if BOUND_WRITE_VECTORS is set.
 pub fn check_vectors(format: &str, cases: &[String]) {
-    let json = format!("{{\n  \"format\": \"{format}\",\n  \"version\": 1,\n  \"cases\": [\n{}\n  ]\n}}\n", cases.join(",\n"));
+    let json = format!("{{\n  \"format\": \"{format}\",\n  \"version\": 2,\n  \"cases\": [\n{}\n  ]\n}}\n", cases.join(",\n"));
     let path = format!("{}/../../test-vectors/{format}.json", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("BOUND_WRITE_VECTORS").is_some() {
         std::fs::write(&path, &json).unwrap();
@@ -53,15 +58,28 @@ pub fn check_vectors(format: &str, cases: &[String]) {
     assert_eq!(std::fs::read_to_string(path).unwrap(), json);
 }
 
-pub fn key(n: u8) -> SigningKey {
-    SigningKey::from_slice(&[n; 32]).unwrap()
+/// The seed of the key with this number is that byte, 32 times, for keys of both kinds.
+pub fn key(n: u8) -> &'static SigningKey<MlDsa65> {
+    static KEYS: [OnceLock<SigningKey<MlDsa65>>; 256] = [const { OnceLock::new() }; 256];
+    KEYS[usize::from(n)].get_or_init(|| SigningKey::from_seed(&[n; 32].into()))
 }
-pub fn public(n: u8) -> PublicKey {
-    PublicKey::from_compressed(key(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+pub fn public(n: u8) -> VerifyingKey {
+    VerifyingKey::new(&key(n).verifying_key().encode()).unwrap()
 }
 pub fn sign(n: u8, bytes: &[u8]) -> Signature {
-    let signature: p256::ecdsa::Signature = key(n).sign(bytes);
-    Signature(signature.to_bytes().into())
+    Signature::new(&key(n).sign(bytes).encode()).unwrap()
+}
+/// The public half of a key that opens.
+pub fn sealing(n: u8) -> SealingKey {
+    static KEYS: [OnceLock<SealingKey>; 256] = [const { OnceLock::new() }; 256];
+    KEYS[usize::from(n)].get_or_init(|| PrekeySecret([n; 32]).public().unwrap().0).clone()
+}
+/// What a device's secure hardware and [`bound_client::open_with_halves`] do together.
+pub fn open_sealed(n: u8, info: &[u8], context: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let key = <MlKem768P256 as hpke::Kem>::PrivateKey::from_bytes(&[n; 32]).unwrap();
+    let (share, sealed) = sealed.split_at(ML_KEM_SHARE_BYTES + P256_SHARE_BYTES);
+    let share = <MlKem768P256 as hpke::Kem>::EncappedKey::from_bytes(share).expect("every share looks real");
+    setup_receiver::<AesGcm256, HkdfSha256, MlKem768P256>(&OpModeR::Base, &key, &share, info).unwrap().open(sealed, context).ok()
 }
 pub fn name(text: &str) -> DeviceName {
     DeviceName::new(text).unwrap()
@@ -69,7 +87,7 @@ pub fn name(text: &str) -> DeviceName {
 
 /// A device whose keys are made from this number and the next two. The last is its admin key.
 pub fn device(first: u8) -> NewDevice {
-    NewDevice { signing_key: public(first), agreement_key: public(first + 1), admin_key: public(first + 2), protection: KeyProtection::Hardware }
+    NewDevice { signing_key: public(first), agreement_key: sealing(first + 1), admin_key: public(first + 2), protection: KeyProtection::Hardware }
 }
 
 /// An identity whose first device added the others. Each has the keys that [`device`] makes. Its

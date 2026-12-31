@@ -48,7 +48,7 @@ impl RelayRequest {
     /// Asks a relay to let this identity in, given the invite.
     pub fn registration(invite: &Invite, log: &IdentityLog, me: DeviceId, now: u64, rng: &mut impl CryptoRng) -> Self {
         let body = encode_registration(&invite.code, &encode_log(log.entries()));
-        Self::new(&invite.relay, log, me, ("POST", "/v1/identities".into(), body), now, rng)
+        Self::new(&invite.relay, log, me, ("POST", "/v2/identities".into(), body), now, rng)
     }
 
     /// What this device's signing key must sign.
@@ -76,7 +76,7 @@ impl Deletion {
     /// `now` is in seconds since 1970. The relay takes the request only within minutes of it.
     pub fn new(relay: &str, log: &IdentityLog, me: DeviceId, now: u64, rng: &mut impl CryptoRng) -> Self {
         let caller = Caller { identity: log.id(), device: me, time: now, nonce: random(rng) };
-        Self { relay: relay.into(), path: format!("/v1/identities/{}", hex(&log.id().0)), caller }
+        Self { relay: relay.into(), path: format!("/v2/identities/{}", hex(&log.id().0)), caller }
     }
 
     /// What this device's admin key must sign, with the owner present.
@@ -155,17 +155,17 @@ impl PartToFetch {
 
 /// The path of a transfer at a relay.
 pub fn transfer_path(id: TransferId) -> String {
-    format!("/v1/transfers/{}", hex(&id.0))
+    format!("/v2/transfers/{}", hex(&id.0))
 }
 
 /// The path of the prekeys that a device made.
 pub fn prekeys_path(device: DeviceId) -> String {
-    format!("/v1/devices/{}/prekeys", hex(&device.0))
+    format!("/v2/devices/{}/prekeys", hex(&device.0))
 }
 
 /// The path where a device leaves word how Apple can reach it.
 pub fn push_path(device: DeviceId) -> String {
-    format!("/v1/devices/{}/push", hex(&device.0))
+    format!("/v2/devices/{}/push", hex(&device.0))
 }
 
 /// Whether this device may send to that one through the relay.
@@ -180,7 +180,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 /// The path of an identity's log at a relay.
 pub fn log_path(log: &IdentityLog) -> String {
-    format!("/v1/identities/{}/log", hex(&log.id().0))
+    format!("/v2/identities/{}/log", hex(&log.id().0))
 }
 
 /// How to ask a relay for the log of whoever has this recovery key, from this entry on: the path, and
@@ -188,7 +188,7 @@ pub fn log_path(log: &IdentityLog) -> String {
 pub fn recovery_request(recovery: &RecoveryKey, relay: &str, from: u64, time: u64) -> Result<(String, String), Refused> {
     let hash: [u8; 32] = Sha256::digest(recovery.public()?.signing_key.as_bytes()).into();
     let signature = recovery.sign(&recovery_to_sign(relay, &hash, from, time))?;
-    Ok((format!("/v1/recovery/{}?from={from}", hex(&hash)), write_header(&encode_recovery(time, &signature))))
+    Ok((format!("/v2/recovery/{}?from={from}", hex(&hash)), write_header(&encode_recovery(time, &signature))))
 }
 
 /// Reads an address that the owner typed, such as `relay.example`. Relays have only a host, with

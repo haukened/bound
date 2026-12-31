@@ -6,8 +6,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::UnsignedEntry;
-use common::{Counting, check_vectors, device, hex, name, public, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{Counting, check_vectors, device, hex, name, open_sealed, public, rng, sign};
 
 /// The phone has keys 1 to 3, the Mac 4 to 6, and a new phone 7 to 9.
 const PHONE: u8 = 1;
@@ -52,12 +51,7 @@ impl Owner {
 }
 /// What a device's secure hardware would do with a sealed secret.
 fn open_as(first: u8, sealed: &[u8]) -> Option<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first + 1; 32]).unwrap();
-    let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let info = b"bound/v1/owner-secrets";
-    let mut context = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &encapped, info).unwrap();
-    context.open(&sealed[65..], &[]).ok()
+    open_sealed(first + 1, SECRETS_INFO, &[], sealed)
 }
 
 #[test]
@@ -129,7 +123,7 @@ fn recovery_restores_every_secret_and_name() {
 fn rubbish_in_a_removal_doesnt_lock_the_owner_out() {
     let mut owner = Owner::with_mac();
     owner.log = owner.recovered(TABLET, "Tablet").0;
-    let sealed_secrets = owner.log.readers_without(&id(TABLET)).map(|to| SealedSecret { to, sealed: vec![0; 113] }).collect();
+    let sealed_secrets = owner.log.readers_without(&id(TABLET)).map(|to| SealedSecret { to, sealed: vec![0; 1201] }).collect();
     let change = Change::Revoke { device: id(TABLET), sealed_secrets };
     let content = EntryContent { sequence: owner.log.entries().len() as u64, previous: owner.log.head(), claimed_time: 300, change };
     let entry = UnsignedEntry::new(content);

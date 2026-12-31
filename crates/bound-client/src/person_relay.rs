@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::{channel::Refused, notes::DropKey, pairing::random, relay::hex};
 
 /// Where the owner's relay keeps the list of people.
-pub const PEOPLE_PATH: &str = "/v1/people";
+pub const PEOPLE_PATH: &str = "/v2/people";
 
 /// A signed request by whoever was given a drop. Its key isn't in secure hardware, so it's signed
 /// here.
@@ -49,7 +49,7 @@ pub fn hash_of(bytes: &[u8]) -> [u8; 32] {
 
 /// The path of a drop at a relay.
 pub fn drop_path(drop: DropId) -> String {
-    format!("/v1/drops/{}", hex(&drop.0))
+    format!("/v2/drops/{}", hex(&drop.0))
 }
 
 /// The path of one device's note at a drop.

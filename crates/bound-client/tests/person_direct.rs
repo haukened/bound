@@ -163,7 +163,7 @@ fn an_offer_from_a_person_must_name_a_drop_that_only_they_have() {
             manifest_bytes: 5,
             part_bytes: 1024.try_into().unwrap(),
         };
-        Offer { preamble, keys: vec![WrappedKey { device, prekey: PrekeyId([4; 16]), sealed: vec![9; 194] }], manifest: vec![0; 5] }
+        Offer { preamble, keys: vec![WrappedKey { device, prekey: PrekeyId([4; 16]), sealed: vec![9; 2370] }], manifest: vec![0; 5] }
     };
     let decide =
         |log: &IdentityLog, from, offer: &Offer, state, now| on_person_offer(&ana.log, id(1), (log, Some(id(from))), &drops, offer, state, now);

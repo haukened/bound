@@ -7,7 +7,6 @@ use bound_client::*;
 use bound_domain::*;
 use bound_wire::{MAX_NOTE_BYTES, MAX_NOTE_CONTENTS_BYTES, Malformed, decode_note_contents, encode_log, fallback_to_sign, prekeys_to_sign};
 use common::*;
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 
 /// Ana writes on her phone, with keys 1 to 3. She also has a Mac, with keys 4 to 6. Sam reads on two
 /// devices, with keys 11 to 13 and 14 to 16.
@@ -53,7 +52,7 @@ fn contents(log: &IdentityLog) -> NoteContents {
 }
 /// Only a few, to keep the examples short.
 fn prekeys(of: u8, reader: DeviceId, count: u8) -> SignedPrekeys {
-    let keys = (0..count).map(|n| public(40 + n)).collect();
+    let keys = (0..count).map(|n| sealing(40 + n)).collect();
     let batch = bound_wire::UnsignedPrekeys { device: id(of), sender: reader, time: NOW, is_fallback: false, keys };
     SignedPrekeys { signature: sign(of, &prekeys_to_sign(&bound_wire::encode_prekeys(&batch))), batch }
 }
@@ -66,23 +65,16 @@ fn note(contents: &NoteContents) -> Vec<u8> {
 
 /// What a device's secure hardware would do with each key in turn.
 fn note_key(sealed: &SealedNote, drop: DropId, agreement: u8) -> Vec<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[agreement; 32]).unwrap();
-    let open = |one: &Vec<u8>| {
-        let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&one[..65]).expect("every share looks real");
-        let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, NOTE_INFO).unwrap();
-        receiver.open(&one[65..], &drop.0).ok()
-    };
-    sealed.keys.iter().filter_map(open).collect()
+    sealed.keys.iter().filter_map(|one| open_sealed(agreement, NOTE_INFO, &drop.0, one)).collect()
 }
 
 #[test]
 fn a_note_says_everything_to_every_device() {
     let (ana, contents) = (ana(), contents(&ana()));
     let signed = note(&contents);
-    let drop = DropKey::new(&DROP).unwrap().id().unwrap();
+    let drop = DropKey::new(&DROP).id().unwrap();
     let sealed = seal_note(&signed, drop, &sam(), &mut rng()).unwrap();
-    assert_eq!((sealed.len() as u64) % 4096, 1 + 1 + 1 + 4 * 115 + 3 + 16, "padded");
+    assert_eq!((sealed.len() as u64) % 4096, (1 + 1 + 1 + 4 * 1204 + 3 + 16) % 4096, "padded");
     let sealed = decode_sealed_note(&sealed).unwrap();
     assert_eq!(sealed.keys.len(), 4);
 
@@ -94,7 +86,7 @@ fn a_note_says_everything_to_every_device() {
         assert_eq!(opened, signed);
         let read = read_note(&opened, &known, sam().id()).unwrap();
         assert_eq!((&read.contents, read.log.settled()), (&contents, Some(&ana)));
-        assert_eq!(read.prekeys_for(id(device)).unwrap().prekeys, [Prekey(public(40)), Prekey(public(41))]);
+        assert_eq!(read.prekeys_for(id(device)).unwrap().prekeys, [Prekey(sealing(40)), Prekey(sealing(41))]);
         assert_eq!(read.prekeys_for(id(ANA)), None);
     }
     assert!(note_key(&sealed, drop, ANA + 1).is_empty(), "nobody else");
@@ -212,10 +204,10 @@ fn a_change_of_relay_makes_room_for_nearby_keys() {
 
 #[test]
 fn a_drops_key_signs_and_names_it() {
-    let key = DropKey::new(&DROP).unwrap();
+    let key = DropKey::new(&DROP);
     assert_eq!(key.id(), Ok(DropId::of(&key.public().unwrap())));
     assert!(is_signed_by(&key.public().unwrap(), b"part", &key.sign(b"part").unwrap()));
-    assert_ne!(DropKey::new(&new_drop_seed(&mut rng())).unwrap().id(), key.id());
+    assert_ne!(DropKey::new(&new_drop_seed(&mut rng())).id(), key.id());
 }
 
 #[test]
@@ -267,17 +259,17 @@ fn a_note_with_a_misleading_name_is_refused() {
 fn the_largest_note_fits() {
     let all: Vec<u8> = (0..16).map(|n| 11 + 3 * n).collect();
     let largest = signed(&vec![0; MAX_NOTE_CONTENTS_BYTES], ANA, ana().id(), sam().id());
-    assert!(largest.len() <= 1024 * 1024);
+    assert!(largest.len() <= 2 * 1024 * 1024);
     let sealed = seal_note(&largest, DropId([1; 32]), &log_of(&all, 0), &mut Counting(0)).unwrap();
     // 32 devices can be there after a recovery.
-    assert!(sealed.len() + 16 * 115 <= MAX_NOTE_BYTES, "{}", sealed.len());
+    assert!(sealed.len() + 16 * 1204 <= MAX_NOTE_BYTES, "{}", sealed.len());
 }
 
 /// The file other implementations test against.
 #[test]
 fn shared_vectors_match() {
     let (ana, sam) = (ana(), sam());
-    let key = DropKey::new(&DROP).unwrap();
+    let key = DropKey::new(&DROP);
     let mut cases = vec![case(
         "drop",
         None,
@@ -292,11 +284,11 @@ fn shared_vectors_match() {
             ("time", one.fallback.time.to_string()),
             ("key", quoted(one.fallback.key.as_bytes())),
             ("signed", quoted(&fallback_to_sign(&one.fallback))),
-            ("signature", quoted(&one.signature.0)),
+            ("signature", quoted(one.signature.as_bytes())),
         ]
     };
     cases.push(case("fallback", None, &fallback_fields(&own)));
-    let forged = SignedFallback { signature: sign(ANAS_MAC, &fallback_to_sign(&own.fallback)), ..own };
+    let forged = SignedFallback { signature: sign(ANAS_MAC, &fallback_to_sign(&own.fallback)), ..own.clone() };
     cases.push(case("fallback signed by another device", Some("BadSignature".into()), &fallback_fields(&forged)));
 
     let known = ana.first(1).unwrap();
@@ -307,7 +299,7 @@ fn shared_vectors_match() {
         log: None,
         drop: DropAt { relay: None, seed: DROP },
         prekeys: vec![],
-        fallbacks: vec![own],
+        fallbacks: vec![own.clone()],
         seen_nearby: None,
         ..whole.clone()
     };
@@ -345,7 +337,7 @@ fn shared_vectors_match() {
         by_ana(&encode_note_contents(&note))
     };
     for (name, known, bytes) in [
-        ("newer version", &ana, by_ana(&changed(&encoded, 1, 1, 2))),
+        ("newer version", &ana, by_ana(&changed(&encoded, 1, 2, 3))),
         ("last byte missing", &ana, good[..good.len() - 1].to_vec()),
         ("a byte too many", &ana, [&good[..], &[0]].concat()),
         ("a byte too many in the contents", &ana, by_ana(&[&encoded[..], &[0]].concat())),
@@ -367,9 +359,9 @@ fn shared_vectors_match() {
         ("two batches for one device", &ana, edit(&|note| note.prekeys = vec![prekeys(ANA, id(SAM), 1), prekeys(ANA, id(SAM), 1)])),
         ("batches in the wrong order", &ana, edit(&|note| note.prekeys.reverse())),
         ("prekeys with a wrong signature", &ana, edit(&|note| note.prekeys[0].signature = sign(ANA, b""))),
-        ("two fallbacks of one device", &ana, edit(&|note| note.fallbacks = vec![own, own])),
+        ("two fallbacks of one device", &ana, edit(&|note| note.fallbacks = vec![own.clone(), own.clone()])),
         ("fallback for another person", &ana, edit(&|note| note.fallbacks = vec![fallback(ANA, EntryHash([9; 32]))])),
-        ("33 fallbacks", &ana, edit(&|note| note.fallbacks = vec![own; 33])),
+        ("33 fallbacks", &ana, edit(&|note| note.fallbacks = vec![own.clone(); 33])),
     ] {
         assert_eq!(read_note(&bytes, &Histories::one(known.clone()), sam.id()), Err(Refused), "{name}");
         let decoded = bound_wire::decode_signed_note(&bytes).and_then(|(contents, _)| decode_note_contents(contents));
@@ -404,7 +396,7 @@ fn shared_vectors_match() {
         bound_wire::encode_sealed_note(&note)
     };
     for (name, bytes, drop) in [
-        ("sealed note of a newer version", changed(&sealed, 1, 1, 2), drop),
+        ("sealed note of a newer version", changed(&sealed, 1, 2, 3), drop),
         ("sealed note from another drop", sealed.clone(), DropId([9; 32])),
         ("sealed note for three devices", edit(&|note| note.keys.truncate(3)), drop),
         ("sealed note for nobody", edit(&|note| note.keys.clear()), drop),

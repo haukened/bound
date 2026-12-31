@@ -10,7 +10,7 @@ use crate::{
     secrets::{open, seal},
 };
 
-const KEY: &[u8] = b"bound/v1/people";
+const KEY: &[u8] = b"bound/v2/people";
 
 /// Encrypts the list with the newest owner secret, which has this number, counting from 0.
 pub fn seal_people(people: &People, secret: &OwnerSecret, number: usize, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {

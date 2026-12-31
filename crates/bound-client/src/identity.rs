@@ -70,7 +70,7 @@ impl NewIdentity {
         let id = DeviceId::of(&device.signing_key);
         let change = Change::Create {
             device: device.with_sealed_name(seal_name(&secret, &id, name, rng)?),
-            recovery: public,
+            recovery: public.clone(),
             sealed_secrets: seal_secrets(core::slice::from_ref(&secret), &public.agreement_key, rng)?,
         };
         let entry = UnsignedEntry::new(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time, change });
@@ -92,8 +92,8 @@ pub fn remove_device(
         .readers_without(&remove)
         .map(|to| {
             let key = match to {
-                Signer::Recovery => log.recovery().agreement_key,
-                Signer::Device(id) => log.active(&id).ok_or(Refused)?.device.agreement_key,
+                Signer::Recovery => log.recovery().agreement_key.clone(),
+                Signer::Device(id) => log.active(&id).ok_or(Refused)?.device.agreement_key.clone(),
                 Signer::NewRecovery => return Err(Refused),
             };
             Ok(SealedSecret { to, sealed: seal_secrets(core::slice::from_ref(&secret), &key, rng)? })

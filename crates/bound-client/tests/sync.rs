@@ -8,8 +8,7 @@ use std::collections::VecDeque;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::UnsignedEntry;
-use common::{device, name, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{device, name, open_sealed, rng, sign};
 
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
@@ -46,11 +45,7 @@ fn start() -> (IdentityLog, OwnerSecret, RecoveryKey) {
 }
 /// What a device's secure hardware would do with a sealed secret.
 fn open_as(first: u8, sealed: &[u8]) -> OwnerSecret {
-    type Kem = DhP256HkdfSha256;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut context = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, b"bound/v1/owner-secrets").unwrap();
-    OwnerSecret(context.open(&sealed[65..], &[]).unwrap().try_into().unwrap())
+    OwnerSecret(open_sealed(first + 1, SECRETS_INFO, &[], sealed).unwrap().try_into().unwrap())
 }
 
 #[derive(Default)]
@@ -189,11 +184,10 @@ fn another_identity_or_nonsense_is_refused() {
 fn a_long_log_takes_several_messages() {
     let (mut log, secret, _) = start();
     let old = log.clone();
-    let big = vec![9; 512];
-    for _ in 0..450 {
-        log = finish(set_relay(&log, id(PHONE), Some(big.clone()), 300), PHONE);
+    for new in (20..170).step_by(3) {
+        enroll(&mut log, PHONE, new, &secret);
+        log = remove(&log, PHONE, new).0;
     }
-    let _ = secret;
     let (mut phone, _) = LogSync::new(log.clone(), id(PHONE), id(MAC));
     let (_, hello) = LogSync::new(old.clone(), id(MAC), id(PHONE));
     let SyncStep::SendHead(head) = &hello[0] else { panic!() };

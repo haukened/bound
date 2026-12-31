@@ -6,8 +6,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::{UnsignedEntry, decode_offer, decode_receipt, encode_offer, encode_preamble, encode_signed_receipt};
-use common::{device, name, public, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{device, name, open_sealed, public, rng, sign};
 
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
@@ -50,12 +49,8 @@ fn send(log: &IdentityLog, secret: &PrekeySecret, file: &[u8]) -> (Offer, Vec<Ve
 }
 /// What the Mac's secure hardware would do.
 fn open_outer(offer: &Offer) -> Vec<u8> {
-    type Kem = DhP256HkdfSha256;
     let sealed = wrapped_for(offer, id(MAC)).unwrap().1;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[MAC + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
-    receiver.open(&sealed[65..], &encode_preamble(&offer.preamble)).unwrap()
+    open_sealed(MAC + 1, WRAPPING_INFO, &encode_preamble(&offer.preamble), sealed).unwrap()
 }
 
 #[test]
@@ -78,7 +73,7 @@ fn a_file_arrives_and_the_sender_learns_it() {
     assert!(Opened::new(&log, &offer, &open_outer(&offer), &prekey()).is_err(), "another prekey");
 
     let (receipt, to_sign) = write_receipt(&offer, id(MAC), Outcome::Delivered, NOW);
-    assert_eq!(to_sign, [b"bound/v1/transfer/receipt".as_slice(), &receipt].concat());
+    assert_eq!(to_sign, [b"bound/v2/transfer/receipt".as_slice(), &receipt].concat());
     let signed = encode_signed_receipt(&receipt, &sign(MAC, &to_sign));
     assert_eq!(read_receipt(&log, &offer, &signed).unwrap().outcome, Outcome::Delivered);
     // Not from another device, about another offer, or without a right signature.

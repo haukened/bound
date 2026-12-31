@@ -207,7 +207,9 @@ fn a_second_device_that_saw_the_code_ends_the_session() {
     let mut world = World::new(PairingSession::scanned(phone(), &code, &mut rng(), at(1)).unwrap(), mac);
     world.connect();
     // The first device got as far as asking its user.
-    world.deliver_one(usize::MAX);
+    while world.seen[PHONE].is_empty() {
+        assert!(world.deliver_one(usize::MAX));
+    }
     assert_eq!(world.devices[MAC].opened(99, Carrier::Network, at(1)), []);
     let Step::Send(_, first) = thief.opened(99, Carrier::Network, at(1)).remove(0) else { panic!() };
     let steps = world.devices[MAC].received(99, &first, &mut rng(), at(2));
@@ -275,8 +277,10 @@ fn either_user_can_say_no() {
     for side in [PHONE, MAC] {
         let mut world = World::scan();
         world.connect();
+        // First the keys, both ways.
+        assert!(world.deliver_one(usize::MAX) && world.deliver_one(usize::MAX));
         // The Mac hears from the phone first, then the phone from the Mac.
-        let (from, id, bytes) = world.wire.remove(0);
+        let (from, id, bytes) = world.wire.remove(1);
         assert_eq!(from, PHONE);
         let steps = world.devices[MAC].received(id, &bytes, &mut rng(), at(1));
         for step in steps {
