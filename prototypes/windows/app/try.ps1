@@ -9,6 +9,10 @@ public static class Look {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Setting { public uint Size, Flags; public string Scheme; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool SystemParametersInfoW(uint action, uint size, ref Setting value, uint tell);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr one, string two, uint how, uint wait, out IntPtr result);
+    // Settings does this too after changing the colors.
+    public static void Tell() { SendMessageTimeoutW((IntPtr)0xffff, 0x1a, IntPtr.Zero, "ImmersiveColorSet", 2, 2000, out _); }
     public static void Contrast(bool on) {
         var value = new Setting { Flags = on ? 1u : 0u, Scheme = "High Contrast Black" };
         value.Size = (uint)Marshal.SizeOf<Setting>();
@@ -106,14 +110,17 @@ try {
         New-Item -Force $access | Out-Null
         Set-ItemProperty $themes AppsUseLightTheme ([int]($look -ne 'dark')) -Type DWord
         Set-ItemProperty $access TextScaleFactor $(if ($look -eq 'large-text') { 200 } else { 100 }) -Type DWord
-        [Look]::Contrast($look -eq 'contrast')
+        [Look]::Contrast($look -eq 'contrast'); [Look]::Tell()
+        Write-Host "Light apps: $((Get-ItemProperty $themes).AppsUseLightTheme)"
         $clock.Restart()
         $process = Start-Process $App -PassThru
         $window = Find $automation::RootElement 'Bound' 'Window' 60
         $null = Find $window 'Second PC'
         Write-Host "Opened again ($look) after $($clock.ElapsedMilliseconds) ms."
         Picture "6-$look"
-        Press 'Add device'; $null = Find $window 'Code, 8 digits' 'Edit'; Picture "7-$look-code"; Press 'Cancel'
+        Press 'Add device'; $field = Find $window 'Code, 8 digits' 'Edit'; Start-Sleep -Milliseconds 300
+        if (-not $field.Current.HasKeyboardFocus) { throw "The code's field doesn't have the keyboard." }
+        Picture "7-$look-code"; Press 'Cancel'
     }
 } finally {
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }

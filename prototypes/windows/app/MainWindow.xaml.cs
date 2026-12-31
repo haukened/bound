@@ -5,9 +5,11 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
 using uniffi.bound_windows_engine;
+using VirtualKey = Windows.System.VirtualKey;
 
 namespace Bound;
 
@@ -35,6 +37,7 @@ public sealed partial class MainWindow : Window
     private Shown? shown;
     private Action? main, second, third;
     private readonly HashSet<UIElement> revealed = [];
+    private TextBox? typing;
 
     public MainWindow()
     {
@@ -157,6 +160,17 @@ public sealed partial class MainWindow : Window
         // Hiding a field even for a moment would take the keyboard away from it.
         foreach (var part in new UIElement[] { Wordmark, Heading, NameField, CodeField, Digits, Busy, DeviceGroup, FileGroup })
             part.Visibility = revealed.Contains(part) ? Visibility.Visible : Visibility.Collapsed;
+        // A field that has just come up gets the keyboard, and Return presses the main button.
+        TextBox? field = revealed.Contains(NameField) ? NameField : revealed.Contains(CodeField) ? CodeField : null;
+        if (field is not null && field != typing) DispatcherQueue.TryEnqueue(() => { field.Focus(FocusState.Programmatic); field.SelectAll(); });
+        typing = field;
+    }
+
+    private void KeyPressed(object sender, KeyRoutedEventArgs key)
+    {
+        if (key.Key != VirtualKey.Enter || !Main.IsEnabled) return;
+        key.Handled = true;
+        Pressed(Main, key);
     }
 
     private void Home(Shown shown)

@@ -11,6 +11,8 @@ public partial class App : Application
         UnhandledException += (_, what) => Note(what.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, what) => Note(what.ExceptionObject);
         InitializeComponent();
+        // Bound has colors for contrast themes, so Windows needn't put boxes behind its text.
+        HighContrastAdjustment = ApplicationHighContrastAdjustment.None;
     }
 
     /// <summary>Windows only says that the app ended. This says why.</summary>

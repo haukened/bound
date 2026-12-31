@@ -17,8 +17,8 @@
           <TextBlock x:Name="ScreenTitle" Style="{StaticResource ScreenTitle}" Foreground="{ThemeResource BoundText}" />
           <TextBlock x:Name="Subtitle" TextWrapping="Wrap" Foreground="{ThemeResource BoundTextSecondary}" />
         </StackPanel>
-        <TextBox x:Name="NameField" Header="Name" Text="My PC" TextChanged="Typed" />
-        <TextBox x:Name="CodeField" Header="Code, 8 digits" MaxLength="9" FontSize="24" TextChanged="Typed">
+        <TextBox x:Name="NameField" Header="Name" HeaderTemplate="{StaticResource FieldHeader}" Text="My PC" TextChanged="Typed" KeyDown="KeyPressed" />
+        <TextBox x:Name="CodeField" Header="Code, 8 digits" HeaderTemplate="{StaticResource FieldHeader}" MaxLength="9" FontSize="24" TextChanged="Typed" KeyDown="KeyPressed">
           <TextBox.InputScope>
             <InputScope><InputScope.Names><InputScopeName NameValue="Number" /></InputScope.Names></InputScope>
           </TextBox.InputScope>
@@ -36,8 +36,8 @@
                       <ColumnDefinition Width="*" />
                       <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource BoundText}" />
-                    <TextBlock Grid.Column="1" Text="{x:Bind Detail}" Foreground="{ThemeResource BoundTextSecondary}" />
+                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind Detail}" />
                   </Grid>
                 </DataTemplate>
               </ListView.ItemTemplate>
