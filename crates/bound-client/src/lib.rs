@@ -72,8 +72,8 @@ pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, s
 pub use sending::{CannotSend, FileInfo, Sealing};
 pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
-    AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, IdentityStore, LastNote, ListAtRelay, LoadError, Other, PeopleStore,
-    PersonChange, PrekeyStore, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore,
+    AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, IdentityStore, LastNote, ListAtRelay, LoadError, Other, PeopleCheck,
+    PeopleStore, PersonChange, PrekeyStore, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore,
     load_conflicting, load_identity, may_miss_a_removal, oldest_secret, save_conflicting, save_identity, secrets_replaced,
 };
 pub use sync::{LogSync, SyncStep, Synced};

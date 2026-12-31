@@ -6,8 +6,9 @@
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
 
 use bound_domain::{
-    Details, DeviceId, DeviceName, DropAt, DropId, DropSeed, EntryHash, Histories, IdentityLog, KnownPerson, MadeDrop, MadeKey, NearbyKey, Number,
-    NumberedKey, OwnerSecret, People, Person, PrekeyId, Signature, SignedFallback, SignedPart, Standing, TransferId, UncheckedPeople, is_signed_by,
+    Change, Details, DeviceId, DeviceName, DropAt, DropId, DropSeed, Entry, EntryHash, Histories, IdentityLog, KnownPerson, MadeDrop, MadeKey,
+    NearbyKey, Number, NumberedKey, OwnerSecret, People, Person, PrekeyId, Signature, SignedFallback, SignedPart, Standing, TransferId,
+    UncheckedPeople, is_signed_by,
 };
 use bound_wire::{
     LogHead, NoteContents, SignedPrekeys, UnsignedPart, details_part, encode_note_contents, encode_people, encode_signed_note, log_for_note,
@@ -17,8 +18,8 @@ use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    DropKey, LastNote, NewFallback, NewPerson, NewPrekeys, Note, PREKEY_SECONDS, PeopleStore, PersonChange, PrekeyBatch, PrekeySecret, Removals,
-    SavedPeople, SealedPrekey, SentTo, StoreError,
+    DropKey, LastNote, NewFallback, NewPerson, NewPrekeys, Note, PREKEY_SECONDS, PeopleCheck, PeopleStore, PersonChange, PrekeyBatch, PrekeySecret,
+    Removals, SavedPeople, SealedPrekey, SentTo, StoreError,
     channel::Refused,
     new_drop_seed, open_people,
     pairing::random,
@@ -227,6 +228,7 @@ pub struct OwnPeople {
     by: Keeper,
     /// Everything, including what no longer counts since the device that signed it was removed.
     kept: People,
+    check: PeopleCheck,
     version: Option<u64>,
     sent: BTreeMap<EntryHash, u64>,
 }
@@ -234,15 +236,18 @@ pub struct OwnPeople {
 impl OwnPeople {
     /// Loads it. [`StoreError::Changed`] if another process knows a newer log than `by` does.
     pub fn load(store: &impl PeopleStore, by: Keeper) -> Result<Self, StoreError> {
-        let (version, kept) = match store.people()? {
+        let (version, kept, check) = match store.people()? {
             Some((version, saved)) => {
                 let secret = by.secrets.get(saved.secret).ok_or(StoreError::Changed)?;
                 let list = open_unchecked(&saved.sealed, secret, saved.secret, by.log.id()).map_err(|_| StoreError::Damaged)?;
-                (Some(version), list.as_kept())
+                (Some(version), list.as_kept(), saved.check)
             }
-            None => (None, People::default()),
+            None => {
+                let came_with_recovery_key = enrollment(&by).is_some_and(|(_, entry)| entry.is_recovery_signed());
+                (None, People::default(), if came_with_recovery_key { PeopleCheck::Due } else { PeopleCheck::Done })
+            }
         };
-        Ok(Self { by, kept, version, sent: store.notes_sent()?.into_iter().collect() })
+        Ok(Self { by, kept, check, version, sent: store.notes_sent()?.into_iter().collect() })
     }
 
     /// Saves it, with what was exchanged with a new person. On [`StoreError::Changed`], start over
@@ -253,6 +258,9 @@ impl OwnPeople {
 
     /// Saves it, with a note that came or is about to go out.
     pub fn save_with(&mut self, store: &mut impl PeopleStore, new: Option<&Exchanged>, rng: &mut impl CryptoRng) -> Result<(), StoreError> {
+        if self.needs_check() && !self.kept.iter().any(|(_, person)| is_shown(person)) {
+            self.check = PeopleCheck::Done;
+        }
         let removed: Vec<_> = removed_people(&self.kept).into_iter().map(|(person, _)| person).collect();
         // One of the owner's other devices may have removed them meanwhile.
         let new = new.filter(|new| !removed.contains(&new.person));
@@ -264,7 +272,7 @@ impl OwnPeople {
 
     fn seal(&self, new: Option<&Exchanged>, rng: &mut impl CryptoRng) -> Result<(SavedPeople, Option<PersonChange>), Refused> {
         let (number, secret) = self.by.newest()?;
-        let saved = SavedPeople { secret: number, sealed: seal_people(&self.kept, secret, number, rng)? };
+        let saved = SavedPeople { secret: number, sealed: seal_people(&self.kept, secret, number, rng)?, check: self.check };
         let Some(new) = new else { return Ok((saved, None)) };
         let mut own_prekeys = Vec::new();
         for (sender, key) in &new.own_prekeys {
@@ -286,8 +294,38 @@ impl OwnPeople {
         &self.kept
     }
 
+    /// Whether the owner has yet to look through the people, after a recovery.
+    pub fn needs_check(&self) -> bool {
+        self.check == PeopleCheck::Open
+    }
+
+    /// What's saved of that with the list.
+    pub fn check(&self) -> PeopleCheck {
+        self.check
+    }
+
+    /// Call it with what a relay had. After a recovery, the owner has to look through the people whom the
+    /// earlier devices added. They're asked once.
+    pub fn ask_to_check(&mut self) {
+        let Some((at, _)) = enrollment(&self.by).filter(|_| self.check == PeopleCheck::Due) else { return };
+        let entries = self.by.log.entries().iter().skip(at);
+        let later: Vec<_> = entries.filter_map(|entry| enrolled(&entry.content().change)).collect();
+        if self.kept.iter().any(|(_, person)| is_shown(person) && !later.contains(&person.standing.by())) {
+            self.check = PeopleCheck::Open;
+        }
+    }
+
+    /// The owner looked through the people and keeps these. Refused if there's anybody else by now.
+    pub fn checked(&mut self, seen: &[EntryHash]) -> Result<(), Refused> {
+        if self.kept.iter().any(|(id, person)| is_shown(person) && !seen.contains(id)) {
+            return Err(Refused);
+        }
+        self.check = PeopleCheck::Done;
+        Ok(())
+    }
+
     /// Everybody to whom something can be sent now. Whoever waits for the owner's approval isn't there,
-    /// nor is anybody whose log has two histories.
+    /// nor is anybody whose log has two histories. There's nobody while the owner has yet to look through them.
     pub fn reachable(&self) -> BTreeMap<EntryHash, Reachable> {
         let settled = self.listened_to().into_iter().filter(|(_, known)| !known.log.disagree());
         settled.map(|(id, known)| (id, Reachable { log: known.log.settled().cloned(), details: known.details.content().clone() })).collect()
@@ -296,6 +334,9 @@ impl OwnPeople {
     /// Everybody whose notes are read. Unlike in [`OwnPeople::reachable`], that's also whoever has a log
     /// with two histories, because only their notes can say that it was settled.
     pub fn listened_to(&self) -> BTreeMap<EntryHash, KnownPerson> {
+        if self.needs_check() {
+            return BTreeMap::new();
+        }
         let added = |person: &Person| person.details.clone().filter(|_| person.standing.content().added);
         self.people().iter().filter_map(|(id, person)| Some((*id, added(person)?))).collect()
     }
@@ -535,6 +576,9 @@ impl OwnPeople {
         if last.iter().any(|last| last.device == contents.device && last.number >= contents.number) {
             return Ok(false);
         }
+        if self.needs_check() {
+            return Err(Refused);
+        }
         self.renew(now, rng)?;
         let counting = self.people();
         let Some(Person { standing, details: Some(known) }) = counting.get(&person) else { return Err(Refused) };
@@ -610,7 +654,7 @@ impl OwnPeople {
     }
 
     fn known_log(&self, person: EntryHash) -> Result<Histories, Refused> {
-        self.people().get(&person).and_then(|person| Some(person.details.as_ref()?.log.clone())).ok_or(Refused)
+        self.listened_to().remove(&person).map(|known| known.log).ok_or(Refused)
     }
 
     fn heard(&mut self, person: EntryHash, note: &Note, last: &[LastNote], now: u64, rng: &mut impl CryptoRng) -> Result<Option<Exchanged>, Refused> {
@@ -737,6 +781,20 @@ impl OwnPeople {
         self.kept.merge(People::new(None, [(person, changed)]));
         Ok(())
     }
+}
+
+/// Whether the owner sees this person in the list.
+fn is_shown(person: &Person) -> bool {
+    person.standing.content().added && person.details.is_some()
+}
+
+fn enrolled(change: &Change) -> Option<DeviceId> {
+    if let Change::Enroll { device, .. } = change { Some(device.id()) } else { None }
+}
+
+/// The entry that added this device, and its place in the log.
+fn enrollment(by: &Keeper) -> Option<(usize, &Entry)> {
+    by.log.entries().iter().enumerate().rfind(|(_, entry)| enrolled(&entry.content().change) == Some(by.me))
 }
 
 /// The newest entry of a log, as a note names it.

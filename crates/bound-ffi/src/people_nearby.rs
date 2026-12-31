@@ -13,6 +13,8 @@ use crate::{BoundError, BoundStore, DeviceSigner, Identity, number, people::TRIE
 /// The people as connections and transfers need them, from one version of the list.
 pub(crate) struct Known {
     pub version: Option<u64>,
+    /// The owner has yet to look through them after a recovery. Until then, only `added` has anybody.
+    pub needs_check: bool,
     /// Whoever the owner added and didn't remove.
     pub added: BTreeSet<EntryHash>,
     /// Those to whom files can go, and from whom they can come.
@@ -32,7 +34,7 @@ impl Known {
             let made = person.details.content().drops.iter();
             drops.extend(made.filter_map(|drop| Some((DropKey::new(&drop.seed).ok()?.id().ok()?, (*id, drop.seed.clone())))));
         }
-        Self { version: people.version(), added, reachable, heard, drops }
+        Self { version: people.version(), needs_check: people.needs_check(), added, reachable, heard, drops }
     }
 }
 

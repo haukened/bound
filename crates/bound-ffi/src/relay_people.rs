@@ -277,17 +277,17 @@ impl Running {
             match people.open(&list) {
                 Ok(theirs) => {
                     digest.set(bound_client::digest_of(&theirs)?);
-                    people.merge(theirs, now, &mut rng()).map(drop)
+                    people.merge(theirs, now, &mut rng())?;
                 }
                 // From before a removal, or nothing that the owner's devices wrote. Either way it's replaced.
                 Err(_) => {
                     if people.take_older(&list) {
-                        people.renew(now, &mut rng()).map(drop)
-                    } else {
-                        Ok(())
+                        people.renew(now, &mut rng())?;
                     }
                 }
             }
+            people.ask_to_check();
+            Ok(())
         });
         let people = people.map_err(stored)?;
         store.lock().note_list_at_relay(&ListAtRelay { hash: hash_of(&list), digest: digest.get() }).map_err(stored)?;

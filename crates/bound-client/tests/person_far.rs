@@ -150,6 +150,109 @@ fn a_new_device_gets_everybody_from_a_list_of_before_the_last_removal() {
     assert!(!new.people().take_older(&at_relay));
 }
 
+/// Ana's new phone, which came with her recovery words and removed these.
+fn recovered(before: &IdentityLog, lost: &[u8]) -> Owned {
+    // `log_of` counts from here.
+    let recovery = RecoveryKey::new(&mut Counting(0));
+    let (pending, _) = recover(before, &recovery, &device(7), &name("New phone"), START, &mut rng()).unwrap();
+    let signature = sign(9, pending.to_sign());
+    let mut log = pending.finish(signature).unwrap();
+    for lost in lost {
+        remove(&mut log, 7, *lost);
+    }
+    Owned::new(7, &log)
+}
+/// What the relay has arrives. Returns whether the owner is asked about it.
+fn arrives(at: &mut Owned, list: &[u8], now: u64) -> bool {
+    at.change(now, |people| {
+        match people.open(list) {
+            Ok(theirs) => drop(people.merge(theirs, now, &mut rng())?),
+            Err(_) => drop(people.take_older(list)),
+        }
+        people.ask_to_check();
+        Ok(())
+    });
+    at.people().needs_check()
+}
+fn everybody(at: &Owned) -> Vec<EntryHash> {
+    let people = at.people();
+    people.everybody().iter().filter(|(_, person)| person.standing.content().added).map(|(id, _)| *id).collect()
+}
+
+#[test]
+fn after_a_recovery_people_wait_until_the_owner_looked_through_them() {
+    let (mut ana, mut sam) = friends();
+    let mut kim = Owned::all(&[21], &log_of(&[21], 90), "Kim").remove(0);
+    meet(&mut ana[0], &mut kim, START);
+    let (sams, kims) = (sam[0].log.id(), kim.log.id());
+    let at_relay = ana[0].sealed();
+    let mut new = recovered(&ana[0].log, &[1, 4]);
+    assert!(!new.people().needs_check());
+    assert!(arrives(&mut new, &at_relay, START + 10));
+    assert_eq!(everybody(&new).len(), 2);
+
+    // Approving them isn't the answer.
+    new.approve_again(START + 11);
+    let people = new.people();
+    assert!(people.needs_check() && people.to_approve().is_empty());
+    assert!(people.reachable().is_empty() && people.listened_to().is_empty());
+    assert!(people.write_note((sams, id(11)), &[], START + 12, &mut rng()).is_err());
+    assert_eq!(people.people().iter().count(), 2, "the owner's other devices get them");
+    // Sam still has Ana's first phone, and a note from him isn't read here.
+    let (_, note) = leave(&mut sam[0], &ana[0], None, START + 12).unwrap();
+    let signed = open(&note.sealed, *sam[0].people().reachable()[&ana[0].log.id()].drops().last().unwrap(), 1).unwrap();
+    assert_eq!(read(&mut new, &sam[0], &signed, START + 13), Err(Refused));
+
+    assert_eq!(new.people().checked(&[sams]), Err(Refused), "Kim wasn't shown");
+    new.change(START + 14, |people| people.remove(kims, START + 14));
+    assert!(new.people().needs_check());
+    new.change(START + 15, |people| people.checked(&[sams]));
+    assert_eq!((new.people().needs_check(), new.names()), (false, vec!["Sam".into()]));
+    assert_eq!(new.people().reachable().len(), 1);
+    assert_eq!(read(&mut new, &sam[0], &signed, START + 16), Ok(true));
+    // Nobody is asked again, and Kim stays away.
+    assert!(!arrives(&mut new, &at_relay, START + 17));
+    assert_eq!(everybody(&new), [sams]);
+}
+
+#[test]
+fn another_device_can_remove_people_while_the_owner_is_asked() {
+    let (mut ana, sam) = friends();
+    let mut kim = Owned::all(&[21], &log_of(&[21], 90), "Kim").remove(0);
+    meet(&mut ana[1], &mut kim, START);
+    let mut new = recovered(&ana[0].log, &[1]);
+    ana[1].learn(&new.log);
+    // The lost phone had added Sam.
+    ana[1].approve_again(START + 1);
+    assert!(arrives(&mut new, &ana[1].sealed(), START + 2));
+    ana[1].change(START + 3, |people| people.remove(kim.log.id(), START + 3));
+    assert!(new.take(&ana[1].sealed(), START + 4));
+    assert_eq!((new.people().needs_check(), everybody(&new)), (true, vec![sam[0].log.id()]));
+    // With nobody left, there's nothing to ask.
+    new.change(START + 5, |people| people.remove(sam[0].log.id(), START + 5));
+    assert!(!new.people().needs_check());
+}
+
+#[test]
+fn only_a_recovery_with_earlier_people_leads_to_the_question() {
+    let (ana, _) = friends();
+    let mut kim = Owned::all(&[21], &log_of(&[21], 90), "Kim").remove(0);
+    let at_relay = ana[0].sealed();
+    let mut log = ana[0].log.clone();
+    add_device(&mut log, 1, 7);
+    assert!(!arrives(&mut Owned::new(7, &log), &at_relay, START), "added by another device");
+
+    // A list with nobody, and somebody whom the new phone added itself.
+    let mut new = recovered(&ana[0].log, &[1, 4]);
+    let nobody = Owned::all(&[1], &log_of(&[1, 4], 0), "Ana").remove(0).sealed();
+    assert!(!arrives(&mut new, &nobody, START + 1));
+    meet(&mut new, &mut kim, START + 2);
+    assert!(!arrives(&mut new, &nobody, START + 3));
+    assert_eq!((new.names(), new.people().reachable().len()), (vec!["Kim".into()], 1));
+    // The relay had more after all.
+    assert!(arrives(&mut new, &at_relay, START + 4));
+}
+
 #[test]
 fn the_drop_of_a_file_is_kept_encrypted() {
     let (ana, sam) = friends();

@@ -964,6 +964,39 @@ fn an_operator_can_turn_people_off() {
     assert!(visit(&ana, &relay) == [RelayStep::Ended { problem: RelayProblem::Refused }]);
 }
 
+/// A new phone that comes with Sam's words, and removes all others.
+fn recover(relay: &TestRelay, words: &str, test: &str) -> App {
+    recover_and_remove(relay, words, test, true)
+}
+/// The same, but the others may stay.
+fn recover_and_remove(relay: &TestRelay, words: &str, test: &str, removes: bool) -> App {
+    let recovery = Recovery::start(words, "sams.example").unwrap();
+    let found = loop {
+        let (status, body) = relay.ask(&recovery.request(now()).unwrap());
+        if let Some(found) = recovery.answered(status, &body).unwrap() {
+            break found;
+        }
+    };
+    let joining = found.join(keys(17), "New iPhone".into(), now()).unwrap();
+    let mut app = App::new(17, store(test).0, joining.secrets.into_iter().map(|secret| secret.bytes).collect());
+    change(&app, &joining.change);
+    for lost in found.devices().into_iter().filter(|_| removes) {
+        let removal = app.identity().remove_device(lost.id, now()).unwrap();
+        app.secrets.push(removal.new_secret().unwrap().bytes);
+        change(&app, &removal);
+    }
+    app
+}
+/// The owner confirms that these people stay.
+fn approve(device: &Device) {
+    let pending = device.app.identity().approve_people(&device.app.store, device.signer()).unwrap().unwrap();
+    let signatures = pending.to_sign().iter().map(|bytes| sign_bytes(device.app.first_key, bytes)).collect();
+    pending.finish(&device.app.store, signatures).unwrap();
+}
+fn checked(device: &Device, seen: &[&Device]) -> Result<(), BoundError> {
+    device.app.identity().people_checked(&device.app.store, device.signer(), seen.iter().map(|person| person.id()).collect())
+}
+
 /// Sam lost the phone, and only the relay has the list.
 #[test]
 fn recovery_brings_people_back_with_new_keys() {
@@ -978,28 +1011,13 @@ fn recovery_brings_people_back_with_new_keys() {
     ana.send(&lost, "Before.txt", b"before").unwrap();
     visit(&ana, &relay);
 
-    let recovery = Recovery::start(&words, "sams.example").unwrap();
-    let found = loop {
-        let (status, body) = relay.ask(&recovery.request(now()).unwrap());
-        if let Some(found) = recovery.answered(status, &body).unwrap() {
-            break found;
-        }
-    };
-    let joining = found.join(keys(17), "New iPhone".into(), now()).unwrap();
-    let mut app = App::new(17, store("recovery-new").0, joining.secrets.into_iter().map(|secret| secret.bytes).collect());
-    change(&app, &joining.change);
-    for lost in found.devices() {
-        let removal = app.identity().remove_device(lost.id, now()).unwrap();
-        app.secrets.push(removal.new_secret().unwrap().bytes);
-        change(&app, &removal);
-    }
+    let app = recover(&relay, &words, "recovery-new");
     let new = Device::new(app, "recovery-new");
     assert!(sync(&new, &relay).contains(&RelayStep::PeopleChanged));
     let [person] = people(&new.app).people.try_into().unwrap();
     assert_eq!((person.name.as_str(), person.status), ("Ana", PersonStatus::NeedsApproval));
-    let pending = new.app.identity().approve_people(&new.app.store, new.signer()).unwrap().unwrap();
-    let signatures = pending.to_sign().iter().map(|bytes| sign_bytes(17, bytes)).collect();
-    pending.finish(&new.app.store, signatures).unwrap();
+    approve(&new);
+    checked(&new, &[&ana]).unwrap();
     sync(&new, &relay);
     assert_eq!(people(&new.app).people[0].status, PersonStatus::Ready);
     assert!(new.list().is_empty(), "nobody can open what was waiting");
@@ -1019,6 +1037,153 @@ fn recovery_brings_people_back_with_new_keys() {
     new.accept();
     sync(&new, &relay);
     assert_eq!(new.inbox(), [("After.txt".into(), b"after".to_vec())]);
+}
+
+/// Until Sam looked through the people that the relay brought back, nothing goes to them or comes from them.
+#[test]
+fn after_a_recovery_nothing_goes_to_people_until_they_were_looked_through() {
+    let relay = TestRelay::named("far-check", "sams");
+    let (mut sam, words) = person_and_words("check-sam", 11, "Sam");
+    let (mut ana, mut kim) = (somebody("check-ana", 1, "Ana"), somebody("check-kim", 31, "Kim"));
+    sam.now = now();
+    use_relay(&sam, &relay);
+    add(&mut ana, &mut sam, false);
+    add(&mut kim, &mut sam, false);
+    let (ana, kim, lost) = (Device::new(ana, "check-ana"), Device::new(kim, "check-kim"), Device::new(sam, "check-sam"));
+    sync(&lost, &relay);
+    let mut new = Device::new(recover(&relay, &words, "check-new"), "check-new");
+    assert!(!people(&new.app).needs_check, "nothing came yet");
+    let mut home = Visit::home(&new, &relay);
+    assert!(home.run_for(usize::MAX));
+    assert!(home.told.contains(&RelayStep::PeopleChanged));
+
+    let shown = people(&new.app);
+    assert!(shown.needs_check);
+    let all: Vec<_> = shown.people.iter().map(|person| (person.name.as_str(), person.status, person.added > 0)).collect();
+    assert_eq!(all, [("Ana", PersonStatus::NeedsApproval, true), ("Kim", PersonStatus::NeedsApproval, true)]);
+    approve(&new);
+    let is_quiet = |new: &Device| {
+        let shown = people(&new.app);
+        assert!(shown.needs_check && shown.people.iter().all(|person| person.status == PersonStatus::NeedsApproval));
+        assert_eq!(new.send(&ana, "No.txt", b"no").err(), Some(BoundError::NotAllowed));
+        assert!(new.finds(&ana.advertised(now()), now()).is_none() && ana.finds(&new.advertised(now()), now()).is_none());
+        assert_eq!(new.transfers.relays_to_ask(&new.app.identity(), now()).unwrap().len(), 0);
+        assert!(new.list().is_empty() && new.inbox().is_empty());
+    };
+    is_quiet(&new);
+
+    // Ana's first phone still counts the lost one, and leaves something at the drop that she knows.
+    relay.take_asked();
+    ana.send(&new, "Waits.txt", b"waits").unwrap();
+    visit(&ana, &relay);
+    home.wake();
+    home.update();
+    let asked = relay.take_asked();
+    let by_sam: Vec<_> = asked.iter().filter(|(asked, _)| asked.starts_with("Bound-Request ")).collect();
+    assert!(!by_sam.is_empty() && by_sam.iter().all(|(asked, _)| !asked.contains("/v1/drops")), "{by_sam:?}");
+    is_quiet(&new);
+    drop(home);
+
+    // The app was closed.
+    let path = new.folder.with_added_extension("sqlite").to_str().unwrap().to_owned();
+    new.app.store = BoundStore::open(path).unwrap();
+    new.transfers = Transfers::new(new.app.store.clone(), new.folder.to_str().unwrap()).unwrap();
+    sync(&new, &relay);
+    is_quiet(&new);
+
+    assert_eq!(checked(&new, &[&ana]), Err(BoundError::Changed), "Kim wasn't shown");
+    new.app.identity().remove_person(&new.app.store, new.signer(), kim.id()).unwrap();
+    let mut home = Visit::home(&new, &relay);
+    assert!(home.run_for(usize::MAX));
+    is_quiet(&new);
+    checked(&new, &[&ana]).unwrap();
+    let shown = people(&new.app);
+    assert!(!shown.needs_check);
+    assert_eq!((names(&new.app), shown.people[0].status), (vec!["Ana".into()], PersonStatus::Ready));
+    home.update();
+    drop(home);
+    visit(&ana, &relay);
+    ana.send(&new, "After.txt", b"after").unwrap();
+    visit(&ana, &relay);
+    sync(&new, &relay);
+    assert!(new.list().iter().any(|file| file.name == "After.txt" && file.status == TransferStatus::Waiting));
+    new.send(&ana, "Back.txt", b"back").unwrap();
+
+    // It's asked once.
+    sync(&new, &relay);
+    assert!(!people(&new.app).needs_check);
+}
+
+/// The first phone turned up again and shared the people before the relay did, and a file from Ana was all here
+/// when Sam was asked.
+#[test]
+fn a_file_that_arrived_before_the_question_is_saved_after_the_answer() {
+    let relay = TestRelay::named("far-arrived", "sams");
+    let (mut sam, words) = person_and_words("arrived-sam", 11, "Sam");
+    let mut ana = somebody("arrived-ana", 1, "Ana");
+    sam.now = now();
+    use_relay(&sam, &relay);
+    add(&mut ana, &mut sam, false);
+    let (ana, first) = (Device::new(ana, "arrived-ana"), Device::new(sam, "arrived-sam"));
+    sync(&first, &relay);
+    let new = Device::new(recover_and_remove(&relay, &words, "arrived-new", false), "arrived-new");
+    share(&first.app, &new.app);
+    assert!(!people(&new.app).needs_check);
+    link(&ana, &new);
+    ana.send(&new, "Early.txt", b"early").unwrap();
+    let mut near = link(&ana, &new);
+    new.accept();
+    for (side, waiting) in near.sides.iter().zip(&mut near.waiting) {
+        waiting.extend(side.update_transfers().unwrap());
+    }
+    while !matches!(near.waiting[1].first(), Some(NearbyStep::PlaceFile { .. })) {
+        near.step([&ana, &new]);
+    }
+    // Bound was closed at that moment.
+    drop(near);
+
+    let mut home = Visit::home(&new, &relay);
+    home.connection.use_system_downloads(vec![]);
+    assert!(home.run_for(usize::MAX));
+    assert!(people(&new.app).needs_check);
+    home.update();
+    assert!(new.inbox().is_empty());
+    checked(&new, &[&ana]).unwrap();
+    home.update();
+    assert_eq!(new.inbox(), [("Early.txt".into(), b"early".to_vec())]);
+}
+
+/// The relay had no list at first. Its answer comes while Sam gets a file.
+#[test]
+fn a_download_that_ends_before_the_answer_is_saved_after_it() {
+    let (relay, [ana, sam]) = sam_at_home("download");
+    ana.send(&sam, "Early.txt", b"early").unwrap();
+    visit(&ana, &relay);
+    sync(&sam, &relay);
+    sam.accept();
+    let mut home = Visit::home(&sam, &relay);
+    home.run_until(|step| matches!(step, RelayStep::Download { .. }));
+    let records = rusqlite::Connection::open(sam.folder.with_added_extension("sqlite")).unwrap();
+    records.execute("UPDATE people_list SET to_check = 2, version = version + 1", []).unwrap();
+    assert!(home.run_for(usize::MAX));
+    home.update();
+    assert!(people(&sam.app).needs_check && sam.inbox().is_empty());
+    checked(&sam, &[&ana]).unwrap();
+    home.update();
+    assert_eq!(sam.inbox(), [("Early.txt".into(), b"early".to_vec())]);
+}
+
+#[test]
+fn recovery_without_people_asks_nothing() {
+    let relay = TestRelay::named("far-alone", "sams");
+    let (sam, words) = person_and_words("alone-sam", 11, "Sam");
+    use_relay(&sam, &relay);
+    let lost = Device::new(sam, "alone-sam");
+    sync(&lost, &relay);
+    let new = Device::new(recover(&relay, &words, "alone-new"), "alone-new");
+    sync(&new, &relay);
+    assert!(!people(&new.app).needs_check);
+    checked(&new, &[]).unwrap();
 }
 
 /// Sam deletes his identity while a file from Ana waits. She hears what she would hear from a relay that never

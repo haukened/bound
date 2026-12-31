@@ -18,6 +18,9 @@ pub struct People {
     pub people: Vec<PersonInfo>,
     /// The IDs of the owner's other devices that may still show somebody who was removed: "Not updated".
     pub devices_not_updated: Vec<Vec<u8>>,
+    /// After a recovery, the owner still has to look through these people. Until `people_checked`, all of
+    /// them wait, whatever else is said of them.
+    pub needs_check: bool,
 }
 
 /// Somebody the owner added.
@@ -51,7 +54,7 @@ pub enum PersonStatus {
     /// They can.
     Ready,
     /// The device that added them was removed or got a limit. The owner has to confirm with
-    /// `approve_people` that they stay.
+    /// `approve_people` that they stay. Also while `People::needs_check` is set.
     NeedsApproval,
     /// Their device list has two histories. They have to settle it.
     ChangedTwice,
@@ -89,12 +92,12 @@ impl Identity {
     /// the others need, so call it after every change to the owner's devices.
     pub fn people(&self, store: &BoundStore, signer: Arc<dyn DeviceSigner>) -> Result<People, BoundError> {
         let people = renewed(store, &self.keeper(signer))?;
-        let (store, waiting) = (store.lock(), people.to_approve());
+        let (store, waiting, needs_check) = (store.lock(), people.to_approve(), people.needs_check());
         let mut infos = Vec::new();
         for (id, person) in people.everybody().iter() {
             // Without details there's nothing to show yet. Another of the owner's devices has them.
             if let Some(known) = &person.details {
-                infos.push(describe(id, person.standing.content(), known, waiting.contains(id), &store.last_notes(*id)?));
+                infos.push(describe(id, person.standing.content(), known, needs_check || waiting.contains(id), &store.last_notes(*id)?));
             }
         }
         infos.sort_by_cached_key(|person| (person.name.to_lowercase(), person.id.clone()));
@@ -105,7 +108,27 @@ impl Identity {
             }
         }
         let own_name = people.everybody().own_name().map(|name| name.content().shown());
-        Ok(People { own_name, people: infos, devices_not_updated })
+        Ok(People { own_name, people: infos, devices_not_updated, needs_check })
+    }
+
+    /// The owner looked through the people after a recovery, and keeps these: the IDs of everybody who was
+    /// shown. They aren't asked again. `Changed` if there's somebody else by now, so show the list again.
+    /// Whoever has the status `NeedsApproval` for another reason still needs `approve_people`.
+    pub fn people_checked(&self, store: &BoundStore, signer: Arc<dyn DeviceSigner>, seen: Vec<Vec<u8>>) -> Result<(), BoundError> {
+        let seen = seen.into_iter().map(read_id).collect::<Result<Vec<_>, _>>()?;
+        let mut store = store.lock();
+        for _ in 0..TRIES {
+            let mut people = OwnPeople::load(&*store, self.keeper(signer.clone()))?;
+            if !people.needs_check() {
+                return Ok(());
+            }
+            people.checked(&seen).map_err(|_| BoundError::Changed)?;
+            match people.save(&mut *store, None, &mut rng()) {
+                Err(bound_client::StoreError::Changed) => continue,
+                result => return Ok(result?),
+            }
+        }
+        Err(BoundError::Changed)
     }
 
     /// Changes what other people call the owner. They see it from the next contact on.
@@ -202,10 +225,10 @@ pub(crate) fn change(store: &BoundStore, keeper: Keeper, act: impl Fn(&mut OwnPe
     let mut store = store.lock();
     for _ in 0..TRIES {
         let mut people = OwnPeople::load(&*store, keeper.clone())?;
-        let before = people.everybody().clone();
+        let before = (people.everybody().clone(), people.check());
         people.renew(unix_now(), &mut rng())?;
         act(&mut people)?;
-        if *people.everybody() == before {
+        if (people.everybody(), people.check()) == (&before.0, before.1) {
             return Ok(people);
         }
         match people.save(&mut *store, None, &mut rng()) {

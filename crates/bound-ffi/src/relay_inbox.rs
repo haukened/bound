@@ -680,10 +680,23 @@ impl Running {
         Ok(steps)
     }
 
+    /// Whether a file is from a person, and the owner has yet to look through them after a recovery.
+    fn waits_for_check(&self, id: TransferId) -> Result<bool, RelayProblem> {
+        let is_from_person = self.incoming.find(id)?.is_some_and(|known| known.other.person().is_some());
+        let Some(folk) = self.folk.as_ref().filter(|_| is_from_person) else { return Ok(false) };
+        Ok(self.incoming.transfers.known(&folk.keeper).map_err(stored)?.needs_check)
+    }
+
     /// Every chunk is here.
     fn complete(&mut self) -> Steps {
         let Some(Arriving { mut claim, name, .. }) = self.incoming.arriving.take() else { return Ok(Vec::new()) };
-        let (id, Some(file)) = (claim.id(), claim.take()) else { return Ok(Vec::new()) };
+        let id = claim.id();
+        if self.waits_for_check(id)? {
+            // It stays as it is, and comes again after the answer.
+            drop(claim);
+            return self.start_next();
+        }
+        let Some(file) = claim.take() else { return Ok(Vec::new()) };
         match file.finish() {
             Ok(()) => {}
             Err(FileError::Unavailable) => return Err(RelayProblem::Offline),

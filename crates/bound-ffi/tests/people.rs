@@ -14,7 +14,7 @@ use common::{people::*, *};
 fn two_people_add_each_other_and_all_their_devices_know() {
     let (mut ana, mut sam) = (person("people-ana", 1, "Ana"), person("people-sam", 11, "Sam"));
     let mac = another("people-mac", 4, &mut ana);
-    assert_eq!(people(&ana), People { own_name: Some("Ana".into()), people: vec![], devices_not_updated: vec![] });
+    assert_eq!(people(&ana), People { own_name: Some("Ana".into()), people: vec![], devices_not_updated: vec![], needs_check: false });
 
     add(&mut ana, &mut sam, false);
     let added = ana.pairing().added_person().unwrap();

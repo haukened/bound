@@ -172,26 +172,35 @@ impl Link {
     }
     /// Goes on until both are quiet, or until this many messages were sent. Returns whether both are quiet.
     fn run_for(&mut self, devices: [&Device; 2], mut messages: usize) -> bool {
-        while let Some(from) = self.waiting.iter().rposition(|steps| !steps.is_empty()) {
-            let step = self.waiting[from].remove(0);
-            if let NearbyStep::Send { bytes } = &step {
+        while let Some(from) = self.next() {
+            if matches!(self.waiting[from][0], NearbyStep::Send { .. }) {
                 if messages == 0 {
-                    self.waiting[from].insert(0, step);
                     return false;
                 }
                 messages -= 1;
-                for part in bytes.chunks(self.size) {
-                    let more = self.sides[1 - from].received(part);
-                    self.waiting[1 - from].extend(more);
-                }
-                continue;
             }
-            self.told[from].push(step.clone());
-            let more = devices[from].carry_out(&self.sides[from], step);
-            // What a step asks for comes before what was waiting.
-            self.waiting[from].splice(0..0, more);
+            self.step(devices);
         }
         true
+    }
+    /// Which side has something to do.
+    fn next(&self) -> Option<usize> {
+        self.waiting.iter().rposition(|steps| !steps.is_empty())
+    }
+    fn step(&mut self, devices: [&Device; 2]) {
+        let from = self.next().unwrap();
+        let step = self.waiting[from].remove(0);
+        if let NearbyStep::Send { bytes } = &step {
+            for part in bytes.chunks(self.size) {
+                let more = self.sides[1 - from].received(part);
+                self.waiting[1 - from].extend(more);
+            }
+            return;
+        }
+        self.told[from].push(step.clone());
+        let more = devices[from].carry_out(&self.sides[from], step);
+        // What a step asks for comes before what was waiting.
+        self.waiting[from].splice(0..0, more);
     }
     fn run(&mut self, devices: [&Device; 2]) {
         assert!(self.run_for(devices, usize::MAX));
