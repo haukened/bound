@@ -5,7 +5,7 @@ For v0.3. [Where it stands](README.md#where-v03-stands)
 ## E20-01 Keep older versions working
 **As an** owner **I want** to update one device at a time **so that** nothing breaks meanwhile.
 
-M12 · Size M · Depends on: E15-03, E17-02, E19-03 · Spec: [old and new](../protocol.md#old-and-new-versions-together)
+M12 · Size M · Depends on: E15-03, E17-02, E19-03 · Spec: [old and new](../protocol.md#compatibility)
 
 - Given released v0.2 apps and relays, then every test between own devices passes with v0.3 on either side, directly and through the relay.
 - Given a v0.2 relay, then people nearby work, and the app says that the relay needs an update.

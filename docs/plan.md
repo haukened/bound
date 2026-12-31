@@ -285,7 +285,7 @@ P22 takes a second Mac, and P21 four devices. The simulator can't answer them.
 
 ## v0.5.0
 
-> **Approved on 2026-12-31, not built yet.** The first public release waits for it.
+> **Approved on 2026-12-31, and being built.** The core and the relay have the new keys, the apps don't yet. The first public release waits for it.
 
 **Goal:** nothing Bound protects depends on P-256 alone. What somebody records today stays secret when P-256 is broken.
 
@@ -348,6 +348,13 @@ That's only reasonable while there are a few testers. **So the public release wa
 | P26 | Does everything still fit? | Changed limits, or keys sent once and named by their hash |
 
 **On P26:** keys and signatures grow a lot. A public key for signing goes from 33 bytes to 1,952, a signature from 64 to 3,309, and a wrapped file key from about 200 bytes to about 2,500. Files hardly notice. The device list, batches of prekeys, notes, Bluetooth and the headers of relay requests do.
+
+**Answers so far:**
+
+- **P23:** open. It needs a real iPhone.
+- **P24: yes,** on a Mac. The core sealed 50 secrets for keys that CryptoKit made in software, and all 50 opened with their results. One made for keys in the Mac's Secure Enclave did too, and is a fixed example in `test-vectors/` with another for software. Secrets sealed by CryptoKit itself weren't tried, as only the core seals. A Secure Enclave in an iPhone comes with P23.
+- **P25: `ml-dsa`,** in the core, the apps and the relay ([decision 0014](decisions/0014-hybrid-secrets-native-signatures.md)). It passes NIST's test values for ML-DSA-65 and accepts CryptoKit's signatures. It hasn't been audited.
+- **P26: yes, with changed limits** ([sizes](protocol.md#keys-and-sizes)). Nothing has to be sent once and named by its hash.
 
 ### v0.5.0: risks
 

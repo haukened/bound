@@ -298,7 +298,7 @@ If a transfer still can't be opened, the receiver returns a `failed` receipt so 
 
 ## Folders
 
-From v0.4, between an owner's own devices only. A folder is sent as one file, a ZIP with the media type `application/vnd.bound.folder+zip`. The name in the manifest is the folder's own name with `.zip` after it, so that a device with an older version saves a ZIP that any program opens. From a person, the media type means nothing, and the file stays a ZIP.
+From v0.4, between an owner's own devices only. A folder is sent as one file, a ZIP with the media type `application/vnd.bound.folder+zip`. The name in the manifest is the folder's own name with `.zip` after it, because the packed form is a ZIP that any program opens. From a person, the media type means nothing, and the file stays a ZIP.
 
 **There is one form.** The same folder always gives the same bytes, and they don't say when or by whom it was packed. A reader works out what Bound would have written for what it finds, and refuses the whole ZIP if a byte differs.
 
@@ -631,7 +631,7 @@ The receiver records completed transfer IDs before sending the receipt, and keep
 
 ## People
 
-> **From v0.3.** It changes nothing for v0.1 and v0.2.
+> **From v0.3.**
 
 A is one person and B the other. Each has an identity with up to 16 devices, and up to 32 during a recovery. [identity.md](identity.md#people-in-v03) says what happens to people, and this section how.
 
@@ -701,7 +701,7 @@ The sealed keys don't name their devices and come in random order. Others fill t
 
 **When the owner changes or removes their relay,** the new address, or none, goes into a note for each person. A device leaves it at the old relay, and at the other person's relay if there's one. The first device that can reach them does so, also if the owner's relay is already gone. The owner's identity and drops stay at the old relay for 30 days, so that people can read the note. Files that were waiting there expire there, because no app visits a relay that its owner has left. Until then they can still go directly. The relay isn't told about the move, because the address in the log is encrypted, and needs nothing for it: an app reads the notes at a drop before every upload and while a file of its own is open there, so it finds the new address by itself.
 
-**From v0.3.1, a change of relay also makes a new nearby key** for each person, with a [number](#numbers) above every earlier one. So the new address counts whatever the clocks of the owner's devices say, also for a reader with v0.3.0. The drop stays the same, unlike after a removal. Notes at the old relay are left there, and somebody who missed several changes still knows only that one. The last confirmed key is still advertised until the new one is confirmed, so both find each other nearby meanwhile. Every device of the owner checks this against the log, so it doesn't matter which one changed the relay, or whether that one has v0.3.1. After the update to v0.3.1, everybody gets one new key, unless the owner never had a relay.
+**From v0.3.1, a change of relay also makes a new nearby key** for each person, with a [number](#numbers) above every earlier one. So the new address counts whatever the clocks of the owner's devices say. The drop stays the same, unlike after a removal. Notes at the old relay are left there, and somebody who missed several changes still knows only that one. The last confirmed key is still advertised until the new one is confirmed, so both find each other nearby meanwhile. Every device of the owner checks this against the log, so it doesn't matter which one changed the relay.
 
 ### Numbers
 
@@ -709,7 +709,7 @@ A number says which of two versions is newer. It's the count of devices that the
 
 Whoever reads a number refuses it if the owner's log has fewer removals. So a stolen device can use up only the numbers until it's removed. Otherwise it could take the highest one there is, and nobody could ever change that person or key again.
 
-**For the owner's nearby keys,** v0.3.1 also counts the changes of the relay in the owner's log, with or without a new address. The lower half is at least that count times 2^16, plus 1. A newest key with a lower number is from before the last change. If the first key after a removal would get a number that's 2^16 or more above that, it gets the lowest one instead: a device that was removed had used up the numbers. For readers, nothing is different.
+**For the owner's nearby keys,** the lower half also counts the changes of the relay in the owner's log, with or without a new address. It's at least that count times 2^16, plus 1. A newest key with a lower number is from before the last change. If the first key after a removal would get a number that's 2^16 or more above that, it gets the lowest one instead: a device that was removed had used up the numbers.
 
 ### The list of people
 
@@ -743,8 +743,8 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
                                  their fallbacks, device ID]
   ```
 - **Encryption:** AES-256-GCM with a random 12-byte nonce in front. The key comes from the newest owner secret with HKDF-SHA256 and the label `bound/v2/people`. The associated data is `people` and the secret's number, as 8 bytes. Before that, the list is padded to a multiple of 64 KiB like a note. It's at most 16 MiB. If it would be larger, the longest logs are left out, so that no person can keep the owner's devices from sharing the list.
-- **After a device was removed,** the first v0.3 device that knows makes new drops and nearby keys for everyone, signs again whatever it has to, and encrypts the list under the new secret. It does this for any removal that the list doesn't reflect, because a v0.2 device can remove one too, and doesn't know the list. The number of a person's details shows whether they're from after the last removal.
-- **What the removed device had signed** no longer counts. Each device keeps its last copy, and signs that again with its signing key: names, details and removals. That somebody was added takes the admin key. If a v0.3 device removes the other, the same confirmation by the owner covers both. Otherwise, the app asks the owner later. Until then, nothing is sent to or accepted from the people that the removed device had added. One device that signs is enough. A limit on a device has the same effect.
+- **After a device was removed,** the first device that knows makes new drops and nearby keys for everyone, signs again whatever it has to, and encrypts the list under the new secret. It does this for any removal that the list doesn't reflect, because a removal can also come from a device that couldn't change the list then. The number of a person's details shows whether they're from after the last removal.
+- **What the removed device had signed** no longer counts. Each device keeps its last copy, and signs that again with its signing key: names, details and removals. That somebody was added takes the admin key. When a device removes another, the same confirmation by the owner covers both. Otherwise, the app asks the owner later. Until then, nothing is sent to or accepted from the people that the removed device had added. One device that signs is enough. A limit on a device has the same effect.
 - **When the other person removed a device,** the same happens for that person only.
 - **After recovery,** the new device takes the list as it is before it removes the lost devices, and then does the same. Nothing shows whether the relay's list is the newest one, so the owner looks through it first. The question comes up once: when a device that was added with the recovery key first gets a list from the relay with somebody whom an earlier device had added. It's saved in the same step as the list, and only on that device.
   - **Until it's answered,** nobody is sent anything or listened to: no nearby keys are advertised or looked for, no connections are made to people or accepted from them, no notes are read or written, no drops are made, no offers are shown, and no file from a person is saved. Only the list still goes to the owner's other devices and comes from them, so a removal on one of them counts here too.
@@ -753,7 +753,7 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
 - An old drop is deleted after 30 days, and not as soon as the new one is used, because a file could still be on its way through it. An own nearby key that the other person hasn't confirmed yet doesn't replace the last confirmed one for 90 days. Both are advertised, or two people without a relay could miss each other for good.
 - A removed person stays in the list without details, so that an older copy can't bring them back. After 500 of those, the oldest by `time` is dropped.
 
-Two v0.3 devices of one owner exchange the encrypted list on every connection, and again after every change. A device answers with its own list if that changed, so each knows which removals the other has heard of. Through a relay, a device replaces the whole block, and the relay refuses if somebody else did so meanwhile. Then the device merges and tries again.
+Two devices of one owner exchange the encrypted list on every connection, and again after every change. A device answers with its own list if that changed, so each knows which removals the other has heard of. Through a relay, a device replaces the whole block, and the relay refuses if somebody else did so meanwhile. Then the device merges and tries again.
 
 ### People nearby
 
@@ -808,7 +808,7 @@ manifest = [name, media type, size, SHA-256, thumbnail or null, sender identity 
 ```
 
 - Kind 1 is only for people. It's refused where a file from an own device belongs, and the reverse.
-- The file key is wrapped for every active device of the recipient that may receive and whose prekeys or fallback the sender has. A device with v0.1 or v0.2 has none for people, so it's left out. If none is left, the file waits.
+- The file key is wrapped for every active device of the recipient that may receive and whose prekeys or fallback the sender has. A device that hasn't made any yet is left out. If none is left, the file waits.
 - The recipient checks that the sending device is active in the log of the person **who was given this drop**, and that the file is for its own identity. A file that names somebody else is refused.
 - A sender leaves its newest note at the relay **before** it uploads. If a recipient doesn't know the sending device, it reads the notes again. If that doesn't help, the file isn't shown.
 - Receipts don't change. The sender checks the signature against the recipient's log. `delivered` from any device counts, also after a `declined` from another.

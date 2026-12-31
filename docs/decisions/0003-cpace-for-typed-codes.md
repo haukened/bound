@@ -24,6 +24,8 @@ CPace won the IETF research group's PAKE selection, has a suite for the curve we
 - The typing device can have a run with several devices nearby at once, each with its own scalar and session ID. A share says nothing about the code. Only checking an answer does, so it does that once for each time the code is typed, and waits 10 seconds after a wrong one. A limit on wrong codes over time was built first and dropped: it could lock the owner out, also because of somebody else nearby, and a person gives up long before the guesses add up.
 - If a reviewed library appears, it can replace the module without changing the protocol.
 
+- P-256 may be broken one day, and then a recording of the exchange would show the code and the channel's keys. So both devices agree on a second secret with ML-KEM-768 inside the channel, before they say anything ([protocol](../protocol.md#ml-kem-inside-the-channel)). CPace only has to hold at that moment.
+
 ## Alternatives
 
 - **SPAKE2:** already an RFC, but depends on fixed constants, and has no better library for P-256.

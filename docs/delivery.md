@@ -20,13 +20,13 @@ A file is addressed to a **person** and accepted on one of their **devices**. Se
 3. Wrap the file key separately for each active device in the recipient's log.
 4. Sign the transfer with the sending device's key. The signature is inside the encryption.
 
-The relay stores the encrypted file **once**. Each extra device adds one small wrapped key (about 200 bytes with P-256, a little over 1 KB with a post-quantum hybrid), and only the accepting device downloads the file.
+The relay stores the encrypted file **once**. Each extra device adds one small wrapped key (about 2.4 KB), and only the accepting device downloads the file.
 
 Each wrapped key names its recipient type. Only `device` is defined now; `person` is reserved so a shared key could be added without breaking the format.
 
 Each wrap requires both the device's hardware key and a one-time prekey that the device published to its inbox. Destroying the prekey after use limits what a later device compromise exposes. If prekeys run out, a weekly rotated fallback is used. LAN and relay use the same encrypted file, so switching routes needs no re-encryption.
 
-Use reviewed constructions (HPKE is the leading candidate). Reserve algorithm identifiers for post-quantum hybrids.
+Files are locked with HPKE and a hybrid of ML-KEM-768 and P-256, so somebody has to break both ([decision 0014](decisions/0014-hybrid-secrets-native-signatures.md)).
 
 ### Consequences
 

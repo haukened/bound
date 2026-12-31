@@ -16,7 +16,8 @@ A new crate, `bound-lan`, runs the greeting and TLS with [rustls](https://github
 
 - Devices show plain public keys ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), not certificates.
 - The signing key stays in secure hardware. The core asks the platform for each signature.
-- Key exchange prefers the hybrid of X25519 and ML-KEM-768, so recorded traffic stays private even if quantum computers break elliptic curves.
+- The only key exchange is the hybrid of X25519 and ML-KEM-768, so recorded traffic stays private even if quantum computers break elliptic curves.
+- Keys and signatures are ML-DSA-65, from v0.5. `rustls` can use such keys without certificates, so no proof of our own is needed.
 
 ## Consequences
 

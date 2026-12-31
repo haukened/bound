@@ -23,7 +23,6 @@ From v0.4, folders go to your own devices and arrive as they were: every file, a
 - **Left out** are links to anywhere else and things that aren't files. **Send to** says how many.
 - **Not kept** are dates, tags, comments and permissions, as with single files.
 - **Saved as a ZIP** means that the device can't hold the folder exactly, for example because two names differ only in capital letters. All of it is in the ZIP.
-- **On a device with v0.3 or older** it arrives as a ZIP, which Finder and Files open.
 - **To a person** you can send a ZIP. In Finder, choose **Compress**. It stays a ZIP on their side.
 
 Bound never opens what's in a folder. On a Mac, everything in it is marked as downloaded, so macOS checks an app before it opens it the first time. If Terminal refuses a tool that you trust, `xattr -d com.apple.quarantine` and its path remove the mark.
@@ -33,8 +32,6 @@ Bound never opens what's in a folder. On a Mac, everything in it is marked as do
 From v0.4, with at least two other devices, **Any of my devices** sends a file to all of them. Each one asks, and the one where you choose **Save** gets it. The others then say where it is. **Decline** ends it on all of them.
 
 It's never saved by itself, also with **Save automatically** on. For that, send it to one particular device.
-
-Update your relay first, and then your devices. With an older relay, such files only go to a device nearby, and a device with an older version doesn't show them. They appear once it's updated, if they still wait.
 
 ## Not added, another device answered
 
