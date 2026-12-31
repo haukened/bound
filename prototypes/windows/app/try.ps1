@@ -59,6 +59,12 @@ function Show-All {
         elseif ($one.Current.Name) { Write-Host "  $kind '$($one.Current.Name)'" }
     }
 }
+# Private is what only Bound uses, as Task Manager shows it. The whole also counts parts of Windows that other apps share.
+function Memory($when) {
+    $private = (Get-Counter "\Process V2(Bound:$($process.Id))\Working Set - Private").CounterSamples[0].CookedValue
+    $now = Get-Process -Id $process.Id
+    Write-Host "Memory $when`: $([int]($private / 1MB)) MB private, $([int]($now.WorkingSet64 / 1MB)) MB with what's shared, $($now.Modules.Count) libraries."
+}
 function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
 }
@@ -72,6 +78,7 @@ try {
     $null = Find $window 'Set up' 'Button'
     Write-Host "It could be used after $($clock.ElapsedMilliseconds) ms."
     Picture '1-welcome'; Show-All
+    Memory 'at the start'
     Press 'Set up'; Fill-In 'Name' 'Work PC'; Picture '2-name'; Press 'Continue'
 
     Press 'Add device'
@@ -89,6 +96,7 @@ try {
     $there = Join-Path $folder 'From there.bin'; [IO.File]::WriteAllBytes($there, [byte[]]::new(30000000))
     (Run @($other, 'send', $there) 'send.log').WaitForExit()
     $null = Find $window 'From Second PC, Received'
+    Memory 'after receiving'
     $receive = Run @($other, 'receive') 'receive.log'
     $null = Find $window 'Nearby'; Start-Sleep 1
     $here = Join-Path $folder 'From here.txt'; Set-Content $here 'Hello from a window'
@@ -99,7 +107,7 @@ try {
     $receive.WaitForExit()
     if ((Get-Content (Join-Path $other 'Received\From here.txt')) -ne 'Hello from a window') { throw 'The file changed.' }
     Picture '5-home'; Show-All
-    Write-Host "Memory: $([int]((Get-Process -Id $process.Id).WorkingSet64 / 1MB)) MB."
+    Memory 'after sending'
 
     # Opened again, it knows who it is. Once for each way Windows can look.
     $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
@@ -112,11 +120,13 @@ try {
         Set-ItemProperty $access TextScaleFactor $(if ($look -eq 'large-text') { 200 } else { 100 }) -Type DWord
         [Look]::Contrast($look -eq 'contrast'); [Look]::Tell()
         Write-Host "Light apps: $((Get-ItemProperty $themes).AppsUseLightTheme)"
+        $env:BOUND_DARK = $(if ($look -eq 'dark') { '1' } else { $null })
         $clock.Restart()
         $process = Start-Process $App -PassThru
         $window = Find $automation::RootElement 'Bound' 'Window' 60
         $null = Find $window 'Second PC'
         Write-Host "Opened again ($look) after $($clock.ElapsedMilliseconds) ms."
+        Start-Sleep 2; Memory "opened again, $look"
         Picture "6-$look"
         Press 'Add device'; $field = Find $window 'Code, 8 digits' 'Edit'; Start-Sleep -Milliseconds 300
         if (-not $field.Current.HasKeyboardFocus) { throw "The code's field doesn't have the keyboard." }

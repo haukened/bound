@@ -12,6 +12,8 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, what) => Note(what.ExceptionObject);
         InitializeComponent();
         // Bound has colors for contrast themes, so Windows needn't put boxes behind its text.
+        // Windows decides. A build server's never says dark, so the test does.
+        if (Environment.GetEnvironmentVariable("BOUND_DARK") is not null) RequestedTheme = ApplicationTheme.Dark;
         HighContrastAdjustment = ApplicationHighContrastAdjustment.None;
     }
 

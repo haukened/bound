@@ -21,6 +21,8 @@
     <!-- Leaves out what .NET has and Bound doesn't use. -->
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>partial</TrimMode>
+    <!-- Trimming drops the code that .NET compiled beforehand. Without it, starting takes much longer. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
     <!-- The generated code calls the engine through pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>

@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
         Root.SizeChanged += (_, _) => Column.Width = Footer.Width = Math.Min(560, Root.ActualWidth);
         Root.ActualThemeChanged += (_, _) => SetWordmark();
         SetWordmark();
+        AppWindow.TitleBar.PreferredTheme = Application.Current.RequestedTheme == ApplicationTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.UseDefaultAppMode;
         Show();
         Closed += (_, _) => engine?.Stop();
         _ = Start();
