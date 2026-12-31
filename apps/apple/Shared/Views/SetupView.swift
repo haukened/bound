@@ -9,24 +9,27 @@ struct SetupView: View {
     var body: some View {
         NavigationStack {
             Screen(nil) {
-                VStack(spacing: Space.group) {
-                    Image(.wordmark)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 220)
-                        .accessibilityLabel("Bound")
-                    if FreshStart.isNeeded {
-                        VStack(spacing: Space.small) {
-                            Text("Set up Bound again").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                            Text("Bound has new keys that quantum computers can’t break. Set up each of your devices and add your people again. Your old recovery key no longer works. Files you saved are still there.")
-                                .foregroundStyle(Color.boundTextSecondary)
+                ZStack {
+                    // At least this high, and higher if large text needs it.
+                    Color.clear.containerRelativeFrame(.vertical) { height, _ in height * 0.75 }
+                    VStack(spacing: Space.group) {
+                        Image(.wordmark)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 220)
+                            .accessibilityLabel("Bound")
+                        if FreshStart.isNeeded {
+                            VStack(spacing: Space.small) {
+                                Text("Set up Bound again").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                                Text("Bound has new keys that quantum computers can’t break. Set up each of your devices and add your people again. Your old recovery key no longer works. Files you saved are still there.")
+                                    .foregroundStyle(Color.boundTextSecondary)
+                            }
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-                .containerRelativeFrame(.vertical) { height, _ in height * 0.75 }
             } buttons: {
                 Button("Set up") { next = .create }
                     .buttonStyle(.boundMain)
