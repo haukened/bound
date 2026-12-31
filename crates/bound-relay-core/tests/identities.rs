@@ -30,6 +30,25 @@ fn an_invite_lets_one_identity_in() {
 }
 
 #[test]
+fn registering_twice_at_the_same_moment_works() {
+    let (mut relay, _) = relay_with(limits());
+    let log = two_devices();
+    relay.invite(&[1; 16], NOW).unwrap();
+    relay.invite(&[2; 16], NOW).unwrap();
+    let path = "/v2/identities";
+    let bodies = [1, 1, 2].map(|code| encode_registration(&[code; 16], &encode_log(log.entries())));
+    let proofs = [1, 2, 3].map(|nonce| proof(log.id(), 1, NOW, nonce, ("POST", path, &bodies[usize::from(nonce) - 1])));
+    let started: Vec<_> = proofs.iter().zip(&bodies).map(|(proof, body)| relay.start_registration(proof, path, body, NOW).unwrap()).collect();
+    for (started, body) in started.iter().zip(&bodies) {
+        let Registration::New(new) = started else { panic!("known already") };
+        let session = relay.finish_registration(new, &new.check().unwrap(), path, body, NOW).unwrap();
+        assert_eq!(session, Session { identity: log.id(), device: id(1) });
+    }
+    // The second invite is still good.
+    assert_eq!(register(&mut relay, &common::started(9), 9, [2; 16], 4).map(|session| session.device), Ok(id(9)));
+}
+
+#[test]
 fn only_a_devices_own_fresh_requests_count() {
     let log = two_devices();
     let (mut relay, _, session, _) = with_identity(&log, limits());

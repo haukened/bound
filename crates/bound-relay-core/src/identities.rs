@@ -121,8 +121,12 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(Registration::New(NewIdentity { invite, caller, signature, log }))
     }
 
-    /// The last part, with the same request and the checked log.
+    /// The last part, with the same request and the checked log. The identity can be here by now, if the
+    /// device tried again meanwhile.
     pub fn finish_registration(&mut self, new: &NewIdentity, log: &IdentityLog, path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
+        if let Some(known) = self.store.log(new.caller.identity)? {
+            return self.check_with(&known, &new.caller, &new.signature, "POST", path, body, now);
+        }
         let session = self.check_with(log, &new.caller, &new.signature, "POST", path, body, now)?;
         // Another request may have used the invite meanwhile.
         if self.store.register(new.invite, now, log, recovery_hash(log))? { Ok(session) } else { Err(Refusal::BadInvite) }
