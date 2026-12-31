@@ -14,14 +14,14 @@ using VirtualKey = Windows.System.VirtualKey;
 namespace Bound;
 
 /// <summary>One of the owner's devices, as the list shows it.</summary>
-public sealed record DeviceRow(string Id, string Name, string Detail)
+public sealed partial record DeviceRow(string Id, string Name, string Detail)
 {
     /// <summary>What a screen reader says.</summary>
     public override string ToString() => Detail == "" ? Name : $"{Name}, {Detail}";
 }
 
 /// <summary>A file, as the list shows it.</summary>
-public sealed record FileRow(string Name, string Detail, double Percent, Visibility Bar)
+public sealed partial record FileRow(string Name, string Detail, double Percent, Visibility Bar)
 {
     public override string ToString() => $"{Name}, {Detail}";
 }

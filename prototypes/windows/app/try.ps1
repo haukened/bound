@@ -86,7 +86,7 @@ try {
     $digits = $null
     while (-not $digits) {
         Start-Sleep -Milliseconds 200
-        $digits = [regex]::Match([string](Get-Content (Join-Path $folder 'join.log') -Raw), 'Digits: (\d{8})').Groups[1].Value
+        $digits = [regex]::Match("$(Get-Content (Join-Path $folder 'join.log') -Raw)", 'Digits: (\d{8})').Groups[1].Value
     }
     Fill-In 'Code, 8 digits' $digits; Picture '3-code'; Press 'Continue'
     $null = Find $window 'Add Second PC?'; Picture '4-ask'; Press 'Add'

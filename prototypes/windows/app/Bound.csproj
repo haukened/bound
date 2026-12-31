@@ -20,9 +20,9 @@
     <SelfContained>true</SelfContained>
     <!-- Leaves out what .NET has and Bound doesn't use. -->
     <PublishTrimmed>true</PublishTrimmed>
-    <TrimMode>partial</TrimMode>
+    <TrimMode Condition="'$(PublishAot)' != 'true'">partial</TrimMode>
     <!-- Trimming drops the code that .NET compiled beforehand. Without it, starting takes much longer. -->
-    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRun Condition="'$(PublishAot)' != 'true'">true</PublishReadyToRun>
     <!-- The generated code calls the engine through pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
@@ -34,6 +34,14 @@
   <ItemGroup>
     <Content Include="Assets\Bound.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\*.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PublishAot)' != 'true'">
     <Content Include="..\engine\target\release\bound_windows_engine.dll" Link="bound_windows_engine.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- With "-p:PublishAot=true" everything of Bound's is one program: C# is compiled ahead, and Rust is part of it. -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <DirectPInvoke Include="bound_windows_engine" />
+    <NativeLibrary Include="..\engine\target\release\bound_windows_engine.lib" />
+    <LinkerArg Include="ntdll.lib userenv.lib dbghelp.lib" />
   </ItemGroup>
 </Project>

@@ -8,8 +8,13 @@ publish = false
 
 [workspace]
 
+# Looks across all crates for code that nothing uses.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [lib]
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib", "cdylib", "staticlib"]
 
 [[bin]]
 name = "bound-engine"
