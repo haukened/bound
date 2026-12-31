@@ -23,7 +23,7 @@ pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
 pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signed, Signer};
 pub use folder::{Folder, FolderItem, ItemKind, MAX_FOLDER_ITEMS, MAX_FOLDER_LEVELS, MAX_ITEM_NAME_BYTES, MAX_ITEM_PATH_BYTES, RefusedFolder};
 pub use histories::Histories;
-pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
+pub use keys::{DeviceId, EntryHash, CodeKey, InvalidKey, NotASignature, SealingKey, Signature, VerifyingKey};
 pub use log::{DeviceRecord, IdentityLog, MAX_DEVICES, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};
 pub use names::without_invisible;
 pub use pairing::{

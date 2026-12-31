@@ -16,7 +16,7 @@ const KEY: [u8; 33] =
     *b"\x03\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
 /// Whether a code with this address leads anywhere from these networks.
 fn reachable(ip: &str, attached: &[Network]) -> bool {
-    let key = PublicKey::from_compressed(KEY).unwrap();
+    let key = CodeKey::from_compressed(KEY).unwrap();
     let invitation = Invitation::new(key, Secret([1; 32]), SessionId([2; 16]), vec![address(ip).unwrap()]).unwrap();
     invitation.nearby(attached).count() == 1
 }

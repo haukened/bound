@@ -1,9 +1,9 @@
 use alloc::{collections::BTreeMap, collections::BTreeSet, vec::Vec};
 
-use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, PublicKey, RecoveryKeys, Signer};
+use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, RecoveryKeys, Signer, VerifyingKey, entry::KeyHash};
 
 /// The most entries in a log.
-pub const MAX_LOG_ENTRIES: usize = 1024;
+pub const MAX_LOG_ENTRIES: usize = 256;
 /// From here on, devices can only remove devices and replace the recovery key, so that a device
 /// can't fill the log to keep itself from being removed.
 const LAST_ORDINARY_ENTRY: usize = MAX_LOG_ENTRIES / 2;
@@ -92,7 +92,7 @@ pub struct IdentityLog {
     devices: BTreeMap<DeviceId, DeviceRecord>,
     recovery: RecoveryKeys,
     /// Every key ever used, so that none can return in another role.
-    used_keys: BTreeSet<PublicKey>,
+    used_keys: BTreeSet<KeyHash>,
     sealed_relay: Option<Vec<u8>>,
 }
 
@@ -113,10 +113,10 @@ impl IdentityLog {
         if content.previous != EntryHash::NONE {
             return Err(RejectedEntry::WrongPrevious);
         }
-        let mut log = Self { devices: BTreeMap::new(), recovery: *recovery, used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
+        let mut log = Self { devices: BTreeMap::new(), recovery: recovery.clone(), used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
         log.claim_keys(&recovery.keys())?;
         log.claim_keys(&device.keys())?;
-        check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key), (Signer::Recovery, recovery.signing_key)])?;
+        check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key.clone()), (Signer::Recovery, recovery.signing_key.clone())])?;
         log.add_device(device, Policy::UNRESTRICTED, content.claimed_time);
         log.entries.push(first);
         Ok(log)
@@ -155,7 +155,7 @@ impl IdentityLog {
             Change::Create { .. } => return Err(RejectedEntry::MisplacedCreate),
             Change::Enroll { device, policy } => {
                 // The new device signs too, which proves that it holds the key.
-                let newcomer = (Signer::Device(device.id()), device.admin_key);
+                let newcomer = (Signer::Device(device.id()), device.admin_key.clone());
                 let approver = self.sole_signer(&entry, Some(newcomer.0), true)?;
                 let most = if entry.is_recovery_signed() { MAX_DEVICES_RECOVERING } else { MAX_DEVICES };
                 if self.devices.values().filter(|d| d.active).count() >= most {
@@ -190,10 +190,10 @@ impl IdentityLog {
                 let approver = self.may_sign(approver.ok_or(RejectedEntry::WrongSigners)?, false)?;
                 self.check_unused(&recovery.keys())?;
                 // Otherwise someone could pass off another person's recovery key as theirs.
-                let (old, new) = ((Signer::Recovery, self.recovery.signing_key), (Signer::NewRecovery, recovery.signing_key));
+                let (old, new) = ((Signer::Recovery, self.recovery.signing_key.clone()), (Signer::NewRecovery, recovery.signing_key.clone()));
                 check_signatures(&entry, &[approver, old, new])?;
                 self.claim_keys(&recovery.keys())?;
-                self.recovery = *recovery;
+                self.recovery = recovery.clone();
             }
             Change::SetRelay { sealed_relay } => {
                 let approver = self.sole_signer(&entry, None, true)?;
@@ -263,7 +263,7 @@ impl IdentityLog {
     /// Entries that both copies have can differ in their signatures. Takes the ones that rank higher,
     /// the recovery key's first, so that both come out the same.
     pub(crate) fn agree_on_signatures(&mut self, other: &Self) {
-        let rank = |entry: &Entry| (entry.overrules(), entry.signatures().iter().map(|s| (s.by, s.signature.0)).collect::<Vec<_>>());
+        let rank = |entry: &Entry| (entry.overrules(), entry.signatures().iter().map(|s| (s.by, s.signature.clone())).collect::<Vec<_>>());
         for (ours, theirs) in self.entries.iter_mut().zip(&other.entries).take_while(|(a, b)| a.hash() == b.hash()) {
             if rank(theirs) > rank(ours) {
                 *ours = theirs.clone();
@@ -333,7 +333,7 @@ impl IdentityLog {
 
     /// The one signer besides `expected`, which must be there if given. Checks that it may sign
     /// this kind of change, but not its signature.
-    fn sole_signer(&self, entry: &Entry, expected: Option<Signer>, changes_devices: bool) -> Result<(Signer, PublicKey), RejectedEntry> {
+    fn sole_signer(&self, entry: &Entry, expected: Option<Signer>, changes_devices: bool) -> Result<(Signer, VerifyingKey), RejectedEntry> {
         let mut others = entry.signatures().iter().map(|s| s.by).filter(|by| Some(*by) != expected);
         let (Some(signer), None) = (others.next(), others.next()) else {
             return Err(RejectedEntry::WrongSigners);
@@ -342,21 +342,21 @@ impl IdentityLog {
     }
 
     /// The key of someone who may sign this kind of change.
-    fn may_sign(&self, signer: Signer, changes_devices: bool) -> Result<(Signer, PublicKey), RejectedEntry> {
+    fn may_sign(&self, signer: Signer, changes_devices: bool) -> Result<(Signer, VerifyingKey), RejectedEntry> {
         match signer {
             Signer::NewRecovery => Err(RejectedEntry::WrongSigners),
-            Signer::Recovery => Ok((signer, self.recovery.signing_key)),
+            Signer::Recovery => Ok((signer, self.recovery.signing_key.clone())),
             Signer::Device(id) => {
                 let record = self.active(&id).ok_or(RejectedEntry::InactiveSigner)?;
                 if changes_devices && record.policy.is_restricted() {
                     return Err(RejectedEntry::RestrictedSigner);
                 }
-                Ok((signer, record.device.admin_key))
+                Ok((signer, record.device.admin_key.clone()))
             }
         }
     }
 
-    fn check_unused(&self, keys: &[PublicKey]) -> Result<(), RejectedEntry> {
+    fn check_unused(&self, keys: &[KeyHash]) -> Result<(), RejectedEntry> {
         let distinct: BTreeSet<_> = keys.iter().collect();
         if distinct.len() != keys.len() || keys.iter().any(|k| self.used_keys.contains(k)) {
             return Err(RejectedEntry::KeyReused);
@@ -364,7 +364,7 @@ impl IdentityLog {
         Ok(())
     }
 
-    fn claim_keys(&mut self, keys: &[PublicKey]) -> Result<(), RejectedEntry> {
+    fn claim_keys(&mut self, keys: &[KeyHash]) -> Result<(), RejectedEntry> {
         self.check_unused(keys)?;
         self.used_keys.extend(keys);
         Ok(())
@@ -377,9 +377,9 @@ impl IdentityLog {
 }
 
 /// Checks that an entry has exactly these signatures and that all are valid.
-type CheckSignatures = fn(&Entry, &[(Signer, PublicKey)]) -> Result<(), RejectedEntry>;
+type CheckSignatures = fn(&Entry, &[(Signer, VerifyingKey)]) -> Result<(), RejectedEntry>;
 
-fn check_signatures(entry: &Entry, required: &[(Signer, PublicKey)]) -> Result<(), RejectedEntry> {
+fn check_signatures(entry: &Entry, required: &[(Signer, VerifyingKey)]) -> Result<(), RejectedEntry> {
     if entry.signatures().len() != required.len() {
         return Err(RejectedEntry::WrongSigners);
     }

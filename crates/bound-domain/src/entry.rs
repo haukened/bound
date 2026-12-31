@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 
-use crate::{DeviceId, EntryHash, PublicKey, Signature};
+use sha2::{Digest, Sha256};
+
+use crate::{DeviceId, EntryHash, SealingKey, Signature, VerifyingKey};
 
 /// Where a device says its private keys are kept. Nothing proves the claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,15 +34,25 @@ impl Policy {
     }
 }
 
+/// Stands for a key, whatever it's for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct KeyHash([u8; 32]);
+
+impl KeyHash {
+    fn of(key: &[u8]) -> Self {
+        Self(Sha256::digest(key).into())
+    }
+}
+
 /// A device as its owner's log describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     /// Signs transfers, receipts and requests.
-    pub signing_key: PublicKey,
+    pub signing_key: VerifyingKey,
     /// Opens file keys.
-    pub agreement_key: PublicKey,
+    pub agreement_key: SealingKey,
     /// Signs log entries, with the user present.
-    pub admin_key: PublicKey,
+    pub admin_key: VerifyingKey,
     /// Where the device says its keys are.
     pub protection: KeyProtection,
     /// The name, encrypted for the owner's devices.
@@ -53,23 +65,23 @@ impl Device {
         DeviceId::of(&self.signing_key)
     }
 
-    pub(crate) fn keys(&self) -> [PublicKey; 3] {
-        [self.signing_key, self.agreement_key, self.admin_key]
+    pub(crate) fn keys(&self) -> [KeyHash; 3] {
+        [self.signing_key.as_bytes().as_slice(), self.agreement_key.as_bytes(), self.admin_key.as_bytes()].map(KeyHash::of)
     }
 }
 
 /// The public half of a recovery key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoveryKeys {
     /// Signs entries that outrank every device.
-    pub signing_key: PublicKey,
+    pub signing_key: VerifyingKey,
     /// Opens the owner's secrets.
-    pub agreement_key: PublicKey,
+    pub agreement_key: SealingKey,
 }
 
 impl RecoveryKeys {
-    pub(crate) fn keys(&self) -> [PublicKey; 2] {
-        [self.signing_key, self.agreement_key]
+    pub(crate) fn keys(&self) -> [KeyHash; 2] {
+        [self.signing_key.as_bytes().as_slice(), self.agreement_key.as_bytes()].map(KeyHash::of)
     }
 }
 
@@ -154,7 +166,7 @@ pub enum Signer {
 }
 
 /// A signature and who claims to have made it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signed {
     /// The claimed signer.
     pub by: Signer,

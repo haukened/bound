@@ -4,7 +4,7 @@ use core::fmt;
 
 use sha2::{Digest, Sha256};
 
-use crate::{Change, DeviceId, EntryHash, IdentityLog, PublicKey, Signature};
+use crate::{Change, DeviceId, EntryHash, IdentityLog, SealingKey, Signature, VerifyingKey};
 
 /// Names the place at somebody's relay where one other person can leave files and notes: the hash of
 /// the key that signs them.
@@ -13,7 +13,7 @@ pub struct DropId(pub [u8; 32]);
 
 impl DropId {
     /// The ID of the drop with this key.
-    pub fn of(key: &PublicKey) -> Self {
+    pub fn of(key: &VerifyingKey) -> Self {
         Self(Sha256::digest(key.as_bytes()).into())
     }
 }
@@ -126,7 +126,7 @@ pub struct NumberedKey {
 }
 
 /// A prekey that any device of one other person may use, when it has no other of this device's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fallback {
     /// The device whose key it is.
     pub device: DeviceId,
@@ -135,11 +135,11 @@ pub struct Fallback {
     /// When it was made, in seconds since 1970, as the device claims.
     pub time: u64,
     /// The key.
-    pub key: PublicKey,
+    pub key: SealingKey,
 }
 
 /// A fallback with its device's signature.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedFallback {
     /// The fallback.
     pub fallback: Fallback,

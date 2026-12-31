@@ -6,6 +6,8 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 
 | File | What to check |
 |---|---|
+| `ml-dsa-65.json` | The library for signatures. With `seed`: make a key. With `private_key`, in the long form of FIPS 204: sign without randomness. With `signature`: check it. Those from NIST have a `context`, which Bound always leaves empty |
+| `hybrid-key.json` | `sealed` was made for `public_key`. The two results are what CryptoKit's keys gave for its key share. Join them, and open it |
 | `identity-log.json` | Decode `log` and apply the log rules. `id` and `head` are the hashes of the first and last entries, and `entry` is the first one to refuse |
 | `identity-secrets.json` | Recovery words to keys, keys from an owner secret, sealed names and relay, and a secret sealed for a device's agreement key |
 | `enrollment.json` | Messages for adding a device |

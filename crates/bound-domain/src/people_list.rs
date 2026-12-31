@@ -51,7 +51,7 @@ impl<T> SignedPart<T> {
 
     /// Only decides between parts with the same number, so that every device picks the same one.
     fn hash(&self) -> [u8; 32] {
-        Sha256::new().chain_update(&self.signed_bytes).chain_update(self.signature.0).finalize().into()
+        Sha256::new().chain_update(&self.signed_bytes).chain_update(self.signature.as_bytes()).finalize().into()
     }
 
     fn rank(&self) -> (Number, [u8; 32]) {

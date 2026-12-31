@@ -1,44 +1,33 @@
+use alloc::sync::Arc;
 use core::fmt;
 
-use p256::ecdsa::{VerifyingKey, signature::Verifier};
+use ml_dsa::{MlDsa65, signature::Verifier};
+use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::{Digest, Sha256};
 
-/// A P-256 public key that is known to be a valid point.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PublicKey([u8; 33]);
-
-/// The bytes aren't a valid compressed P-256 public key.
+/// The bytes aren't a valid public key of this kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidKey;
 
-impl PublicKey {
-    /// Accepts the 33-byte compressed form.
-    pub fn from_compressed(bytes: [u8; 33]) -> Result<Self, InvalidKey> {
-        // The library also reads the "compact" form, tag 5. Accepting it would give one key two device IDs.
-        if !matches!(bytes, [2 | 3, ..]) {
-            return Err(InvalidKey);
-        }
-        VerifyingKey::from_sec1_bytes(&bytes).map_err(|_| InvalidKey)?;
-        Ok(Self(bytes))
+/// The bytes have another length than a signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotASignature;
+
+/// The public half of a key that signs, with ML-DSA-65. Cheap to clone.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VerifyingKey(Arc<[u8; Self::BYTES]>);
+
+impl VerifyingKey {
+    /// How long one is.
+    pub const BYTES: usize = 1952;
+
+    /// Accepts the encoding of FIPS 204. Any bytes of the right length are a key.
+    pub fn new(bytes: &[u8]) -> Result<Self, InvalidKey> {
+        Arc::try_from(Arc::<[u8]>::from(bytes)).map(Self).map_err(|_| InvalidKey)
     }
 
-    /// Accepts the 65-byte uncompressed form that key agreement libraries use.
-    pub fn from_uncompressed(bytes: &[u8; 65]) -> Result<Self, InvalidKey> {
-        let point = VerifyingKey::from_sec1_bytes(bytes).map_err(|_| InvalidKey)?.to_sec1_point(true);
-        Self::from_compressed(point.as_bytes().try_into().map_err(|_| InvalidKey)?)
-    }
-
-    /// The 65-byte uncompressed form.
-    pub fn to_uncompressed(&self) -> [u8; 65] {
-        let mut bytes = [0; 65];
-        if let Ok(key) = VerifyingKey::from_sec1_bytes(&self.0) {
-            bytes.copy_from_slice(key.to_sec1_point(false).as_bytes());
-        }
-        bytes
-    }
-
-    /// The 33-byte compressed form.
-    pub fn as_bytes(&self) -> &[u8; 33] {
+    /// The encoding of FIPS 204.
+    pub fn as_bytes(&self) -> &[u8; Self::BYTES] {
         &self.0
     }
 
@@ -50,19 +39,99 @@ impl PublicKey {
     }
 
     pub(crate) fn check(&self, message: &[u8], signature: &Signature) -> bool {
-        let Ok(key) = VerifyingKey::from_sec1_bytes(&self.0) else {
-            return false;
-        };
-        let Ok(signature) = p256::ecdsa::Signature::from_slice(&signature.0) else {
-            return false;
-        };
-        key.verify(message, &signature).is_ok()
+        let key = ml_dsa::VerifyingKey::<MlDsa65>::decode(&(*self.0).into());
+        ml_dsa::Signature::try_from(signature.0.as_slice()).is_ok_and(|signature| key.verify(message, &signature).is_ok())
     }
 }
 
-/// An unchecked ECDSA P-256 signature over SHA-256: `r` then `s`, 32 bytes each.
+/// The public half of a key that opens what's encrypted, with MLKEM768-P256: 1,184 bytes of ML-KEM-768,
+/// then an uncompressed point. Both are known to be valid. Cheap to clone.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SealingKey(Arc<[u8; Self::BYTES]>);
+
+impl SealingKey {
+    /// How long one is.
+    pub const BYTES: usize = 1184 + 65;
+
+    /// Accepts the encoding of draft-ietf-hpke-pq.
+    pub fn new(bytes: &[u8]) -> Result<Self, InvalidKey> {
+        let (ml_kem, point) = bytes.split_at_checked(1184).ok_or(InvalidKey)?;
+        // What FIPS 203 wants to be checked: each 12 bits are a number below q. The last 32 bytes are a seed.
+        let (numbers, _) = ml_kem.split_at_checked(1152).ok_or(InvalidKey)?;
+        let is_reduced = |&[a, b, c]: &[u8; 3]| {
+            let pair = u32::from_le_bytes([a, b, c, 0]);
+            pair & 0xfff < 3329 && pair >> 12 < 3329
+        };
+        if !numbers.as_chunks().0.iter().all(is_reduced) {
+            return Err(InvalidKey);
+        }
+        // The library also reads other encodings. Accepting them would give one key two forms.
+        if point.first() != Some(&4) || p256::PublicKey::from_sec1_bytes(point).is_err() {
+            return Err(InvalidKey);
+        }
+        Arc::try_from(Arc::<[u8]>::from(bytes)).map(Self).map_err(|_| InvalidKey)
+    }
+
+    /// The encoding of draft-ietf-hpke-pq.
+    pub fn as_bytes(&self) -> &[u8; Self::BYTES] {
+        &self.0
+    }
+}
+
+/// The P-256 public key in a QR code, known to be a valid point. It's used for one session only.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Signature(pub [u8; 64]);
+pub struct CodeKey([u8; 33]);
+
+impl CodeKey {
+    /// Accepts the 33-byte compressed form.
+    pub fn from_compressed(bytes: [u8; 33]) -> Result<Self, InvalidKey> {
+        // The library also reads the "compact" form, tag 5. Accepting it would give one key two codes.
+        if !matches!(bytes, [2 | 3, ..]) {
+            return Err(InvalidKey);
+        }
+        p256::PublicKey::from_sec1_bytes(&bytes).map_err(|_| InvalidKey)?;
+        Ok(Self(bytes))
+    }
+
+    /// Accepts the 65-byte uncompressed form that key agreement libraries use.
+    pub fn from_uncompressed(bytes: &[u8; 65]) -> Result<Self, InvalidKey> {
+        let point = p256::PublicKey::from_sec1_bytes(bytes).map_err(|_| InvalidKey)?.to_sec1_point(true);
+        Self::from_compressed(point.as_bytes().try_into().map_err(|_| InvalidKey)?)
+    }
+
+    /// The 65-byte uncompressed form.
+    pub fn to_uncompressed(&self) -> [u8; 65] {
+        let mut bytes = [0; 65];
+        if let Ok(key) = p256::PublicKey::from_sec1_bytes(&self.0) {
+            bytes.copy_from_slice(key.to_sec1_point(false).as_bytes());
+        }
+        bytes
+    }
+
+    /// The 33-byte compressed form.
+    pub fn as_bytes(&self) -> &[u8; 33] {
+        &self.0
+    }
+}
+
+/// An unchecked ML-DSA-65 signature. Cheap to clone.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Signature(Arc<[u8; Self::BYTES]>);
+
+impl Signature {
+    /// How long one is.
+    pub const BYTES: usize = 3309;
+
+    /// Accepts the encoding of FIPS 204.
+    pub fn new(bytes: &[u8]) -> Result<Self, NotASignature> {
+        Arc::try_from(Arc::<[u8]>::from(bytes)).map(Self).map_err(|_| NotASignature)
+    }
+
+    /// The encoding of FIPS 204.
+    pub fn as_bytes(&self) -> &[u8; Self::BYTES] {
+        &self.0
+    }
+}
 
 /// Names a device: the hash of its signing key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,7 +139,7 @@ pub struct DeviceId(pub [u8; 32]);
 
 impl DeviceId {
     /// The ID of the device with this signing key.
-    pub fn of(signing_key: &PublicKey) -> Self {
+    pub fn of(signing_key: &VerifyingKey) -> Self {
         Self(Sha256::digest(signing_key.as_bytes()).into())
     }
 }
@@ -102,4 +171,4 @@ macro_rules! debug_as_hex {
         }
     )*};
 }
-debug_as_hex!(PublicKey, Signature, DeviceId, EntryHash);
+debug_as_hex!(VerifyingKey, SealingKey, CodeKey, Signature, DeviceId, EntryHash);

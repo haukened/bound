@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use core::{fmt, net::IpAddr, time::Duration};
 
-use crate::PublicKey;
+use crate::CodeKey;
 
 /// The code one of the owner's devices shows to add a device to their identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invitation {
     /// Made for this session only.
-    pub key: PublicKey,
+    pub key: CodeKey,
     /// The secret on the screen now.
     pub secret: Secret,
     /// Also finds the device over Bluetooth.
@@ -52,7 +52,7 @@ impl Invitation {
     pub const MAX_ADDRESSES: usize = 2;
 
     /// With no addresses, the device can only be reached over Bluetooth.
-    pub fn new(key: PublicKey, secret: Secret, session: SessionId, addresses: Vec<Address>) -> Result<Self, TooManyAddresses> {
+    pub fn new(key: CodeKey, secret: Secret, session: SessionId, addresses: Vec<Address>) -> Result<Self, TooManyAddresses> {
         if addresses.len() > Self::MAX_ADDRESSES {
             return Err(TooManyAddresses);
         }

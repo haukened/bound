@@ -2,7 +2,7 @@
 use alloc::{string::String, vec::Vec};
 use core::num::NonZeroU64;
 
-use crate::{DeviceId, DropId, EntryHash, PublicKey, Signature};
+use crate::{DeviceId, DropId, EntryHash, Signature, VerifyingKey};
 
 /// How much of the file each encrypted chunk holds. Only the last holds less.
 pub const CHUNK_BYTES: u64 = 1024 * 1024;
@@ -138,6 +138,6 @@ pub fn chunks(size: u64) -> u64 {
 }
 
 /// Whether a device's signing key signed this message, which must start with a label for its use.
-pub fn is_signed_by(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
+pub fn is_signed_by(key: &VerifyingKey, message: &[u8], signature: &Signature) -> bool {
     key.verifies(message, signature)
 }
