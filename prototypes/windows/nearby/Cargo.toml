@@ -1,0 +1,23 @@
+[package]
+name = "bound-windows-nearby"
+description = "Adds a device and sends a file to it over the network, without screens."
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+bound-ffi = { path = "../../../crates/bound-ffi" }
+mdns-sd = "0.20"
+
+# Elsewhere it's only for trying out the rest, so the keys are in a file.
+[target.'cfg(not(windows))'.dependencies]
+getrandom = "0.4"
+hpke = { version = "0.15", default-features = false, features = ["mlkem", "nistp"] }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
