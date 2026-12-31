@@ -68,6 +68,21 @@ The code for the three stories of [v0.3.1](#v031) is written and tested automati
 | Recovery on an iPhone and on a Mac, with the question about people, also in dark mode and with VoiceOver | E21-02 |
 | People see each other when more than 120 devices belong to somebody's people, also next to a device with v0.3.0 | E21-03 |
 
+## Where v0.4.0 stands
+
+The code for the stories of [v0.4.0](../plan.md#v040) is written, and tested automatically. Still to check on real devices:
+
+| Check | Stories |
+|---|---|
+| A folder with links and programs goes Mac, iPhone, Mac, and is the same ([P20](../plan.md#v040-prototypes)) | E22-03, E22-05 |
+| Apps, scripts and tools that arrived in a folder, on a second Mac ([P22](../plan.md#v040-prototypes)) | E22-05 |
+| A folder between disks of different kinds, and one from iCloud whose files aren't on the Mac | E22-02, E22-05 |
+| Finder and the iPhone's Files open a folder that an older version saved as a ZIP, also over 4 GB ([P19](../plan.md#v040-prototypes)) | E25-01 |
+| A file for any device on a locked iPhone, with "Save automatically" on and Bound closed. It's saved on the Mac, and the notification goes | E23-04, E23-05 |
+| Two pairs of devices with codes that begin the same, over Wi-Fi and over Bluetooth ([P21](../plan.md#v040-prototypes)) | E24-01, E24-02 |
+| The wait after five wrong codes, on an iPhone that was restarted | E24-03 |
+| Folders and any of my devices with VoiceOver | E25-03 |
+
 ## M1 (12 stories)
 
 | ID | Story | Size | Depends on |
@@ -256,6 +271,39 @@ The stories below belong to [v0.3](../plan.md#v03).
 | [E21-01](e21-loose-ends.md) | Reach somebody after a change of relay | S | E18-03 |
 | [E21-02](e21-loose-ends.md) | Check my people after recovery | S | E14-06, E14-07 |
 | [E21-03](e21-loose-ends.md) | Have up to 500 people | M | E15-01, E14-05 |
+
+## v0.4.0
+
+### M14 (5 stories)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E22-01](e22-folders.md) | Pack a folder so that it reads one way only | M | E9-04 |
+| [E22-02](e22-folders.md) | Send a folder from my Mac | M | E22-01, E10-01 |
+| [E22-03](e22-folders.md) | Send a folder from my iPhone | S | E22-02, P20 |
+| [E22-04](e22-folders.md) | Unpack without leaving the folder | M | E22-01, E5-04 |
+| [E22-05](e22-folders.md) | Get the folder as it was | M | E22-04, E5-01, E11-02, P22 |
+
+### M15 (5 stories)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E23-01](e23-any-device.md) | Choose any of my devices | S | E23-02, E16-01 |
+| [E23-02](e23-any-device.md) | Encrypt one file for all of them | M | E2-04, E16-02, E9-04 |
+| [E23-03](e23-any-device.md) | Save it on one that's nearby | M | E23-02, E15-03, E17-03 |
+| [E23-04](e23-any-device.md) | Save it from the relay | M | E23-02, E17-02, E19-01 |
+| [E23-05](e23-any-device.md) | Be asked everywhere, and answer once | S | E23-04, E12-01 |
+
+### M16 (6 stories)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E24-01](e24-typed-codes.md) | Show digits that nobody nearby uses | S | E1-10 |
+| [E24-02](e24-typed-codes.md) | Go on to the right device | M | E1-10, E1-11, P21 |
+| [E24-03](e24-typed-codes.md) | Count wrong codes together | S | E24-02 |
+| [E25-01](e25-ready.md) | Keep older versions working | M | E22-05, E23-04, E24-02 |
+| [E25-02](e25-ready.md) | Say what's true | S | E22-05, E23-05, E24-03, E19-04 |
+| [E25-03](e25-ready.md) | Use the new screens with assistive technology | S | E22-05, E23-05, E24-03, E9-03 |
 
 ## Template
 

@@ -2,7 +2,7 @@
 
 Status: draft for review
 
-v0.2 has [its own section](#v02), and so has the [proposal for v0.3](#v03). Everything before them is about v0.1.
+[v0.2](#v02), [v0.3](#v03), [v0.3.1](#v031) and [v0.4.0](#v040) have their own sections. Everything before them is about v0.1.
 
 ## Goal
 
@@ -240,6 +240,48 @@ A small version that closes what v0.3.0 left open, and allows more people. Its s
 | Milestone | Done when |
 |---|---|
 | **M13 Loose ends** | People follow a new relay whatever a clock says, the owner looks through their people after a recovery, and 500 people fit |
+
+## v0.4.0
+
+> **Built, and not tried on real devices yet.** It's released once v0.3 has worked with a second person.
+
+**Goal:** you drop a project folder on Bound, and it's on your other Mac as it was, links and programs included. You send a document to "Any of my devices", and save it on the one you use next. Two people in one room add a device each, and both work.
+
+**In:** folders from the Mac and the iPhone to own devices. A file or folder for any of your own devices. Typed codes that find the right device.
+
+**Out:** folders for people, who can get a ZIP. Keeping folders in sync, choosing single files from a folder, compression, dates of files, and saving a file for any device automatically. Sending to several people. iPad, Android and Windows, which come after v0.4.
+
+### v0.4.0 milestones
+
+| Milestone | Done when |
+|---|---|
+| **M14 Folders** | A project folder with links, tools and 20,000 files goes from one Mac to another. Every file, link and permission to run is the same. A folder with 500 photos goes to an iPhone and back. A folder made to do harm leaves nothing behind |
+| **M15 Any of my devices** | One file, the sending phone off, "Save automatically" on everywhere. A Mac and another iPhone both ask. Saved on one, it's gone from the other's waiting files, which says where it is |
+| **M16 Typed codes, and ready** | Two pairs of devices, codes with the same first digits, at once: both are added. v0.2 and v0.3 work with v0.4, and the documents are true |
+
+### v0.4.0 prototypes
+
+| # | Question | Pass | If it fails |
+|---|---|---|---|
+| P19 | Do Finder, the iPhone's Files and one other program open a folder as Bound packs it, also with 100,000 files and over 4 GB? | Every file has the same bytes. Finder also keeps links and programs. [Mostly answered](protocol.md#what-other-programs-do-with-it) | What only an older version can't open is listed in the help |
+| P20 | On an iPhone, does the picker give Bound a whole folder? Does Files keep links and programs when Bound saves a folder, and when it's copied or sent on? | 1,000 files complete, 20 of 20. A folder that went Mac, iPhone, Mac is the same | The help says what's lost |
+| P21 | Two pairs of real devices add each other at once with the same first digits, on Wi-Fi and Bluetooth. How long does the right device take to answer? | Both added, 20 of 20. Answers within half of the 5 and 10 seconds | Longer times |
+| P22 | What do Macs do with programs that arrived in a folder: a notarized app with frameworks, one built at home, a script, and a tool like `awk`? | The notarized app opens after the usual question, on a second Mac. The others behave as if a browser had downloaded them | Find what changed, and carry it, or say in the help that such apps have to be compressed first |
+
+P22 takes a second Mac, and P21 four devices. The simulator can't answer them.
+
+### v0.4.0 decisions
+
+| Date | Decision |
+|---|---|
+| 2026-12-31 | Apple features come first, then iPad and Android |
+| 2026-12-31 | Adding people in person only is for good, and so is that files from people always ask |
+| 2026-12-31 | No sending to several people for now, because of spam and abuse |
+| 2026-12-31 | Folders go to own devices only, as one file ([0012](decisions/0012-a-folder-travels-as-one-file.md)) |
+| 2026-12-31 | Bound delivers what's sent and doesn't filter it |
+| 2026-12-31 | A file for any of the owner's devices is never saved by itself. All ask, one saves it, and **Decline** ends it on all ([0013](decisions/0013-files-for-any-device-have-a-version-of-their-own.md)) |
+| 2026-12-31 | Such files don't show on devices with v0.2 or v0.3 until they're updated |
+| 2026-12-31 | A single program file isn't marked as one on arrival. In a folder it is |
 
 ## Risks
 

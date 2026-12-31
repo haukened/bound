@@ -8,7 +8,7 @@ M6 · Size M · Depends on: E2-08, E5-01 · Spec: [sending](../ux.md#sending-mac
 - Given another device that may receive, when I choose **Send**, then I can pick one or more files, a device and an expiry.
 - Given I drop files on the window or the Dock icon, then "Send to" opens with them.
 - Given several files, then each becomes its own transfer with its own state.
-- Given a folder, then nothing is sent and I'm told that folders can't be sent.
+- Given a folder, then nothing is sent and I'm told that folders can't be sent. From v0.4 it's sent ([E22-02](e22-folders.md)).
 - Given a file that can't be read, then nothing is sent and I'm told.
 
 ## E10-02 Send from Finder and other apps
