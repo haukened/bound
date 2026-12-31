@@ -7,13 +7,13 @@ Status: draft
 ## Model
 
 - A **person** is an append-only, signed log. The identity ID is the hash of its first entry.
-- A **device** has its own P-256 keys, generated in Secure Enclave, Android Keystore or a TPM and never exported. Signing, key agreement and administration use separate keys ([architecture.md](architecture.md#device-keys)).
+- A **device** has its own keys, generated in secure hardware and never exported. It signs and administrates with two ML-DSA-65 keys, and opens what's sent to it with an ML-KEM-768 and a P-256 key together ([sizes](protocol.md#keys-and-sizes), [architecture.md](architecture.md#device-keys)). Its ID is the SHA-256 hash of its signing key.
 - A **recovery key** is created with the identity, shown for the owner to print or write down, and erased from the device once they confirm it. If they postpone, it stays in the device-only keychain, viewable only with biometrics or passcode, until confirmed. It never reaches the relay.
 - A **contact** is a person whose identity ID was verified in person with a QR code or typed code ([steps](protocol.md#adding-a-person)). Other verification methods are undecided.
 
 ## Log entries
 
-Each entry holds a sequence number and the hash of the previous entry.
+Each entry holds a sequence number and the hash of the previous entry. A log has at most 256, and after 128, devices can only remove devices, or replace the recovery key together with the old one ([why](protocol.md#what-the-sizes-change)).
 
 | Entry | Signed by |
 |---|---|
@@ -65,7 +65,7 @@ A contact cannot act on a revocation it has not seen. A revoked device can keep 
 
 **If the recovery key leaks,** replace it at once. The replacement is final for every device and relay that has seen it. Someone holding the old key could still mislead a device or contact that hasn't.
 
-The recovery key is 256 random bits shown as 24 words from the BIP-39 English list, which includes a checksum. A P-256 signing key and a P-256 encryption key are derived from it. The printable recovery sheet also carries the identity ID. When a relay is connected or changed, the app offers a supplement with the relay address and no words. The app asks for three of the words back before finishing setup.
+The recovery key is 256 random bits shown as 24 words from the BIP-39 English list, which includes a checksum. An ML-DSA-65 signing key and an MLKEM768-P256 encryption key are derived from it ([how](protocol.md#identity-log)). Words from before v0.5.0 make other keys, so they open nothing any more. The printable recovery sheet also carries the identity ID. When a relay is connected or changed, the app offers a supplement with the relay address and no words. The app asks for three of the words back before finishing setup.
 
 Recovery after losing every device needs a copy of the identity log. The relay holds one. A LAN-only owner who loses every device has no copy, so they start a new identity.
 

@@ -1,14 +1,50 @@
 # Protocol
 
-Status: **provisional** until the M0 prototypes pass. Version 1.
+Status: **provisional** until the prototypes pass. Version 2, from v0.5.0.
 
-All structures are deterministic CBOR. Signatures are ECDSA P-256 with SHA-256 over a purpose label (for example `bound/v1/receipt`) followed by the encoded structure. Unknown versions and algorithms are rejected.
+All structures are deterministic CBOR. Signatures are ML-DSA-65 over a purpose label (for example `bound/v2/transfer/receipt`) followed by the encoded structure. Unknown versions and algorithms are rejected, and version 1 is one of them.
+
+## Keys and sizes
+
+| Used for | Algorithm | Public key | Result |
+|---|---|---|---|
+| Signing: a device's signing and admin key, the recovery key, drops | ML-DSA-65 ([FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)) with an empty context | 1,952 bytes | Signature, 3,309 bytes |
+| Opening: a device's agreement key, prekeys, the recovery key | MLKEM768-P256 with HPKE ([draft-ietf-hpke-pq](https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/), KEM `0x0050`) | 1,249 bytes: 1,184 of ML-KEM-768, then an uncompressed point | Key share, 1,153 bytes: 1,088 of ML-KEM-768, then an uncompressed point |
+| The key in a QR code, and CPace | P-256 | 33 and 65 bytes | [ML-KEM follows inside the channel](#ml-kem-inside-the-channel) |
+
+- **IDs stay SHA-256 hashes** of 32 bytes. So an ID in a header, a name or a list is no longer than before.
+- **Secrets hold as long as either ML-KEM or P-256 does.** Signatures depend on ML-DSA alone, because a signature only has to hold while it's checked.
+- **Any 1,952 bytes are a signing key** to ML-DSA. An opening key is refused if one of its ML-KEM numbers isn't below 3,329, or its point isn't on the curve.
+- **With a private key in hardware,** the platform does one step with each half: ML-KEM-768 on the first 1,088 bytes of the share, and P-256 key agreement with the other 65. It gives back 32 bytes each. The core joins them as the draft says, with `SHA3-256(ML-KEM result || x coordinate || share's point || own point || "MLKEM768-P256")`, and goes on with HPKE.
+- **Signing in software** (recovery key and drops) uses the deterministic form of ML-DSA. Hardware may use the randomized one. Both are checked the same way.
+
+### What the sizes change
+
+| What | Before | From v0.5.0 | Limit |
+|---|---|---|---|
+| One sealed secret of 32 bytes | 113 bytes | 1,201 bytes | Exact |
+| Wrapped file key, sealed twice | 194 bytes | 2,370 bytes | 1 MiB for part 0, which has room for all 256 |
+| Entry that adds a device | 0.3 KB | 12 KB | 64 KiB, as before |
+| Entry that removes one, with 32 readers | 4 KB | 43 KB | 64 KiB, as before |
+| Log of three devices | 1 KB | 41 KB | See below |
+| Batch of 100 prekeys | 4 KB | 129 KB | 1 MiB directly. At a relay, 256 KiB for a pair of devices |
+| Note for a person with three devices | 7 KB | 0.1 to 0.2 MB | 2 MiB, before 1 MiB |
+| A person with three devices in the [list](#the-list-of-people) | 3 KB | 60 KB | 16 MiB for the list, before 4 MiB |
+| Header of a request to a relay | 0.3 KB | 4.8 KB | 5.5 KB |
+| First message after a QR code | 0.2 KB | 1.3 KB | 4 KiB, as before |
+
+- **A log has at most 256 entries,** before 1,024, and 8 MiB. That's room for every log that the rules allow, so nobody can fill a relay's limit in bytes to stop a removal. With 1,024, a relay would have to take 32 MiB from anyone. 128 changes by devices are enough for a lifetime of adding and removing.
+- **A list of people** has room for 250 people with three devices each. With more, the longest logs are left out, as before, and up to 500 still fit. Devices then get those logs from notes.
+- **Every request to a relay has one signature in one header.** nginx and Apache accept 8 KB for a header unless told otherwise, so nothing has to be moved into the body. That matters for uploads in the background, which are prepared in advance.
+- **Prekeys stay at 100.** Fewer would save 60 KB a week for each pair of devices, and run out sooner.
+- **Bluetooth** only carries what adding a device needs: about 60 KB with three devices.
+- Keys aren't sent once and named by their hash later. It would make logs and notes smaller, but everything that reads them would need a place to look keys up, and an answer for a missing one.
 
 ## Identity log
 
 Each entry contains: `version`, `sequence`, `previous_hash`, `time`, `type`, `body`, and one or more signatures. Entry types and required signers are listed in [identity.md](identity.md).
 
-- **Hash:** SHA-256 over the label `bound/v1/log-entry` and the encoded entry **without** its signatures. Signing the same entry again therefore doesn't create a conflict. The identity ID is the hash of entry 0.
+- **Hash:** SHA-256 over the label `bound/v2/log-entry` and the encoded entry **without** its signatures. Signing the same entry again therefore doesn't create a conflict. The identity ID is the hash of entry 0.
 - **Signatures** cover the same bytes. An entry has exactly the signatures its type requires, and no others.
 - **`time`** is what the signing device claims. It's only for display and never decides anything.
 - **A device** is listed with its signing, agreement and admin public keys and whether it says they are in secure hardware. Its ID is the SHA-256 hash of its signing key. No key may appear twice in a log, so a removed device returns only with new keys.
@@ -23,14 +59,14 @@ Rules for accepting a log:
 6. A device with any restriction can't sign log entries that change devices, policy or the relay. Only an unrestricted device or the recovery key can.
 7. Never accept a shorter log than one already seen, except under rule 4.
 
-**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 1,024 entries. From entry 512 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
+**Encoding.** Arrays in a fixed order, with no maps. A decoder encodes what it read again and rejects the entry unless the bytes are identical. An entry is at most 64 KiB, a sealed name or relay address 512 bytes, and a log 256 entries. From entry 128 on, a device can only revoke devices or, with the recovery key, replace that key. So a device can't fill the log to keep itself from being removed. Entries signed by the recovery key can use the whole log.
 
 **Devices.** At most 16 at once, or 32 if the recovery key signs, so that a thief who filled the list can't keep the owner out. A removal holds a sealed secret for each device that stays, so without a limit it might not fit in an entry.
 
 ```text
 log        = [entry, ...]
 entry      = [content, [[signer, signature], ...]]
-content    = [1, sequence, previous_hash, time, type, body]
+content    = [2, sequence, previous_hash, time, type, body]
 signer     = device ID, null for the recovery key, or true for the new recovery key in type 4
 device     = [signing_key, agreement_key, admin_key, protection, sealed_name]
 policy     = [may_send, may_receive, may_use_relay]
@@ -45,17 +81,17 @@ policy     = [may_send, may_receive, may_use_relay]
 | 4 Replace recovery key | `[signing_key, agreement_key, sealed_secrets]` |
 | 5 Set relay | `[sealed_relay or null]` |
 
-Public keys are 33-byte compressed points starting with 2 or 3, signatures are 64 bytes (`r` then `s`), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software. In types 0 and 4, the two keys are the recovery key's.
+Keys and signatures have the [sizes above](#keys-and-sizes), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software. In types 0 and 4, the two keys are the recovery key's.
 
 **Owner secrets** are 32 random bytes shared by all the owner's devices. The first is made with the identity, and a new one whenever a device is removed.
 
 - **Who gets them:** a revoke entry holds the new secret for every device that remains, in order of their IDs, and then for the recovery key (reader null). Any other list is rejected, so no device is left out by mistake. Create holds the first secret for the recovery key, and a replacement holds all of them for the new one. A new device gets them while [enrolling](#enrollment).
-- **How they're sealed:** HPKE as for [file keys](#wrapping-the-file-key), in base mode to the reader's agreement key, with `info` `bound/v1/owner-secrets`. The result is the 65-byte key share, then the ciphertext of one or more secrets, oldest first. In a revoke entry that's one secret, 113 bytes, and any other length is rejected.
+- **How they're sealed:** HPKE as for [file keys](#wrapping-the-file-key), in base mode to the reader's agreement key, with `info` `bound/v2/owner-secrets`. The result is the 1,153-byte key share, then the ciphertext of one or more secrets, oldest first. In a revoke entry that's one secret, 1,201 bytes, and any other length is rejected.
 - **If one can't be opened,** a device still follows the log and puts random bytes in the secret's place. So does the recovery key. Otherwise a thief could sign a removal that holds rubbish, and devices would never hear that the thief was removed. The next removal brings everyone a good secret.
-- **What comes from them:** HKDF-SHA256 with an empty salt gives the discovery key (`bound/v1/discovery`) and the log key (`bound/v1/log`), 32 bytes each.
+- **What comes from them:** HKDF-SHA256 with an empty salt gives the discovery key (`bound/v2/discovery`) and the log key (`bound/v2/log`), 32 bytes each.
 - **Names and relay details** are sealed with AES-256-GCM under the log key: a random 12-byte nonce, then the ciphertext. The associated data is `name` and the device ID, or `relay`. The secret to use is the newest one before that entry, so its number is the count of revoke entries before it.
 
-**Recovery key.** 32 random bytes, shown as 24 BIP-39 words. HKDF-SHA256 with an empty salt gives two 32-byte seeds, labelled `bound/v1/recovery/signing` and `bound/v1/recovery/agreement`. Each becomes a P-256 key pair with the `DeriveKeyPair` function of HPKE.
+**Recovery key.** 32 random bytes, shown as 24 BIP-39 words. HKDF-SHA256 with an empty salt gives two 32-byte seeds, labelled `bound/v2/recovery/signing` and `bound/v2/recovery/agreement`. The first is the seed of an ML-DSA-65 key (`ξ` in FIPS 204). The second is the seed of an MLKEM768-P256 key, which is what the draft calls its private key.
 
 Two devices that change the log while apart create a conflict. To make this rare, a device fetches the latest log from the relay, if one is reachable, before signing a change. A conflict is resolved with the recovery key.
 
@@ -76,7 +112,7 @@ The device already in the identity is **E**, the new one **N**. Either can be th
 
 **Nearby only.** The scanner connects over Bluetooth, or to an address on a network it is directly attached to. It never connects through a router, VPN or the internet, so a code on a website or in an email leads nowhere.
 
-**Contents.** `BOUND1D:` for a device or `BOUND1P:` for a person, followed by the encoded fields in base45 ([RFC 9285](https://www.rfc-editor.org/rfc/rfc9285)). The digit is the protocol version. The fields are encoded like log entries: fixed order, no maps, and refused unless encoding them again gives the same text.
+**Contents.** `BOUND2D:` for a device or `BOUND2P:` for a person, followed by the encoded fields in base45 ([RFC 9285](https://www.rfc-editor.org/rfc/rfc9285)). The digit is the protocol version. The fields are encoded like log entries: fixed order, no maps, and refused unless encoding them again gives the same text.
 
 ```text
 device     = [role, key, secret, session, [address, ...]]
@@ -84,16 +120,16 @@ person     = [key, secret, session, [address, ...]]
 address    = 4 or 16 bytes of IP address, then 2 bytes of port, highest byte first
 ```
 
-`role` is 0 for E and 1 for N, `key` is 33 bytes, `secret` 32 and `session` 16. A code carries at most two addresses, and none if the device can only be reached over Bluetooth. Loopback, multicast, broadcast and unspecified addresses, port 0, and IPv4 addresses written as IPv6 are refused.
+`role` is 0 for E and 1 for N, `key` is a compressed P-256 point of 33 bytes, `secret` 32 and `session` 16. A code carries at most two addresses, and none if the device can only be reached over Bluetooth. Loopback, multicast, broadcast and unspecified addresses, port 0, and IPv4 addresses written as IPv6 are refused.
 
-The longest code is 199 characters, which fits a version 8 QR code at error correction level M. It isn't a link. Anything else is refused, and the reader tells apart a code that isn't Bound's, one from a newer version, one for the other purpose and a damaged one.
+The longest code is 199 characters, which fits a version 8 QR code at error correction level M. It isn't a link. Anything else is refused, and the reader tells apart a code that isn't Bound's, one from a newer or an older version, one for the other purpose and a damaged one.
 
-**Opening the channel.** HPKE uses DHKEM P-256, HKDF-SHA256 and AES-256-GCM in PSK mode. The PSK is the secret, and `psk_id` is `bound/v1/pairing/qr`. `info` is one of these labels followed by the session ID:
+**Opening the channel.** HPKE uses DHKEM P-256, HKDF-SHA256 and AES-256-GCM in PSK mode. The PSK is the secret, and `psk_id` is `bound/v2/pairing/qr`. `info` is one of these labels followed by the session ID:
 
-- `bound/v1/pairing/device/existing` or `bound/v1/pairing/device/new`, naming the device that showed the code
-- `bound/v1/pairing/person`
+- `bound/v2/pairing/device/existing` or `bound/v2/pairing/device/new`, naming the device that showed the code
+- `bound/v2/pairing/person`
 
-The scanning device's first message is the 65-byte HPKE key share, then its hello message sealed as HPKE message 0 with no associated data. The showing device tries the secrets that still work.
+The scanning device's first message is the 65-byte HPKE key share, then its [ML-KEM key](#ml-kem-inside-the-channel) sealed as HPKE message 0 with no associated data. The showing device tries the secrets that still work.
 
 ### With a typed code
 
@@ -110,11 +146,11 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 | 1 | Showing | Session ID, 16 bytes |
 | 2 | Typing | Its share, 65 bytes |
 | 3 | Showing | Its share, 65 bytes, and its proof, 32 bytes |
-| 4 | Typing | Its proof, 32 bytes |
+| 4 | Typing | Its proof, 32 bytes, and its [ML-KEM key](#ml-kem-inside-the-channel) as message 0 of the channel |
 
 - The PRS is the six secret digits as ASCII, `sid` is the session ID, and both associated data fields are empty. `CI` is the same purpose label as for a QR code, followed by the two public digits.
 - The proofs are the draft's HMAC tags. Each side checks the other's before it trusts anything else. A message that merely decrypts isn't enough, because one AES-GCM ciphertext can be made to decrypt under many keys, which would allow many guesses at once.
-- The channel's keys come from HKDF-SHA256 with an empty salt, the CPace key as input, and the labels under [Messages](#then-either-way).
+- The first channel's keys come from HKDF-SHA256 with an empty salt, the CPace key as input, and the labels under [Messages](#then-either-way).
 - After a dropped connection, the same device sends the same share and proof again, and gets the same answer.
 
 **Finding the right device.** Others nearby can show a code that begins the same, so the typing device connects to every one that may be the right one. They take turns, and it sends its share only to the one whose turn it is.
@@ -127,7 +163,15 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 - After a wrong answer, the typing device waits 10 seconds before it tries the next typed code. The user can type it meanwhile. QR codes don't wait, and there's no limit on how many codes can be tried. Even somebody who typed codes without a break would let an attacker nearby guess no more than 360 times an hour, each with one chance in a million.
 - If no answer could be checked before the session expires, the user learns whether any device was there at all.
 
-The messages are the same as in v0.1, and the showing device does nothing differently.
+### ML-KEM inside the channel
+
+A recording of a typed code's exchange, or a photo of a QR code together with one, could be opened once P-256 is broken. So both devices agree on a second secret with ML-KEM-768 before they say anything, not even their names:
+
+1. The scanning or typing device makes an ML-KEM-768 key pair and sends the public key, 1,184 bytes, encrypted in the channel that the code opened.
+2. The showing device answers with the ML-KEM ciphertext, 1,088 bytes, as its message 0 in that channel.
+3. Both derive all keys again, and use the first ones for nothing else.
+
+This is HPKE once more: KEM ML-KEM-768 (`0x0041`), HKDF-SHA256 and AES-256-GCM in PSK mode. The PSK is 32 bytes that the first channel exports with the label `bound/v2/pairing/first`, and `psk_id` and `info` are both `bound/v2/pairing/inside`. So the new keys hold as long as either exchange does, and only for the two devices that saw the code. The code itself is no longer than before.
 
 ### Then, either way
 
@@ -152,11 +196,11 @@ Either side can decline until it has signed for good: N when it sends its signat
 7 code used twice  [7]
 ```
 
-These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 2 MiB. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
+These are encoded like log entries, with `log` and `entry` as byte strings holding their own encoding. A message is at most 8 MiB and 128 KiB, for the longest log and an entry. A name is 1 to 64 characters, without control characters or invisible ones that could change how the question reads.
 
 A new device gets all the [owner secrets](#identity-log), oldest first, so it can read the whole log.
 
-**Messages.** Each side's hello is its first message inside the channel, except that a scanning device's hello is already in the message that opened it. Each direction has its own AES-256-GCM key and base nonce, derived with these labels, using the HPKE exporter after a QR code: `bound/v1/pairing/showing/key`, `bound/v1/pairing/showing/nonce`, `bound/v1/pairing/joining/key` and `bound/v1/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
+**Messages.** Each side's hello is its first message once ML-KEM is done. Each direction has its own AES-256-GCM key and base nonce, derived with these labels, using the HPKE exporter: `bound/v2/pairing/showing/key`, `bound/v2/pairing/showing/nonce`, `bound/v2/pairing/joining/key` and `bound/v2/pairing/joining/nonce`. A message is its 4-byte number, highest byte first and starting at 0, then the ciphertext. The nonce is the base nonce XOR the number. The showing device's ML-KEM answer is its number 0. A receiver accepts only the next number, and ignores ones it already has. After reconnecting, both sides send all their messages again.
 
 **A session belongs to the first device that completes the channel.** If a different device then proves it knows the QR secret, both are rejected, nothing is added, and the user is warned on every device that can still be reached, because someone else has seen the code. The showing device tells both others inside their own channels, so nobody who hasn't seen the code can cause the warning. For this check, the last two secrets count even after they stop working. After a dropped connection, the same device continues by repeating its first message exactly. Messages already sent are repeated unchanged, never encrypted again with different contents.
 
@@ -168,7 +212,7 @@ Both carry the same messages, framed as in [LAN](#lan). The connecting device tr
 
 - **Wi-Fi:** the showing device listens on TCP, and the other connects to an address in the QR code or finds the session by Bonjour. The service is `_bound-pair._tcp`. Its name is the session ID in hexadecimal for a QR code. For a typed code it is the two public digits, a hyphen and the first 4 bytes of the session ID in hexadecimal. The name only helps to find the device. It proves nothing.
 - **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service and no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
-  - The service's UUID is the session ID. For a typed code it is the first 16 bytes of the SHA-256 of `bound/v1/pairing/bluetooth` followed by the two public digits as ASCII.
+  - The service's UUID is the session ID. For a typed code it is the first 16 bytes of the SHA-256 of `bound/v2/pairing/bluetooth` followed by the two public digits as ASCII.
   - The service has one characteristic, which anyone can read: `ABDD3056-28FA-441D-A470-55A75A52553A`, the number (PSM) of an L2CAP channel in two bytes, lowest first. The other device accepts 0x0080 to 0x00FF and opens that channel, without encryption by Bluetooth.
   - The channel carries the same bytes as a TCP connection, and is closed the same way. It has nothing else of its own.
   - A showing device holds at most 4 Bluetooth channels, so that strangers leave room for Wi-Fi. It closes one on which nothing arrives for 5 seconds.
@@ -223,28 +267,28 @@ One transfer is encrypted once and used unchanged on LAN and relay. For the rela
 - Section lengths are computable before encryption, so everything can be written in one pass.
 
 ```text
-preamble     = [1, suite, transfer ID, sender device ID, recipient identity ID, expires_at,
+preamble     = [2, 2, kind, transfer ID, sender device ID, recipient identity ID, expires_at,
                 payload length, manifest length, part size]
 wrapped_keys = [[0, device ID, prekey ID, sealed key], ...]
 manifest     = [name, media type, size, SHA-256, thumbnail or null]
 ```
 
-- These use the same strict encoding as the [identity log](#identity-log). Suite 1 is the one described here. Lengths are of the encrypted sections. The number of parts follows from them.
+- These use the same strict encoding as the [identity log](#identity-log). The second field is the suite, and 2 is the one described here. `kind` is 0 for one of the owner's devices, 1 [for a person](#files-for-a-person) and 2 [for any of the owner's devices](#files-for-any-of-the-owners-devices). Lengths are of the encrypted sections. The number of parts follows from them.
 - Transfer and prekey IDs are 16 bytes. Wrapped keys are in order of their device IDs, 1 to 256 of them, with no device twice.
-- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The manifest signature covers `bound/v1/transfer/manifest`, that hash and the encoded manifest.
+- `header_hash` is SHA-256 over the encoded preamble, then the encoded wrapped keys. The manifest signature covers `bound/v2/transfer/manifest`, that hash and the encoded manifest.
 - The manifest is encrypted as one AES-256-GCM message with an all-zero nonce, since its key is used once. Inside are its encoded length (4 bytes, big-endian), the signature, the encoded manifest, and zeros up to a multiple of 1,024 bytes, so its length doesn't give away the name's.
-- The HKDF labels are `bound/v1/transfer/payload` and `bound/v1/transfer/manifest`, with an empty salt.
+- The HKDF labels are `bound/v2/transfer/payload` and `bound/v2/transfer/manifest`, with an empty salt.
 - A name is at most 1,024 bytes, a media type 255 and a thumbnail 64 KiB.
 
 ### Wrapping the file key
 
-The file key is sealed with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180), DHKEM P-256, HKDF-SHA256, AES-256-GCM) to the device's **prekey**, and the result is sealed again to its hardware **agreement key**. Opening it needs both. The preamble is bound in as associated data.
+The file key is sealed with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180), [MLKEM768-P256](#keys-and-sizes), HKDF-SHA256, AES-256-GCM) to the device's **prekey**, and the result is sealed again to its hardware **agreement key**. Opening it needs both. The preamble is bound in as associated data.
 
-The HPKE `info` is `bound/v1/transfer/prekey` for the inner seal and `bound/v1/transfer/device` for the outer. Each result is the 65-byte key share, then the ciphertext, so a wrapped key is 194 bytes. A post-quantum hybrid suite is reserved but not in v0.1.
+The HPKE `info` is `bound/v2/transfer/prekey` for the inner seal and `bound/v2/transfer/device` for the outer. Each result is the 1,153-byte key share, then the ciphertext, so a wrapped key is 2,370 bytes. The agreement key is in hardware as two keys, and the prekey is in software.
 
 ### Prekeys
 
-Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A sender stops using one that's 30 days old, and the device that made it destroys it after 90 days at the latest, once it has checked its inbox. So a file that a relay kept back can't be opened later either. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. All prekeys for a device are destroyed once it's removed. A device keeps at most 50 batches for each sender. A batch is `[1, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v1/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key.
+Each device publishes signed batches of 100 one-time prekeys and one fallback prekey, rotated weekly. Own devices exchange batches in advance, so the share sheet doesn't wait for the network. Each prekey batch is reserved for one sender, so two senders can't pick the same key. A one-time private key is destroyed when its transfer finishes or expires. A sender stops using one that's 30 days old, and the device that made it destroys it after 90 days at the latest, once it has checked its inbox. So a file that a relay kept back can't be opened later either. A fallback private key is destroyed only when 30 days have passed since its replacement was published **and** the device has since checked its inbox. All prekeys for a device are destroyed once it's removed. A device keeps at most 50 batches for each sender. A batch is `[2, device ID, sender device ID, time, is_fallback, [public key, ...]]`, signed with the publishing device's signing key over `bound/v2/prekeys` and those bytes. It holds 1 to 100 keys, or exactly one if it's a fallback. A prekey's ID is the first 16 bytes of the SHA-256 hash of its public key. Its private half is the 32-byte seed that the draft calls the private key.
 
 Devices that are connected directly top each other up. Once both have the same log, each sends `prekeys_left`, which says how many of the other's prekeys it has. If fewer than 50 one-time prekeys are left, or the fallback is a week old or missing, the other saves the private halves of new ones and sends each batch in a `prekeys` message. Each side does this once for each connection.
 
@@ -355,7 +399,7 @@ Tried on macOS 26 with folders in folders, umlauts in both Unicode forms, emoji,
 
 **Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes. It waits up to 2 minutes more, at random, so that not all devices do it at the same moment.
 
-The tag is HMAC-SHA-256 under the discovery key, over `bound/v1/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
+The tag is HMAC-SHA-256 under the discovery key, over `bound/v2/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
 
 The discovery key comes from the newest owner secret, so it's replaced whenever a device is removed. Devices advertise with the newest, but also recognize names made with an earlier one for 90 days. That way a device that missed a removal, or was itself removed, can still be found and told. The same goes for the proof of the discovery key and the envelope [before TLS](#lan).
 
@@ -367,10 +411,10 @@ Both devices connect to each name they recognize, because only the side that con
 
 | Type | Message | Body |
 |---|---|---|
-| 24 | `nonce` | 24 random bytes, then the 8 bytes `envelope`. Sent by both sides at once |
+| 24 | `nonce` | 32 random bytes. Sent by both sides at once |
 | 25 | `proof` | HMAC-SHA-256 under the discovery key, over a label, the connecting side's nonce and the listening side's nonce |
 
-The label is `bound/v1/lan/connecting` or `bound/v1/lan/listening`, for the side that sends the proof. The connecting side goes first, using the secret that made the name. The listening side answers with the same secret. If the proof is wrong, it closes the connection without having revealed anything.
+The label is `bound/v2/lan/connecting` or `bound/v2/lan/listening`, for the side that sends the proof. The connecting side goes first, using the secret that made the name. The listening side answers with the same secret. If the proof is wrong, it closes the connection without having revealed anything.
 
 **Envelope.** The proofs alone don't show that TLS runs between the same two devices. Somebody in between could pass them on, and then speak TLS with each side. So everything after the proofs, TLS included, is encrypted with keys that take the same secret:
 
@@ -382,9 +426,8 @@ record = length of the ciphertext in 2 bytes || AES-256-GCM(key, nonce = number 
 
 - Each side has its own key, from the label of its own proof. Records are numbered from 0, as 12 big-endian bytes, without associated data. They hold 1 to 65,519 bytes, and it doesn't matter how TLS is split into them. A record that's empty or can't be opened closes the connection.
 - TLS inside still does its own work: it shows which device is on the other side, and keeps old connections secret if the discovery key leaks later.
-- **Versions before 0.3** send 32 random bytes as `nonce` and have no envelope. If the other side's nonce doesn't end with `envelope`, an own device goes on with bare TLS, as before. Nobody in between can bring that about for two newer devices, because the proofs cover both nonces. With an older device, somebody in between can still learn both signing keys and the newest entry's hash, but no file.
 
-**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, or a [later one](#files-for-any-of-the-owners-devices) that both know, and both sides must name it. There is no resumption, so every connection proves both keys again.
+**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates, and proves it with ML-DSA-65 ([draft-ietf-tls-mldsa](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/), `0x0905`). The only key exchange is X25519MLKEM768, so a device that can't do it can't connect. The application protocol is `bound/4`, and both sides must name it. There is no resumption, so every connection proves both keys again.
 
 TLS only shows that the other side holds its key. Comparing logs shows whether that key belongs to the owner. Until then, only log entries are exchanged.
 
@@ -436,8 +479,8 @@ Two devices often have two connections, because both sides connect. The receiver
 HTTPS only. Requests carry a device signature, in the header `Bound-Request`. The relay checks the key against the identity log.
 
 ```text
-Bound-Request = base64url([1, identity ID, device ID, time, nonce, signature])
-signed        = "bound/v1/relay/request" || [relay address, method, path and query, SHA-256 of the body,
+Bound-Request = base64url([2, identity ID, device ID, time, nonce, signature])
+signed        = "bound/v2/relay/request" || [relay address, method, path and query, SHA-256 of the body,
                                              identity ID, device ID, time, nonce]
 ```
 
@@ -452,25 +495,25 @@ There are three exceptions:
 
 | Request | Purpose |
 |---|---|
-| `POST /v1/identities` | Register an identity with a setup code |
-| `GET /v1/identities/{id}/log?from=` | Read log entries, from a position on |
-| `POST /v1/identities/{id}/log` | Append log entries |
-| `DELETE /v1/identities/{id}` | [Delete the identity](#deleting-the-identity) and everything with it (from v0.3) |
-| `GET /v1/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key, which must sign |
-| `PUT`, `GET /v1/devices/{id}/prekeys` | Publish or fetch prekey batches |
-| `PUT /v1/transfers/{id}/parts/{n}` | Upload one part |
-| `GET /v1/usage` | Storage used and allowed, and the largest file accepted: `[1, used, allowed, largest file]`, in bytes |
-| `GET /v1/inbox?after=&wait=60` | What waits for this device; long-poll |
-| `GET /v1/transfers/{id}/offer` | Read part 0, before the owner decides |
-| `POST`, `DELETE /v1/transfers/{id}/claim` | Take, renew or release a 10-minute lease, or a [longer one](#downloading-in-parts) with `?for=background` |
-| `GET /v1/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
-| `GET /v1/transfers/{id}/parts/{n}` | Download one part in the background (from v0.2) |
-| `PUT`, `DELETE /v1/devices/{id}/push` | Save or delete this device's push token (from v0.2) |
-| `POST /v1/transfers/{id}/receipt` | Submit the receipt |
-| `GET /v1/transfers/{id}/status` | Sender checks progress, and which parts are missing |
-| `DELETE /v1/transfers/{id}` | Sender cancels |
+| `POST /v2/identities` | Register an identity with a setup code |
+| `GET /v2/identities/{id}/log?from=` | Read log entries, from a position on |
+| `POST /v2/identities/{id}/log` | Append log entries |
+| `DELETE /v2/identities/{id}` | [Delete the identity](#deleting-the-identity) and everything with it (from v0.3) |
+| `GET /v2/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key, which must sign |
+| `PUT`, `GET /v2/devices/{id}/prekeys` | Publish or fetch prekey batches |
+| `PUT /v2/transfers/{id}/parts/{n}` | Upload one part |
+| `GET /v2/usage` | Storage used and allowed, and the largest file accepted: `[2, used, allowed, largest file]`, in bytes |
+| `GET /v2/inbox?after=&wait=60` | What waits for this device; long-poll |
+| `GET /v2/transfers/{id}/offer` | Read part 0, before the owner decides |
+| `POST`, `DELETE /v2/transfers/{id}/claim` | Take, renew or release a 10-minute lease, or a [longer one](#downloading-in-parts) with `?for=background` |
+| `GET /v2/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
+| `GET /v2/transfers/{id}/parts/{n}` | Download one part in the background (from v0.2) |
+| `PUT`, `DELETE /v2/devices/{id}/push` | Save or delete this device's push token (from v0.2) |
+| `POST /v2/transfers/{id}/receipt` | Submit the receipt |
+| `GET /v2/transfers/{id}/status` | Sender checks progress, and which parts are missing |
+| `DELETE /v2/transfers/{id}` | Sender cancels |
 
-**Recovery.** Every device that was ever removed knows the recovery key's hash, so the recovery key signs the request. The `Bound-Request` header holds `[1, time, signature]`. The signature covers `bound/v1/relay/recovery` and `[relay address, hash, from, time]`, and the time may differ from the relay's by 5 minutes.
+**Recovery.** Every device that was ever removed knows the recovery key's hash, so the recovery key signs the request. The `Bound-Request` header holds `[2, time, signature]`. The signature covers `bound/v2/relay/recovery` and `[relay address, hash, from, time]`, and the time may differ from the relay's by 5 minutes.
 
 **Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. What changed since the last answer to the same device counts too, so nothing is missed between two requests. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
@@ -502,10 +545,10 @@ If a transfer that waited is no longer in the inbox, the device asks for its off
 
 ### Deleting the identity
 
-`DELETE /v1/identities/{id}` deletes everything that the relay has about an identity. Its header `Bound-Request` has the same six fields as other requests, but the device's **admin** key signs, which needs Face ID, Touch ID or the passcode:
+`DELETE /v2/identities/{id}` deletes everything that the relay has about an identity. Its header `Bound-Request` has the same six fields as other requests, but the device's **admin** key signs, which needs Face ID, Touch ID or the passcode:
 
 ```text
-signed = "bound/v1/relay/delete" || [relay address, identity ID, device ID, time, nonce]
+signed = "bound/v2/relay/delete" || [relay address, identity ID, device ID, time, nonce]
 ```
 
 - The other key of the device can't do it, and this signature is good for nothing else. The time and the nonce count as for every request. A removed device gets `removed`, and one that has a limit `forbidden`.
@@ -518,9 +561,9 @@ signed = "bound/v1/relay/delete" || [relay address, identity ID, device ID, time
 
 ### Setup code
 
-A relay's setup code is `BOUND1R:` followed by `[1, relay address, 16 random bytes]` in base45, like a [pairing code](#with-a-qr-code). Apps refuse it where they expect a device or a person, and the reverse. It is valid for 24 hours and works once. The relay stores only its SHA-256.
+A relay's setup code is `BOUND2R:` followed by `[2, relay address, 16 random bytes]` in base45, like a [pairing code](#with-a-qr-code). Apps refuse it where they expect a device or a person, and the reverse. It is valid for 24 hours and works once. The relay stores only its SHA-256.
 
-The body of `POST /v1/identities` is the code and the whole log. Registering an identity that the relay already has succeeds without a valid code, if one of its devices signed the request, because the first answer may have been lost.
+The body of `POST /v2/identities` is the code and the whole log. Registering an identity that the relay already has succeeds without a valid code, if one of its devices signed the request, because the first answer may have been lost.
 
 ### Uploading in parts
 
@@ -531,8 +574,8 @@ Many proxies and hosts limit request size. Cloudflare's Free and Pro plans, for 
 - Every part carries the header `Bound-Part`, prepared and signed during encryption, so parts can arrive **in any order** with no earlier request needed:
 
 ```text
-Bound-Part = base64url([1, preamble, part number, length, SHA-256, signature])
-signed     = "bound/v1/relay/part" || [preamble, part number, length, SHA-256]
+Bound-Part = base64url([2, preamble, part number, length, SHA-256, signature])
+signed     = "bound/v2/relay/part" || [preamble, part number, length, SHA-256]
 ```
 
 - The preamble in part 0 must be the one in its header. The wrapped keys and the manifest are covered by the sender's signature inside the manifest, which only the recipient can check.
@@ -561,12 +604,12 @@ Resuming inside a part with the [IETF resumable upload draft](https://datatracke
 
 From v0.2. iOS can download while the app isn't running, but only requests that were prepared before. An ordinary request is valid for 5 minutes, and a claim for 10. So for background downloads:
 
-- **The claim** is made with `POST /v1/transfers/{id}/claim?for=background`. It lasts 24 hours, but not longer than 10 minutes past the transfer's expiry. Renewing never makes it shorter. The receipt ends it, and a device that gives up releases it.
+- **The claim** is made with `POST /v2/transfers/{id}/claim?for=background`. It lasts 24 hours, but not longer than 10 minutes past the transfer's expiry. Renewing never makes it shorter. The receipt ends it, and a device that gives up releases it.
 - **Each part** is its own request, with a header that stays valid as long:
 
 ```text
-Bound-Fetch = base64url([1, identity ID, device ID, transfer ID, part number, valid until, signature])
-signed      = "bound/v1/relay/fetch" || [relay address, identity ID, device ID, transfer ID, part number, valid until]
+Bound-Fetch = base64url([2, identity ID, device ID, transfer ID, part number, valid until, signature])
+signed      = "bound/v2/relay/fetch" || [relay address, identity ID, device ID, transfer ID, part number, valid until]
 ```
 
 - The relay refuses one that's valid for more than 24 hours and 5 minutes from now. It allows only `GET` of that part, only for the device that holds the claim, and may come more than once. Policy and the device's status are checked each time. One whose time is up gets `409`, like one without a claim, since the phone may just have been without a network.
@@ -576,13 +619,13 @@ signed      = "bound/v1/relay/fetch" || [relay address, identity ID, device ID, 
 
 ### Push
 
-From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v1/devices/{id}/push` is `[1, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. `DELETE` has no body. A relay without push answers `404`, and the app takes that as a normal answer. The app sends the token whenever Apple changes it, and at least every 30 days.
+From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v2/devices/{id}/push` is `[2, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. `DELETE` has no body. A relay without push answers `404`, and the app takes that as a normal answer. The app sends the token whenever Apple changes it, and at least every 30 days.
 
 The push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it takes nothing but the ID, shows its own text, asks the relay about that transfer, and checks the answer like any other. Names, **Save** and **Decline** come only from an offer it could open and check.
 
 ## Receipts
 
-A receipt is `[1, transfer ID, offer hash, result, problem, time, device ID]`, signed by the receiving device over `bound/v1/transfer/receipt` and those bytes. The offer hash is the SHA-256 of the encoded `offer`, so a receipt covers everything the sender said. The result is 0 for `delivered`, 1 for `declined` or 2 for `failed`. Only `failed` has a problem, otherwise it's null: 1 means the device no longer has the key, 2 that the file was damaged, and 3 that the disk is full. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
+A receipt is `[2, transfer ID, offer hash, result, problem, time, device ID]`, signed by the receiving device over `bound/v2/transfer/receipt` and those bytes. The offer hash is the SHA-256 of the encoded `offer`, so a receipt covers everything the sender said. The result is 0 for `delivered`, 1 for `declined` or 2 for `failed`. Only `failed` has a problem, otherwise it's null: 1 means the device no longer has the key, 2 that the file was damaged, and 3 that the disk is full. A valid `delivered` receipt overrides **Expired**, because the file was saved. The sender verifies the signature itself; the relay's word is not enough to show **Delivered**.
 
 The receiver records completed transfer IDs before sending the receipt, and keeps them until 30 days after expiry. If it sees the ID again, it resends the receipt without saving another file.
 
@@ -614,45 +657,45 @@ If either declines or the connection is lost before step 4, nobody keeps anythin
 6 declined         [6]
 7 code used twice  [7]
 
-proof = "bound/v1/person/proof" || [binding, side, identity ID of the showing side, identity ID of the joining side, device ID]
+proof = "bound/v2/person/proof" || [binding, side, identity ID of the showing side, identity ID of the joining side, device ID]
 ```
 
 The messages are encoded like those for [enrollment](#then-either-way), with the same limits. `log` is a byte string, and so are a note's `contents`, which hold their own encoding.
 
-`binding` is 32 bytes from the channel, with the label `bound/v1/person/binding`: from the HPKE exporter after a QR code, and from HKDF-SHA256 after a typed one. `side` is 0 for the showing side and 1 for the joining one. Without the proof, somebody could present another person's log as theirs. With both identities and the binding in it, it can't be used in another session.
+`binding` is 32 bytes from the channel, with the label `bound/v2/person/binding`: from the HPKE exporter after a QR code, and from HKDF-SHA256 after a typed one. `side` is 0 for the showing side and 1 for the joining one. Without the proof, somebody could present another person's log as theirs. With both identities and the binding in it, it can't be used in another session.
 
 ### Notes
 
 A **note** is how one person's device tells the other person everything they need. It's sent on every direct connection, and left at a relay in between.
 
 ```text
-contents  = [1, device ID, number, time, name, log or null, drop, [nearby number, nearby key],
+contents  = [2, device ID, number, time, name, log or null, drop, [nearby number, nearby key],
              [[batch, signature], ...], [[fallback, signature], ...], seen]
 drop      = [relay address or null, drop seed]
-fallback  = [2, device ID, identity ID of the reader, time, prekey]
+fallback  = [3, device ID, identity ID of the reader, time, prekey]
 seen      = [log_head of the reader's log, number of the reader's nearby key, or 0 if none has arrived]
-signed    = "bound/v1/person/note" || [identity ID of the writer, identity ID of the reader, contents]
+signed    = "bound/v2/person/note" || [identity ID of the writer, identity ID of the reader, contents]
 ```
 
 - Contents, log, batches, fallbacks and `log_head` are byte strings with their own encoding, as strict as that of the [identity log](#identity-log). A relay address is `https://`, a host in lowercase and, if needed, a port, with at most 255 bytes in all. A path or anything else is refused, here and in a relay's setup code.
 - `number` goes up with every note of a device. Older ones are ignored, apart from their batches: a note at a relay can be read after a direct one, and its keys count as given. The nearby number is one of [these](#numbers).
 - **Notes from different devices** of a person can name different drops. A new drop always comes with a new nearby key, so the drop in the note with the highest nearby number counts. With the same number, the note with the later `time` does. That only matters for owners whose devices all have a version before 0.3.1: they keep the number when their relay changes. Apart from that, `time` is only for display. There are two exceptions. A device with a limit doesn't get a say, so its note changes neither. And the first note whose `seen` has the newest nearby key made for them counts, whatever its number: what's known until then may come from an own device that was stolen and has been removed since.
-- **Drop seed:** 32 random bytes. HPKE's `DeriveKeyPair` turns them into the P-256 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key in its 33-byte form.
-- **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. A note that goes over a direct connection, or to somebody who's being added, has at most the one for the device on the other side, because no other device gets to read it. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v1/person/fallback` and their bytes, and replaced and destroyed like the others.
+- **Drop seed:** 32 random bytes. They're the seed of the ML-DSA-65 key that signs uploads to the writer's relay. The drop's ID is the SHA-256 of the public key.
+- **Batches** are ordinary [prekey batches](#prekeys), 20 keys for each device of the reader. A note that goes over a direct connection, or to somebody who's being added, has at most the one for the device on the other side, because no other device gets to read it. **Fallbacks** are for any of the reader's devices, so that a new device can send at once. They're signed over `bound/v2/person/fallback` and their bytes, and replaced and destroyed like the others.
 - A note has at most one batch for each device of the reader and one fallback for each device of the writer, both in order of the devices' IDs and at most 32. The batches are of the device that wrote the note. A fallback of a device that was removed is ignored, and one with a wrong signature or for another reader spoils the note.
 - `seen` tells the reader which of its removals and new keys have arrived.
 - A log of over 512 KiB is left out. It then only travels directly, in `log_entries` runs before the note.
 - A reader accepts a note only from a device that's active in the writer's log, including the entries the note brings. The [log rules](#identity-log) decide about those. If the log then has two histories, that's all the note is good for.
 - While there are two, notes are still read, directly and at the relay, because only a note can bring the entry that settles them. The nearby keys known from before then don't count any more, whatever their numbers, and the person gets a new nearby key and drop, as after a removal: a device of the other history knows the old ones.
-- Contents have at most 1,040,256 bytes, so that a sealed note always fits in 1 MiB.
+- Contents have at most 2,048,000 bytes, so that a sealed note always fits in 2 MiB.
 
-**Sealed for a relay,** a note is encrypted once with AES-256-GCM, under a random 32-byte key that's used for nothing else, with an all-zero nonce. What's encrypted is `[contents, signature]`. That key is sealed for each of the reader's active devices with HPKE, as for [owner secrets](#identity-log), with `info` `bound/v1/person/note` and the drop's ID as associated data.
+**Sealed for a relay,** a note is encrypted once with AES-256-GCM, under a random 32-byte key that's used for nothing else, with an all-zero nonce. What's encrypted is `[contents, signature]`. That key is sealed for each of the reader's active devices with HPKE, as for [owner secrets](#identity-log), with `info` `bound/v2/person/note` and the drop's ID as associated data.
 
 ```text
-sealed note = [1, [sealed key, ...], ciphertext]
+sealed note = [2, [sealed key, ...], ciphertext]
 ```
 
-The sealed keys don't name their devices and come in random order. Others fill the list up to a multiple of 4. They're sealed the same way, but for a new key pair that's thrown away, because random bytes aren't a valid key share and would stand out. A device tries each. There are at most 32. Before encryption, the note is padded with zeros to a multiple of 4,096 bytes, after 4 bytes with its length. Notes use no prekeys, so someone who takes over a device's hardware key could still read old ones. They hold no files.
+The sealed keys don't name their devices and come in random order. Others fill the list up to a multiple of 4. They're sealed the same way, but for a new key pair that's thrown away, because random bytes aren't a point on the curve and would stand out. A device tries each. There are at most 32. Before encryption, the note is padded with zeros to a multiple of 4,096 bytes, after 4 bytes with its length. Notes use no prekeys, so someone who takes over a device's hardware key could still read old ones. They hold no files.
 
 **A device writes a new note** when its log, name, relay, drop or nearby key changed, when the other person's devices have fewer than 5 of its prekeys or a fallback is a week old, and after reading a note that lacks something. It leaves notes at its own relay, and at the other person's when it [contacts that](#relay-api-for-people), because it can't know whether they've heard of its owner's relay yet.
 
@@ -671,7 +714,7 @@ Whoever reads a number refuses it if the owner's log has fewer removals. So a st
 ### The list of people
 
 ```text
-list     = [1, own name or null, [person, ...]]
+list     = [2, own name or null, [person, ...]]
 own name = [number, name, device ID, signature]
 person   = [identity ID, standing, details or null]
 standing = [number, whether added, time, device ID, signature]
@@ -693,13 +736,13 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
 - **Signatures** cover the following. Adding is signed with the admin key, everything else with the signing key. A device ignores parts signed by a device that is removed or has a limit. Without a standing there's no person, and without details they're null. The logs aren't covered, because they're merged separately and are signed themselves.
 
   ```text
-  "bound/v1/person/own-name" || [owner's identity ID, number, name, device ID]
-  "bound/v1/person/standing" || [owner's identity ID, person's identity ID, number, whether added, time, device ID]
-  "bound/v1/person/details"  || [owner's identity ID, person's identity ID, number, name, own name for them or null,
+  "bound/v2/person/own-name" || [owner's identity ID, number, name, device ID]
+  "bound/v2/person/standing" || [owner's identity ID, person's identity ID, number, whether added, time, device ID]
+  "bound/v2/person/details"  || [owner's identity ID, person's identity ID, number, name, own name for them or null,
                                  drops for them, nearby keys for them, their drop, their nearby keys,
                                  their fallbacks, device ID]
   ```
-- **Encryption:** AES-256-GCM with a random 12-byte nonce in front. The key comes from the newest owner secret with HKDF-SHA256 and the label `bound/v1/people`. The associated data is `people` and the secret's number, as 8 bytes. Before that, the list is padded to a multiple of 64 KiB like a note. It's at most 4 MiB. If it would be larger, the longest logs are left out, so that no person can keep the owner's devices from sharing the list.
+- **Encryption:** AES-256-GCM with a random 12-byte nonce in front. The key comes from the newest owner secret with HKDF-SHA256 and the label `bound/v2/people`. The associated data is `people` and the secret's number, as 8 bytes. Before that, the list is padded to a multiple of 64 KiB like a note. It's at most 16 MiB. If it would be larger, the longest logs are left out, so that no person can keep the owner's devices from sharing the list.
 - **After a device was removed,** the first v0.3 device that knows makes new drops and nearby keys for everyone, signs again whatever it has to, and encrypts the list under the new secret. It does this for any removal that the list doesn't reflect, because a v0.2 device can remove one too, and doesn't know the list. The number of a person's details shows whether they're from after the last removal.
 - **What the removed device had signed** no longer counts. Each device keeps its last copy, and signs that again with its signing key: names, details and removals. That somebody was added takes the admin key. If a v0.3 device removes the other, the same confirmation by the owner covers both. Otherwise, the app asks the owner later. Until then, nothing is sent to or accepted from the people that the removed device had added. One device that signs is enough. A limit on a device has the same effect.
 - **When the other person removed a device,** the same happens for that person only.
@@ -718,16 +761,16 @@ This extends a published method, the IETF draft [Privacy Extensions for DNS-SD](
 
 A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random.
 
-**With more than 120 tags,** which takes v0.3.1, each is cut to its first 4 bytes, and there are always four entries with 60 tags each. With more than 240, the device has up to five records and advertises each for 5 seconds, in turn, under the same name. Those for confirmed keys come first, and more than 1,200 are left out. Nothing says which kind a record has, so a reader compares the first 4 bytes at each multiple of 4. A stranger's tag then looks like somebody's now and then. The proof fails, and nothing is shown. v0.3.0 can't recognize the short tags. It's still found, because v0.3.1 recognizes its tags, and one side is enough.
+**With more than 120 tags,** each is cut to its first 4 bytes, and there are always four entries with 60 tags each. With more than 240, the device has up to five records and advertises each for 5 seconds, in turn, under the same name. Those for confirmed keys come first, and more than 1,200 are left out. Nothing says which kind a record has, so a reader compares the first 4 bytes at each multiple of 4. A stranger's tag then looks like somebody's now and then. The proof fails, and nothing is shown.
 
 ```text
 tag = the first 8 bytes of HMAC-SHA-256(nearby key,
-      "bound/v1/person/name" || identity ID of the advertiser || period || the name's 8 random bytes)
+      "bound/v2/person/name" || identity ID of the advertiser || period || the name's 8 random bytes)
 ```
 
 - `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. It remembers the last five records of a name. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
-- A device that recognizes a tag connects when it's [time to](#when-to-connect-to-people), and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
-- TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
+- A device that recognizes a tag connects when it's [time to](#when-to-connect-to-people), and both prove the key as [before TLS](#lan), with the labels `bound/v2/person/connecting` and `bound/v2/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key.
+- TLS is the same as between own devices, but with the application protocol `bound-person/2`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.
 - If the other side's key belongs to a device in the owner's own log, removed or not, the connection ends at once. Only a removed one would come as a person.
 - A note has keys in it, so a device sends its own only once the other's device is in that log. If it isn't there yet, the device sends just its owner's log, as `log_entries` without a note, and the note as soon as the other's log or note shows that the device belongs to them. Otherwise two new devices would wait for each other. If the log says that the device was removed, the connection ends at once.
@@ -751,24 +794,22 @@ These rules can change without a new version of the protocol: devices with other
 |---|---|---|
 | 12 | `taken` | Transfer ID. Another device accepted it first |
 | 13 | `note` | `[contents, signature]` |
-| 14 | `people` | `[position of the first byte, whether this is the last run, bytes]` of the encrypted list. A run has at least one byte and ends within 4 MiB. Only between own devices |
+| 14 | `people` | `[position of the first byte, whether this is the last run, bytes]` of the encrypted list. A run has at least one byte and ends within 16 MiB. Only between own devices |
 | 15 | `settled` | `[[transfer ID, state, device ID], ...]`: what this owner's devices did with files from people, at most the last 100. `state` is as in the [inbox](#relay-api-for-people). Only between own devices |
-
-**Between own devices,** v0.3 offers the application protocols `bound/2` and `bound/1`, and prefers the first. Types 14 and 15 are used only with `bound/2`, because older versions close the connection when they get an unknown type.
 
 ### Files for a person
 
 The [transfer file](#transfer-file) is the same, with these differences:
 
 ```text
-preamble = [2, suite, transfer ID, drop ID, recipient identity ID, expires_at,
+preamble = [2, 2, 1, transfer ID, drop ID, recipient identity ID, expires_at,
             payload length, manifest length, part size]
 manifest = [name, media type, size, SHA-256, thumbnail or null, sender identity ID, sender device ID]
 ```
 
-- Version 2 is only for people, and version 1 only for own devices. Each is refused where the other belongs.
+- Kind 1 is only for people. It's refused where a file from an own device belongs, and the reverse.
 - The file key is wrapped for every active device of the recipient that may receive and whose prekeys or fallback the sender has. A device with v0.1 or v0.2 has none for people, so it's left out. If none is left, the file waits.
-- The manifest's signature covers `bound/v2/transfer/manifest`, the header hash and the manifest. The labels of the keys for the file and the manifest don't change. The recipient checks that the sending device is active in the log of the person **who was given this drop**, and that the file is for its own identity. A file that names somebody else is refused.
+- The recipient checks that the sending device is active in the log of the person **who was given this drop**, and that the file is for its own identity. A file that names somebody else is refused.
 - A sender leaves its newest note at the relay **before** it uploads. If a recipient doesn't know the sending device, it reads the notes again. If that doesn't help, the file isn't shown.
 - Receipts don't change. The sender checks the signature against the recipient's log. `delivered` from any device counts, also after a `declined` from another.
 - While a file waits, at most 50 from one person are kept. More are ignored directly, and refused by the relay.
@@ -780,26 +821,26 @@ manifest = [name, media type, size, SHA-256, thumbnail or null, sender identity 
 Requests by the owner's devices are signed as before. Somebody who has a drop signs with its key:
 
 ```text
-Bound-Drop = base64url([1, drop ID, time, nonce, signature])
-signed     = "bound/v1/relay/drop" || [relay address, method, path and query, SHA-256 of the body, drop ID, time, nonce]
+Bound-Drop = base64url([2, drop ID, time, nonce, signature])
+signed     = "bound/v2/relay/drop" || [relay address, method, path and query, SHA-256 of the body, drop ID, time, nonce]
 ```
 
 Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` stays as it is, with the preamble above and signed by the drop's key.
 
 | Request | By | Purpose |
 |---|---|---|
-| `GET`, `PUT /v1/people` | Owner | Read the encrypted list, as `[1, list or null]`, or replace it with `[1, SHA-256 of the one before or null, list]`. `409` if there's another one meanwhile |
-| `PUT`, `DELETE /v1/drops/{id}` | Owner | Make a drop, with `[1, public key]`, or delete it with everything in it. `403` if the operator [turned people off](relay.md#settings-for-people) |
-| `GET /v1/drops/{id}?after=&wait=60` | Both | `[1, newest, largest file, room left, [[slot, number], ...], over]`. Waits like the inbox |
-| `GET`, `PUT /v1/drops/{id}/notes/{slot}` | Both | Read a note of the other side, or replace an own one. A slot is 16 random bytes that a device picks once |
-| `PUT /v1/transfers/{id}/parts/{n}`, `GET .../status`, `DELETE /v1/transfers/{id}` | Drop | As for own devices |
-| `GET /v1/inbox?after=&wait=60&people=1` | Owner | Adds a sixth field: `[SHA-256 of the list or null, [[drop ID, number], ...], [[transfer ID, device ID, state], ...]]` |
+| `GET`, `PUT /v2/people` | Owner | Read the encrypted list, as `[2, list or null]`, or replace it with `[2, SHA-256 of the one before or null, list]`. `409` if there's another one meanwhile |
+| `PUT`, `DELETE /v2/drops/{id}` | Owner | Make a drop, with `[2, public key]`, or delete it with everything in it. `403` if the operator [turned people off](relay.md#settings-for-people) |
+| `GET /v2/drops/{id}?after=&wait=60` | Both | `[2, newest, largest file, room left, [[slot, number], ...], over]`. Waits like the inbox |
+| `GET`, `PUT /v2/drops/{id}/notes/{slot}` | Both | Read a note of the other side, or replace an own one. A slot is 16 random bytes that a device picks once |
+| `PUT /v2/transfers/{id}/parts/{n}`, `GET .../status`, `DELETE /v2/transfers/{id}` | Drop | As for own devices |
+| `GET /v2/inbox?after=&wait=60&people=1` | Owner | Adds a sixth field: `[SHA-256 of the list or null, [[drop ID, number], ...], [[transfer ID, device ID, state], ...]]` |
 
 - The body of a note is the [sealed note](#notes) itself. For a drop, the slots are those of the notes that the **other** side left, in ascending order, and `number` goes up when a note is replaced. Numbers count for one drop only and skip some, so they say nothing about the rest of the relay. The inbox has the drops with notes for the owner, in order of their IDs, and `number` goes up with every new one. The owner then asks for the drop, to learn the slots. The other fields of a drop are in bytes, and `over` counts the files that were sent there and are over.
 - A relay that doesn't know about people ignores `people=1` and answers with five fields. A relay that does leaves files from people out of the list for a device that doesn't ask with `people=1`, as it couldn't read them.
 - In the inbox, `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days: first the claimed ones, then the others, the newest first. So the other devices can say who took a file.
-- `PUT /v1/people` also succeeds if the relay has exactly this list already, as the first answer may be lost. The list doesn't count toward the owner's share, and works with people turned off.
-- An identity can have 1,250 drops, a drop 32 notes for each side, and a note 1 MiB. Notes count toward the drop's share, which has room for them besides the files. `room left` is the largest encrypted file that still fits.
+- `PUT /v2/people` also succeeds if the relay has exactly this list already, as the first answer may be lost. The list doesn't count toward the owner's share, and works with people turned off.
+- An identity can have 1,250 drops, a drop 32 notes for each side, and a note 2 MiB. Notes count toward the drop's share, which has room for them besides the files. `room left` is the largest encrypted file that still fits.
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
 - A deleted drop answers `401` with `removed` for 30 days, which isn't treated as an attack. The app then stops asking.
 
@@ -807,58 +848,47 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 
 ### New uses of cryptography
 
-Nothing here is a new algorithm, and no new library is needed. All of it is in the workspace's lock file today.
+Nothing here is a new algorithm.
 
 | Use | Standard | Library | Outside review |
 |---|---|---|---|
 | Channel for adding a person | HPKE with a pre-shared key (RFC 9180), or the CPace draft | `hpke`, own CPace module | Already on the list for v0.1 (E9-06) |
-| Proof of identity in that channel | ECDSA P-256 (FIPS 186-5) over a value bound to the channel | Secure Enclave, `p256` | **Needed.** The signed content is our design |
-| Notes | HPKE base mode, AES-256-GCM (SP 800-38D), ECDSA | `hpke`, `aes-gcm`, `p256` | **Needed**, for signing then encrypting to several devices |
+| Proof of identity in that channel | ML-DSA-65 (FIPS 204) over a value bound to the channel | Secure Enclave, `ml-dsa` | **Needed.** The signed content is our design |
+| Notes | HPKE base mode with MLKEM768-P256, AES-256-GCM (SP 800-38D), ML-DSA-65 | `hpke`, `aes-gcm`, `ml-dsa` | **Needed**, for signing then encrypting to several devices |
 | List of people, and prekeys for people in the database | AES-256-GCM, HKDF-SHA256 (RFC 5869) | `aes-gcm`, `hkdf` | Together with the merging rules |
 | Tags, proofs and envelope nearby | HMAC-SHA-256 (FIPS 198-1), HKDF-SHA256 and AES-256-GCM, then TLS 1.3 (RFC 8446) with raw public keys (RFC 7250) | `hmac`, `hkdf`, `aes-gcm`, `rustls` with `aws-lc-rs` | **Needed.** Recognizing without being tracked is our design |
-| Drop keys | ECDSA P-256, `DeriveKeyPair` of RFC 9180 | `p256`, `hpke` | **Needed**, with what a relay can still link |
+| Drop keys | ML-DSA-65 from a seed (FIPS 204) | `ml-dsa` | **Needed**, with what a relay can still link |
 | Files for a person | As for own devices | As for own devices | With the changed signature |
-| Deleting an identity at a relay | ECDSA P-256 by the admin key, with a label of its own | Secure Enclave, `p256` | With the other signed requests |
+| MLKEM768-P256 with keys in hardware | draft-ietf-hpke-pq, FIPS 203, SHA-3 (FIPS 202) | Secure Enclave, `hpke`, `sha3` | **Needed**, for joining the two results. It's checked against the library and CryptoKit |
+| ML-KEM inside the channel of a code | HPKE with a pre-shared key and ML-KEM-768 | `hpke` | **Needed**, with the channel |
+| Deleting an identity at a relay | ML-DSA-65 by the admin key, with a label of its own | Secure Enclave, `ml-dsa` | With the other signed requests |
 
-### Old and new versions together
+### What's kept
 
-| Together | What works |
-|---|---|
-| v0.1 or v0.2 app and v0.3 app, one owner | Everything they have now. The older device neither shows people nor gets their files, and v0.3 says "Update Bound on My Mac to get files from people" |
-| v0.3 app and a v0.1 or v0.2 relay | Everything between own devices. `/v1/people` answers `404`, so the app says "Update your relay to get files from people". People nearby work |
-| v0.1 or v0.2 app and a v0.3 relay | Everything they have now. No answer they get has changed |
-| Deleting the identity at an older relay | Not possible. The app says "Relay too old", and can delete it only on this device |
-| Deleted with v0.3, while another own device has v0.1 or v0.2 | The older one says "Not allowed" for its relay, and tries again every 10 minutes |
-| Two people, one with v0.1 or v0.2 | Can't add each other. The older app says that the code is for a person |
-| Going back to an older app or relay | Refused, as today, because the database is newer. The relay keeps a copy from before the upgrade |
-
-- **On the wire,** the version is told by the preamble's first field, the end of the nonce before TLS, TLS's application protocol, new paths and headers, and `people=1`. The version of logs, codes, receipts and requests stays 1.
-- **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v1/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them. With each file for a person, the database keeps the drop that it's for, because the list may have a newer one by the time it's uploaded: `drop seed || relay address`, encrypted the same way with the label `bound/v1/person/sent-to` and the transfer's ID as associated data. Of the drops at relays it keeps in the clear only their IDs, whose they are, the hash of the relay's address, and what was last read and left there.
-  A later step notes when this device learned of each removal, for the [90 days](#lan) that an old secret still counts.
-- **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
+- **In the app's database,** the table `contact` is about the last contact with an own device, and `person` about people. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v2/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them. With each file for a person, the database keeps the drop that it's for, because the list may have a newer one by the time it's uploaded: `drop seed || relay address`, encrypted the same way with the label `bound/v2/person/sent-to` and the transfer's ID as associated data. Of the drops at relays it keeps in the clear only their IDs, whose they are, the hash of the relay's address, and what was last read and left there.
+  It also notes when this device learned of each removal, for the [90 days](#lan) that an old secret still counts.
 
 ## Files for any of the owner's devices
 
 From v0.4. The owner sends a file without choosing a device. All the others ask, and the first on which the owner taps **Save** gets it. That's the same as for [files for a person](#files-for-a-person), but among own devices. No device saves such a file by itself, whatever its settings say.
 
-The [transfer file](#transfer-file) is the same, except for the version:
+The [transfer file](#transfer-file) is the same, except for its kind:
 
 ```text
-preamble = [3, suite, transfer ID, sender device ID, recipient identity ID, expires_at,
+preamble = [2, 2, 2, transfer ID, sender device ID, recipient identity ID, expires_at,
             payload length, manifest length, part size]
 ```
 
-- The recipient is the owner's own identity. The version alone says that every device has to ask. The number of wrapped keys doesn't, because only one device may be left that can open the file.
+- The recipient is the owner's own identity. The kind alone says that every device has to ask. The number of wrapped keys doesn't, because only one device may be left that can open the file.
 - The file key is wrapped for each of the owner's other active devices that may receive and has left prekeys. If there's none, nothing is sent. A device that's added later can't open the file, so it isn't offered it.
-- The manifest is as in version 1. Its signature covers `bound/v3/transfer/manifest`, the header hash and the manifest. The labels of the keys for the file and the manifest don't change.
-- Each version is refused where another belongs: 1 is for one own device, 2 for a person, and 3 for any own device.
+- The manifest and its signature are as for one device. The header hash covers the kind, so a signature for one kind is good for no other.
+- Each kind is refused where another belongs.
 - Once the file is over, each device destroys its prekey for it as soon as it hears that.
 
-**Nearby.** v0.4 also offers the application protocol `bound/3`, and prefers it. It has no new messages:
+**Nearby.** It has no messages of its own:
 
-- An `offer` with version 3 is sent only with `bound/3`. A device with an older one isn't offered such files, and hears nothing of them. After its update it's offered those that still wait, if it had left prekeys when they were sent.
 - `taken` is also used between own devices, for these files only.
-- `settled` also covers these files, and the sending device says what it knows about its own: who is getting one, or saved or declined it. With `bound/2`, they're left out.
+- `settled` also covers these files, and the sending device says what it knows about its own: who is getting one, or saved or declined it.
 - The sending device decides who gets the file, as in [Claims](#files-for-a-person): the first `accept` counts, and if that connection is lost, the file is free again after 60 seconds. If the relay has the whole file too, the sending device asks for its status there first. If the file is claimed, nothing is given away directly. If there's no answer in 5 seconds, it is, so without internet two devices can end up with the file ([decision 0011](decisions/0011-one-device-takes-a-persons-file.md)).
 - A `declined` ends the file on all devices, unless another one is getting it. A device that no longer has the key or whose disk is full sends its `failed` receipt as always, but that doesn't end a file that others can open too.
 
@@ -866,9 +896,9 @@ preamble = [3, suite, transfer ID, sender device ID, recipient identity ID, expi
 
 | Request | With `any=1` |
 |---|---|
-| `GET /v1/inbox?after=&wait=60&people=1&any=1` | Adds a seventh field: `[[transfer IDs], [[transfer ID, device ID, state], ...]]`. The first are the files for any device that wait for the caller, and aren't in the second field of the inbox. The others say what the owner's devices did with some, as in the [sixth field](#relay-api-for-people) |
-| `PUT /v1/devices/{id}/push?any=1` | This device also gets pushes for these files. A token that was saved without it doesn't, so the app saves it again once the relay answers with the seventh field |
-| `GET /v1/transfers/{id}/offer?any=1`, `POST /v1/transfers/{id}/claim?any=1` | Without it, the relay answers `404` for such a file, as if it weren't there |
+| `GET /v2/inbox?after=&wait=60&people=1&any=1` | Adds a seventh field: `[[transfer IDs], [[transfer ID, device ID, state], ...]]`. The first are the files for any device that wait for the caller, and aren't in the second field of the inbox. The others say what the owner's devices did with some, as in the [sixth field](#relay-api-for-people) |
+| `PUT /v2/devices/{id}/push?any=1` | This device also gets pushes for these files. A token that was saved without it doesn't, so the app saves it again once the relay answers with the seventh field |
+| `GET /v2/transfers/{id}/offer?any=1`, `POST /v2/transfers/{id}/claim?any=1` | Without it, the relay answers `404` for such a file, as if it weren't there |
 
 - Without `any=1`, every answer is as in v0.3. So an older device isn't told about these files, gets no push for them, and can't take one, even if it could guess the ID.
 - **An older relay** ignores `any=1` and answers the inbox without the seventh field. It would refuse a file with version 3, so the app uploads none, says "Not sent, update your relay", and sends the file directly once another device is near. Once the relay has been updated, the file goes there.
@@ -876,16 +906,8 @@ preamble = [3, suite, transfer ID, sender device ID, recipient identity ID, expi
 - A `declined` or `failed` gets `409` while another device has the claim. A `delivered` replaces a `declined`. A device that has no key for a file that others can open too says nothing to the relay.
 - Uploads, downloads, background downloads and receipts are the same as for one device. The file counts once toward the owner's share.
 
-**Old and new versions together:**
-
-| Together | What works |
-|---|---|
-| v0.4 app and own devices with v0.2 or v0.3 | Those show nothing of files for any device until they're updated. The others work |
-| v0.4 app and a v0.2 or v0.3 relay | A file for any device only goes directly |
-| v0.2 or v0.3 app and a v0.4 relay | Everything they have now. No answer they get has changed |
-
-**In the databases,** the app's says of a transfer whether it's for any device. The relay's says so too, and of a push token whether its device knows these files. Files that wait during the upgrade stay as they are.
-
 ## Compatibility
+
+**Version 1,** of Bound before 0.5.0, had P-256 keys only. Nothing of it is read any more, so nobody can push a device back to it: every encoding has another version number, every label begins with `bound/v2`, the relay's paths with `/v2`, and codes with `BOUND2`. An old database isn't converted. Everyone set Bound up again with 0.5.0.
 
 `test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, folders, receipts and invalid cases. Every implementation must pass all of them.
