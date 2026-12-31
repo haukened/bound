@@ -249,7 +249,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bound-windows-nearby"
+name = "bound-windows-engine"
 version = "0.0.0"
 dependencies = [
  "bound-ffi",
@@ -258,6 +258,7 @@ dependencies = [
  "mdns-sd",
  "ml-dsa",
  "p256",
+ "uniffi",
  "windows-sys 0.61.2",
 ]
 

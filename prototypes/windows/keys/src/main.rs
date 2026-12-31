@@ -12,6 +12,7 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("keep") => probe::keep(false),
         Some("later") => probe::keep(true),
+        Some("several") => probe::several(std::env::args().nth(2).as_deref() == Some("later")),
         _ => probe::run(),
     }
 }
@@ -150,6 +151,60 @@ mod probe {
         if !is_later {
             // The next run needs it.
             std::mem::forget(key);
+        }
+    }
+
+    /// Opens several isolated keys at once, as Bound does, and finds out which of them sign and when.
+    pub fn several(is_later: bool) {
+        let provider = wide("Microsoft Software Key Storage Provider");
+        let mut handle = 0;
+        // SAFETY: the name ends with a zero.
+        if say("opens", check(unsafe { NCryptOpenStorageProvider(&mut handle, provider.as_ptr(), 0) })).is_none() {
+            return;
+        }
+        let kept = [("one", "ML-DSA", "65"), ("two", "ML-DSA", "65"), ("three", "ML-KEM", "768")].map(|(name, algorithm, parameters)| {
+            let (name, mut key) = (wide(&format!("bound-probe-several-{name}")), 0);
+            // SAFETY: the strings end with a zero and outlive the calls.
+            let done = unsafe {
+                if is_later {
+                    check(NCryptOpenKey(handle, &mut key, name.as_ptr(), 0, SILENT))
+                } else {
+                    let (algorithm, property, value) = (wide(algorithm), wide("ParameterSetName"), wide(parameters));
+                    check(NCryptCreatePersistedKey(handle, &mut key, algorithm.as_ptr(), name.as_ptr(), 0, OVERWRITE | NCRYPT_USE_VIRTUAL_ISOLATION_FLAG))
+                        .and_then(|()| check(NCryptSetProperty(key, property.as_ptr(), value.as_ptr().cast(), value.len() as u32 * 2, 0)))
+                        .and_then(|()| check(NCryptFinalizeKey(key, SILENT)))
+                }
+            };
+            say("has a key", done);
+            std::mem::ManuallyDrop::new(Key(key))
+        });
+        let [one, two, _] = &kept;
+        let try_out = |when: &str| {
+            for (name, key) in [("one", one), ("two", two)] {
+                for bytes in [32, 100, 146, 1000, 10_000, 100_000] {
+                    for flags in [0, SILENT] {
+                        let (message, mut signature, mut size) = (vec![7u8; bytes], vec![0u8; 3309], 0);
+                        // SAFETY: the buffers have the lengths given.
+                        let done = check(unsafe {
+                            NCryptSignHash(key.0, null(), message.as_ptr(), bytes as u32, signature.as_mut_ptr(), 3309, &mut size, flags)
+                        });
+                        say(&format!("{when}: {name} signs {bytes} bytes, flags {flags:#x}"), done);
+                    }
+                }
+            }
+        };
+        try_out("at first");
+        say("one is exported", export(one, "PQDSAPUBLICBLOB"));
+        try_out("after exporting one");
+        say("one is isolated", is_isolated(one));
+        try_out("after asking whether one is isolated");
+        std::thread::scope(|scope| scope.spawn(|| try_out("on another thread")).join()).ok();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        try_out("after three seconds");
+        // The first run leaves the keys for the later ones. The runner is thrown away afterwards.
+        for key in &kept {
+            // SAFETY: the handle isn't used after this.
+            unsafe { NCryptFreeObject(key.0) };
         }
     }
 

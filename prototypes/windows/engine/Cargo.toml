@@ -1,6 +1,6 @@
 [package]
-name = "bound-windows-nearby"
-description = "Adds a device and sends a file to it over the network, without screens."
+name = "bound-windows-engine"
+description = "What a Windows app does below its screens. For trying it out."
 version = "0.0.0"
 edition = "2024"
 license = "AGPL-3.0-only"
@@ -8,9 +8,13 @@ publish = false
 
 [workspace]
 
+[lib]
+crate-type = ["lib", "cdylib"]
+
 [dependencies]
 bound-ffi = { path = "../../../crates/bound-ffi" }
 mdns-sd = "0.20"
+uniffi = "0.32.2"
 
 # Elsewhere it's only for trying out the rest, so the keys are in a file.
 [target.'cfg(not(windows))'.dependencies]

@@ -1,0 +1,232 @@
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.Windows.Storage.Pickers;
+using uniffi.bound_windows_engine;
+
+namespace Bound;
+
+/// <summary>One of the owner's devices, as the list shows it.</summary>
+public sealed record DeviceRow(string Id, string Name, string Detail)
+{
+    /// <summary>What a screen reader says.</summary>
+    public override string ToString() => Detail == "" ? Name : $"{Name}, {Detail}";
+}
+
+/// <summary>A file, as the list shows it.</summary>
+public sealed record FileRow(string Name, string Detail, double Percent, Visibility Bar)
+{
+    public override string ToString() => $"{Name}, {Detail}";
+}
+
+/// <summary>The only window. It shows what the engine says, and tells it what the owner wants.</summary>
+public sealed partial class MainWindow : Window
+{
+    /// <summary>What the owner is about to do, while the engine isn't doing it yet.</summary>
+    private enum Step { None, NameNew, NameToJoin, EnterCode }
+
+    private IEngine? engine;
+    private Step step;
+    private Shown? shown;
+    private Action? main, second, third;
+    private readonly HashSet<UIElement> revealed = [];
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        AppWindow.Resize(new(960, 760));
+        Root.ActualThemeChanged += (_, _) => SetWordmark();
+        SetWordmark();
+        Show();
+        Closed += (_, _) => engine?.Stop();
+        _ = Start();
+    }
+
+    private async Task Start()
+    {
+        var folder = Environment.GetEnvironmentVariable("BOUND_FOLDER")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bound prototype");
+        var bell = new Bell(DispatcherQueue, () => { shown = engine?.Shown(); Show(); });
+        try
+        {
+            // Making keys takes a moment.
+            engine = await Task.Run(() => Engine.Start(folder, bell));
+            shown = engine.Shown();
+        }
+        catch (Exception error)
+        {
+            shown = new Shown(false, "", [], [], null, error.Message);
+        }
+        Show();
+    }
+
+    /// <summary>Tells the window that something changed. The engine calls it on its own thread.</summary>
+    private sealed class Bell(DispatcherQueue queue, Action act) : Screen
+    {
+        public void Changed() => queue.TryEnqueue(() => act());
+    }
+
+    private void SetWordmark() =>
+        Wordmark.Source = new SvgImageSource(new Uri(Path.Combine(
+            AppContext.BaseDirectory, "Assets", Root.ActualTheme == ElementTheme.Dark ? "wordmark-dark.svg" : "wordmark-light.svg")));
+
+    // What's on the screen
+
+    private void Show()
+    {
+        Problem.IsOpen = shown?.problem is not null;
+        Problem.Message = shown?.problem ?? "";
+        revealed.Clear();
+        (string, Action)? none = null;
+        (string, Action) cancel = ("Cancel", () => { step = Step.None; engine?.StopAdding(); });
+        switch (shown)
+        {
+            case null:
+                Buttons(none, none, none);
+                break;
+            case { adding: Adding.Digits { digits: var digits } }:
+                SetTitle("Enter this code", "On your other device.");
+                Reveal(Digits);
+                Digits.Text = $"{digits[..4]} {digits[4..]}";
+                AutomationProperties.SetName(Digits, string.Join(' ', digits.ToCharArray()));
+                Buttons(none, none, cancel);
+                break;
+            case { adding: Adding.Looking }:
+                SetTitle("Connecting");
+                Reveal(Busy);
+                Buttons(none, none, cancel);
+                break;
+            case { adding: Adding.Asking { name: var name } }:
+                if (shown.isSetUp) SetTitle($"Add {name}?", "It joins your devices."); else SetTitle($"Join {name}?");
+                Buttons((shown.isSetUp ? "Add" : "Join", () => engine?.Answer(true)), none, ("Cancel", () => engine?.Answer(false)));
+                break;
+            case { adding: Adding.WaitingFor { name: var name } }:
+                SetTitle($"Approve on {name}");
+                Buttons(none, none, cancel);
+                break;
+            case { isSetUp: false } when step == Step.None:
+                Reveal(Wordmark);
+                Buttons(("Set up", () => step = Step.NameNew), ("Add this PC", () => step = Step.NameToJoin), none);
+                break;
+            case { isSetUp: false }:
+                SetTitle("Name this PC");
+                Reveal(NameField);
+                var isNew = step == Step.NameNew;
+                Buttons(("Continue", () =>
+                {
+                    step = Step.None;
+                    if (isNew) engine?.SetUp(NameField.Text); else engine?.ShowDigits(NameField.Text);
+                }), none, cancel);
+                Main.IsEnabled = NameField.Text.Trim() != "";
+                break;
+            case { isSetUp: true } when step == Step.EnterCode:
+                SetTitle("Enter code");
+                Reveal(CodeField);
+                Buttons(("Continue", () =>
+                {
+                    step = Step.None;
+                    engine?.TypeDigits(CodeField.Text.Replace(" ", ""), "");
+                    CodeField.Text = "";
+                }), none, cancel);
+                Main.IsEnabled = CodeField.Text.Count(char.IsAsciiDigit) == 8;
+                break;
+            default:
+                Home(shown);
+                break;
+        }
+        // Hiding a field even for a moment would take the keyboard away from it.
+        foreach (var part in new UIElement[] { Wordmark, Heading, NameField, CodeField, Digits, Busy, DeviceGroup, FileGroup })
+            part.Visibility = revealed.Contains(part) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Home(Shown shown)
+    {
+        var others = shown.devices.Where(device => !device.isThisDevice).ToList();
+        SetTitle(others.Count == 0 ? "No devices" : "Home");
+        if (others.Count > 0) Reveal(DeviceGroup);
+        Fill(DeviceList, others.Select(device => new DeviceRow(Convert.ToHexString(device.id), device.name, device.isNearby ? "Nearby" : "")).ToList());
+        if (DeviceList.SelectedItem is null && others.Count == 1) DeviceList.SelectedIndex = 0;
+        if (shown.files.Length > 0) Reveal(FileGroup);
+        Fill(FileRows, shown.files.Select(Row).ToList());
+        (string, Action) add = ("Add device", () => step = Step.EnterCode);
+        if (others.Count == 0) Buttons(add, null, null); else Buttons(("Send", () => _ = Send()), add, null);
+        Chosen(this, null);
+    }
+
+    private static FileRow Row(ShownFile file)
+    {
+        var state = file.state switch
+        {
+            FileState.Moving => $"{100 * file.done / Math.Max(file.size, 1)}%",
+            FileState.Done => file.isSending ? "Delivered" : "Received",
+            FileState.Failed => "Not delivered",
+            _ => "Waiting",
+        };
+        var detail = $"{(file.isSending ? "To" : "From")} {file.device}, {state}";
+        return new(file.name, detail, 100.0 * file.done / Math.Max(file.size, 1), file.state == FileState.Moving ? Visibility.Visible : Visibility.Collapsed);
+    }
+
+    /// <summary>Changes only the rows that are different, so that the choice and a screen reader stay where they are.</summary>
+    private static void Fill<T>(ListView list, List<T> rows) where T : class
+    {
+        for (var place = 0; place < rows.Count; place++)
+        {
+            if (place >= list.Items.Count) list.Items.Add(rows[place]);
+            else if (!rows[place].Equals(list.Items[place]))
+            {
+                var isChosen = list.SelectedIndex == place;
+                list.Items[place] = rows[place];
+                if (isChosen) list.SelectedIndex = place;
+            }
+        }
+        while (list.Items.Count > rows.Count) list.Items.RemoveAt(list.Items.Count - 1);
+    }
+
+    private void SetTitle(string title, string subtitle = "")
+    {
+        Reveal(Heading);
+        (ScreenTitle.Text, Subtitle.Text) = (title, subtitle);
+        Subtitle.Visibility = subtitle == "" ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void Reveal(UIElement part) => revealed.Add(part);
+
+    private void Buttons((string, Action)? main, (string, Action)? second, (string, Action)? third)
+    {
+        (this.main, this.second, this.third) = (main?.Item2, second?.Item2, third?.Item2);
+        foreach (var (button, title) in new[] { (Main, main?.Item1), (Second, second?.Item1), (Third, third?.Item1) })
+        {
+            button.Visibility = title is null ? Visibility.Collapsed : Visibility.Visible;
+            button.IsEnabled = true;
+            // Setting it again would make a screen reader say it again.
+            if (title is not null && !title.Equals(button.Content)) button.Content = title;
+        }
+    }
+
+    // What the owner does
+
+    private void Pressed(object sender, RoutedEventArgs _)
+    {
+        (sender == Main ? main : sender == Second ? second : third)?.Invoke();
+        Show();
+    }
+
+    private void Typed(object sender, TextChangedEventArgs _)
+    {
+        if (step != Step.None) Show();
+    }
+
+    private void Chosen(object sender, SelectionChangedEventArgs? _)
+    {
+        if ("Send".Equals(Main.Content)) Main.IsEnabled = DeviceList.SelectedItem is not null;
+    }
+
+    private async Task Send()
+    {
+        if (DeviceList.SelectedItem is not DeviceRow device) return;
+        var file = await new FileOpenPicker(AppWindow.Id).PickSingleFileAsync();
+        if (file is not null) engine?.Send(Convert.FromHexString(device.Id), file.Path);
+    }
+}

@@ -18,7 +18,7 @@ send() { # from to file
   wait $receiving
   cmp "$3" "$2/Received/$3"
 }
-head -c 200000000 /dev/urandom > "Übung 1.bin"
+head -c "${BYTES:-200000000}" /dev/urandom > "Übung 1.bin"
 head -c 1000 /dev/urandom > "small.bin"
 send one two "Übung 1.bin"
 send two one "small.bin"

@@ -103,10 +103,7 @@ impl Keys {
                 key(provider, &named("ml-kem"), "ML-KEM", Some("768"), flags)?,
             ))
         };
-        let (signing, admin, ml_kem) = all(NCRYPT_USE_VIRTUAL_ISOLATION_FLAG).or_else(|reason| {
-            println!("Not isolated: {reason}");
-            all(0)
-        })?;
+        let (signing, admin, ml_kem) = all(NCRYPT_USE_VIRTUAL_ISOLATION_FLAG).or_else(|_| all(0))?;
         let (mut answer, mut size) = ([0u8; 4], 0);
         // SAFETY: the buffer has the length that's given.
         let asked = unsafe { NCryptGetProperty(signing.0, NCRYPT_USE_VIRTUAL_ISOLATION_PROPERTY, answer.as_mut_ptr(), 4, &mut size, 0) };
@@ -117,18 +114,18 @@ impl Keys {
     pub fn place(&self) -> &'static str {
         if self.is_isolated { "isolated from Windows" } else { "in Windows, in software" }
     }
-    pub fn signing_public(&self) -> Vec<u8> {
-        export(&self.signing, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952)).expect("a public key can be exported")
+    pub fn signing_public(&self) -> Result<Vec<u8>, String> {
+        export(&self.signing, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952))
     }
-    pub fn admin_public(&self) -> Vec<u8> {
-        export(&self.admin, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952)).expect("a public key can be exported")
+    pub fn admin_public(&self) -> Result<Vec<u8>, String> {
+        export(&self.admin, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952))
     }
-    pub fn ml_kem_public(&self) -> Vec<u8> {
-        export(&self.ml_kem, "MLKEMPUBLICBLOB").and_then(|blob| ending(blob, 1184)).expect("a public key can be exported")
+    pub fn ml_kem_public(&self) -> Result<Vec<u8>, String> {
+        export(&self.ml_kem, "MLKEMPUBLICBLOB").and_then(|blob| ending(blob, 1184))
     }
-    pub fn point(&self) -> Vec<u8> {
-        let ends = export(&self.p256, "ECCPUBLICBLOB").and_then(|blob| ending(blob, 64)).expect("a public key can be exported");
-        [vec![4], ends].concat()
+    pub fn point(&self) -> Result<Vec<u8>, String> {
+        let ends = export(&self.p256, "ECCPUBLICBLOB").and_then(|blob| ending(blob, 64))?;
+        Ok([vec![4], ends].concat())
     }
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         sign(&self.signing, message)

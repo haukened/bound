@@ -36,17 +36,17 @@ impl Keys {
     pub fn place(&self) -> &'static str {
         "in a plain file"
     }
-    pub fn signing_public(&self) -> Vec<u8> {
-        self.signing.verifying_key().encode().to_vec()
+    pub fn signing_public(&self) -> Result<Vec<u8>, String> {
+        Ok(self.signing.verifying_key().encode().to_vec())
     }
-    pub fn admin_public(&self) -> Vec<u8> {
-        self.admin.verifying_key().encode().to_vec()
+    pub fn admin_public(&self) -> Result<Vec<u8>, String> {
+        Ok(self.admin.verifying_key().encode().to_vec())
     }
-    pub fn ml_kem_public(&self) -> Vec<u8> {
-        MlKem768::sk_to_pk(&self.ml_kem).to_bytes().to_vec()
+    pub fn ml_kem_public(&self) -> Result<Vec<u8>, String> {
+        Ok(MlKem768::sk_to_pk(&self.ml_kem).to_bytes().to_vec())
     }
-    pub fn point(&self) -> Vec<u8> {
-        self.p256.public_key().to_sec1_point(false).as_bytes().to_vec()
+    pub fn point(&self) -> Result<Vec<u8>, String> {
+        Ok(self.p256.public_key().to_sec1_point(false).as_bytes().to_vec())
     }
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         Ok(self.signing.sign(message).encode().to_vec())
