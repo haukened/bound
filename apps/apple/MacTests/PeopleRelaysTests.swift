@@ -54,7 +54,7 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         try await wait(for: "the question") { self.sam.files.first?.status == .waiting }
         XCTAssertNil(sam.content(of: "Lease.pdf"))
         try sam.accept(sam.files[0])
-        try await wait(for: "the file") { self.sam.content(of: "Lease.pdf") != nil && self.sam.files[0].relayCopy == .over }
+        try await wait(for: "the file") { self.sam.content(of: "Lease.pdf") != nil && self.sam.files.first?.relayCopy == .over }
         XCTAssertEqual(sam.content(of: "Lease.pdf"), try Data(contentsOf: lease))
         XCTAssertEqual(sent("Lease.pdf").status, .waiting)
 
