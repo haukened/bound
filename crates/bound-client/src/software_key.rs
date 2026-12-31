@@ -23,7 +23,7 @@ impl SoftwareKey {
     }
 
     pub(crate) fn sign(&self, bytes: &[u8]) -> Result<Signature, Refused> {
-        let signature = self.0.try_sign(bytes).map_err(|_| Refused)?;
+        let signature = self.0.try_sign(&bound_domain::signable(bytes)).map_err(|_| Refused)?;
         Signature::new(&signature.encode()).map_err(|_| Refused)
     }
 }

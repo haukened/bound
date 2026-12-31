@@ -50,6 +50,7 @@ use std::{
 use bound_client::{Contact, ContactStore, LoadError, RecoveryKey, StoreError};
 use bound_domain::{
     Change, DeviceId, DeviceName, IdentityLog, KeyProtection, MAX_DEVICES, NewDevice, OwnerSecret, Policy, RecoveryKeys, SealingKey, VerifyingKey,
+    signable,
 };
 use bound_store::SqliteStore;
 use getrandom::SysRng;
@@ -266,7 +267,7 @@ impl Identity {
         let current = recovery_key(words, &self.log)?;
         let (change, new) = bound_client::replace_recovery_key(&self.log, self.me, &current, &self.secrets, now, &mut rng())?;
         let change = Arc::new(PendingChange {
-            to_sign: change.to_sign().to_vec(),
+            to_sign: signable(change.to_sign()).into_owned(),
             new_secret: None,
             rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets: self.secrets.clone() })),
         });
@@ -289,7 +290,7 @@ impl Identity {
         let policy = Policy { may_send: rules.sends, may_receive: rules.receives, may_use_relay: rules.uses_relay };
         let change = bound_client::set_policy(&self.log, self.me, device, policy, now);
         Ok(Arc::new(PendingChange {
-            to_sign: change.to_sign().to_vec(),
+            to_sign: signable(change.to_sign()).into_owned(),
             new_secret: None,
             rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets: self.secrets.clone() })),
         }))
@@ -303,7 +304,7 @@ impl Identity {
         let mut secrets = self.secrets.clone();
         secrets.push(secret.clone());
         Ok(Arc::new(PendingChange {
-            to_sign: change.to_sign().to_vec(),
+            to_sign: signable(change.to_sign()).into_owned(),
             new_secret: Some(NewSecret { number: number(newest_secret(&self.log) + 1), bytes: secret.0.to_vec() }),
             rest: Mutex::new(Some(Rest { change, before: Some(self.log.clone()), me: self.me, secrets })),
         }))
@@ -411,7 +412,7 @@ pub fn new_identity(keys: DeviceKeys, name: String, now: u64, signer: Arc<dyn De
     let mut new = bound_client::NewIdentity::new(&device, &name, now, &mut rng())?;
     prove(&mut new.pending, &*signer)?;
     let change = PendingChange {
-        to_sign: new.pending.to_sign().to_vec(),
+        to_sign: signable(new.pending.to_sign()).into_owned(),
         new_secret: Some(NewSecret { number: 0, bytes: new.secret.0.to_vec() }),
         rest: Mutex::new(Some(Rest { change: new.pending, before: None, me: DeviceId::of(&device.signing_key), secrets: vec![new.secret] })),
     };

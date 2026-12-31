@@ -5,7 +5,7 @@ use std::{
 };
 
 use bound_client::{LogFromRelay, RecoveryKey};
-use bound_domain::{DeviceId, DeviceName, IdentityLog, OwnerSecret};
+use bound_domain::{DeviceId, DeviceName, IdentityLog, OwnerSecret, signable};
 
 use crate::{
     BoundError, DeviceKeys, DeviceSigner, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, prove,
@@ -142,7 +142,7 @@ impl FoundIdentity {
         prove(&mut change, &*signer)?;
         let to_save = secrets.iter().enumerate().map(|(place, secret)| NewSecret { number: number(place), bytes: secret.0.to_vec() }).collect();
         let change = PendingChange {
-            to_sign: change.to_sign().to_vec(),
+            to_sign: signable(change.to_sign()).into_owned(),
             new_secret: None,
             // Nothing was saved on this device before.
             rest: Mutex::new(Some(Rest { change, before: None, me: DeviceId::of(&device.signing_key), secrets })),

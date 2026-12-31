@@ -141,7 +141,7 @@ final class PeopleTests: TwoDevicesTestCase {
         pairing.start(.type)
         pairing.typed(again)
         try await wait(for: "the warning") { self.pairing.stage == .warning(.wrongCodeOthersNear) }
-        XCTAssertEqual(eve.ending, .wrongCode)
+        try await wait(for: "the other's end") { eve.ending == .wrongCode }
         try await take("79-others-near", adding)
         sam.isSilent = false
         pairing.start(pairing.entry)

@@ -3,7 +3,7 @@
 //! Secure hardware has an ML-KEM-768 key and a P-256 key, but not the two joined. So the app does one step
 //! with each, and [`open_sealed`] does the rest. It holds nothing between calls.
 use bound_client::{Halves, NOTE_INFO, SECRETS_INFO, SHARE_BYTES, WRAPPING_INFO, open_with_halves};
-use bound_domain::Signature;
+use bound_domain::{Signature, into_signable};
 
 use crate::{BoundError, DeviceSigner};
 
@@ -53,7 +53,7 @@ pub(crate) fn split(sealed: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 pub(crate) fn sign(signer: &dyn DeviceSigner, message: Vec<u8>) -> Option<Signature> {
-    Signature::new(&signer.sign(message)?).ok()
+    Signature::new(&signer.sign(into_signable(message))?).ok()
 }
 
 /// A signature that the app made.

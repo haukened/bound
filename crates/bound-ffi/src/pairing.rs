@@ -9,7 +9,7 @@ use bound_client::{
     Adding, Carrier, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code,
     read_relay_code,
 };
-use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, TypedCode};
+use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, TypedCode, into_signable};
 
 use crate::{BoundError, BoundStore, DeviceKeys, DeviceSigner, Identity, NewSecret, hardware, nearby::unix_now, number, people::change, rng};
 
@@ -471,7 +471,7 @@ impl Running {
             Step::AskToJoin(name) => PairingStep::AskToJoin { name: name.shown() },
             Step::AskToAddPerson { name, is_known } => PairingStep::AskToAddPerson { name: name.shown(), is_known },
             Step::WaitFor(name) => PairingStep::WaitFor { name: name.shown() },
-            Step::Sign(bytes) => PairingStep::Sign { bytes },
+            Step::Sign(bytes) => PairingStep::Sign { bytes: into_signable(bytes) },
             Step::SaveLog(log) => {
                 self.to_save = Some(ToSave::Log(log));
                 PairingStep::Save { secrets: Vec::new() }
