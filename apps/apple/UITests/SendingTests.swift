@@ -112,4 +112,50 @@ final class SendingTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 30))
         photos.terminate()
     }
+
+    func testAFolderIsNotShared() throws {
+        let mac = try pairWithMac()
+        defer { mac.stop() }
+        let name = "Trip \(UUID().uuidString.prefix(6))", folder = try onMyiPhone().appending(path: name)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("Hello".utf8).write(to: folder.appending(path: "a.txt"))
+
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        files.launch()
+        browse(to: name, in: files).press(forDuration: 1.5)
+        files.buttons["Share"].firstMatch.tap()
+        let bound = files.cells["Bound"].firstMatch
+        XCTAssertTrue(bound.waitForExistence(timeout: 30))
+        bound.tap()
+        XCTAssertTrue(files.staticTexts["Not sent, folders can't be sent"].waitForExistence(timeout: 30))
+        capture("49-share-folder")
+        files.buttons["Close"].firstMatch.tap()
+        XCTAssertEqual(mac.files.count, 0)
+        files.terminate()
+    }
+
+    /// Where the Files app keeps what isn't in any app's folder.
+    private func onMyiPhone() throws -> URL {
+        let groups = URL(filePath: ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"]!).appending(path: "Containers/Shared/AppGroup")
+        let all = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)
+        // iCloud Drive and Photos have a folder like this too.
+        let local = all.first {
+            let about = NSDictionary(contentsOf: $0.appending(path: ".com.apple.mobile_container_manager.metadata.plist"))
+            return about?["MCMMetadataIdentifier"] as? String == "group.com.apple.FileProvider.LocalStorage"
+        }
+        return try XCTUnwrap(local).appending(path: "File Provider Storage")
+    }
+
+    /// Finds a folder in the Files app or its picker.
+    private func browse(to name: String, in files: XCUIApplication) -> XCUIElement {
+        let there = { (name: String) in files.cells.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch }
+        for _ in 0..<4 where !there(name).waitForExistence(timeout: 5) {
+            if there("On My iPhone").exists { there("On My iPhone").tap() } else { files.buttons["Browse"].firstMatch.tap() }
+        }
+        XCTAssertTrue(there(name).waitForExistence(timeout: 30))
+        // While it still moves in, a tap does nothing.
+        Thread.sleep(forTimeInterval: 2)
+        return there(name)
+    }
 }

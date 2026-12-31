@@ -709,6 +709,22 @@ fn a_full_disk_is_reported_and_leaves_nothing() {
 }
 
 #[test]
+fn a_failed_file_goes_again_over_the_other_connection() {
+    let (mut phone, mut mac) = peers("again");
+    (mac.saves_automatically, mac.placing) = (true, PlaceResult::DiskFull);
+    let sent = phone.send(&mac, "a", b"1").unwrap();
+    let mut tries = 0;
+    exchange_over(2, &mut phone, &mut mac, |phone, mac| {
+        let failed = vec![TransferStatus::Failed { problem: TransferProblem::NoSpace }];
+        assert_eq!((phone.statuses(), mac.statuses()), (failed.clone(), failed), "after {tries} more");
+        tries += 1;
+        // That connection closed.
+        tries < 2 && phone.transfers.retry(sent.id.clone()).is_ok()
+    });
+    assert_eq!(tries, 2);
+}
+
+#[test]
 fn nothing_is_received_during_a_conflict() {
     let (mut phone, mut mac) = peers("in-conflict");
     mac.saves_automatically = true;

@@ -188,6 +188,8 @@ pub struct Transfers {
     given: Mutex<Given>,
     /// Goes up when something happens to a file from or to a person, so that connections tell the others.
     pub(crate) changes: AtomicU64,
+    /// How often the owner tried a file again.
+    pub(crate) retries: AtomicU64,
     /// Which of the owner's other devices are getting which files, by who said so.
     claimed_elsewhere: Mutex<Claims>,
     /// What this process knows of other people's relays.
@@ -212,6 +214,7 @@ impl Transfers {
             topped_up: Mutex::default(),
             given: Mutex::default(),
             changes: AtomicU64::default(),
+            retries: AtomicU64::default(),
             claimed_elsewhere: Mutex::default(),
             visits: Mutex::default(),
             known: Mutex::default(),
@@ -342,7 +345,9 @@ impl Transfers {
     /// Sends a file again that failed.
     pub fn retry(&self, id: Vec<u8>) -> Result<(), BoundError> {
         let transfer = self.find(Direction::Sending, id)?;
-        Ok(self.store.lock().move_transfer(transfer.direction, transfer.id, transfer.state, TransferState::Waiting, None)?)
+        self.store.lock().move_transfer(transfer.direction, transfer.id, transfer.state, TransferState::Waiting, None)?;
+        self.retries.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// The owner wants this file. If another of their devices has a person's file, it only comes here if

@@ -87,6 +87,8 @@ pub(crate) struct Exchange {
     me: DeviceId,
     /// What this device has offered here.
     offered: BTreeSet<TransferId>,
+    /// How often the owner had tried again by then.
+    retries: u64,
     /// What this device has said here that it won't send.
     cancelled: BTreeSet<TransferId>,
     sending: Option<Outgoing>,
@@ -125,6 +127,7 @@ impl Exchange {
             signer,
             me,
             offered: BTreeSet::new(),
+            retries: 0,
             cancelled: BTreeSet::new(),
             sending: None,
             offers: BTreeMap::new(),
@@ -211,6 +214,11 @@ impl Exchange {
         }
         if self.friend.is_some() {
             self.heard = Some(self.transfers.news());
+        }
+        // What failed on another connection was offered here too.
+        let retries = self.transfers.retries.load(Ordering::Relaxed);
+        if core::mem::replace(&mut self.retries, retries) != retries {
+            self.offered.clear();
         }
         let mut steps = if self.friend.is_none() { self.say_settled(session)? } else { Vec::new() };
         let mut all = self.transfers.store.lock().transfers()?;
