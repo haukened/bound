@@ -278,7 +278,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 | Own code, or another own device | "Not added, that's you" |
 | Already there | "Add Sam again?", then "Sam is already added. Do this if sending doesn't work." The keys are renewed |
 | Lost at the last step | "Not finished", then "Add Sam again.", with **Start again** |
-| 100 people | "Not added, 100 people at most", then "Remove somebody first." |
+| 500 people | "Not added, 500 people at most", then "Remove somebody first." |
 | Their device list has two histories | "Not added, their devices changed twice", then "They have to settle it in Bound." |
 | This device has a limit | "This iPhone has limits, so it can't add people. Use another one.", in the list |
 | Own devices in conflict | "Sending paused, devices changed twice", as elsewhere |

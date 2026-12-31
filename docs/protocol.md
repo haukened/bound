@@ -601,14 +601,16 @@ Two v0.3 devices of one owner exchange the encrypted list on every connection, a
 
 This extends a published method, the IETF draft [Privacy Extensions for DNS-SD](https://datatracker.ietf.org/doc/html/draft-ietf-dnssd-privacy-05). [Decision 0008](decisions/0008-recognizing-people-nearby.md#prior-work) says what's the same and what isn't.
 
-A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random. If there are more than 120 tags, those for confirmed keys come first and the last ones are left out.
+A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random.
+
+**With more than 120 tags,** which takes v0.3.1, each is cut to its first 4 bytes, and there are always four entries with 60 tags each. With more than 240, the device has up to five records and advertises each for 5 seconds, in turn, under the same name. Those for confirmed keys come first, and more than 1,200 are left out. Nothing says which kind a record has, so a reader compares the first 4 bytes at each multiple of 4. A stranger's tag then looks like somebody's now and then. The proof fails, and nothing is shown. v0.3.0 can't recognize the short tags. It's still found, because v0.3.1 recognizes its tags, and one side is enough.
 
 ```text
 tag = the first 8 bytes of HMAC-SHA-256(nearby key,
       "bound/v1/person/name" || identity ID of the advertiser || period || the name's 8 random bytes)
 ```
 
-- `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
+- `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. It remembers the last five records of a name. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
 - A device that recognizes a tag connects when it's [time to](#when-to-connect-to-people), and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
 - TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.

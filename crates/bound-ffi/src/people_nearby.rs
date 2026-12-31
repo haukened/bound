@@ -91,12 +91,12 @@ impl Identity {
         Ok(Arc::new(NearbyPeople { ours: ours.into_iter().map(|(_, id, key)| (id, key)).collect(), theirs }))
     }
 
-    /// The entries `0` to `3` of the TXT record that goes with a name from `advertised_name`. Take both
-    /// anew at the same time. Without `people`, no person can recognize this device, and nobody can tell
-    /// that from the record.
-    pub fn advertised_tags(&self, name: String, people: Option<Arc<NearbyPeople>>, now: u64) -> Result<Vec<Vec<u8>>, BoundError> {
+    /// The TXT records that go with a name from `advertised_name`, each as its entries `0` to `3`. Take
+    /// both anew at the same time. If there are several, advertise each for a few seconds, in turn.
+    /// Without `people`, no person can recognize this device, and nobody can tell that from the record.
+    pub fn advertised_records(&self, name: String, people: Option<Arc<NearbyPeople>>, now: u64) -> Result<Vec<Vec<Vec<u8>>>, BoundError> {
         let keys: Vec<_> = people.iter().flat_map(|people| people.ours.iter().map(|(_, key)| key.clone())).collect();
-        Ok(Advertisement(name).tags(self.log.id(), &keys, now, &mut rng())?)
+        Ok(Advertisement(name).records(self.log.id(), &keys, now, &mut rng())?)
     }
 }
 

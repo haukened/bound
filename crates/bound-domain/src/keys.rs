@@ -43,6 +43,13 @@ impl PublicKey {
     }
 
     pub(crate) fn verifies(&self, message: &[u8], signature: &Signature) -> bool {
+        #[cfg(feature = "remember-signatures")]
+        return crate::remembered::verifies(self, message, signature);
+        #[cfg(not(feature = "remember-signatures"))]
+        self.check(message, signature)
+    }
+
+    pub(crate) fn check(&self, message: &[u8], signature: &Signature) -> bool {
         let Ok(key) = VerifyingKey::from_sec1_bytes(&self.0) else {
             return false;
         };

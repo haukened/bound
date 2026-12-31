@@ -67,7 +67,7 @@ impl Device {
     /// What this device is called by others, and the tags for people.
     fn advertised(&self, now: u64) -> (String, Vec<Vec<u8>>) {
         let name = self.app.identity().advertised_name(now).unwrap();
-        let tags = self.app.identity().advertised_tags(name.clone(), Some(self.near()), now).unwrap();
+        let tags = self.app.identity().advertised_records(name.clone(), Some(self.near()), now).unwrap().remove(0);
         (name, tags)
     }
     fn finds(&self, (name, tags): &(String, Vec<Vec<u8>>), now: u64) -> Option<FoundPerson> {
@@ -270,7 +270,7 @@ fn people_find_each_other_and_nobody_else_can_tell() {
     // It's new every time, and looks the same without anybody or with the setting off.
     let again = ana.advertised(start);
     assert!(again.0 != seen.0 && again.1 != seen.1);
-    let hidden = ana.app.identity().advertised_tags(seen.0.clone(), None, start).unwrap();
+    let hidden = ana.app.identity().advertised_records(seen.0.clone(), None, start).unwrap().remove(0);
     for tags in [&seen.1, &again.1, &hidden, &kim.advertised(start).1] {
         assert_eq!(tags.iter().map(Vec::len).collect::<Vec<_>>(), [240]);
     }

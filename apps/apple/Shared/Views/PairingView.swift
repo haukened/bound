@@ -149,7 +149,7 @@ struct PairingView: View {
         case .expired: "Not added, code expired"
         case .unfinished: "Not finished"
         case .yourself: "Not added, that's you"
-        case .tooManyPeople: "Not added, 100 people at most"
+        case .tooManyPeople: "Not added, 500 people at most"
         case .twoHistories: "Not added, their devices changed twice"
         // The last two are warnings.
         case .cancelled, .failed, .wrongCode, .codeUsedTwice: "Not added"

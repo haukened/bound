@@ -120,7 +120,7 @@ pub enum PairingEnding {
     Unfinished,
     /// The person's code belongs to this owner.
     Yourself,
-    /// There are 100 people already.
+    /// There are 500 people already.
     TooManyPeople,
     /// The person's device list has two histories, which only they can settle.
     TwoHistories,

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use crate::{DeviceId, DeviceName, DropAt, DropSeed, EntryHash, Histories, IdentityLog, Number, NumberedKey, Signature, SignedFallback};
 
 /// The most people an identity can have.
-pub const MAX_PEOPLE: usize = 100;
+pub const MAX_PEOPLE: usize = 500;
 /// The most removed people that the list remembers.
 pub const MAX_REMOVED_PEOPLE: usize = 500;
 

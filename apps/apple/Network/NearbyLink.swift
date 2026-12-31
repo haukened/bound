@@ -26,6 +26,27 @@ struct AdvertisedName {
     let tags: [Data]
 }
 
+/// Which of its records a name has. One is enough for 240 people. With more, each has its turn.
+struct Turns {
+    static let last: Duration = .seconds(5)
+    /// The core makes no more than this.
+    static let most = 5
+    private let records: [[Data]]
+    private var place = 0
+    private var ends: ContinuousClock.Instant
+
+    init(_ records: [[Data]], now: ContinuousClock.Instant) { (self.records, ends) = (records, now + Self.last) }
+
+    var current: [Data] { records.isEmpty ? [] : records[place] }
+
+    /// The next one, if it's time and there is another.
+    mutating func next(now: ContinuousClock.Instant) -> [Data]? {
+        guard records.count > 1, now >= ends else { return nil }
+        (place, ends) = ((place + 1) % records.count, now + Self.last)
+        return current
+    }
+}
+
 /// Advertises this device to its owner's others and to people, and lists the names that others advertise.
 @MainActor
 final class NearbyLink: Link {

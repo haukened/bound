@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Checks the same signature only once while the program runs. Needs the standard library.
+remember-signatures = []
+
 [dependencies]
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 sha2 = { version = "0.11", default-features = false }

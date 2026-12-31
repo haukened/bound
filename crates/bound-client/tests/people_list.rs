@@ -284,6 +284,25 @@ fn the_longest_logs_are_left_out_if_it_would_be_too_large() {
     assert!(seal_people(&list, &SECRET, 0, &mut rng()).unwrap().len() <= MAX_PEOPLE_BYTES);
 }
 
+/// As many people as there can be, who use everything the app does, with five devices each.
+#[test]
+fn everybody_fits_with_all_their_devices() {
+    // Making all of them takes minutes.
+    const PEOPLE: usize = 20;
+    let list = People::new(
+        None,
+        (0..PEOPLE as u8).map(|n| {
+            let mut all = details("Somebody with quite a long name", 40);
+            all.drops.push(MadeDrop { time: NOW + 1, seed: DropSeed([90; 32]) });
+            all.nearby.push(MadeKey { key: NumberedKey { number: number(2), key: NearbyKey([91; 32]) }, time: NOW + 1, confirmed: false });
+            all.their_nearby.push(NumberedKey { number: number(2), key: NearbyKey([92; 32]) });
+            added(&log_of(&[41, 44, 47, 50, 53], n), 1, ANA, all)
+        }),
+    );
+    let size = encode_people(&list).unwrap().len();
+    assert!(size * MAX_PEOPLE / PEOPLE < MAX_PEOPLE_BYTES / 2, "{size} bytes");
+}
+
 #[test]
 fn shared_vectors_match() {
     let ana = ana();

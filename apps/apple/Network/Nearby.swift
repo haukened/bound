@@ -130,10 +130,14 @@ final class Nearby {
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var sessions: [UInt64: Session] = [:]
     @ObservationIgnored private var names: [String: [Data]] = [:]
+    /// The records that a name has had, the last one first. With very many people, it takes turns with a few.
+    @ObservationIgnored private var records: [String: [[Data]]] = [:]
     /// Names that were connected to already, with whose they are once that's known.
     @ObservationIgnored private var tried: [String: OtherSide?] = [:]
     @ObservationIgnored private var ownNames: Set<String> = []
     @ObservationIgnored private var ownName = ""
+    /// The records that go with it.
+    @ObservationIgnored private var turns = Turns([], now: .now)
     /// Looking at a name takes some work, and there can be hundreds of strangers.
     @ObservationIgnored private var owners: [String: (tags: [Data], owner: Owner)] = [:]
     @ObservationIgnored private var period: UInt64 = 0
@@ -221,7 +225,7 @@ final class Nearby {
         for session in sessions.values { session.worker.stop() }
         (link, clock, identity, known, source) = (nil, nil, nil, nil, nil)
         (sessions, names, tried, ownNames, devices, people, failures, unknown) = ([:], [:], [:], [], [], [], [:], [:])
-        (owners, hellos, deferred) = ([:], Hellos(), [])
+        (owners, records, hellos, deferred) = ([:], [:], Hellos(), [])
     }
 
     /// Forgets people who were here and wouldn't be recognized any more.
@@ -262,7 +266,8 @@ final class Nearby {
         let name = try identity.advertisedName(now: now)
         ownNames.insert(name)
         ownName = name
-        return AdvertisedName(name: name, tags: try identity.advertisedTags(name: name, people: known, now: now))
+        turns = Turns(try identity.advertisedRecords(name: name, people: known, now: now), now: .now)
+        return AdvertisedName(name: name, tags: turns.current)
     }
 
     private func advertise() {
@@ -276,7 +281,7 @@ final class Nearby {
         let now = self.now
         if now / 900 != period { (period, owners) = (now / 900, [:]) }
         // The clock may have been set back.
-        if now >= nextName || now + 1800 < nextName { advertise() }
+        if now >= nextName || now + 1800 < nextName { advertise() } else if let tags = turns.next(now: .now) { link?.rename(to: AdvertisedName(name: ownName, tags: tags)) }
         connect()
         for (number, session) in sessions { add(on: number) { session.connection.tick() } }
     }
@@ -288,7 +293,14 @@ final class Nearby {
             self.names = names
             tried = tried.filter { names[$0.key] != nil }
             unknown = unknown.filter { names[$0.key] != nil }
-            owners = owners.filter { names[$0.key] == $0.value.tags }
+            records = records.filter { names[$0.key] != nil }
+            for (name, tags) in names where records[name]?.first != tags && !tags.isEmpty {
+                records[name] = Array(([tags] + (records[name] ?? []).filter { $0 != tags }).prefix(Turns.most))
+            }
+            // Whoever was recognized by one record still is while another has its turn.
+            owners = owners.filter { name, known in
+                if case .person = known.owner { names[name] != nil } else { names[name] == known.tags }
+            }
             deferred = deferred.filter { names[$0] != nil }
             hellos.keep { names[$0] != nil }
             connect()
@@ -376,7 +388,9 @@ final class Nearby {
         let (tags, now) = (names[name] ?? [], self.now)
         let owner: Owner = if let secret = identity?.recognize(name: name, now: now) {
             .own(secret: secret)
-        } else if let found = known?.recognize(name: name, tags: tags, now: now) { .person(found) } else { .stranger }
+        } else if let known, let found = (records[name] ?? [tags]).lazy.compactMap({ known.recognize(name: name, tags: $0, now: now) }).first {
+            .person(found)
+        } else { .stranger }
         owners[name] = (tags, owner)
         return owner
     }

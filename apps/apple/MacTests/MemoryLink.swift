@@ -16,6 +16,8 @@ final class MemoryNetwork {
     var made: UInt64 { lastNumber }
     /// What devices of strangers advertise.
     var strangers: [String: [Data]] = [:] { didSet { tellNames() } }
+    /// Shows new tags for somebody else each time, as if every device had very many people.
+    var showsOthers = false { didSet { tellNames() } }
     var connections: Int { links.values.map(\.others.count).reduce(0, +) / 2 }
 
     /// Breaks every connection. New ones can be made.
@@ -26,7 +28,8 @@ final class MemoryNetwork {
     func makeLink(handle: @escaping (NearbyLink.Event) -> Void) -> any Link { MemoryLink(self, handle) }
 
     fileprivate func tellNames() {
-        let names = links.mapValues { $0.name?.tags ?? [] }.merging(strangers) { own, _ in own }
+        let others = (0..<4).map { _ in Data((0..<240).map { _ in .random(in: 0...255) }) }
+        let names = links.mapValues { showsOthers ? others : $0.name?.tags ?? [] }.merging(strangers) { own, _ in own }
         for link in links.values { link.tell(.names(names)) }
     }
 }

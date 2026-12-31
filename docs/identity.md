@@ -111,7 +111,7 @@ v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([prot
 
 "Contact" and "person" mean the same. Apps say "person".
 
-**What each side keeps about the other:** the identity ID, a checked copy of the log, a name, where to send files, and the keys to recognize each other nearby. All of the owner's devices share this list ([decision 0009](decisions/0009-people-list-outside-the-identity-log.md)). An identity can have 100 people.
+**What each side keeps about the other:** the identity ID, a checked copy of the log, a name, where to send files, and the keys to recognize each other nearby. All of the owner's devices share this list ([decision 0009](decisions/0009-people-list-outside-the-identity-log.md)). An identity can have 500 people, and 100 before v0.3.1.
 
 **What the other person's app can see:** the owner's name, the devices there are and were, when they were added, their public keys and limits, and the address of the relay. Device names stay encrypted.
 
