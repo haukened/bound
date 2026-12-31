@@ -312,7 +312,13 @@ extension AppTestCase {
         XCTAssertTrue(app.buttons["Folder"].waitForExistence(timeout: 30))
         capture("90-send-menu")
         app.buttons["Folder"].tap()
-        browse(to: name, in: app).tap()
+        let folder = browse(to: name, in: app), inside = app.cells.matching(NSPredicate(format: "label CONTAINS 'Parts'")).firstMatch
+        // Before it's open, "Open" would take the folder around it.
+        for _ in 0..<3 where !inside.exists {
+            folder.tap()
+            _ = inside.waitForExistence(timeout: 20)
+        }
+        XCTAssertTrue(inside.exists)
         Thread.sleep(forTimeInterval: 2)
         capture("91-picker")
         // While the bar above still moves, a tap does nothing.
