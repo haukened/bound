@@ -25,6 +25,12 @@ mod version {
     pub fn header(request: &RelayRequest) -> &str {
         &request.header
     }
+    pub fn show_digits(party: &PairingParty) -> Arc<Pairing> {
+        Pairing::show_digits(party, vec![], vec![]).unwrap()
+    }
+    pub fn typed(party: &PairingParty, digits: &str) -> Arc<Pairing> {
+        Pairing::typed(party, digits, Arc::new(Settings::default()), None).unwrap()
+    }
 }
 
 use std::{path::PathBuf, sync::Arc, time::Duration};

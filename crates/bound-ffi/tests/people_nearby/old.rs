@@ -1,6 +1,8 @@
-//! This version and the released v0.2, together. `v0.2/run.sh` builds v0.2 and runs these.
+//! This version and a released one, together. `v0.2/run.sh` builds that and runs these: all of them with v0.2,
+//! and with v0.3 those about typed codes.
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -49,7 +51,7 @@ impl Side {
             Self::New(peer) => peer.act(line),
             Self::Old { to, from, .. } => {
                 writeln!(to, "{line}").unwrap();
-                let lines = from.lines().map(|line| line.expect("v0.2 failed")).take_while(|line| line != ".");
+                let lines = from.lines().map(|line| line.expect("the old version failed")).take_while(|line| line != ".");
                 // The relay's log comes the same way.
                 lines.filter(|line| !line.starts_with('{')).collect()
             }
@@ -97,6 +99,17 @@ fn pair(phone: &mut Side, new: &mut Side) {
     while to_new != "x" {
         let to_phone = new.say(&format!("pair {to_new}"));
         to_new = phone.say(&format!("pair {to_phone}"));
+    }
+}
+/// The one that has an identity adds the other. `typing` types what `showing` shows.
+fn pair_by_typing(typing: &mut Side, showing: &mut Side) {
+    let digits = showing.say("digits");
+    typing.act(&format!("type {digits}"));
+    assert_eq!(typing.say("pair"), "x");
+    let mut to_typing = showing.say("pair");
+    while to_typing != "x" {
+        let to_showing = typing.say(&format!("pair {to_typing}"));
+        to_typing = showing.say(&format!("pair {to_showing}"));
     }
 }
 /// Two devices of one owner, on one connection. The first connects.
@@ -424,4 +437,153 @@ fn the_data_of_v02_is_all_there_after_the_update() {
     let refused = Side::new(Old).act(&format!("relay {} {ADDRESS}", place.display()));
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(read() == before);
+}
+
+#[test]
+#[ignore = "needs an old version: run tests/v0.2/run.sh"]
+fn typed_codes_work_with_an_old_version_on_either_side() {
+    for (has_identity, joins, new_one_types) in [(Old, New, true), (Old, New, false), (New, Old, true), (New, Old, false)] {
+        let folder = Folder::new(&format!("typed-{has_identity:?}-{new_one_types}"));
+        let (mut phone, mut mac) = (Side::device(has_identity, &folder.0, 1, &[]), Side::device(joins, &folder.0, 4, &[]));
+        phone.act("start");
+        if (has_identity == New) == new_one_types {
+            pair_by_typing(&mut phone, &mut mac)
+        } else {
+            pair_by_typing(&mut mac, &mut phone)
+        }
+        assert_eq!([phone.say("devices"), mac.say("devices")], ["2", "2"]);
+        assert_eq!(phone.say("version"), mac.say("version"));
+    }
+}
+
+/// This version types a code, and two devices with an old one show codes that begin the same. A connection to
+/// the right one has an odd number, and one to the other an even number.
+struct Typing {
+    app: App,
+    settings: Arc<Settings>,
+    right: Side,
+    other: Side,
+    digits: String,
+    /// The shares that each got.
+    shares: [Vec<String>; 2],
+    /// Whether what they say gets lost.
+    lost: [bool; 2],
+    ending: Option<PairingEnding>,
+    _folder: Folder,
+}
+impl Typing {
+    fn new(test: &str) -> Self {
+        let folder = Folder::new(test);
+        let [mut right, mut other] = [4, 14].map(|key| Side::device(Old, &folder.0, key, &[]));
+        let begins = other.say("digits")[..2].to_owned();
+        let digits = std::iter::repeat_with(|| right.say("digits")).find(|digits| digits.starts_with(&begins)).unwrap();
+        let app = person(test, 1, "Ana");
+        let mut new =
+            Self { app, settings: Arc::default(), right, other, digits, shares: Default::default(), lost: [false; 2], ending: None, _folder: folder };
+        new.start(None);
+        new
+    }
+    fn start(&mut self, before: Option<Arc<Pairing>>) {
+        let party = PairingParty::existing(self.app.identity()).unwrap();
+        self.app.pairing = Some(Pairing::typed(&party, &self.digits, self.settings.clone(), before).unwrap());
+    }
+    fn side(&mut self, connection: u64) -> (usize, &mut Side) {
+        if connection % 2 == 1 { (0, &mut self.right) } else { (1, &mut self.other) }
+    }
+    fn open(&mut self, connection: u64) {
+        let steps = self.app.pairing().opened(connection);
+        self.carry_out(connection, steps);
+        let session = self.side(connection).1.say("pair");
+        let steps = self.app.pairing().received(connection, &unhex(&session));
+        self.carry_out(connection, steps);
+    }
+    fn carry_out(&mut self, connection: u64, steps: Vec<PairingStep>) {
+        let mut out = BTreeMap::<u64, Vec<u8>>::new();
+        for step in steps {
+            match step {
+                PairingStep::Send { connection, bytes } => out.entry(connection).or_default().extend(bytes),
+                PairingStep::Ended { ending } => self.ending = Some(ending),
+                step => out.entry(connection).or_default().extend(self.app.carry_out(vec![step])),
+            }
+        }
+        for (connection, bytes) in out.into_iter().filter(|(_, bytes)| !bytes.is_empty()) {
+            // `peer.rs` can't be told that the code was wrong, and that's all the other gets after a share.
+            if connection % 2 == 0 && !self.shares[1].is_empty() {
+                continue;
+            }
+            let (which, side) = self.side(connection);
+            let bytes = hex(&bytes);
+            let answer = side.say(&format!("pair {bytes}"));
+            self.shares[which].push(bytes);
+            if !self.lost[which] && answer != "x" {
+                let steps = self.app.pairing().received(connection, &unhex(&answer));
+                self.carry_out(connection, steps);
+            }
+        }
+    }
+    /// Until the next one's turn has begun.
+    fn wait_a_turn(&mut self) {
+        std::thread::sleep(Duration::from_millis(5_100));
+        let steps = self.app.pairing().tick();
+        self.carry_out(1, steps);
+    }
+    fn assert_added(&mut self) {
+        assert!(self.app.finished);
+        assert_eq!((self.app.identity().devices().len(), self.right.say("devices")), (2, "2".into()));
+        assert!(self.settings.kept().is_empty());
+    }
+}
+
+#[test]
+#[ignore = "needs an old version: run tests/v0.2/run.sh"]
+fn typed_codes_go_on_to_the_right_device() {
+    let mut typing = Typing::new("typed-silent");
+    typing.lost[1] = true;
+    typing.open(2);
+    typing.open(1);
+    assert_eq!(typing.shares.each_ref().map(Vec::len), [0, 1]);
+    typing.wait_a_turn();
+    typing.assert_added();
+    assert_eq!(typing.shares[1].len(), 1);
+}
+
+#[test]
+#[ignore = "needs an old version: run tests/v0.2/run.sh"]
+fn typed_codes_come_back_to_a_slow_device_with_the_same_share() {
+    let mut typing = Typing::new("typed-slow");
+    typing.lost = [true, true];
+    typing.open(1);
+    typing.open(2);
+    typing.app.pairing().closed(1);
+    typing.right.act("unpair");
+    typing.wait_a_turn();
+    assert_eq!(typing.shares.each_ref().map(Vec::len), [1, 1]);
+    typing.lost[0] = false;
+    typing.open(3);
+    typing.wait_a_turn();
+    typing.assert_added();
+    assert_eq!(typing.shares[0][0], typing.shares[0][1]);
+}
+
+#[test]
+#[ignore = "needs an old version: run tests/v0.2/run.sh"]
+fn typed_again_the_code_tries_the_other_device_first() {
+    let mut typing = Typing::new("typed-again");
+    typing.lost[0] = true;
+    typing.open(1);
+    typing.open(2);
+    typing.wait_a_turn();
+    assert_eq!(typing.ending, Some(PairingEnding::WrongCodeOthersNear));
+    assert_eq!(typing.settings.kept().len(), 32);
+
+    for side in [&mut typing.right, &mut typing.other] {
+        side.act("unpair");
+    }
+    typing.start(typing.app.pairing.clone());
+    typing.lost[0] = false;
+    typing.open(4);
+    typing.open(3);
+    typing.assert_added();
+    assert_eq!(typing.shares[0][0], typing.shares[0][1]);
+    assert_eq!(typing.shares[1].len(), 1);
 }

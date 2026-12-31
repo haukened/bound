@@ -1,5 +1,5 @@
-//! A device and a relay that do what they're told, one line at a time. It's built with v0.2 and with this
-//! version, so that each can talk to the other. What differs is in `version`, next to it.
+//! A device and a relay that do what they're told, one line at a time. It's built with older versions and
+//! with this one, so that each can talk to the other. What differs is in `version`, next to it.
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 use axum::{
@@ -100,6 +100,20 @@ impl Peer {
                 let app = &mut self.owned().app;
                 app.pairing = Some(Pairing::scanned(&PairingParty::existing(app.identity()).unwrap(), &unhexed(text)).unwrap());
             }
+            // Typed codes. A device that has an identity adds the other to it, and one without joins.
+            ["digits"] => {
+                let app = &mut self.owned().app;
+                let shown = version::show_digits(&party(app));
+                let digits = shown.digits().unwrap();
+                app.pairing = Some(shown);
+                return vec![digits];
+            }
+            ["type", digits] => {
+                let app = &mut self.owned().app;
+                app.pairing = Some(version::typed(&party(app), digits));
+            }
+            // The connection is gone.
+            ["unpair"] => self.owned().app.pairing().closed(1),
             ["pair"] | ["pair", _] => {
                 let app = &mut self.owned().app;
                 let steps = match words.get(1) {
@@ -353,6 +367,12 @@ impl Peer {
     }
 }
 
+fn party(app: &App) -> Arc<PairingParty> {
+    match app.store.identity(keys(app.first_key), app.secrets.clone()).unwrap() {
+        Some(identity) => PairingParty::existing(identity).unwrap(),
+        None => PairingParty::new_device(keys(app.first_key), "Second".into()).unwrap(),
+    }
+}
 fn asked(request: &RelayRequest) -> String {
     format!("ask {} {} {} {} {} {}", request.number, request.method, request.url, version::header(request), request.proof, hex(&request.body))
 }

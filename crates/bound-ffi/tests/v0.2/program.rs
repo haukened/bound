@@ -19,6 +19,12 @@ mod version {
     pub fn header(_: &RelayRequest) -> &str {
         "Bound-Request"
     }
+    pub fn show_digits(party: &PairingParty) -> Arc<Pairing> {
+        Pairing::show_digits(party).unwrap()
+    }
+    pub fn typed(party: &PairingParty, digits: &str) -> Arc<Pairing> {
+        Pairing::typed(party, digits).unwrap()
+    }
 }
 
 fn main() {
