@@ -21,14 +21,15 @@ pub struct PendingChange {
     entry: UnsignedEntry,
     /// The device whose signature is missing.
     signer: DeviceId,
-    /// The recovery key's signature, if this change needs one.
+    /// The other signatures that this change needs.
     signed: Vec<Signed>,
+    adds_me: bool,
 }
 
 impl PendingChange {
     fn new(log: &IdentityLog, signer: DeviceId, claimed_time: u64, change: Change) -> Self {
         let content = EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time, change };
-        Self { log: Some(log.clone()), entry: UnsignedEntry::new(content), signer, signed: Vec::new() }
+        Self { log: Some(log.clone()), entry: UnsignedEntry::new(content), signer, signed: Vec::new(), adds_me: false }
     }
 
     fn signed_by(mut self, by: Signer, recovery: &RecoveryKey) -> Result<Self, Refused> {
@@ -42,7 +43,18 @@ impl PendingChange {
         self.entry.signed_bytes()
     }
 
-    /// Adds the signature, checks everything, and returns the log to save.
+    /// What to sign with the signing key too, if this change adds this device. Then call
+    /// [`PendingChange::prove`].
+    pub fn to_prove(&self) -> Option<Vec<u8>> {
+        self.adds_me.then(|| self.entry.device_to_sign())
+    }
+
+    /// Adds the signature by the signing key.
+    pub fn prove(&mut self, signature: Signature) {
+        self.signed.push(Signed { by: Signer::NewDevice, signature });
+    }
+
+    /// Adds the signature by the admin key, checks everything, and returns the log to save.
     pub fn finish(mut self, signature: Signature) -> Result<IdentityLog, Refused> {
         self.signed.insert(0, Signed { by: Signer::Device(self.signer), signature });
         let entry = self.entry.with_signatures(self.signed);
@@ -74,7 +86,7 @@ impl NewIdentity {
             sealed_secrets: seal_secrets(core::slice::from_ref(&secret), &public.agreement_key, rng)?,
         };
         let entry = UnsignedEntry::new(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time, change });
-        let pending = PendingChange { log: None, entry, signer: id, signed: Vec::new() }.signed_by(Signer::Recovery, &recovery)?;
+        let pending = PendingChange { log: None, entry, signer: id, signed: Vec::new(), adds_me: true }.signed_by(Signer::Recovery, &recovery)?;
         Ok(Self { pending, recovery, secret })
     }
 }
@@ -94,7 +106,7 @@ pub fn remove_device(
             let key = match to {
                 Signer::Recovery => log.recovery().agreement_key.clone(),
                 Signer::Device(id) => log.active(&id).ok_or(Refused)?.device.agreement_key.clone(),
-                Signer::NewRecovery => return Err(Refused),
+                Signer::NewRecovery | Signer::NewDevice => return Err(Refused),
             };
             Ok(SealedSecret { to, sealed: seal_secrets(core::slice::from_ref(&secret), &key, rng)? })
         })
@@ -147,7 +159,8 @@ pub fn recover(
     let id = DeviceId::of(&device.signing_key);
     let sealed_name = seal_name(secrets.last().ok_or(Refused)?, &id, name, rng)?;
     let change = Change::Enroll { device: device.with_sealed_name(sealed_name), policy: Policy::UNRESTRICTED };
-    Ok((PendingChange::new(log, id, claimed_time, change).signed_by(Signer::Recovery, recovery)?, secrets))
+    let pending = PendingChange { adds_me: true, ..PendingChange::new(log, id, claimed_time, change) };
+    Ok((pending.signed_by(Signer::Recovery, recovery)?, secrets))
 }
 
 /// All the owner's secrets, oldest first. The current recovery key can open those in the entry that

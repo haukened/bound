@@ -13,8 +13,7 @@ const MAC: usize = 1;
 
 fn phones_log() -> (IdentityLog, OwnerSecret) {
     let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut rng()).unwrap();
-    let signature = sign(3, new.pending.to_sign());
-    (new.pending.finish(signature).unwrap(), new.secret)
+    (common::finished(new.pending, 1), new.secret)
 }
 fn phone() -> Party {
     let (log, secret) = phones_log();
@@ -74,7 +73,9 @@ impl World {
                     self.carry_out(side, more);
                 }
                 Step::Sign(bytes) => {
-                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes), &mut rng());
+                    let proof = self.devices[side].to_prove().map(|bytes| sign(4, &bytes));
+                    assert_eq!(proof.is_some(), side == MAC);
+                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes), proof, &mut rng());
                     self.carry_out(side, more);
                 }
                 Step::SaveLog(log) | Step::SaveIdentity { log, .. } => {

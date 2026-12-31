@@ -552,14 +552,17 @@ mod tests {
 
     /// A connection between two devices of one owner, with what each was told when it opened.
     fn connected() -> ([Session; 2], [Vec<Step>; 2]) {
-        let new = NewIdentity::new(&device(1), &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+        let mut new = NewIdentity::new(&device(1), &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+        let proof = key(1).sign(&new.pending.to_prove().unwrap()).unwrap();
+        new.pending.prove(proof);
         let signature = key(3).sign(new.pending.to_sign()).unwrap();
         let mut log = new.pending.finish(signature).unwrap();
         let change = Change::Enroll { device: device(4).with_sealed_name(vec![4; 40]), policy: Policy::UNRESTRICTED };
         let content = EntryContent { sequence: 1, previous: log.head(), claimed_time: 200, change };
         let entry = bound_wire::UnsignedEntry::new(content);
         let signed = |n: u8| Signed { by: Signer::Device(DeviceId::of(&key(n).public())), signature: key(n + 2).sign(entry.signed_bytes()).unwrap() };
-        let signatures = vec![signed(1), signed(4)];
+        let proof = Signed { by: Signer::NewDevice, signature: key(4).sign(&entry.device_to_sign()).unwrap() };
+        let signatures = vec![signed(1), signed(4), proof];
         log.append(entry.with_signatures(signatures)).unwrap();
         let start = |role, n: u8| {
             let me =

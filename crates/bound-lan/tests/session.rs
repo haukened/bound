@@ -14,7 +14,10 @@ const PHONE: u8 = 1;
 const MAC: u8 = 4;
 const START: Duration = Duration::from_secs(100);
 
-fn finish(pending: PendingChange, by: u8) -> IdentityLog {
+fn finish(mut pending: PendingChange, by: u8) -> IdentityLog {
+    if let Some(bytes) = pending.to_prove() {
+        pending.prove(key(by).sign(&bytes).unwrap());
+    }
     let signature = key(by + 2).sign(pending.to_sign()).unwrap();
     pending.finish(signature).unwrap()
 }

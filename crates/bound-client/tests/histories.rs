@@ -14,7 +14,7 @@ fn first() -> IdentityLog {
     let recovery = RecoveryKeys { signing_key: public(RECOVERY), agreement_key: sealing(RECOVERY + 1) };
     let change = Change::Create { device: device(1).with_sealed_name(vec![1; 40]), recovery, sealed_secrets: vec![0; 1201] };
     let entry = UnsignedEntry::new(EntryContent { sequence: 0, previous: EntryHash::NONE, claimed_time: 0, change });
-    let signatures = vec![signed(&entry, false), signed(&entry, true)];
+    let signatures = vec![signed(&entry, false), signed(&entry, true), proof(&entry, 1)];
     let mut log = IdentityLog::start(entry.with_signatures(signatures)).unwrap();
     add_device(&mut log, 1, 4);
     log

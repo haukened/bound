@@ -17,8 +17,11 @@ const NEW_PHONE: u8 = 7;
 fn id(first: u8) -> DeviceId {
     DeviceId::of(&public(first))
 }
-/// Signs with the device's admin key.
-fn finish(pending: PendingChange, first: u8) -> Result<IdentityLog, Refused> {
+/// Signs with the device's admin key, and with its signing key if it's new.
+fn finish(mut pending: PendingChange, first: u8) -> Result<IdentityLog, Refused> {
+    if let Some(bytes) = pending.to_prove() {
+        pending.prove(sign(first, &bytes));
+    }
     let signature = sign(first + 2, pending.to_sign());
     pending.finish(signature)
 }

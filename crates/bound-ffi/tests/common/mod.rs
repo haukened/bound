@@ -129,7 +129,7 @@ pub fn talk(phone: &mut App, mac: &mut App) {
 
 /// Adds a new device by scanning its code.
 pub fn pair(phone: &mut App, new: &mut App, name: &str) {
-    let shown = Pairing::show_code(&PairingParty::new_device(keys(new.first_key), name.into()).unwrap()).unwrap();
+    let shown = Pairing::show_code(&PairingParty::new_device(keys(new.first_key), name.into(), signs(new.first_key)).unwrap()).unwrap();
     let address = PairingAddress { ip: "192.168.1.5".into(), port: 4000 };
     let text = shown.code_text(vec![address]).unwrap();
     let scanned = Pairing::scanned(&PairingParty::existing(phone.identity()).unwrap(), &text).unwrap();
@@ -142,6 +142,11 @@ impl DeviceSigner for TestSigner {
     fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
         Some(sign_with(self.0, &message))
     }
+}
+
+/// Signs with the signing key of [`keys`].
+pub fn signs(first: u8) -> Arc<TestSigner> {
+    Arc::new(TestSigner(first))
 }
 
 pub fn no_transfers(store: &Arc<BoundStore>) -> Arc<Transfers> {

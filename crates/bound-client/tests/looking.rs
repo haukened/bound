@@ -20,8 +20,7 @@ const OVER: u8 = 22;
 /// A device that shows a code beginning with 42, which is all that v0.3 does too.
 fn shows() -> PairingSession {
     let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut rng()).unwrap();
-    let signature = sign(3, new.pending.to_sign());
-    let log = new.pending.finish(signature).unwrap();
+    let log = common::finished(new.pending, 1);
     let party = Party::Existing { me: DeviceId::of(&public(1)), name: name("My iPhone"), log, secrets: vec![new.secret] };
     let others: Vec<_> = (0..100).filter(|n| *n != 42).map(|n| format!("{n:02}-")).collect();
     PairingSession::show_digits(party, &others, &[], &mut rng(), at(0)).unwrap()
@@ -134,7 +133,8 @@ impl Room {
                 Step::AskToAdd { .. } | Step::AskToJoin(_) => self.session(side).accept(200, &mut rng()),
                 Step::Sign(bytes) => {
                     let signature = sign(if side == ME { 6 } else { 3 }, &bytes);
-                    self.session(side).signed(signature, &mut rng())
+                    let proof = self.session(side).to_prove().map(|bytes| sign(4, &bytes));
+                    self.session(side).signed(signature, proof, &mut rng())
                 }
                 Step::SaveLog(_) => {
                     self.added_by.push(side);

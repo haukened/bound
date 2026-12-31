@@ -162,7 +162,7 @@ impl World {
                 Step::Sign(bytes) => {
                     let more = match self.users[side] {
                         User::IsNotThem => self.sessions[side].cancel(),
-                        _ => self.sessions[side].signed(sign(self.owned[side].key + 2, &bytes), &mut rng()),
+                        _ => self.sessions[side].signed(sign(self.owned[side].key + 2, &bytes), None, &mut rng()),
                     };
                     self.carry_out(side, more);
                 }

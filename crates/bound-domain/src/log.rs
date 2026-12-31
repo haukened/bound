@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeMap, collections::BTreeSet, vec::Vec};
 
-use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, RecoveryKeys, Signer, VerifyingKey, entry::KeyHash};
+use crate::{Change, Device, DeviceId, Entry, EntryHash, Policy, RecoveryKeys, Signer, VerifyingKey, entry::KeyHash, new_device_to_sign};
 
 /// The most entries in a log.
 pub const MAX_LOG_ENTRIES: usize = 256;
@@ -117,7 +117,8 @@ impl IdentityLog {
             Self { devices: BTreeMap::new(), recovery: recovery.clone(), used_keys: BTreeSet::new(), sealed_relay: None, entries: Vec::new() };
         log.claim_keys(&recovery.keys())?;
         log.claim_keys(&device.keys())?;
-        check_signatures(&first, &[(Signer::Device(device.id()), device.admin_key.clone()), (Signer::Recovery, recovery.signing_key.clone())])?;
+        let [admin, proof] = newcomer(device);
+        check_signatures(&first, &[admin, proof, (Signer::Recovery, recovery.signing_key.clone())])?;
         log.add_device(device, Policy::UNRESTRICTED, content.claimed_time);
         log.entries.push(first);
         Ok(log)
@@ -155,20 +156,20 @@ impl IdentityLog {
         match &content.change {
             Change::Create { .. } => return Err(RejectedEntry::MisplacedCreate),
             Change::Enroll { device, policy } => {
-                // The new device signs too, which proves that it holds the key.
-                let newcomer = (Signer::Device(device.id()), device.admin_key.clone());
-                let approver = self.sole_signer(&entry, Some(newcomer.0), true)?;
+                // The new device signs too, which proves that it holds both keys.
+                let [admin, proof] = newcomer(device);
+                let approver = self.sole_signer(&entry, &[admin.0, proof.0], true)?;
                 let most = if entry.is_recovery_signed() { MAX_DEVICES_RECOVERING } else { MAX_DEVICES };
                 if self.devices.values().filter(|d| d.active).count() >= most {
                     return Err(RejectedEntry::TooManyDevices);
                 }
                 self.check_unused(&device.keys())?;
-                check_signatures(&entry, &[approver, newcomer])?;
+                check_signatures(&entry, &[approver, admin, proof])?;
                 self.claim_keys(&device.keys())?;
                 self.add_device(device, *policy, time);
             }
             Change::Revoke { device, sealed_secrets } => {
-                let approver = self.sole_signer(&entry, None, true)?;
+                let approver = self.sole_signer(&entry, &[], true)?;
                 self.active(device).ok_or(RejectedEntry::NoSuchDevice)?;
                 if !sealed_secrets.iter().map(|s| s.to).eq(self.readers_without(device)) {
                     return Err(RejectedEntry::WrongReaders);
@@ -179,7 +180,7 @@ impl IdentityLog {
                 }
             }
             Change::SetPolicy { device, policy } => {
-                let approver = self.sole_signer(&entry, None, true)?;
+                let approver = self.sole_signer(&entry, &[], true)?;
                 self.active(device).ok_or(RejectedEntry::NoSuchDevice)?;
                 check_signatures(&entry, &[approver])?;
                 if let Some(record) = self.devices.get_mut(device) {
@@ -197,7 +198,7 @@ impl IdentityLog {
                 self.recovery = recovery.clone();
             }
             Change::SetRelay { sealed_relay } => {
-                let approver = self.sole_signer(&entry, None, true)?;
+                let approver = self.sole_signer(&entry, &[], true)?;
                 check_signatures(&entry, &[approver])?;
                 self.sealed_relay = sealed_relay.clone();
             }
@@ -332,10 +333,10 @@ impl IdentityLog {
         self.sealed_relay.as_deref()
     }
 
-    /// The one signer besides `expected`, which must be there if given. Checks that it may sign
+    /// The one signer besides those `expected`, who must be there too. Checks that it may sign
     /// this kind of change, but not its signature.
-    fn sole_signer(&self, entry: &Entry, expected: Option<Signer>, changes_devices: bool) -> Result<(Signer, VerifyingKey), RejectedEntry> {
-        let mut others = entry.signatures().iter().map(|s| s.by).filter(|by| Some(*by) != expected);
+    fn sole_signer(&self, entry: &Entry, expected: &[Signer], changes_devices: bool) -> Result<(Signer, VerifyingKey), RejectedEntry> {
+        let mut others = entry.signatures().iter().map(|s| s.by).filter(|by| !expected.contains(by));
         let (Some(signer), None) = (others.next(), others.next()) else {
             return Err(RejectedEntry::WrongSigners);
         };
@@ -345,7 +346,7 @@ impl IdentityLog {
     /// The key of someone who may sign this kind of change.
     fn may_sign(&self, signer: Signer, changes_devices: bool) -> Result<(Signer, VerifyingKey), RejectedEntry> {
         match signer {
-            Signer::NewRecovery => Err(RejectedEntry::WrongSigners),
+            Signer::NewRecovery | Signer::NewDevice => Err(RejectedEntry::WrongSigners),
             Signer::Recovery => Ok((signer, self.recovery.signing_key.clone())),
             Signer::Device(id) => {
                 let record = self.active(&id).ok_or(RejectedEntry::InactiveSigner)?;
@@ -377,6 +378,11 @@ impl IdentityLog {
     }
 }
 
+/// What a new device signs with, and as whom.
+fn newcomer(device: &Device) -> [(Signer, VerifyingKey); 2] {
+    [(Signer::Device(device.id()), device.admin_key.clone()), (Signer::NewDevice, device.signing_key.clone())]
+}
+
 /// Checks that an entry has exactly these signatures and that all are valid.
 type CheckSignatures = fn(&Entry, &[(Signer, VerifyingKey)]) -> Result<(), RejectedEntry>;
 
@@ -386,7 +392,11 @@ fn check_signatures(entry: &Entry, required: &[(Signer, VerifyingKey)]) -> Resul
     }
     for (signer, key) in required {
         let signed = entry.signatures().iter().find(|s| s.by == *signer).ok_or(RejectedEntry::WrongSigners)?;
-        if !key.verifies(entry.signed_bytes(), &signed.signature) {
+        let is_right = match signer {
+            Signer::NewDevice => key.verifies(&new_device_to_sign(entry.signed_bytes()), &signed.signature),
+            _ => key.verifies(entry.signed_bytes(), &signed.signature),
+        };
+        if !is_right {
             return Err(RejectedEntry::BadSignature);
         }
     }

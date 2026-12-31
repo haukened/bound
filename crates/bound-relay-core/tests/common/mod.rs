@@ -288,12 +288,16 @@ pub const RECOVERY: u8 = 200;
 pub fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> Entry {
     let sequence = log.map_or(0, |log| log.entries().len() as u64);
     let previous = log.map_or(EntryHash::NONE, IdentityLog::head);
+    let new = if let Change::Create { device, .. } | Change::Enroll { device, .. } = &change { Some(device.id()) } else { None };
     let unsigned = UnsignedEntry::new(EntryContent { sequence, previous, claimed_time: NOW + sequence, change });
     let sign = |by: &Option<u8>| match by {
         Some(n) => Signed { by: Signer::Device(id(*n)), signature: sign_with(3 * n + 2, unsigned.signed_bytes()) },
         None => Signed { by: Signer::Recovery, signature: sign_with(RECOVERY, unsigned.signed_bytes()) },
     };
-    let signatures = by.iter().map(sign).collect();
+    // A new device that signs also proves its signing key.
+    let proof = by.iter().flatten().find(|n| Some(id(**n)) == new);
+    let proof = proof.map(|n| Signed { by: Signer::NewDevice, signature: sign_with(3 * n, &unsigned.device_to_sign()) });
+    let signatures = by.iter().map(sign).chain(proof).collect();
     unsigned.with_signatures(signatures)
 }
 pub fn started(n: u8) -> IdentityLog {

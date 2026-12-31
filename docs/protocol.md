@@ -24,9 +24,9 @@ All structures are deterministic CBOR. Signatures are ML-DSA-65 over a purpose l
 |---|---|---|---|
 | One sealed secret of 32 bytes | 113 bytes | 1,201 bytes | Exact |
 | Wrapped file key, sealed twice | 194 bytes | 2,370 bytes | 1 MiB for part 0, which has room for all 256 |
-| Entry that adds a device | 0.3 KB | 12 KB | 64 KiB, as before |
+| Entry that adds a device | 0.3 KB | 15 KB | 64 KiB, as before |
 | Entry that removes one, with 32 readers | 4 KB | 43 KB | 64 KiB, as before |
-| Log of three devices | 1 KB | 41 KB | See below |
+| Log of three devices | 1 KB | 50 KB | See below |
 | Batch of 100 prekeys | 4 KB | 129 KB | 1 MiB directly. At a relay, 256 KiB for a pair of devices |
 | Note for a person with three devices | 7 KB | 0.1 to 0.2 MB | 2 MiB, before 1 MiB |
 | A person with three devices in the [list](#the-list-of-people) | 3 KB | 60 KB | 16 MiB for the list, before 4 MiB |
@@ -37,7 +37,7 @@ All structures are deterministic CBOR. Signatures are ML-DSA-65 over a purpose l
 - **A list of people** has room for 250 people with three devices each. With more, the longest logs are left out, as before, and up to 500 still fit. Devices then get those logs from notes.
 - **Every request to a relay has one signature in one header.** nginx and Apache accept 8 KB for a header unless told otherwise, so nothing has to be moved into the body. That matters for uploads in the background, which are prepared in advance.
 - **Prekeys stay at 100.** Fewer would save 60 KB a week for each pair of devices, and run out sooner.
-- **Bluetooth** only carries what adding a device needs: about 60 KB with three devices.
+- **Bluetooth** only carries what adding a device needs: about 75 KB with three devices.
 - Keys aren't sent once and named by their hash later. It would make logs and notes smaller, but everything that reads them would need a place to look keys up, and an answer for a missing one.
 
 ## Identity log
@@ -52,7 +52,7 @@ Each entry contains: `version`, `sequence`, `previous_hash`, `time`, `type`, `bo
 Rules for accepting a log:
 
 1. Sequence numbers are continuous and hashes link.
-2. Every signer was active immediately before the entry. A new device also signs its own enrollment, and a new recovery key its own arrival. Otherwise someone could present another person's recovery key as theirs.
+2. Every signer was active immediately before the entry. A new device also signs its own arrival, in entry 0 too, with both its admin key and its [signing key](#what-a-new-device-proves). So does a new recovery key. Otherwise someone could present another person's device or recovery key as theirs.
 3. If two valid entries share a sequence number, stop using the log for new transfers.
 4. A recovery-signed entry may name an earlier entry as its predecessor. It replaces everything after that point. If both branches contain a recovery-signed entry, treat as conflict and stop. [Settling a conflict](identity.md#conflicts-and-stolen-devices) uses this: the recovery key signs an existing entry again, in place of its device. A device that has the same entry with both signers keeps the recovery key's.
 5. **Replacing the recovery key is final.** Once a verifier has accepted a replacement, it rejects any branch that omits it, so the old key can't undo it.
@@ -67,7 +67,8 @@ Rules for accepting a log:
 log        = [entry, ...]
 entry      = [content, [[signer, signature], ...]]
 content    = [2, sequence, previous_hash, time, type, body]
-signer     = device ID, null for the recovery key, or true for the new recovery key in type 4
+signer     = device ID, null for the recovery key, true for the new recovery key in type 4,
+             or false for the new device's signing key in types 0 and 1
 device     = [signing_key, agreement_key, admin_key, protection, sealed_name]
 policy     = [may_send, may_receive, may_use_relay]
 ```
@@ -82,6 +83,16 @@ policy     = [may_send, may_receive, may_use_relay]
 | 5 Set relay | `[sealed_relay or null]` |
 
 Keys and signatures have the [sizes above](#keys-and-sizes), hashes and IDs are 32 bytes, and `time` is in seconds since 1970. `previous_hash` is all zeros in entry 0. `protection` is 0 for secure hardware and 1 for software. In types 0 and 4, the two keys are the recovery key's.
+
+<a id="what-a-new-device-proves"></a>**What a new device proves.** Create and enroll entries bring a device's three public keys.
+
+| Key | Proof |
+|---|---|
+| Admin | Signs the same bytes as the other signers, as the device's ID |
+| Signing | Signs `bound/v2/new-device` followed by those bytes, as signer `false`. The label keeps this apart from everything else that this key signs |
+| Agreement | None, as it can't sign. The device's other two keys vouch for it, because the bytes they sign contain it |
+
+So whoever adds a device has its signing key, which its ID stands for, and nobody can list another person's device as their own. A log without either proof is refused, also when the recovery key adds the device. It isn't proven that the device can open what is sealed to its agreement key. A device that lists a key it doesn't have, or somebody else's, harms only itself: it can't read what's sealed for it, and whoever has that key could.
 
 **Owner secrets** are 32 random bytes shared by all the owner's devices. The first is made with the identity, and a new one whenever a device is removed.
 
@@ -178,18 +189,18 @@ This is HPKE once more: KEM ML-KEM-768 (`0x0041`), HKDF-SHA256 and AES-256-GCM i
 1. Each side sends its device name, and N its device public keys and where they're kept, inside the channel.
 2. The scanning or typing device shows that it's waiting for approval.
 3. E shows N's name and asks for approval with user presence. If N is the one that showed the code, N's user must also confirm E's name, so that someone who photographed the code can't pull N into another identity.
-4. E signs an enroll entry. It sends its complete log and the entry, but **not its signature**: whoever has both signatures can add the device, even if this attempt ends without adding anything. New devices are unrestricted unless the user chooses otherwise here.
-5. N checks the log, and that the entry describes N exactly. If N's user must confirm, it waits for that. Then N signs the entry and sends its signature.
-6. E checks the signature, adds the entry and saves its log. Then it sends its own signature and the owner secrets.
+4. E signs an enroll entry. It sends its complete log and the entry, but **not its signature**: whoever has everybody's signatures can add the device, even if this attempt ends without adding anything. New devices are unrestricted unless the user chooses otherwise here.
+5. N checks the log, and that the entry describes N exactly. If N's user must confirm, it waits for that. Then N signs the entry with its admin key and its signing key, and sends both signatures.
+6. E checks both signatures, adds the entry and saves its log. Then it sends its own signature and the owner secrets.
 7. N checks that signature and adds the entry. It saves the log and the secrets, and says it's done.
 
-Either side can decline until it has signed for good: N when it sends its signature, E when it adds the entry. If the log changed meanwhile, or anything is out of order, the attempt fails and nothing is added. If the connection is lost for good between steps 6 and 7, E lists a device that never finished, and the user removes it and starts again.
+Either side can decline until it has signed for good: N when it sends its signatures, E when it adds the entry. If the log changed meanwhile, or anything is out of order, the attempt fails and nothing is added. If the connection is lost for good between steps 6 and 7, E lists a device that never finished, and the user removes it and starts again.
 
 ```text
 0 existing hello   [0, name]
 1 new hello        [1, name, signing_key, agreement_key, admin_key, protection]
 2 offer            [2, log, entry]
-3 accepted         [3, signature]
+3 accepted         [3, signature, signature with the signing key]
 4 welcome          [4, signature, [owner secret, ...]]
 5 done             [5]
 6 declined         [6]

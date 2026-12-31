@@ -403,17 +403,27 @@ impl NewRecoveryKey {
 }
 
 /// Starts an identity with this device as its first. Nothing is saved until the change is finished.
+/// `signer` has the signing key of `keys`, and proves it. `Unavailable` if it can't be used now.
 #[uniffi::export]
-pub fn new_identity(keys: DeviceKeys, name: String, now: u64) -> Result<NewRecoveryKey, BoundError> {
+pub fn new_identity(keys: DeviceKeys, name: String, now: u64, signer: Arc<dyn DeviceSigner>) -> Result<NewRecoveryKey, BoundError> {
     let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
     let device = keys.to_device()?;
-    let new = bound_client::NewIdentity::new(&device, &name, now, &mut rng())?;
+    let mut new = bound_client::NewIdentity::new(&device, &name, now, &mut rng())?;
+    prove(&mut new.pending, &*signer)?;
     let change = PendingChange {
         to_sign: new.pending.to_sign().to_vec(),
         new_secret: Some(NewSecret { number: 0, bytes: new.secret.0.to_vec() }),
         rest: Mutex::new(Some(Rest { change: new.pending, before: None, me: DeviceId::of(&device.signing_key), secrets: vec![new.secret] })),
     };
     NewRecoveryKey::new(Arc::new(change), &new.recovery)
+}
+
+/// Has this device prove its signing key in a change that adds it.
+fn prove(change: &mut bound_client::PendingChange, signer: &dyn DeviceSigner) -> Result<(), BoundError> {
+    if let Some(bytes) = change.to_prove() {
+        change.prove(hardware::sign(signer, bytes).ok_or(BoundError::Unavailable)?);
+    }
+    Ok(())
 }
 
 /// How many devices an owner can have at once.

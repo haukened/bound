@@ -163,6 +163,14 @@ pub enum Signer {
     Recovery,
     /// The recovery key that an entry brings, which proves that whoever replaced the old one has it.
     NewRecovery,
+    /// The device that an entry brings, with its signing key. That key is what its ID stands for, so this
+    /// proves that nobody lists somebody else's device as theirs.
+    NewDevice,
+}
+
+/// What a new device signs with its signing key: a label of its own, then the bytes that the others sign.
+pub fn new_device_to_sign(signed_bytes: &[u8]) -> Vec<u8> {
+    [b"bound/v2/new-device".as_slice(), signed_bytes].concat()
 }
 
 /// A signature and who claims to have made it.

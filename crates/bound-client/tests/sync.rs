@@ -19,8 +19,7 @@ fn id(first: u8) -> DeviceId {
     DeviceId::of(&common::public(first))
 }
 fn finish(pending: PendingChange, by: u8) -> IdentityLog {
-    let signature = sign(by + 2, pending.to_sign());
-    pending.finish(signature).unwrap()
+    common::finished(pending, by)
 }
 fn enroll(log: &mut IdentityLog, by: u8, new: u8, secret: &OwnerSecret) {
     let device = device(new).with_sealed_name(seal_name(secret, &id(new), &name("New"), &mut rng()).unwrap());
@@ -28,7 +27,7 @@ fn enroll(log: &mut IdentityLog, by: u8, new: u8, secret: &OwnerSecret) {
     let content = EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time: 200, change };
     let entry = UnsignedEntry::new(content);
     let signed = |n: u8| Signed { by: Signer::Device(id(n)), signature: sign(n + 2, entry.signed_bytes()) };
-    let signatures = vec![signed(by), signed(new)];
+    let signatures = vec![signed(by), signed(new), common::proof(&entry, new)];
     log.append(entry.with_signatures(signatures)).unwrap();
 }
 fn remove(log: &IdentityLog, by: u8, removed: u8) -> (IdentityLog, OwnerSecret) {

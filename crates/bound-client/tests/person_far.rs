@@ -148,8 +148,7 @@ fn recovered(before: &IdentityLog, lost: &[u8]) -> Owned {
     // `log_of` counts from here.
     let recovery = RecoveryKey::new(&mut Counting(0));
     let (pending, _) = recover(before, &recovery, &device(7), &name("New phone"), START, &mut rng()).unwrap();
-    let signature = sign(9, pending.to_sign());
-    let mut log = pending.finish(signature).unwrap();
+    let mut log = finished(pending, 7);
     for lost in lost {
         remove(&mut log, 7, *lost);
     }

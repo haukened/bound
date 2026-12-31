@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use bound_domain::{
     Change, DeviceId, DeviceName, Entry, EntryContent, IdentityLog, KeyProtection, NewDevice, OwnerSecret, Policy, Signature, Signed, Signer,
-    is_signed_by,
+    is_signed_by, new_device_to_sign,
 };
 use bound_wire::{EnrollmentMessage as Message, MAX_ENROLLMENT_BYTES, UnsignedEntry, decode_enrollment, encode_enrollment};
 use rand_core::CryptoRng;
@@ -74,9 +74,9 @@ impl Approval {
                 self.state = ApprovalState::Asking(name.clone(), device);
                 Ok(ApprovalStep::Ask { name, protection })
             }
-            (ApprovalState::Offered(entry, own), Message::Accepted(signature)) => {
+            (ApprovalState::Offered(entry, own), Message::Accepted { admin, proof }) => {
                 let Change::Enroll { device, .. } = &entry.content().change else { return Err(Failed) };
-                let entry = with_both(&entry, (self.me, own.clone()), (device.id(), signature));
+                let entry = with_all(&entry, (self.me, own.clone()), (device.id(), admin), proof);
                 let mut log = log.clone();
                 log.append(entry).map_err(|_| Failed)?;
                 self.state = ApprovalState::Added(own);
@@ -159,7 +159,7 @@ enum JoiningState {
     /// The offer came before the user agreed.
     Holding(IdentityLog, Entry),
     Signing(IdentityLog, Entry),
-    AwaitingWelcome(IdentityLog, Entry, Signature),
+    AwaitingWelcome(IdentityLog, Entry, [Signature; 2]),
     Joined,
     Over,
 }
@@ -173,7 +173,7 @@ pub enum JoiningStep {
     Wait(DeviceName),
     /// Nothing until the user answers.
     AwaitingUser,
-    /// Sign these bytes with this device's admin key. Then call [`Joining::signed`].
+    /// Sign these bytes with this device's admin key, and [`Joining::to_prove`] with its signing key. Then call [`Joining::signed`].
     Sign(Vec<u8>),
     /// Save both. Then send what [`Joining::done`] returns.
     Save {
@@ -218,15 +218,15 @@ impl Joining {
                 self.state = JoiningState::Holding(log, entry);
                 Ok(JoiningStep::AwaitingUser)
             }
-            (JoiningState::AwaitingWelcome(mut log, entry, own), Message::Welcome(theirs, secrets)) if !secrets.is_empty() => {
+            (JoiningState::AwaitingWelcome(mut log, entry, [admin, proof]), Message::Welcome(theirs, secrets)) if !secrets.is_empty() => {
                 // Whoever signed must be in the log and may be anyone there, as this device only knows
                 // what it was sent.
-                let me = (DeviceId::of(&self.me.signing_key), own);
+                let me = (DeviceId::of(&self.me.signing_key), admin);
                 let approver = log
                     .devices()
                     .map(|(id, _)| *id)
                     .find(|id| log.active(id).is_some_and(|record| is_signed_by(&record.device.admin_key, entry.signed_bytes(), &theirs)));
-                log.append(with_both(&entry, (approver.ok_or(Failed)?, theirs), me)).map_err(|_| Failed)?;
+                log.append(with_all(&entry, (approver.ok_or(Failed)?, theirs), me, proof)).map_err(|_| Failed)?;
                 self.state = JoiningState::Joined;
                 Ok(JoiningStep::Save { log, secrets })
             }
@@ -248,16 +248,25 @@ impl Joining {
         }
     }
 
-    /// The signature is made. Returns the message to send.
-    pub fn signed(&mut self, signature: Signature) -> Result<Vec<u8>, Failed> {
+    /// What to sign with this device's signing key too, when [`JoiningStep::Sign`] was the last step.
+    pub fn to_prove(&self) -> Option<Vec<u8>> {
+        let JoiningState::Signing(_, entry) = &self.state else { return None };
+        Some(new_device_to_sign(entry.signed_bytes()))
+    }
+
+    /// The signatures are made, `admin` with the admin key and `proof` with the signing key. Returns the
+    /// message to send.
+    pub fn signed(&mut self, admin: Signature, proof: Signature) -> Result<Vec<u8>, Failed> {
         let JoiningState::Signing(log, entry) = core::mem::replace(&mut self.state, JoiningState::Over) else {
             return Err(Failed);
         };
-        if !is_signed_by(&self.me.admin_key, entry.signed_bytes(), &signature) {
+        if !is_signed_by(&self.me.admin_key, entry.signed_bytes(), &admin)
+            || !is_signed_by(&self.me.signing_key, &new_device_to_sign(entry.signed_bytes()), &proof)
+        {
             return Err(Failed);
         }
-        self.state = JoiningState::AwaitingWelcome(log, entry, signature.clone());
-        Ok(encode_enrollment(&Message::Accepted(signature)))
+        self.state = JoiningState::AwaitingWelcome(log, entry, [admin.clone(), proof.clone()]);
+        Ok(encode_enrollment(&Message::Accepted { admin, proof }))
     }
 
     /// The message to send after saving.
@@ -285,8 +294,9 @@ impl Joining {
     }
 }
 
-/// The entry, signed by the device that approves and then by the new one.
-fn with_both(entry: &Entry, approver: (DeviceId, Signature), new: (DeviceId, Signature)) -> Entry {
-    let signatures = [approver, new].map(|(id, signature)| Signed { by: Signer::Device(id), signature });
-    Entry::from_encoded(entry.content().clone(), entry.signed_bytes().to_vec(), signatures.into())
+/// The entry, signed by the device that approves and then by the new one with both keys.
+fn with_all(entry: &Entry, approver: (DeviceId, Signature), new: (DeviceId, Signature), proof: Signature) -> Entry {
+    let mut signatures = Vec::from([approver, new].map(|(id, signature)| Signed { by: Signer::Device(id), signature }));
+    signatures.push(Signed { by: Signer::NewDevice, signature: proof });
+    Entry::from_encoded(entry.content().clone(), entry.signed_bytes().to_vec(), signatures)
 }

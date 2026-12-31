@@ -161,7 +161,7 @@ pub struct PairingParty(PartyData);
 #[derive(Clone)]
 enum PartyData {
     Existing { identity: Arc<Identity>, name: DeviceName },
-    New { me: NewDevice, name: DeviceName },
+    New { me: NewDevice, name: DeviceName, signer: Arc<dyn DeviceSigner> },
     Person(Box<Adding>, Keeper),
 }
 
@@ -186,11 +186,12 @@ impl PairingParty {
         Ok(Arc::new(Self(PartyData::Existing { identity, name })))
     }
 
-    /// This device isn't set up yet.
+    /// This device isn't set up yet. `signer` has the signing key of `keys`, which this device proves when
+    /// `signed` is called.
     #[uniffi::constructor]
-    pub fn new_device(keys: DeviceKeys, name: String) -> Result<Arc<Self>, BoundError> {
+    pub fn new_device(keys: DeviceKeys, name: String, signer: Arc<dyn DeviceSigner>) -> Result<Arc<Self>, BoundError> {
         let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
-        Ok(Arc::new(Self(PartyData::New { me: keys.to_device()?, name })))
+        Ok(Arc::new(Self(PartyData::New { me: keys.to_device()?, name, signer })))
     }
 
     /// The owner adds a person. Make a new one for every attempt. `NotAllowed` if this device has a
@@ -213,7 +214,7 @@ impl PairingParty {
             PartyData::Existing { identity, name } => {
                 Party::Existing { me: identity.me, name, log: identity.log.clone(), secrets: identity.secrets.clone() }
             }
-            PartyData::New { me, name } => Party::New { me, name },
+            PartyData::New { me, name, .. } => Party::New { me, name },
             PartyData::Person(adding, _) => Party::Person(adding),
         }
     }
@@ -224,7 +225,8 @@ impl PairingParty {
             PartyData::New { .. } => (None, None),
             PartyData::Person(_, keeper) => (None, Some(keeper.clone())),
         };
-        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, keeper, to_save: None, added: None })))
+        let signer = if let PartyData::New { signer, .. } = &self.0 { Some(signer.clone()) } else { None };
+        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, keeper, signer, to_save: None, added: None })))
     }
 }
 
@@ -241,6 +243,8 @@ struct Running {
     before: Option<IdentityLog>,
     /// Only for adding a person.
     keeper: Option<Keeper>,
+    /// Only for a new device.
+    signer: Option<Arc<dyn DeviceSigner>>,
     to_save: Option<ToSave>,
     added: Option<AddedPerson>,
 }
@@ -380,9 +384,13 @@ impl Pairing {
 
     /// The bytes are signed, using ML-DSA-65 without a context. Takes the 3,309 bytes.
     pub fn signed(&self, signature: Vec<u8>) -> Vec<PairingStep> {
-        self.with(|session, _| match hardware::signature(&signature) {
-            Ok(signature) => session.signed(signature, &mut rng()),
-            Err(_) => session.cancel(),
+        let signer = self.lock().signer.clone();
+        self.with(|session, _| {
+            let proof = signer.zip(session.to_prove()).and_then(|(signer, bytes)| hardware::sign(&*signer, bytes));
+            match hardware::signature(&signature) {
+                Ok(signature) => session.signed(signature, proof, &mut rng()),
+                Err(_) => session.cancel(),
+            }
         })
     }
 

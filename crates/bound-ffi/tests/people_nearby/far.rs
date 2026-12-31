@@ -976,7 +976,7 @@ fn recover_and_remove(relay: &TestRelay, words: &str, test: &str, removes: bool)
             break found;
         }
     };
-    let joining = found.join(keys(17), "New iPhone".into(), now()).unwrap();
+    let joining = found.join(keys(17), "New iPhone".into(), now(), signs(17)).unwrap();
     let mut app = App::new(17, store(test).0, joining.secrets.into_iter().map(|secret| secret.bytes).collect());
     change(&app, &joining.change);
     for lost in found.devices().into_iter().filter(|_| removes) {

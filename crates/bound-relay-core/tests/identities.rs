@@ -120,19 +120,23 @@ fn another_identity_cant_claim_a_device() {
     let batch = encode_signed_prekeys(&bytes, &sign_with(6, &prekeys_to_sign(&bytes)));
     relay.publish_prekeys(&two, &batch).unwrap();
 
-    // Someone else adds a device that has our device's public key, and removes it.
+    // Someone else tries to add a device that has our device's public key.
     relay.invite(&[2; 16], NOW).unwrap();
     let theirs = started(4);
     register(&mut relay, &theirs, 4, [2; 16], 1).unwrap();
     let stolen = Device { admin_key: public(100), agreement_key: sealing(101), ..device(2) };
-    let mut enrolled = entry(Some(&theirs), Change::Enroll { device: stolen, policy: Policy::UNRESTRICTED }, &[Some(4)]);
+    let enrolled = entry(Some(&theirs), Change::Enroll { device: stolen, policy: Policy::UNRESTRICTED }, &[Some(4)]);
     let own = Signed { by: Signer::Device(id(2)), signature: sign_with(100, enrolled.signed_bytes()) };
-    let both = [enrolled.signatures(), &[own]].concat();
-    enrolled = UnsignedEntry::new(enrolled.content().clone()).with_signatures(both);
-    let mut longer = theirs.clone();
-    longer.append(enrolled).unwrap();
-    let longer = revoke(&longer, 2, Some(4));
-    relay.add_entries(theirs.id(), &entries(&longer, 1)).unwrap();
+    let content = enrolled.content().clone();
+    let unsigned = UnsignedEntry::new(content.clone());
+    let proof = Signed { by: Signer::NewDevice, signature: sign_with(100, &unsigned.device_to_sign()) };
+    let without = [enrolled.signatures(), &[own]].concat();
+    for signatures in [without.clone(), [&without[..], &[proof]].concat()] {
+        let claims = UnsignedEntry::new(content.clone()).with_signatures(signatures);
+        let body = encode_log_entries(&LogEntries { first: 1, is_last: true, entries: vec![claims] });
+        assert_eq!(relay.add_entries(theirs.id(), &body), Err(Refusal::Malformed));
+    }
+    assert_eq!(relay.fetch_prekeys(&Session { identity: theirs.id(), device: id(4) }, id(2)), Err(Refusal::NotFound));
     assert_eq!(relay.fetch_prekeys(&one, id(2)), Ok(vec![batch]));
 }
 

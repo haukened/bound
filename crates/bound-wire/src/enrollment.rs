@@ -28,8 +28,13 @@ pub enum EnrollmentMessage {
         /// The entry to sign.
         entry: Entry,
     },
-    /// The new device's signature on that entry.
-    Accepted(Signature),
+    /// The new device's signatures on that entry.
+    Accepted {
+        /// With its admin key.
+        admin: Signature,
+        /// With its signing key.
+        proof: Signature,
+    },
     /// The device is in the log. Here is the existing device's signature on the entry, and the
     /// owner's secrets, oldest first.
     Welcome(Signature, Vec<OwnerSecret>),
@@ -58,7 +63,7 @@ pub fn encode_enrollment(message: &EnrollmentMessage) -> Vec<u8> {
                     KeyProtection::Software => 1,
                 })?,
             EnrollmentMessage::Offer { log, entry } => e.array(3)?.u8(2)?.bytes(&encode_log(log))?.bytes(&encode_entry(entry))?,
-            EnrollmentMessage::Accepted(signature) => e.array(2)?.u8(3)?.bytes(signature.as_bytes())?,
+            EnrollmentMessage::Accepted { admin, proof } => e.array(3)?.u8(3)?.bytes(admin.as_bytes())?.bytes(proof.as_bytes())?,
             EnrollmentMessage::Welcome(signature, secrets) => {
                 e.array(3)?.u8(4)?.bytes(signature.as_bytes())?.array(secrets.len() as u64)?;
                 for secret in secrets {
@@ -97,7 +102,7 @@ pub fn decode_enrollment(bytes: &[u8]) -> Result<EnrollmentMessage, Malformed> {
             },
         ),
         (2, 3) => EnrollmentMessage::Offer { log: decode_log(d.bytes()?)?, entry: decode_entry(d.bytes()?)? },
-        (3, 2) => EnrollmentMessage::Accepted(read_signature(d)?),
+        (3, 3) => EnrollmentMessage::Accepted { admin: read_signature(d)?, proof: read_signature(d)? },
         (4, 3) => {
             let signature = read_signature(d)?;
             let count = d.array()?.ok_or(Malformed::NotCanonical)?;

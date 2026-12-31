@@ -8,8 +8,8 @@ use bound_client::{LogFromRelay, RecoveryKey};
 use bound_domain::{DeviceId, DeviceName, IdentityLog, OwnerSecret};
 
 use crate::{
-    BoundError, DeviceKeys, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, relay::is_too_old, relay::problem,
-    rng,
+    BoundError, DeviceKeys, DeviceSigner, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, prove,
+    relay::is_too_old, relay::problem, rng,
 };
 
 /// Why recovering stopped.
@@ -133,11 +133,13 @@ impl FoundIdentity {
         devices.into_iter().map(|(_, id)| OldDevice { id: id.0.to_vec(), name: name_in(&self.log, &self.secrets, &id) }).collect()
     }
 
-    /// Starts adding this device.
-    pub fn join(&self, keys: DeviceKeys, name: String, now: u64) -> Result<Rejoining, BoundError> {
+    /// Starts adding this device. `signer` has the signing key of `keys`, and proves it. `Unavailable` if it
+    /// can't be used now.
+    pub fn join(&self, keys: DeviceKeys, name: String, now: u64, signer: Arc<dyn DeviceSigner>) -> Result<Rejoining, BoundError> {
         let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
         let device = keys.to_device()?;
-        let (change, secrets) = bound_client::recover(&self.log, &self.key, &device, &name, now, &mut rng())?;
+        let (mut change, secrets) = bound_client::recover(&self.log, &self.key, &device, &name, now, &mut rng())?;
+        prove(&mut change, &*signer)?;
         let to_save = secrets.iter().enumerate().map(|(place, secret)| NewSecret { number: number(place), bytes: secret.0.to_vec() }).collect();
         let change = PendingChange {
             to_sign: change.to_sign().to_vec(),

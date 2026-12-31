@@ -470,15 +470,20 @@ impl PairingSession {
         self.or_fail(steps)
     }
 
-    /// The bytes from [`Step::Sign`] are signed.
-    pub fn signed(&mut self, signature: Signature, rng: &mut impl CryptoRng) -> Vec<Step> {
+    /// What to sign with the signing key too when [`Step::Sign`] was the last step, if this is a new device.
+    pub fn to_prove(&self) -> Option<Vec<u8>> {
+        if let Enrollment::New { joining, .. } = &self.enrollment { joining.to_prove() } else { None }
+    }
+
+    /// The bytes from [`Step::Sign`] are signed, and those from [`PairingSession::to_prove`] if there are any.
+    pub fn signed(&mut self, signature: Signature, proof: Option<Signature>, rng: &mut impl CryptoRng) -> Vec<Step> {
         let message = match &mut self.enrollment {
             Enrollment::Person(adding) => {
                 let steps = adding.signed(signature, rng);
                 return self.add_person(steps);
             }
             Enrollment::Existing { approval, log, .. } => approval.signed(log, signature),
-            Enrollment::New { joining, .. } => joining.signed(signature),
+            Enrollment::New { joining, .. } => proof.ok_or(Failed).and_then(|proof| joining.signed(signature, proof)),
         };
         let steps = message.and_then(|message| self.seal(&message));
         self.or_fail(steps)

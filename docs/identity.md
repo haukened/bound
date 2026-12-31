@@ -26,7 +26,7 @@ Each entry holds a sequence number and the hash of the previous entry. A log has
 
 A device with any restriction can't sign changes to devices, policy or the relay. Otherwise it could lift its own restriction, or move the owner's files to another relay.
 
-Changes signed by a device use its admin key, which requires user presence (biometric or passcode) every time.
+Changes signed by a device use its admin key, which requires user presence (biometric or passcode) every time. A new device also signs with its signing key, to prove that it has it ([why](protocol.md#what-a-new-device-proves)).
 
 Device names and relay details are stored in the log encrypted with a secret that only the owner's devices share. The recovery key can open that secret too, so names can be shown during recovery ([protocol.md](protocol.md#identity-log)).
 

@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 
 use bound_domain::{
     Change, Device, DeviceId, Entry, EntryContent, EntryHash, KeyProtection, MAX_LOG_ENTRIES, Policy, RecoveryKeys, SealedSecret, Signed, Signer,
+    new_device_to_sign,
 };
 use minicbor::{Decoder, data::Type};
 
@@ -36,6 +37,11 @@ impl UnsignedEntry {
     /// What every signer signs, with ML-DSA-65.
     pub fn signed_bytes(&self) -> &[u8] {
         &self.signed_bytes
+    }
+
+    /// What a device that this entry adds also signs, with its signing key.
+    pub fn device_to_sign(&self) -> Vec<u8> {
+        new_device_to_sign(&self.signed_bytes)
     }
 
     /// Adds the signatures. They're checked when the entry joins a log.
@@ -113,6 +119,7 @@ fn write_signer(e: &mut Writer, signer: Signer) -> Written {
         Signer::Device(id) => e.bytes(&id.0)?,
         Signer::Recovery => e.null()?,
         Signer::NewRecovery => e.bool(true)?,
+        Signer::NewDevice => e.bool(false)?,
     };
     Ok(())
 }
@@ -184,7 +191,7 @@ fn read_entry(d: &mut Decoder) -> Result<Entry, Malformed> {
     expect_array(d, 2)?;
     let content = read_content(d)?;
     let count = d.array()?.ok_or(Malformed::NotCanonical)?;
-    // Replacing the recovery key needs the most: a device, the old key and the new one.
+    // Adding a device needs the most, and replacing the recovery key as many.
     if count > 3 {
         return Err(Malformed::Invalid);
     }
@@ -227,7 +234,7 @@ fn read_change(d: &mut Decoder) -> Result<Change, Malformed> {
 
 fn read_signer(d: &mut Decoder) -> Result<Signer, Malformed> {
     if d.datatype()? == Type::Bool {
-        return if d.bool()? { Ok(Signer::NewRecovery) } else { Err(Malformed::Invalid) };
+        return Ok(if d.bool()? { Signer::NewRecovery } else { Signer::NewDevice });
     }
     Ok(match read_optional(d)? {
         Some(id) => Signer::Device(DeviceId(exact(id)?)),

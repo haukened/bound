@@ -50,13 +50,24 @@ enum By {
     Rec(u8),
     /// The same, as the one that an entry brings.
     New(u8),
+    /// A new device, with its signing key.
+    Own(u8),
 }
 use By::*;
 
 const REC: u8 = 200;
 const NEW_REC: u8 = 201;
 
+/// A new device that signs also proves its signing key.
 fn sign(content: EntryContent, by: &[By]) -> Entry {
+    let mut by = by.to_vec();
+    if let Change::Create { device: new, .. } | Change::Enroll { device: new, .. } = &content.change {
+        let own = by.iter().find_map(|b| if let Dev(n) = b { (device(*n).id() == new.id()).then_some(Own(*n)) } else { None });
+        by.extend(own);
+    }
+    sign_only(content, &by)
+}
+fn sign_only(content: EntryContent, by: &[By]) -> Entry {
     let unsigned = UnsignedEntry::new(content);
     let signatures = by
         .iter()
@@ -65,6 +76,7 @@ fn sign(content: EntryContent, by: &[By]) -> Entry {
                 Dev(n) => (Signer::Device(device(*n).id()), 3 * n + 2),
                 Rec(n) => (Signer::Recovery, *n),
                 New(n) => (Signer::NewRecovery, *n),
+                Own(n) => return Signed { by: Signer::NewDevice, signature: sign_with(3 * n, &unsigned.device_to_sign()) },
             };
             Signed { by, signature: sign_with(key, unsigned.signed_bytes()) }
         })
@@ -390,9 +402,44 @@ fn only_one_encoding_is_accepted() {
 /// Every implementation must give these results. After a deliberate format change, run with
 /// BOUND_WRITE_VECTORS=1 to write them again.
 #[test]
+fn a_new_device_proves_its_signing_key() {
+    use RejectedEntry::*;
+    let log = two_devices();
+    let content = next(&log, enroll(3), &[Dev(1)]).content().clone();
+    let add = |entry: Entry| log.clone().append(entry);
+    for (by, answer) in [
+        (&[Dev(1), Dev(3), Own(3)][..], Ok(())),
+        (&[Rec(REC), Own(3), Dev(3)], Ok(())),
+        (&[Dev(1), Dev(3)], Err(WrongSigners)),
+        (&[Rec(REC), Dev(3)], Err(WrongSigners)),
+        (&[Dev(1), Own(3)], Err(WrongSigners)),
+        (&[Dev(1), Dev(3), Own(3), Own(3)], Err(WrongSigners)),
+        (&[Dev(1), Dev(3), Own(4)], Err(BadSignature)),
+    ] {
+        assert_eq!(add(sign_only(content.clone(), by)), answer);
+    }
+    // What the others sign isn't enough.
+    let both = sign_only(content.clone(), &[Dev(1), Dev(3)]);
+    let unlabelled = Signed { by: Signer::NewDevice, signature: sign_with(9, both.signed_bytes()) };
+    let signatures = [both.signatures(), &[unlabelled]].concat();
+    assert_eq!(add(UnsignedEntry::new(content).with_signatures(signatures)), Err(BadSignature));
+    // It says nothing in other entries.
+    let removal = next(&log, revoke(2), &[Dev(1)]).content().clone();
+    assert_eq!(add(sign_only(removal, &[Dev(1), Own(1)])), Err(WrongSigners));
+
+    let first = create(1).content().clone();
+    for (by, why) in [(&[Dev(1), Rec(REC)][..], WrongSigners), (&[Dev(1), Rec(REC), Own(2)], BadSignature)] {
+        assert_eq!(IdentityLog::start(sign_only(first.clone(), by)).err(), Some(why));
+    }
+}
+
+#[test]
 fn shared_vectors_match() {
     let base = two_devices();
     let unapproved = next(&base, enroll(3), &[Dev(3)]);
+    let approved = next(&base, enroll(3), &[]).content().clone();
+    let unproved = sign_only(approved.clone(), &[Dev(1), Dev(3)]);
+    let other_key = sign_only(approved, &[Dev(1), Dev(3), Own(4)]);
     let forged = next(&base, revoke(2), &[Rec(NEW_REC)]);
     let restricted = with(&base, restrict(2), &[Dev(1)]);
     let lifted = next(&restricted, Change::SetPolicy { device: device(2).id(), policy: Policy::UNRESTRICTED }, &[Dev(2)]);
@@ -415,6 +462,8 @@ fn shared_vectors_match() {
     let logs = [
         ("every kind of entry", every.entries().to_vec()),
         ("enrollment nobody approved", add(&base, unapproved)),
+        ("new device without proof of its signing key", add(&base, unproved)),
+        ("new device that proves another signing key", add(&base, other_key)),
         ("signed by the wrong recovery key", add(&base, forged)),
         ("restricted device lifts its own restriction", add(&restricted, lifted)),
         ("first entry missing", base.entries()[1..].to_vec()),

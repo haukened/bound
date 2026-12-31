@@ -6,7 +6,7 @@ pub mod owners;
 
 use core::time::Duration;
 
-use bound_client::{ML_KEM_SHARE_BYTES, NewIdentity, P256_SHARE_BYTES, PrekeySecret, remove_device};
+use bound_client::{ML_KEM_SHARE_BYTES, NewIdentity, P256_SHARE_BYTES, PendingChange, PrekeySecret, remove_device};
 use bound_domain::*;
 use bound_wire::UnsignedEntry;
 use hpke::{
@@ -123,28 +123,41 @@ pub fn device(first: u8) -> NewDevice {
 /// random numbers count up from `start`.
 pub fn log_of(devices: &[u8], start: u8) -> IdentityLog {
     let new = NewIdentity::new(&device(devices[0]), &name("First"), 100, &mut Counting(start)).unwrap();
-    let signature = sign(devices[0] + 2, new.pending.to_sign());
-    let mut log = new.pending.finish(signature).unwrap();
+    let mut log = finished(new.pending, devices[0]);
     for other in &devices[1..] {
         add_device(&mut log, devices[0], *other);
     }
     log
 }
+/// Signs a change as the device with these keys, which also proves its signing key if the change adds it.
+pub fn finished(mut pending: PendingChange, by: u8) -> IdentityLog {
+    if let Some(bytes) = pending.to_prove() {
+        pending.prove(sign(by, &bytes));
+    }
+    let signature = sign(by + 2, pending.to_sign());
+    pending.finish(signature).unwrap()
+}
+/// How a new device proves its signing key.
+pub fn proof(entry: &UnsignedEntry, new: u8) -> Signed {
+    Signed { by: Signer::NewDevice, signature: sign(new, &entry.device_to_sign()) }
+}
 pub fn add_device(log: &mut IdentityLog, by: u8, new: u8) {
     let change = Change::Enroll { device: device(new).with_sealed_name(vec![new; 40]), policy: Policy::UNRESTRICTED };
     append(log, change, &[by, new]);
 }
+/// If the change adds a device, that's the last of those who sign.
 pub fn append(log: &mut IdentityLog, change: Change, by: &[u8]) {
+    let adds = matches!(change, Change::Enroll { .. });
     let content = EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time: 200, change };
     let entry = UnsignedEntry::new(content);
     let signed = |n: &u8| Signed { by: Signer::Device(DeviceId::of(&public(*n))), signature: sign(n + 2, entry.signed_bytes()) };
-    let signatures = by.iter().map(signed).collect();
+    let proof = by.last().filter(|_| adds).map(|new| proof(&entry, *new));
+    let signatures = by.iter().map(signed).chain(proof).collect();
     log.append(entry.with_signatures(signatures)).unwrap();
 }
 pub fn remove(log: &mut IdentityLog, by: u8, device: u8) {
     let (pending, _) = remove_device(log, id(by), id(device), 300, &mut Counting(by)).unwrap();
-    let signature = sign(by + 2, pending.to_sign());
-    *log = pending.finish(signature).unwrap();
+    *log = finished(pending, by);
 }
 pub fn id(first: u8) -> DeviceId {
     DeviceId::of(&public(first))

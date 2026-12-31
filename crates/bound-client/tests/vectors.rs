@@ -29,13 +29,11 @@ fn identity() -> NewIdentity {
 
 /// The phone made this identity and added the Mac.
 fn log() -> IdentityLog {
-    let pending = identity().pending;
-    let signature = sign(PHONE + 2, pending.to_sign());
-    let mut log = pending.finish(signature).unwrap();
+    let mut log = common::finished(identity().pending, PHONE);
     let change = Change::Enroll { device: device(MAC).with_sealed_name(vec![1; 40]), policy: Policy::UNRESTRICTED };
     let entry = UnsignedEntry::new(EntryContent { sequence: 1, previous: log.head(), claimed_time: 200, change });
     let signed = |n: u8| Signed { by: Signer::Device(id(n)), signature: sign(n + 2, entry.signed_bytes()) };
-    let signatures = vec![signed(PHONE), signed(MAC)];
+    let signatures = vec![signed(PHONE), signed(MAC), common::proof(&entry, MAC)];
     log.append(entry.with_signatures(signatures)).unwrap();
     log
 }

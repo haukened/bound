@@ -176,7 +176,7 @@ Each device creates four keys in Secure Enclave:
 
 | Key | Kind | Use | Access |
 |---|---|---|---|
-| Signing | ML-DSA-65 | Transfers, receipts, relay requests, TLS identity | After first unlock |
+| Signing | ML-DSA-65 | Transfers, receipts, relay requests, TLS identity, joining an identity | After first unlock |
 | Agreement | ML-KEM-768 and P-256, used together | Unwrapping file keys, owner secrets and notes | After first unlock |
 | Admin | ML-DSA-65 | Log entries: enroll, revoke, policy | Requires user presence each time |
 

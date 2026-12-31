@@ -17,7 +17,9 @@ const SHARED: NearbyKey = NearbyKey([7; 32]);
 
 /// The only device of its owner, whose secret is made of this number.
 fn me(first: u8, secret: u8, people: &[NearbyKey]) -> Me {
-    let new = NewIdentity::new(&device(first), &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+    let mut new = NewIdentity::new(&device(first), &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+    let proof = key(first).sign(&new.pending.to_prove().unwrap()).unwrap();
+    new.pending.prove(proof);
     let signature = key(first + 2).sign(new.pending.to_sign()).unwrap();
     let log = new.pending.finish(signature).unwrap();
     Me { id: id(first), log, secrets: vec![OwnerSecret([secret; 32])], people: people.to_vec(), key: Arc::new(key(first)) }

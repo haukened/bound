@@ -20,12 +20,11 @@ fn enroll(log: &mut IdentityLog, new: u8) {
     let change = Change::Enroll { device: device(new).with_sealed_name(vec![1; 40]), policy: Policy::UNRESTRICTED };
     let entry = UnsignedEntry::new(EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time: 200, change });
     let signed = |n: u8| Signed { by: Signer::Device(id(n)), signature: sign(n + 2, entry.signed_bytes()) };
-    let signatures = vec![signed(PHONE), signed(new)];
+    let signatures = vec![signed(PHONE), signed(new), common::proof(&entry, new)];
     log.append(entry.with_signatures(signatures)).unwrap();
 }
 fn finish(pending: PendingChange) -> IdentityLog {
-    let signature = sign(PHONE + 2, pending.to_sign());
-    pending.finish(signature).unwrap()
+    common::finished(pending, PHONE)
 }
 fn start() -> IdentityLog {
     let mut log = finish(NewIdentity::new(&device(PHONE), &name("Phone"), 100, &mut rng()).unwrap().pending);
