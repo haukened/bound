@@ -1,10 +1,10 @@
-//! The people that the owner added. The same list is on all of the owner's devices with v0.3 or later.
+//! The people that the owner added. The same list is on all of the owner's devices.
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bound_client::{Keeper, LastNote, OwnPeople, PeopleStore, Refused, UnsignedPart};
-use bound_domain::{Change, DeviceName, EntryHash, Histories, KnownPerson, Signature, Standing};
+use bound_domain::{Change, DeviceName, EntryHash, Histories, KnownPerson, Standing};
 
-use crate::{BoundError, BoundStore, DeviceSigner, Identity, nearby::unix_now, relay::shown, rng};
+use crate::{BoundError, BoundStore, DeviceSigner, Identity, hardware, nearby::unix_now, relay::shown, rng};
 
 /// How often to start over when another process saves at the same time.
 pub(crate) const TRIES: usize = 5;
@@ -182,14 +182,14 @@ type Parts = Vec<(EntryHash, UnsignedPart<Standing>)>;
 
 #[uniffi::export]
 impl PendingPeople {
-    /// What to sign with the admin key, using ECDSA and SHA-256: one signature for each person.
+    /// What to sign with the admin key, using ML-DSA-65 without a context: one signature for each person.
     pub fn to_sign(&self) -> Vec<Vec<u8>> {
         self.to_sign.clone()
     }
 
-    /// Checks the 64-byte signatures, in the same order, and saves. Works once.
+    /// Checks the signatures of 3,309 bytes, in the same order, and saves. Works once.
     pub fn finish(&self, store: &BoundStore, signatures: Vec<Vec<u8>>) -> Result<(), BoundError> {
-        let signatures = signatures.into_iter().map(|signature| signature.try_into().map(Signature).map_err(|_| BoundError::Invalid));
+        let signatures = signatures.iter().map(|signature| hardware::signature(signature));
         let signatures = signatures.collect::<Result<Vec<_>, _>>()?;
         let (keeper, parts) = self.rest.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(BoundError::Finished)?;
         let mut store = store.lock();
@@ -206,7 +206,7 @@ impl Identity {
     }
 
     pub(crate) fn keeper(&self, signer: Arc<dyn DeviceSigner>) -> Keeper {
-        let sign = Arc::new(move |bytes: &[u8]| Some(Signature(signer.sign(bytes.into())?.try_into().ok()?)));
+        let sign = Arc::new(move |bytes: &[u8]| hardware::sign(&*signer, bytes.into()));
         Keeper { me: self.me, log: self.log.clone(), secrets: self.secrets.clone(), sign }
     }
 }

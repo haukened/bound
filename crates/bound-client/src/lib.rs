@@ -52,7 +52,7 @@ pub use discovery::{Advertisement, Greeting, MAX_RECORDS, MAX_TAG_ENTRIES, PERIO
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use envelope::Envelope;
 pub use file_names::{numbered_file_name, safe_file_name};
-pub use hybrid::{Halves, ML_KEM_SHARE_BYTES, P256_SHARE_BYTES, Sealed, open_with_halves, seal_to, shares};
+pub use hybrid::{Halves, ML_KEM_SHARE_BYTES, P256_SHARE_BYTES, SHARE_BYTES, Sealed, open_with_halves, seal_to, shares};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};

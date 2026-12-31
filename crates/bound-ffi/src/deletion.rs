@@ -2,9 +2,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bound_client::{Deletion, relay_address};
-use bound_domain::{Change, DeviceId, IdentityLog, Signature};
+use bound_domain::{Change, DeviceId, IdentityLog};
 
-use crate::{BoundError, DeviceSigner, Identity, RelayRequest, nearby::unix_now, relay::shown, relay::sign, rng};
+use crate::{
+    BoundError, DeviceSigner, Identity, RelayRequest, hardware::signature as signature_of, nearby::unix_now, relay::is_too_old, relay::shown,
+    relay::sign, rng,
+};
 
 /// Why the identity is still at a relay, as far as this device knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -13,7 +16,7 @@ pub enum NotDeleted {
     Offline,
     /// This device's clock is wrong, or the relay's.
     WrongTime,
-    /// The relay is older than this. Its operator can update it, or remove the identity.
+    /// The relay has a version before v0.5. Its operator can update it, or remove the identity.
     TooOld,
     /// This device was removed or has limits. Another one can do it.
     NotAllowed,
@@ -30,7 +33,7 @@ pub enum DeletionStep {
     /// Sign this with the admin key, and call `confirmed` right away, as it's good for minutes only. One
     /// confirmation by the owner may do for several relays.
     Confirm {
-        /// What to sign, using ECDSA and SHA-256.
+        /// What to sign, using ML-DSA-65 without a context.
         to_sign: Vec<u8>,
     },
     /// Nothing about the identity is at this relay any more.
@@ -108,16 +111,16 @@ impl RelayDeletion {
             (Now::Asked, Some(200..300)) => DeletionStep::Gone,
             // Another device may have been faster.
             (Now::Asked, Some(401)) if body == b"unauthorized" => self.send_log(bound_client::whole_log(&self.log, None), true),
-            (Now::Asked, Some(404 | 405)) => failed(NotDeleted::TooOld),
+            (_, Some(status)) if is_too_old(status, body) => failed(NotDeleted::TooOld),
             (_, Some(401)) if body == b"wrong_time" => failed(NotDeleted::WrongTime),
             (_, Some(401 | 403)) if [b"unauthorized".as_slice(), b"removed", b"forbidden"].contains(&body) => failed(NotDeleted::NotAllowed),
             _ => failed(NotDeleted::Offline),
         }
     }
 
-    /// The 64-byte signature by the admin key.
+    /// The signature by the admin key, 3,309 bytes.
     pub fn confirmed(&self, signature: Vec<u8>) -> Result<DeletionStep, BoundError> {
-        let signature = Signature(signature.try_into().map_err(|_| BoundError::Invalid)?);
+        let signature = signature_of(&signature)?;
         let Now::Confirming(deletion) = self.take() else { return Err(BoundError::Finished) };
         self.set(Now::Asked);
         Ok(DeletionStep::Ask {

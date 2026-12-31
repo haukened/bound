@@ -23,7 +23,8 @@ use crate::channel::Refused;
 pub const ML_KEM_SHARE_BYTES: usize = 1088;
 /// The P-256 part, an uncompressed point.
 pub const P256_SHARE_BYTES: usize = 65;
-const SHARE_BYTES: usize = ML_KEM_SHARE_BYTES + P256_SHARE_BYTES;
+/// Both parts of a key share, which come before the ciphertext.
+pub const SHARE_BYTES: usize = ML_KEM_SHARE_BYTES + P256_SHARE_BYTES;
 /// The label of MLKEM768-P256 in draft-irtf-cfrg-concrete-hybrid-kems.
 const LABEL: &[u8] = b"MLKEM768-P256";
 
@@ -59,10 +60,10 @@ pub fn seal_to(to: &SealingKey, info: &[u8], context: &[u8], plain: &[u8], rng: 
     Ok([share.to_bytes().as_slice(), &sealed].concat())
 }
 
-/// Decrypts what [`seal_to`] made for the key `me`, with what the platform's private keys gave for its [`shares`].
-pub fn open_with_halves(halves: &Halves, me: &SealingKey, info: &[u8], context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
+/// Decrypts what [`seal_to`] made for a key in hardware, with what the platform's private keys gave for its [`shares`].
+/// Of the key itself, only the P-256 part is needed: the last bytes of the [`SealingKey`].
+pub fn open_with_halves(halves: &Halves, own_point: &[u8; P256_SHARE_BYTES], info: &[u8], context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
     let share = shares(sealed)?;
-    let own_point = me.as_bytes().last_chunk::<P256_SHARE_BYTES>().ok_or(Refused)?;
     let joined = Sha3_256::new_with_prefix(halves.ml_kem).chain_update(halves.p256).chain_update(share.p256).chain_update(own_point);
     // Any 32 bytes are a private key to the library, and it wipes them afterwards.
     let joined = PrivateKey::from_bytes(&joined.chain_update(LABEL).finalize()).map_err(|_| Refused)?;

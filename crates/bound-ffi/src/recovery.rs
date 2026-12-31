@@ -7,7 +7,10 @@ use std::{
 use bound_client::{LogFromRelay, RecoveryKey};
 use bound_domain::{DeviceId, DeviceName, IdentityLog, OwnerSecret};
 
-use crate::{BoundError, DeviceKeys, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, relay::problem, rng};
+use crate::{
+    BoundError, DeviceKeys, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, relay::is_too_old, relay::problem,
+    rng,
+};
 
 /// Why recovering stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -18,6 +21,8 @@ pub enum RecoveryError {
     WrongAddress,
     /// The relay has nothing for this recovery key.
     NotFound,
+    /// The relay has a version before v0.5: "Update your relay".
+    TooOld,
     /// The relay can't be reached, or has a problem of its own. Try again later.
     Offline,
     /// This device's clock is wrong, or the relay's.
@@ -70,6 +75,9 @@ impl Recovery {
 
     /// Takes the relay's answer. Returns `None` if there's more to ask for.
     pub fn answered(&self, status: u16, body: &[u8]) -> Result<Option<Arc<FoundIdentity>>, RecoveryError> {
+        if is_too_old(status, body) {
+            return Err(RecoveryError::TooOld);
+        }
         if status != 200 {
             return Err(match (status, problem(status, body)) {
                 (404, _) => RecoveryError::NotFound,

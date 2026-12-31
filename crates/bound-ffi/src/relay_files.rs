@@ -14,11 +14,11 @@ use bound_store::{measure_part, part_of};
 
 use crate::{
     NewPrekeySecrets, RelayProblem, RelayRefusal, RelayStep, RelayUpload, Transfers,
+    hardware::sign,
     nearby::unix_now,
     relay::{Purpose, Running, problem},
     relay_people::{Folk, Visit},
     rng,
-    transfers::sign,
 };
 
 /// How long a file has to go directly to a device nearby before it goes to the relay as well. The
@@ -62,8 +62,6 @@ pub(crate) struct Files {
     over: Option<u64>,
     /// Prekeys to publish once they're saved.
     new_prekeys: Vec<NewPrekeys>,
-    /// Whether the owner's relay takes files for any device. `None` until it has answered this process.
-    pub knows_any: Option<bool>,
 }
 
 impl Files {
@@ -90,7 +88,6 @@ impl Files {
             given_up: BTreeSet::new(),
             over: None,
             new_prekeys: Vec::new(),
-            knows_any: None,
         }
     }
 
@@ -136,12 +133,11 @@ impl Files {
         let nearby = self.nearby.as_ref()?;
         let (is_near, is_allowed) = match transfer.other {
             Other::Device(other) => (nearby.contains(&other.0), may_use_relay(log, me, other)),
-            // An older relay would refuse it.
             Other::Any { .. } => {
                 let mut others = bound_client::any_receivers(log, me);
                 let is_near = others.any(|other| nearby.contains(&other.0));
                 let has_use = bound_client::any_receivers(log, me).any(|other| may_use_relay(log, me, other));
-                (is_near, self.knows_any == Some(true) && has_use)
+                (is_near, has_use)
             }
             Other::Person { person, .. } => (nearby.contains(&person.0), is_ready && bound_client::may_send(log, me)),
         };
@@ -223,13 +219,6 @@ impl Running {
         }
         if !self.is_connected {
             return Ok(steps);
-        }
-        if self.files.knows_any == Some(false) {
-            for transfer in all.iter().filter(|transfer| transfer.other.is_any() && transfer.at_relay == AtRelay::Nothing) {
-                if self.files.is_waiting(transfer) && !self.files.given_up.contains(&transfer.id) {
-                    steps.extend(self.files.refuse(transfer.id, RelayRefusal::TooOld));
-                }
-            }
         }
         if let Some((number, id, _)) = self.files.uploading
             && !all.iter().any(|transfer| transfer.id == id && self.files.is_waiting(transfer))

@@ -11,6 +11,7 @@ mod deletion;
 mod exchange;
 mod farewell;
 mod given;
+mod hardware;
 mod nearby;
 mod pairing;
 mod people;
@@ -27,6 +28,7 @@ mod transfers;
 pub use conflict::*;
 pub use deletion::*;
 pub use exchange::{PlaceResult, SealedFileKey};
+pub use hardware::{SealedFor, open_sealed};
 pub use nearby::*;
 pub use pairing::*;
 pub use people::{PendingPeople, People, PersonDeviceChange, PersonDeviceChangeKind, PersonInfo, PersonStatus};
@@ -47,7 +49,7 @@ use std::{
 
 use bound_client::{Contact, ContactStore, LoadError, RecoveryKey, StoreError};
 use bound_domain::{
-    Change, DeviceId, DeviceName, IdentityLog, KeyProtection, MAX_DEVICES, NewDevice, OwnerSecret, Policy, PublicKey, RecoveryKeys, Signature,
+    Change, DeviceId, DeviceName, IdentityLog, KeyProtection, MAX_DEVICES, NewDevice, OwnerSecret, Policy, RecoveryKeys, SealingKey, VerifyingKey,
 };
 use bound_store::SqliteStore;
 use getrandom::SysRng;
@@ -110,14 +112,15 @@ impl From<bound_client::Refused> for BoundError {
     }
 }
 
-/// This device's public keys, each as 65 uncompressed bytes (Apple's `x963Representation`).
+/// This device's public keys.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DeviceKeys {
-    /// Signs transfers, receipts and requests.
+    /// Signs transfers, receipts and requests. An ML-DSA-65 key, 1,952 bytes.
     pub signing: Vec<u8>,
-    /// Opens file keys and secrets.
+    /// Opens file keys and secrets. An ML-KEM-768 key, then a P-256 key as Apple's `x963Representation`:
+    /// 1,249 bytes.
     pub agreement: Vec<u8>,
-    /// Signs changes, with the user present.
+    /// Signs changes, with the user present. Like `signing`.
     pub admin: Vec<u8>,
     /// Whether the private keys are in secure hardware.
     pub in_hardware: bool,
@@ -125,13 +128,10 @@ pub struct DeviceKeys {
 
 impl DeviceKeys {
     fn to_device(&self) -> Result<NewDevice, BoundError> {
-        let key = |bytes: &[u8]| {
-            let bytes = bytes.try_into().map_err(|_| BoundError::Invalid)?;
-            PublicKey::from_uncompressed(bytes).map_err(|_| BoundError::Invalid)
-        };
+        let key = |bytes: &[u8]| VerifyingKey::new(bytes).map_err(|_| BoundError::Invalid);
         Ok(NewDevice {
             signing_key: key(&self.signing)?,
-            agreement_key: key(&self.agreement)?,
+            agreement_key: SealingKey::new(&self.agreement).map_err(|_| BoundError::Invalid)?,
             admin_key: key(&self.admin)?,
             protection: if self.in_hardware { KeyProtection::Hardware } else { KeyProtection::Software },
         })
@@ -176,7 +176,8 @@ pub struct BoundStore(Mutex<SqliteStore>);
 
 #[uniffi::export]
 impl BoundStore {
-    /// Opens the file, or creates it. Its folder must exist.
+    /// Opens the file, or creates it. Its folder must exist. A file from before v0.5 is `Damaged`, so use
+    /// another name than those did.
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, BoundError> {
         Ok(Arc::new(Self(Mutex::new(SqliteStore::open(Path::new(&path))?))))
@@ -363,7 +364,7 @@ struct Rest {
 
 #[uniffi::export]
 impl PendingChange {
-    /// What to sign with the admin key, using ECDSA and SHA-256.
+    /// What to sign with the admin key, using ML-DSA-65 without a context.
     pub fn to_sign(&self) -> Vec<u8> {
         self.to_sign.clone()
     }
@@ -373,9 +374,9 @@ impl PendingChange {
         self.new_secret.clone()
     }
 
-    /// Checks the 64-byte signature (Apple's `rawRepresentation`) and saves. Works once.
+    /// Checks the signature, 3,309 bytes, and saves. Works once.
     pub fn finish(&self, store: &BoundStore, signature: Vec<u8>) -> Result<Arc<Identity>, BoundError> {
-        let signature = Signature(signature.try_into().map_err(|_| BoundError::Invalid)?);
+        let signature = hardware::signature(&signature)?;
         let rest = self.rest.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(BoundError::Finished)?;
         let log = rest.change.finish(signature)?;
         bound_client::save_identity(&mut *store.lock(), rest.before.as_ref(), &log)?;

@@ -118,10 +118,9 @@ impl Transfers {
     }
 
     /// What this device did with files that others could take too, and what it knows of others, the newest
-    /// first. Those for any device only if `with_any` is set.
-    pub(crate) fn settled(&self, me: DeviceId, with_any: bool) -> Result<Vec<Settled>, BoundError> {
-        let mut all = self.store.lock().transfers()?;
-        all.retain(|transfer| with_any || !transfer.other.is_any());
+    /// first.
+    pub(crate) fn settled(&self, me: DeviceId) -> Result<Vec<Settled>, BoundError> {
+        let all = self.store.lock().transfers()?;
         let others = self.store.lock().settled()?;
         let settled = all.iter().filter_map(|transfer| {
             if !is_shared(transfer) {

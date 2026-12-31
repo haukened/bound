@@ -27,7 +27,7 @@ fn what_apples_keys_give_opens_it() {
         let key = SealingKey::new(&bytes(case, "public_key")).unwrap();
         let [info, context, sealed] = ["info", "context", "sealed"].map(|name| bytes(case, name));
         let open = |halves: &Halves, key: &SealingKey, info: &[u8], context: &[u8], sealed: &[u8]| {
-            open_with_halves(halves, key, info, context, sealed).map_err(|_| "refused")
+            open_with_halves(halves, key.as_bytes().last_chunk().unwrap(), info, context, sealed).map_err(|_| "refused")
         };
         let right = halves(case);
         assert_eq!(open(&right, &key, &info, &context, &sealed), Ok(bytes(case, "plain")));

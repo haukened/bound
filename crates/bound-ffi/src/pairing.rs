@@ -9,9 +9,9 @@ use bound_client::{
     Adding, Carrier, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code,
     read_relay_code,
 };
-use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
+use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, TypedCode};
 
-use crate::{BoundError, BoundStore, DeviceKeys, DeviceSigner, Identity, NewSecret, nearby::unix_now, number, people::change, rng};
+use crate::{BoundError, BoundStore, DeviceKeys, DeviceSigner, Identity, NewSecret, hardware, nearby::unix_now, number, people::change, rng};
 
 /// Why a scanned code can't be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -20,6 +20,8 @@ pub enum CodeError {
     NotBound,
     /// It needs a newer version of Bound.
     NewerVersion,
+    /// The other device has a version of Bound before v0.5, and has to update.
+    OlderVersion,
     /// It's for adding a person, not a device. Show the full-screen warning.
     ForPerson,
     /// It's for adding a device, not a person. Show the full-screen warning.
@@ -274,6 +276,7 @@ impl Pairing {
         let unreadable = |error| match error {
             UnreadableCode::NotBound => CodeError::NotBound,
             UnreadableCode::NewerVersion => CodeError::NewerVersion,
+            UnreadableCode::OlderVersion => CodeError::OlderVersion,
             // It adds nobody.
             UnreadableCode::OtherPurpose if read_relay_code(text) != Err(UnreadableCode::OtherPurpose) => CodeError::NotBound,
             UnreadableCode::OtherPurpose if matches!(party.0, PartyData::Person(..)) => CodeError::ForDevice,
@@ -375,10 +378,10 @@ impl Pairing {
         self.with(|session, _| session.accept(now, &mut rng()))
     }
 
-    /// The bytes are signed, using ECDSA and SHA-256. Takes Apple's 64-byte `rawRepresentation`.
+    /// The bytes are signed, using ML-DSA-65 without a context. Takes the 3,309 bytes.
     pub fn signed(&self, signature: Vec<u8>) -> Vec<PairingStep> {
-        self.with(|session, _| match signature.try_into() {
-            Ok(signature) => session.signed(Signature(signature), &mut rng()),
+        self.with(|session, _| match hardware::signature(&signature) {
+            Ok(signature) => session.signed(signature, &mut rng()),
             Err(_) => session.cancel(),
         })
     }

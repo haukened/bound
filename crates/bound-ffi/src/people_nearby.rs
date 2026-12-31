@@ -32,7 +32,7 @@ impl Known {
         let mut drops = BTreeMap::new();
         for (id, person) in &heard {
             let made = person.details.content().drops.iter();
-            drops.extend(made.filter_map(|drop| Some((DropKey::new(&drop.seed).ok()?.id().ok()?, (*id, drop.seed.clone())))));
+            drops.extend(made.filter_map(|drop| Some((DropKey::new(&drop.seed).id().ok()?, (*id, drop.seed.clone())))));
         }
         Self { version: people.version(), needs_check: people.needs_check(), added, reachable, heard, drops }
     }
