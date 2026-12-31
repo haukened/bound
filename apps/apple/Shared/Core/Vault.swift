@@ -163,6 +163,11 @@ actor Vault: NearbyStorage, RelayStorage {
         try pending.finish(store: openStore(), signatures: pending.toSign().map { try keys.signChange($0, confirmed: context) })
     }
 
+    /// Whether anybody waits for that. A device with limits can't do it.
+    func needsApproval() throws -> Bool {
+        try withPeople { try $0.canChangeDevices() && $0.approvePeople(store: $1, signer: $2) != nil }
+    }
+
     /// Reads or changes the list of people, with the identity as it's saved now.
     func withPeople<Result: Sendable>(_ act: @Sendable (Identity, BoundStore, OwnSigner) throws -> Result) throws -> Result {
         let (keys, identity) = try current()

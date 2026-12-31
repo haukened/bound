@@ -77,6 +77,30 @@ class AppTestCase: XCTestCase {
         XCTFail("The words didn't arrive as typed.")
     }
 
+    /// Gets an identity back from the welcome screen, through its relay. All its devices are removed but this one.
+    func recover(with words: String, keeping kept: String? = nil) {
+        XCTAssertTrue(app.buttons["Use recovery key"].waitForExistence(timeout: 30))
+        app.buttons["Use recovery key"].tap()
+        let key = app.textFields["Recovery key"]
+        XCTAssertTrue(key.waitForExistence(timeout: 30))
+        key.tap()
+        enter(words.components(separatedBy: " "), into: "Recovery key")
+        app.buttons["Continue"].tap()
+        let address = app.textFields["Address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 30))
+        // The largest text leaves it behind the button.
+        if !app.launchArguments.isEmpty { app.swipeUp() }
+        address.tap()
+        address.typeText("relay.example")
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.staticTexts["Name this iPhone"].waitForExistence(timeout: 30))
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.staticTexts["Remove lost devices"].waitForExistence(timeout: 30))
+        if let kept { app.switches[kept].tap() }
+        app.buttons["Continue"].tap()
+        confirmIfAsked()
+    }
+
     /// Saves a screenshot for a person to look at, if `TEST_RUNNER_SCREENSHOTS` names a folder.
     func capture(_ name: String) {
         guard let folder = ProcessInfo.processInfo.environment["SCREENSHOTS"] else { return }
