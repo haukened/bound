@@ -144,6 +144,27 @@ impl IdentityLog {
         Ok(log)
     }
 
+    /// Checks entries that follow the first few of this log. They can be others than it has. Signatures that
+    /// it has too aren't checked again, as that takes most of the time.
+    pub fn branch(&self, after: usize, entries: impl IntoIterator<Item = Entry>) -> Result<Self, RejectedLog> {
+        // An entry names the one before it, so where one is the same, everything before it is too.
+        let check =
+            |at: usize, entry: &Entry| -> CheckSignatures { if self.entries.get(at) == Some(entry) { |_, _| Ok(()) } else { check_signatures } };
+        let mut entries = (after..).zip(entries);
+        let mut log = if after == 0 {
+            let (at, first) = entries.next().ok_or(RejectedLog::Empty)?;
+            let check = check(at, &first);
+            Self::start_with(first, check).map_err(|why| RejectedLog::Entry(at, why))?
+        } else {
+            self.first(after).ok_or(RejectedLog::Entry(after, RejectedEntry::WrongSequence))?
+        };
+        for (at, entry) in entries {
+            let check = check(at, &entry);
+            log.append_with(entry, check).map_err(|why| RejectedLog::Entry(at, why))?;
+        }
+        Ok(log)
+    }
+
     /// Adds the next entry. A rejected entry leaves the log unchanged.
     pub fn append(&mut self, entry: Entry) -> Result<(), RejectedEntry> {
         self.append_with(entry, check_signatures)

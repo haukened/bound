@@ -1,10 +1,10 @@
 //! Identities, their logs and their devices' prekeys.
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
-use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, is_signed_by};
+use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog, Signature, is_signed_by};
 use bound_wire::{
-    LogEntries, LogHead, MAX_LOG_BYTES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery,
-    decode_registration, decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log, encode_log_entries, prekeys_to_sign, recovery_to_sign,
+    Caller, LogEntries, LogHead, MAX_LOG_BYTES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery,
+    decode_registration, decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log_entries, prekeys_to_sign, recovery_to_sign,
 };
 use sha2::{Digest, Sha256};
 
@@ -32,6 +32,64 @@ pub struct Deleted {
     pub open: u64,
 }
 
+/// What a registration turned out to be.
+pub enum Registration<'a> {
+    /// The identity is here already.
+    Known(Session),
+    /// It's a new one, with an invite.
+    New(NewIdentity<'a>),
+}
+
+/// A new identity whose log isn't checked yet.
+pub struct NewIdentity<'a> {
+    invite: [u8; 32],
+    caller: Caller,
+    signature: Signature,
+    log: &'a [u8],
+}
+
+impl NewIdentity<'_> {
+    /// The hash of the invite's code.
+    pub fn invite(&self) -> [u8; 32] {
+        self.invite
+    }
+
+    /// Checks the whole log, which takes long.
+    pub fn check(&self) -> Result<IdentityLog, Refusal> {
+        if self.log.len() > MAX_LOG_BYTES {
+            return Err(Refusal::TooLarge);
+        }
+        let log = decode_log(self.log).ok().and_then(|entries| IdentityLog::from_entries(entries).ok());
+        log.filter(|log| log.id() == self.caller.identity).ok_or(Refusal::Malformed)
+    }
+}
+
+/// Checks log entries that somebody brings for the identity with this log. Returns the log that they make,
+/// or nothing if all of them are known. This can take long, and doesn't need the relay.
+pub fn check_entries(ours: &IdentityLog, body: &[u8]) -> Result<Option<IdentityLog>, Refusal> {
+    let new = decode_log_entries(body).map_err(|_| Refusal::Malformed)?;
+    let first = usize::try_from(new.first).map_err(|_| Refusal::Malformed)?;
+    let before = ours.entries().get(..first).ok_or(Refusal::Conflict)?;
+    if first + new.entries.len() > MAX_LOG_ENTRIES {
+        return Err(Refusal::TooLarge);
+    }
+    // Entries that don't fit what's here can be from a log that split off earlier.
+    if new.entries.first().is_some_and(|entry| entry.content().previous != before.last().map_or(EntryHash::NONE, Entry::hash)) {
+        return Err(Refusal::Conflict);
+    }
+    // Another identity's log. Checking all its signatures first would keep the relay busy.
+    if first == 0 && new.entries.first().is_none_or(|entry| entry.hash() != ours.id()) {
+        return Err(Refusal::Malformed);
+    }
+    if ours.entries().get(first..first + new.entries.len()) == Some(new.entries.as_slice()) {
+        return Ok(None);
+    }
+    ours.branch(first, new.entries).map(Some).map_err(|why| match why {
+        RejectedLog::Entry(_, RejectedEntry::Full) => Refusal::TooLarge,
+        _ => Refusal::Malformed,
+    })
+}
+
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Lets one more identity in, whoever has this random code first. Only its hash is kept.
     pub fn invite(&mut self, code: &[u8; 16], now: u64) -> Result<(), StoreError> {
@@ -41,25 +99,33 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `POST /v2/identities`. A device of the new identity makes the request. If the identity is
     /// here already, this works without an invite, as the answer to the first try may be lost.
     pub fn register(&mut self, proof: &[u8], path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
+        match self.start_registration(proof, path, body, now)? {
+            Registration::Known(session) => Ok(session),
+            Registration::New(new) => self.finish_registration(&new, &new.check()?, path, body, now),
+        }
+    }
+
+    /// The first part of [`Relay::register`]. What comes next for a new identity takes long, and doesn't
+    /// need the relay: [`NewIdentity::check`].
+    pub fn start_registration<'a>(&mut self, proof: &[u8], path: &str, body: &'a [u8], now: u64) -> Result<Registration<'a>, Refusal> {
         let (caller, signature) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
         let (code, log) = decode_registration(body).map_err(|_| Refusal::Malformed)?;
         if let Some(known) = self.store.log(caller.identity)? {
-            return self.check_with(&known, &caller, &signature, "POST", path, body, now);
+            return Ok(Registration::Known(self.check_with(&known, &caller, &signature, "POST", path, body, now)?));
         }
         // Checking a whole log takes a while, so strangers don't get that far.
-        let code = Sha256::digest(code).into();
-        if !self.store.has_invite(code, now)? {
+        let invite = Sha256::digest(code).into();
+        if !self.store.has_invite(invite, now)? {
             return Err(Refusal::BadInvite);
         }
-        if log.len() > MAX_LOG_BYTES {
-            return Err(Refusal::TooLarge);
-        }
-        let log = decode_log(log).ok().and_then(|entries| IdentityLog::from_entries(entries).ok()).ok_or(Refusal::Malformed)?;
-        if log.id() != caller.identity {
-            return Err(Refusal::Malformed);
-        }
-        let session = self.check_with(&log, &caller, &signature, "POST", path, body, now)?;
-        if self.store.register(code, now, &log, recovery_hash(&log))? { Ok(session) } else { Err(Refusal::BadInvite) }
+        Ok(Registration::New(NewIdentity { invite, caller, signature, log }))
+    }
+
+    /// The last part, with the same request and the checked log.
+    pub fn finish_registration(&mut self, new: &NewIdentity, log: &IdentityLog, path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
+        let session = self.check_with(log, &new.caller, &new.signature, "POST", path, body, now)?;
+        // Another request may have used the invite meanwhile.
+        if self.store.register(new.invite, now, log, recovery_hash(log))? { Ok(session) } else { Err(Refusal::BadInvite) }
     }
 
     /// `GET /v2/identities/{id}/log?from=`. Entries from this position on, as many as fit.
@@ -85,50 +151,34 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 
     /// Whether log entries for this identity are worth reading.
     pub fn has_identity(&self, identity: EntryHash) -> Result<(), Refusal> {
-        self.store.log(identity)?.map(drop).ok_or(Refusal::NotFound)
+        self.known_log(identity).map(drop)
+    }
+
+    /// The log that's here.
+    pub fn known_log(&self, identity: EntryHash) -> Result<Arc<IdentityLog>, Refusal> {
+        self.store.log(identity)?.ok_or(Refusal::NotFound)
     }
 
     /// `POST /v2/identities/{id}/log`. Anyone may bring entries, as their signatures speak for
     /// themselves. Returns whether there was anything new. `Conflict` means that the relay has
     /// something that the sender lacks.
     pub fn add_entries(&mut self, identity: EntryHash, body: &[u8]) -> Result<bool, Refusal> {
-        let ours = self.store.log(identity)?.ok_or(Refusal::NotFound)?;
-        let new = decode_log_entries(body).map_err(|_| Refusal::Malformed)?;
-        let first = usize::try_from(new.first).map_err(|_| Refusal::Malformed)?;
-        let before = ours.entries().get(..first).ok_or(Refusal::Conflict)?;
-        if first + new.entries.len() > MAX_LOG_ENTRIES {
-            return Err(Refusal::TooLarge);
-        }
-        // Entries that don't fit what's here can be from a log that split off earlier.
-        if new.entries.first().is_some_and(|entry| entry.content().previous != before.last().map_or(EntryHash::NONE, Entry::hash)) {
-            return Err(Refusal::Conflict);
-        }
-        // Another identity's log. Checking all its signatures first would keep the relay busy.
-        if first == 0 && new.entries.first().is_none_or(|entry| entry.hash() != identity) {
-            return Err(Refusal::Malformed);
-        }
-        // Checking signatures takes long, so that's only done for entries that aren't here.
-        if ours.entries().get(first..first + new.entries.len()) == Some(new.entries.as_slice()) {
-            return Ok(false);
-        }
-        let mut new = new.entries.into_iter();
-        let mut theirs = match ours.first(first) {
-            Some(log) => log,
-            None => IdentityLog::start(new.next().ok_or(Refusal::Malformed)?).map_err(|_| Refusal::Malformed)?,
-        };
-        for entry in new {
-            theirs.append(entry).map_err(|why| if why == RejectedEntry::Full { Refusal::TooLarge } else { Refusal::Malformed })?;
-        }
-        let mut log = (*ours).clone();
-        match log.merge(&theirs) {
+        let ours = self.known_log(identity)?;
+        let theirs = check_entries(&ours, body)?;
+        theirs.map_or(Ok(false), |theirs| self.merge_log(&theirs))
+    }
+
+    /// The last part of [`Relay::add_entries`], after [`check_entries`]. The log here can have changed
+    /// meanwhile.
+    pub fn merge_log(&mut self, theirs: &IdentityLog) -> Result<bool, Refusal> {
+        let identity = theirs.id();
+        let mut log = (*self.known_log(identity)?).clone();
+        match log.merge(theirs) {
             MergeOutcome::Unchanged => return Ok(false),
             MergeOutcome::Extended | MergeOutcome::Replaced => {}
             MergeOutcome::KeptOurs | MergeOutcome::Conflict | MergeOutcome::DifferentIdentity => {
                 return Err(Refusal::Conflict);
             }
-        }
-        if encode_log(log.entries()).len() > MAX_LOG_BYTES {
-            return Err(Refusal::TooLarge);
         }
         self.store.save_log(&log, recovery_hash(&log))?;
         for (id, _) in log.devices().filter(|(_, record)| !record.active) {

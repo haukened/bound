@@ -125,6 +125,72 @@ async fn a_good_signature_gets_past_the_failures_of_others() {
     server.signed(&log, 1, "POST", &log_path(&log), &removed).await.is(204, "");
 }
 
+/// The entries of a log that begins with this one, and in which the recovery key changes this many times. The
+/// last signature is wrong.
+fn spoilt(log: &IdentityLog, changes: u8) -> Vec<Entry> {
+    let mut entries = log.entries().to_vec();
+    let mut before = common::RECOVERY;
+    for new in 100..100 + changes {
+        let recovery = RecoveryKeys { signing_key: common::public(new), agreement_key: common::sealing(new) };
+        let change = Change::ReplaceRecoveryKey { recovery, sealed_secrets: vec![1; 1201] };
+        let content = EntryContent { sequence: entries.len() as u64, previous: entries.last().unwrap().hash(), claimed_time: 1, change };
+        let entry = UnsignedEntry::new(content);
+        let last = if new + 1 == 100 + changes { common::RECOVERY } else { new };
+        let signers = [(Signer::Device(common::id(1)), 5), (Signer::Recovery, before), (Signer::NewRecovery, last)];
+        let signatures = signers.map(|(by, key)| Signed { by, signature: sign_with(key, entry.signed_bytes()) });
+        entries.push(entry.with_signatures(signatures.into()));
+        before = new;
+    }
+    entries
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn useless_logs_count_for_whoever_brings_them() {
+    let folder = Folder::new("useless-logs");
+    let (server, log) = behind_proxy(&folder.0).await;
+    let path = log_path(&log);
+    let body = encode_log_entries(&LogEntries { first: 0, is_last: true, entries: spoilt(&log, 60) });
+    let (here, there) = (|| vec![from("203.0.113.1")], || vec![from("198.51.100.9")]);
+    // First for the address, then for the device that signs. Known entries are no use either.
+    let known = common::entries(&log, 0);
+    let mut answers = Vec::new();
+    for _ in 0..10 {
+        answers.push(server.signed_with(&log, 1, "POST", &path, &body, here()).await.status);
+    }
+    assert_eq!(answers, [400, 400, 400, 400, 400, 400, 400, 400, 429, 429], "{}", body.len());
+    server.signed_with(&log, 1, "POST", &path, &known, here()).await.is(429, "too_many");
+    ask(server.outside, "POST", &path, &here(), &known).await.is(429, "too_many");
+    // A device that the relay doesn't know yet should try again.
+    server.signed_with(&log, 7, "POST", &path, &known, here()).await.is(429, "too_many");
+
+    // It goes on with everything else. Another device, or another address, isn't held up at all.
+    assert_eq!(server.signed_with(&log, 1, "GET", "/v2/inbox", b"", here()).await.status, 200);
+    server.signed_with(&log, 2, "POST", &path, &known, here()).await.is(204, "");
+    ask(server.outside, "POST", &path, &there(), &known).await.is(204, "");
+    let longer = common::enroll(&log, 3, Policy::UNRESTRICTED);
+    server.signed_with(&log, 2, "POST", &path, &common::entries(&longer, 2), here()).await.is(204, "");
+    assert_eq!(server.signed_with(&log, 3, "GET", "/v2/inbox", b"", here()).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn useless_registrations_count_for_their_invite() {
+    let folder = Folder::new("useless-registrations");
+    let (server, _) = behind_proxy(&folder.0).await;
+    let new = common::started(9);
+    let register = async |code: u8, entries: &[Entry]| {
+        let body = encode_registration(&[code; 16], &encode_log(entries));
+        server.signed_with(&new, 9, "POST", "/v2/identities", &body, vec![from("203.0.113.1")]).await
+    };
+    invite(&folder.0, [2; 16]);
+    invite(&folder.0, [3; 16]);
+    let wrong = spoilt(&common::started(9), 60);
+    for status in [400, 400, 400, 400, 429] {
+        assert_eq!(register(2, &wrong).await.status, status);
+    }
+    register(2, new.entries()).await.is(429, "too_many");
+    register(3, new.entries()).await.is(201, "");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_clock_holds_nobody_back() {
     let folder = Folder::new("clock");

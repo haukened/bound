@@ -374,6 +374,32 @@ fn merge(a: &IdentityLog, b: &IdentityLog) -> [(MergeOutcome, IdentityLog); 2] {
 }
 
 #[test]
+fn a_copy_is_checked_from_where_it_differs() {
+    let ours = with(&two_devices(), restrict(2), &[Dev(1)]);
+    let longer = with(&ours, revoke(2), &[Dev(1)]);
+    let other = with(&two_devices(), revoke(2), &[Rec(REC)]);
+    for theirs in [&longer, &other] {
+        for after in 0..=2 {
+            assert_eq!(ours.branch(after, theirs.entries()[after..].iter().cloned()).as_ref(), Ok(theirs));
+        }
+    }
+    assert_eq!(ours.branch(3, []), Ok(ours.clone()));
+    assert_eq!(ours.branch(0, []), Err(RejectedLog::Empty));
+    assert_eq!(ours.branch(4, []), Err(RejectedLog::Entry(4, RejectedEntry::WrongSequence)));
+    // Everything that isn't here with the same signatures is checked.
+    for at in 0..longer.entries().len() {
+        let mut entries = longer.entries().to_vec();
+        let mut signatures = entries[at].signatures().to_vec();
+        signatures[0].signature = sign_with(1, b"something else");
+        entries[at] = UnsignedEntry::new(entries[at].content().clone()).with_signatures(signatures);
+        assert_eq!(ours.branch(0, entries), Err(RejectedLog::Entry(at, RejectedEntry::BadSignature)));
+    }
+    // Known entries after one that's missing don't fit.
+    let gap = [ours.entries()[0].clone(), ours.entries()[2].clone()];
+    assert_eq!(ours.branch(0, gap), Err(RejectedLog::Entry(1, RejectedEntry::WrongSequence)));
+}
+
+#[test]
 fn a_newer_copy_extends_an_older_one() {
     use MergeOutcome::*;
     let old = two_devices();

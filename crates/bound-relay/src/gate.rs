@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bound_domain::{DeviceId, EntryHash, Signature};
+
 use crate::client_ip::shorten;
 
 const WINDOW: Duration = Duration::from_secs(60);
@@ -15,6 +17,9 @@ const MAX_FAILURES: u32 = 20;
 const STALLED: u32 = 3;
 /// Requests that need no signature, such as looking for a log.
 const MAX_OPEN_REQUESTS: u32 = 60;
+/// About how many signatures in logs are checked for one payer in that time, unless they bring something new.
+/// No log has more than 768.
+const MAX_CHECKS: usize = 1_000;
 /// Addresses to keep count of.
 const MAX_ADDRESSES: usize = 50_000;
 
@@ -61,6 +66,63 @@ impl Gate {
             all.clear();
         }
         act(all.entry(client(ip)).or_default())
+    }
+}
+
+/// Who answers for the time that checking a log takes.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Payer {
+    /// An address, for a request without a signature.
+    Client(String),
+    /// A device that signed the request.
+    Device(EntryHash, DeviceId),
+    /// Whoever has the invite with this hash.
+    Invited([u8; 32]),
+}
+
+/// How many signatures in logs were checked for each payer lately.
+#[derive(Default)]
+pub struct Checks(Mutex<(Option<Instant>, BTreeMap<Payer, usize>)>);
+
+impl Checks {
+    /// At least how many signatures a log with this many bytes holds, and a bit for reading it.
+    pub fn cost(bytes: usize) -> usize {
+        1 + bytes / Signature::BYTES
+    }
+
+    /// Whether another log is checked for this payer now.
+    pub fn may_pay(&self, payer: &Payer) -> bool {
+        self.with(|all| all.get(payer).is_none_or(|spent| *spent < MAX_CHECKS))
+    }
+
+    /// Counts a log, if it may be checked. The last one can go beyond the limit, so that a long one is
+    /// never refused for its length.
+    pub fn pay(&self, payer: &Payer, cost: usize) -> bool {
+        self.with(|all| {
+            let spent = all.entry(payer.clone()).or_default();
+            let may = *spent < MAX_CHECKS;
+            *spent += if may { cost } else { 0 };
+            may
+        })
+    }
+
+    /// The log brought something new, so nobody will bring it again for no reason.
+    pub fn give_back(&self, payer: &Payer, cost: usize) {
+        self.with(|all| {
+            if let Some(spent) = all.get_mut(payer) {
+                *spent = spent.saturating_sub(cost);
+            }
+        });
+    }
+
+    fn with<T>(&self, act: impl FnOnce(&mut BTreeMap<Payer, usize>) -> T) -> T {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (since, all) = &mut *inner;
+        if since.is_none_or(|since| since.elapsed() >= WINDOW) || all.len() >= MAX_ADDRESSES {
+            *since = Some(Instant::now());
+            all.clear();
+        }
+        act(all)
     }
 }
 
@@ -125,6 +187,22 @@ mod tests {
         (0..MAX_FAILURES).for_each(|_| gate.failed(a));
         assert!(gate.is_closed(b) && !gate.is_closed(c));
         assert_eq!((0..100).filter(|_| gate.may_ask(c)).count(), MAX_OPEN_REQUESTS as usize);
+    }
+
+    #[test]
+    fn only_useless_logs_use_up_the_checks() {
+        let checks = Checks::default();
+        let [a, b] = [1, 2].map(|n| Payer::Device(EntryHash([1; 32]), DeviceId([n; 32])));
+        for _ in 0..100 {
+            assert!(checks.pay(&a, 700));
+            checks.give_back(&a, 700);
+        }
+        assert!(checks.pay(&a, 999) && checks.pay(&a, 700) && !checks.pay(&a, 1) && !checks.may_pay(&a));
+        assert!(checks.may_pay(&b) && checks.pay(&b, 5000) && !checks.pay(&b, 1));
+        // The minute may be over when something is given back.
+        checks.give_back(&Payer::Client("203.0.113.7".into()), 5);
+        // As many signatures as there can be in as many bytes.
+        assert!(Checks::cost(3 * Signature::BYTES + 100) >= 3);
     }
 
     #[test]

@@ -16,14 +16,16 @@ use axum::{
     Router,
     body::{Body, BodyDataStream, Bytes, HttpBody as _},
     extract::{ConnectInfo, MatchedPath, Path, Query, Request, State},
-    http::{HeaderMap, HeaderName, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, Method, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, delete, get, post, put},
 };
 use bound_domain::{DeviceId, DropId, EntryHash, Outcome, PART_BYTES, Sender, TransferId};
-use bound_relay_core::{Arrival, Part, PartTicket, ROOM_SECONDS, Refusal, Relay, Saved, Session, Side};
-use bound_wire::{MAX_FIRST_PART_BYTES, MAX_LOG_BYTES, encode_batches, encode_inbox, encode_relay_status, encode_relay_use, read_header};
+use bound_relay_core::{Arrival, Part, PartTicket, ROOM_SECONDS, Refusal, Registration, Relay, Saved, Session, Side, check_entries};
+use bound_wire::{
+    MAX_FIRST_PART_BYTES, MAX_LOG_BYTES, decode_caller, encode_batches, encode_inbox, encode_relay_status, encode_relay_use, read_header,
+};
 use futures_util::{StreamExt as _, stream};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -33,10 +35,10 @@ use tokio::{
 };
 
 use crate::{
-    bodies::{Bodies, NotRead, SMALL_BODY, Source},
+    bodies::{Arrived, Bodies, NotRead, SMALL_BODY, Source},
     client_ip::{client_ip, looks_like_unlisted_proxy, shorten},
     config::Config,
-    gate::{Crowd, Gate, client},
+    gate::{Checks, Crowd, Gate, Payer, client},
     hex, log,
     metrics::Counters,
     parts::{DiskParts, NotSaved},
@@ -76,6 +78,8 @@ const LONGEST_REFUSED: Duration = Duration::from_secs(1);
 /// How many bodies to read at once only to be polite, from all clients and from one.
 const MAX_RESTS: usize = 16;
 const MAX_RESTS_EACH: usize = 4;
+/// How many logs to check at once. Each can keep a processor busy for a while.
+const MAX_LOG_CHECKS: usize = 2;
 /// How often a download checks that the device still has the transfer.
 const CHECK_CLAIM: Duration = Duration::from_secs(30);
 /// The longest that a request for the inbox waits.
@@ -102,6 +106,9 @@ pub struct App {
     rests: Semaphore,
     rests_each: Crowd<String>,
     gate: Gate,
+    /// Turns for checking logs, first come, first served. The relay goes on meanwhile.
+    log_turns: Semaphore,
+    checks: Checks,
     pub(crate) counters: Counters,
     /// Changes whenever a device could find something new.
     news: watch::Sender<u64>,
@@ -152,6 +159,8 @@ impl App {
             relay: Mutex::new(relay),
             parts,
             gate: Gate::default(),
+            log_turns: Semaphore::new(MAX_LOG_CHECKS),
+            checks: Checks::default(),
             counters: Counters::default(),
             news: watch::Sender::new(0),
             told: Mutex::default(),
@@ -419,16 +428,16 @@ pub(crate) fn proof(headers: &HeaderMap, name: HeaderName) -> Result<Vec<u8>, Re
 
 /// Reads the body of a request that isn't a part. `find` says whom it seems to be from, or refuses it
 /// right away.
-pub(crate) async fn read_body(
-    app: &App,
+pub(crate) async fn read_body<'a>(
+    app: &'a App,
     ip: IpAddr,
     body: Body,
     most: usize,
     find: impl FnOnce(&Relay<SqliteStore, DiskParts>) -> Result<Source, Refusal>,
-) -> Result<Bytes, Response> {
+) -> Result<Arrived<'a>, Response> {
     // Most requests have none, and they must work even if others keep the relay busy.
     if body.is_end_stream() {
-        return Ok(Bytes::new());
+        return Ok(Arrived::default());
     }
     if most == 0 {
         return Err(refuse(Refusal::Malformed));
@@ -503,8 +512,60 @@ async fn register(State(app): Shared, request: Request) -> Answer {
     };
     let body = read_body(&app, ip, body, MAX_LOG_BODY, find).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
-    let session = app.relay(|relay| relay.register(&proof, path, &body, now())).map_err(refuse)?;
+    let session = match app.relay(|relay| relay.start_registration(&proof, path, &body, now())).map_err(refuse)? {
+        Registration::Known(session) => session,
+        Registration::New(new) => {
+            if !app.checks.pay(&Payer::Invited(new.invite()), Checks::cost(body.len())) {
+                return Err(refuse(app.too_many_logs(ip, "/v2/identities")));
+            }
+            let log = app.check_log(|| new.check()).await?;
+            app.relay(|relay| relay.finish_registration(&new, &log, path, &body, now())).map_err(refuse)?
+        }
+    };
     Ok(by(&session, StatusCode::CREATED))
+}
+
+impl App {
+    /// Checks a log when it's its turn, while the relay answers others.
+    async fn check_log<T>(&self, check: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Response> {
+        let _turn = self.log_turns.acquire().await.map_err(|_| stopping())?;
+        tokio::task::block_in_place(check).map_err(refuse)
+    }
+
+    fn too_many_logs(&self, ip: IpAddr, route: &str) -> Refusal {
+        self.security("rate_limited", "too many useless logs", ip, route, 429, "");
+        Refusal::TooMany
+    }
+
+    /// Whether log entries are worth reading: if either the address or the device that seems to have signed
+    /// the request can still pay for checking them.
+    fn may_bring_log(&self, head: &Parts, ip: IpAddr) -> bool {
+        let device = || proof(&head.headers, REQUEST).ok().and_then(|proof| decode_caller(&proof).ok());
+        !is_held(head) && self.checks.may_pay(&Payer::Client(client(ip)))
+            || device().is_some_and(|(caller, _)| self.checks.may_pay(&Payer::Device(caller.identity, caller.device)))
+    }
+
+    /// Whom a request with log entries counts for. That's its address, unless it has to wait. Then it's the
+    /// device that signed the request, as others can share the address.
+    fn payer_of_log(&self, head: &Parts, body: &[u8], ip: IpAddr) -> Result<Payer, Response> {
+        let address = Payer::Client(client(ip));
+        if !is_held(head) && self.checks.may_pay(&address) {
+            return Ok(address);
+        }
+        let path = head.uri.path_and_query().map_or("", |path| path.as_str());
+        let session =
+            proof(&head.headers, REQUEST).and_then(|proof| self.relay(|relay| relay.check(&proof, "POST", path, body, now())).map_err(refuse));
+        match session {
+            Ok(session) => Ok(Payer::Device(session.identity, session.device)),
+            Err(response) if is_held(head) => Err(response),
+            // A device that's only in the log that it brings hears that it should try again.
+            Err(_) => Err(refuse(self.too_many_logs(ip, "/v2/identities/{id}/log"))),
+        }
+    }
+}
+
+fn is_held(head: &Parts) -> bool {
+    head.extensions.get::<Held>().is_some()
 }
 
 /// The response names no device, so that the log says as little as it can about one that's gone.
@@ -529,18 +590,27 @@ async fn read_log(State(app): Shared, Path(identity): Path<String>, Query(Start 
     Ok(by(&session, log))
 }
 
-/// Needs no signature, as the entries have their own. Only an address that has to wait needs one.
+/// Needs no signature, as the entries have their own. Only an address that has to wait needs one. The same
+/// goes for one that brought too much that was wrong or known.
 async fn add_entries(State(app): Shared, Path(identity): Path<String>, request: Request) -> Answer {
     let identity = EntryHash(id(&identity)?);
-    let (ip, is_held) = (ip_from(&request), request.extensions().get::<Held>().is_some());
+    let ip = ip_from(&request);
     let (head, body) = request.into_parts();
-    let find = |relay: &Relay<_, _>| relay.has_identity(identity).map(|()| Source::Log(identity));
+    let find = |relay: &Relay<_, _>| {
+        relay.has_identity(identity)?;
+        if app.may_bring_log(&head, ip) { Ok(Source::Log(identity)) } else { Err(app.too_many_logs(ip, "/v2/identities/{id}/log")) }
+    };
     let body = read_body(&app, ip, body, MAX_LOG_BODY, find).await?;
-    if is_held {
-        let (proof, path) = (proof(&head.headers, REQUEST)?, head.uri.path_and_query().map_or("", |path| path.as_str()));
-        app.relay(|relay| relay.check(&proof, "POST", path, &body, now())).map_err(refuse)?;
+    let (payer, cost) = (app.payer_of_log(&head, &body, ip)?, Checks::cost(body.len()));
+    if !app.checks.pay(&payer, cost) {
+        return Err(refuse(app.too_many_logs(ip, "/v2/identities/{id}/log")));
     }
-    if app.relay(|relay| relay.add_entries(identity, &body)).map_err(refuse)? {
+    let ours = app.relay(|relay| relay.known_log(identity)).map_err(refuse)?;
+    let theirs = app.check_log(|| check_entries(&ours, &body)).await?;
+    if let Some(theirs) = theirs
+        && app.relay(|relay| relay.merge_log(&theirs)).map_err(refuse)?
+    {
+        app.checks.give_back(&payer, cost);
         app.tell();
     }
     Ok(StatusCode::NO_CONTENT.into_response())
