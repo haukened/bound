@@ -42,6 +42,17 @@ final class FreshStartTests: TwoDevicesTestCase {
         XCTAssertFalse(FreshStart.isNeeded)
     }
 
+    /// An older copy of Bound was opened after the update.
+    func testOldKeysDoNotEndANewIdentity() async throws {
+        guard case .ready(let before) = model.stage else { return XCTFail("\(model.stage)") }
+        try keychain.save(Data("old".utf8), as: "device-keys")
+        try await restart()
+        guard case .ready(let now) = model.stage else { return XCTFail("\(model.stage)") }
+        XCTAssertEqual(now.devices().map(\.id), before.devices().map(\.id))
+        XCTAssertFalse(FreshStart.isNeeded)
+        XCTAssertFalse(try keychain.has("device-keys"))
+    }
+
     func testANewMacIsNotToldToSetUpAgain() async throws {
         try await clear(model.vault)
         try await restart()

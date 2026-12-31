@@ -66,10 +66,15 @@ actor Vault: NearbyStorage, RelayStorage {
         }
         // Nothing made with the keys from before 0.5.0 works with any device now. Saved files stay.
         if inbox.looksAfterKeys, try keychain.has(Item.oldKeys) {
-            log.notice("Has to be set up again")
-            FreshStart.isNeeded = true
-            DeletionMark.now = nil
-            try clear()
+            if try keychain.has(Item.keys) {
+                // An older Bound was opened again meanwhile. What's set up now stays.
+                try keychain.delete(Item.oldKeys)
+            } else {
+                log.notice("Has to be set up again")
+                FreshStart.isNeeded = true
+                DeletionMark.now = nil
+                try clear()
+            }
         }
         // Without keys, any data came from another device and is of no use to this one.
         guard let keys = try savedKeys() else { return nil }
