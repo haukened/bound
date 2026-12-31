@@ -2,6 +2,8 @@ import Foundation
 import LocalAuthentication
 import Security
 
+private let log = Log("keychain")
+
 /// Bound's items in the keychain. They never leave this device or enter a backup.
 struct Keychain: Sendable {
     enum Failure: Error {
@@ -79,13 +81,21 @@ struct Keychain: Sendable {
     func deleteAll(protectedOnly: Bool = false) throws {
         var item = query(nil)
         if protectedOnly { item[kSecAttrLabel] = Self.protected }
-        // The login keychain deletes one at a time, and says that there are none if somebody else has just
-        // deleted the one it found.
+        // The login keychain deletes one at a time, and can say that there are none while something else changes
+        // it. So it has to say so a few times in a row.
+        var empty = 0
         for _ in 0..<100 {
             var status = errSecSuccess
             while status == errSecSuccess { status = SecItemDelete(item as CFDictionary) }
             if status != errSecItemNotFound { try check(status) }
-            if try protectedOnly || names().isEmpty { return }
+            if !protectedOnly, try !names().isEmpty {
+                if empty > 0 { log.notice("The keychain wasn't empty after all", .number(empty)) }
+                empty = 0
+                continue
+            }
+            empty += 1
+            if usesDataProtection || empty == 4 { return }
+            usleep(20_000)
         }
         throw Failure.other(errSecDuplicateItem)
     }
