@@ -67,7 +67,7 @@ impl Device {
     /// What this device is called by others, and the tags for people.
     fn advertised(&self, now: u64) -> (String, Vec<Vec<u8>>) {
         let name = self.app.identity().advertised_name(now).unwrap();
-        let tags = self.app.identity().advertised_tags(name.clone(), Some(self.near()), now).unwrap();
+        let tags = self.app.identity().advertised_records(name.clone(), Some(self.near()), now).unwrap().remove(0);
         (name, tags)
     }
     fn finds(&self, (name, tags): &(String, Vec<Vec<u8>>), now: u64) -> Option<FoundPerson> {
@@ -172,26 +172,35 @@ impl Link {
     }
     /// Goes on until both are quiet, or until this many messages were sent. Returns whether both are quiet.
     fn run_for(&mut self, devices: [&Device; 2], mut messages: usize) -> bool {
-        while let Some(from) = self.waiting.iter().rposition(|steps| !steps.is_empty()) {
-            let step = self.waiting[from].remove(0);
-            if let NearbyStep::Send { bytes } = &step {
+        while let Some(from) = self.next() {
+            if matches!(self.waiting[from][0], NearbyStep::Send { .. }) {
                 if messages == 0 {
-                    self.waiting[from].insert(0, step);
                     return false;
                 }
                 messages -= 1;
-                for part in bytes.chunks(self.size) {
-                    let more = self.sides[1 - from].received(part);
-                    self.waiting[1 - from].extend(more);
-                }
-                continue;
             }
-            self.told[from].push(step.clone());
-            let more = devices[from].carry_out(&self.sides[from], step);
-            // What a step asks for comes before what was waiting.
-            self.waiting[from].splice(0..0, more);
+            self.step(devices);
         }
         true
+    }
+    /// Which side has something to do.
+    fn next(&self) -> Option<usize> {
+        self.waiting.iter().rposition(|steps| !steps.is_empty())
+    }
+    fn step(&mut self, devices: [&Device; 2]) {
+        let from = self.next().unwrap();
+        let step = self.waiting[from].remove(0);
+        if let NearbyStep::Send { bytes } = &step {
+            for part in bytes.chunks(self.size) {
+                let more = self.sides[1 - from].received(part);
+                self.waiting[1 - from].extend(more);
+            }
+            return;
+        }
+        self.told[from].push(step.clone());
+        let more = devices[from].carry_out(&self.sides[from], step);
+        // What a step asks for comes before what was waiting.
+        self.waiting[from].splice(0..0, more);
     }
     fn run(&mut self, devices: [&Device; 2]) {
         assert!(self.run_for(devices, usize::MAX));
@@ -270,7 +279,7 @@ fn people_find_each_other_and_nobody_else_can_tell() {
     // It's new every time, and looks the same without anybody or with the setting off.
     let again = ana.advertised(start);
     assert!(again.0 != seen.0 && again.1 != seen.1);
-    let hidden = ana.app.identity().advertised_tags(seen.0.clone(), None, start).unwrap();
+    let hidden = ana.app.identity().advertised_records(seen.0.clone(), None, start).unwrap().remove(0);
     for tags in [&seen.1, &again.1, &hidden, &kim.advertised(start).1] {
         assert_eq!(tags.iter().map(Vec::len).collect::<Vec<_>>(), [240]);
     }

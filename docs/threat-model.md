@@ -80,7 +80,7 @@ What stays possible, and joins the known limits if this is approved:
 - A recorded advertisement, played back within about 45 minutes, shows whether somebody who knows its sender is there.
 - A thief with one of a person's devices can send in that person's name until the owner's app hears of the removal.
 - A device that the owner removed can recognize the owner's other devices nearby until each person has confirmed their new key, for at most 90 days. For 30 days it can use up space in the old drops.
-- After recovery, a relay can hand out an older list of people, with somebody who was removed since. Any other device of the owner that's left corrects it.
+- After recovery, a relay can hand out an older list of people, with somebody who was removed since. From v0.3.1, the owner looks through the list before anything goes to people or comes from them, and can remove them again. Any other device of the owner that's left also corrects it.
 - Notes have no forward secrecy: whoever takes over a device's hardware key can read recorded ones, with names, device lists, drops and nearby keys. They hold no files.
 - A person can keep and pass on everything they received, including the owner's name and device list.
 - Two devices of a person can both save the same file, if they accept it over different routes while the sender is offline.

@@ -392,6 +392,10 @@ final class AppModel {
             let (opened, hasFailed) = try await self.vault.rejoin(found, named: name, removing: lost.map(\.id), confirmed: context)
             self.hasRecovered = true
             await self.show(opened)
+            // The owner's people come from the relay, and are asked about first.
+            for _ in 0..<40 where self.relay.address != nil && !self.relay.hasSettled && self.people?.needsCheck != true {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             if hasFailed { self.problem = Problem(title: "Not all removed", detail: "Open each lost device in your list, then remove it.") }
         }
     }
@@ -598,6 +602,23 @@ final class AppModel {
         await run("Not kept") {
             let context = try await confirmOwner("keep these people")
             try await self.vault.approvePeople(confirmed: context)
+            await self.load()
+        }
+    }
+
+    /// After a recovery, keeps everybody who's shown. Files can go to them and come from them again.
+    func keepPeople() async {
+        guard let shown = people?.people.map(\.id) else { return }
+        await run("Not kept") {
+            if try await self.vault.needsApproval() {
+                let context = try await confirmOwner("keep these people")
+                try await self.vault.approvePeople(confirmed: context)
+            }
+            do {
+                try await self.vault.withPeople { try $0.peopleChecked(store: $1, signer: $2, seen: shown) }
+            } catch BoundError.Changed {
+                // There's somebody whom the owner hasn't seen yet. They're shown now.
+            }
             await self.load()
         }
     }

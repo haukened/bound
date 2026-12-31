@@ -7,8 +7,8 @@ use std::{path::Path, time::Duration};
 
 use bound_client::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, Fate, IdentityStore, LastNote, ListAtRelay, LogHead, NoteSlot, Other,
-    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo,
-    Settled, StoreError, Transfer, TransferStore,
+    PeopleCheck, PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople,
+    SealedPrekey, SentTo, Settled, StoreError, Transfer, TransferStore,
 };
 use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, PublicKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -137,6 +137,8 @@ const UPGRADES: &[&str] = &[
         entry BLOB PRIMARY KEY CHECK (length(entry) = 32),
         time INTEGER NOT NULL
     ) STRICT;",
+    // Whether the owner has to look through the list after a recovery. Those from before were never asked.
+    "ALTER TABLE people_list ADD COLUMN to_check INTEGER NOT NULL DEFAULT 0 CHECK (to_check IN (0, 1, 2));",
 ];
 
 /// A client's data in a SQLite file.
@@ -299,8 +301,16 @@ fn keep_batch(change: &Transaction, device: DeviceId, batch: &PrekeyBatch) -> ru
 
 impl PeopleStore for SqliteStore {
     fn people(&self) -> Result<Option<(u64, SavedPeople)>, StoreError> {
-        let read = |row: &rusqlite::Row| Ok((unsigned(row, 0)?, SavedPeople { secret: position(row, 1)?, sealed: row.get(2)? }));
-        self.0.query_row("SELECT version, secret, sealed FROM people_list", [], read).optional().map_err(failed)
+        let read = |row: &rusqlite::Row| {
+            let check = match row.get(3)? {
+                0 => PeopleCheck::Done,
+                1 => PeopleCheck::Due,
+                2 => PeopleCheck::Open,
+                other => return Err(rusqlite::Error::IntegralValueOutOfRange(3, other)),
+            };
+            Ok((unsigned(row, 0)?, SavedPeople { secret: position(row, 1)?, sealed: row.get(2)?, check }))
+        };
+        self.0.query_row("SELECT version, secret, sealed, to_check FROM people_list", [], read).optional().map_err(failed)
     }
 
     fn people_version(&self) -> Result<Option<u64>, StoreError> {
@@ -316,11 +326,16 @@ impl PeopleStore for SqliteStore {
     ) -> Result<u64, StoreError> {
         let change = self.0.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let version = expected.unwrap_or_default() + 1;
-        let values = params![version as i64, people.secret as i64, people.sealed, version as i64 - 1];
+        let check = match people.check {
+            PeopleCheck::Done => 0,
+            PeopleCheck::Due => 1,
+            PeopleCheck::Open => 2,
+        };
+        let values = params![version as i64, people.secret as i64, people.sealed, version as i64 - 1, check];
         let sql = if expected.is_some() {
-            "UPDATE people_list SET version = ?1, secret = ?2, sealed = ?3 WHERE version = ?4"
+            "UPDATE people_list SET version = ?1, secret = ?2, sealed = ?3, to_check = ?5 WHERE version = ?4"
         } else {
-            "INSERT INTO people_list (only_row, version, secret, sealed) VALUES (?4 + 1, ?1, ?2, ?3) ON CONFLICT DO NOTHING"
+            "INSERT INTO people_list (only_row, version, secret, sealed, to_check) VALUES (?4 + 1, ?1, ?2, ?3, ?5) ON CONFLICT DO NOTHING"
         };
         if change.execute(sql, values).map_err(failed)? == 0 {
             return Err(StoreError::Changed);
@@ -773,9 +788,12 @@ mod tests {
         let mut old = SqliteStore(db);
         old.save(None, sample(1)).unwrap();
         old.note_people_read(7).unwrap();
+        old.0.execute_batch("INSERT INTO people_list VALUES (1, 3, 0, x'05')").unwrap();
         let mut new = old;
         upgrade(&mut new.0, UPGRADES).unwrap();
         assert_eq!((new.load(), new.people_read_at(), new.removals_learned()), (Ok(Some(sample(1))), Ok(Some(7)), Ok(vec![])));
+        let people = SavedPeople { secret: 0, sealed: vec![5], check: PeopleCheck::Done };
+        assert_eq!(new.people(), Ok(Some((3, people))), "nobody is asked about a list from before");
         new.note_removals_learned(&[(EntryHash([1; 32]), 5)]).unwrap();
         assert_eq!(new.removals_learned(), Ok(vec![(EntryHash([1; 32]), 5)]));
     }

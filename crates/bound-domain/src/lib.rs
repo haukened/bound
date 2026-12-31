@@ -14,6 +14,8 @@ mod pairing;
 mod people;
 mod people_list;
 mod receipt;
+#[cfg(feature = "remember-signatures")]
+mod remembered;
 mod transfer;
 
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};

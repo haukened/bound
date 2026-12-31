@@ -253,6 +253,21 @@ pub struct SavedPeople {
     pub secret: usize,
     /// The encrypted list.
     pub sealed: Vec<u8>,
+    /// Whether the owner still has to look through it.
+    pub check: PeopleCheck,
+}
+
+/// Whether the owner has to look through the people after a recovery. The list that a relay has may be
+/// an old one, and nothing shows that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeopleCheck {
+    /// Nothing to ask, or it's answered.
+    #[default]
+    Done,
+    /// This device came with the recovery key, and no relay has given it earlier people yet.
+    Due,
+    /// The owner hasn't answered. Nothing goes to people or comes from them until then.
+    Open,
 }
 
 /// What's remembered of the last note from one of a person's devices.

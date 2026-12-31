@@ -111,7 +111,7 @@ v0.1 adds devices with a QR code or a typed code, over Wi-Fi or Bluetooth ([prot
 
 "Contact" and "person" mean the same. Apps say "person".
 
-**What each side keeps about the other:** the identity ID, a checked copy of the log, a name, where to send files, and the keys to recognize each other nearby. All of the owner's devices share this list ([decision 0009](decisions/0009-people-list-outside-the-identity-log.md)). An identity can have 100 people.
+**What each side keeps about the other:** the identity ID, a checked copy of the log, a name, where to send files, and the keys to recognize each other nearby. All of the owner's devices share this list ([decision 0009](decisions/0009-people-list-outside-the-identity-log.md)). An identity can have 500 people, and 100 before v0.3.1.
 
 **What the other person's app can see:** the owner's name, the devices there are and were, when they were added, their public keys and limits, and the address of the relay. Device names stay encrypted.
 
@@ -136,7 +136,7 @@ The other side hears of any of this only from the person's devices, directly or 
 - **What stays:** files that were saved, on both sides, with the person's name in History. They also keep the owner's name and device list as they last knew them. A file that's at their relay, and that no device could cancel in time, may still arrive.
 - **They aren't told.** Their files stop with "Not sent, no longer available". Since that can also mean other things, it's a hint, not a message.
 
-**Losing every device.** With a relay, the recovery key brings the people back. The new device makes new keys for each of them, and their apps hear about it as above. Without a relay, everybody has to be added again.
+**Losing every device.** With a relay, the recovery key brings the people back. From v0.3.1, the owner looks through them first, and removes anyone who shouldn't be there. Nothing goes to them or comes from them until then. The new device makes new keys for each of them, and their apps hear about it as above. Without a relay, everybody has to be added again.
 
 **A thief with an unlocked device** can send to the owner's people as the owner, until the device is removed and they've heard of it. Adding a person needs Face ID, Touch ID or the passcode.
 

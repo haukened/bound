@@ -363,6 +363,62 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         try await take("124-changes", AnyView(NavigationStack { PeopleStep.changes(samID).screen }))
     }
 
+    /// Ana lost all her devices, and this Mac came back with the recovery key. Her relay has Kim and Sam.
+    private func recoverWithPeople() async throws {
+        let lost = try OtherDevice(person: "Ana", makePairingLink: table.makeLink)
+        defer { lost.stop() }
+        try await lost.useRelay(code("PEOPLE"))
+        for name in ["Kim", "Sam"] { try await lost.add(OtherDevice(person: name, makePairingLink: table.makeLink)) }
+        try lost.useRelays()
+        try await wait(for: "the relay") { lost.isOnline }
+        try await Task.sleep(for: .seconds(2))
+        lost.leaveRelays()
+
+        await model.moved(toBackground: true)
+        let answer = try await model.findIdentity(words: lost.words, address: "relay.example")
+        let found = try XCTUnwrap(answer)
+        try await model.vault.leave()
+        // Nobody can confirm it here, so this goes around the screens.
+        _ = try await model.vault.rejoin(found, named: "New Mac", removing: found.devices().map(\.id), confirmed: LAContext())
+        await model.moved(toBackground: false)
+        try await wait(for: "the question") { self.model.people?.needsCheck == true }
+        XCTAssertEqual(model.people?.people.map(\.name), ["Kim", "Sam"])
+    }
+
+    func testPeopleWaitAfterARecoveryUntilTheOwnerLookedThroughThem() async throws {
+        try await recoverWithPeople()
+        try await take("125-check-people", AnyView(CheckPeopleView()))
+        try await model.vault.approvePeople(confirmed: LAContext())
+        try await restart()
+        XCTAssertEqual(model.people?.needsCheck, true)
+        XCTAssertEqual(model.receivingPeople.map(\.status), [.needsApproval, .needsApproval])
+        XCTAssertFalse(model.canSend)
+
+        let isRemoved = await model.remove(model.people!.people[0])
+        XCTAssertTrue(isRemoved)
+        XCTAssertEqual(model.people?.needsCheck, true)
+        await model.keepPeople()
+        XCTAssertNil(model.problem)
+        XCTAssertEqual(model.people?.needsCheck, false)
+        XCTAssertEqual(model.people?.people.map(\.name), ["Sam"])
+        XCTAssertTrue(model.canSend)
+        try await restart()
+        try await wait(for: "the relay") { self.model.relay.status == .online }
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(model.people?.needsCheck, false)
+        XCTAssertEqual(model.people?.people.map(\.name), ["Sam"])
+    }
+
+    func testDeletingTheIdentityAlsoDeletesTheQuestion() async throws {
+        try await recoverWithPeople()
+        try await model.erase()
+        XCTAssertNil(model.people)
+        _ = try await model.vault.create(named: "Mac", confirmed: LAContext())
+        await model.load()
+        XCTAssertEqual(model.people?.needsCheck, false)
+        XCTAssertEqual(model.people?.people.isEmpty, true)
+    }
+
     func testWhatTheOwnersRelayCannotDo() async throws {
         try await useOwnRelay()
         let connection = try XCTUnwrap(model.relay.connection)

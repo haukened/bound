@@ -7,8 +7,8 @@ use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Pr
 
 use crate::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, Fate, IdentityStore, LastNote, ListAtRelay, LogHead, NoteSlot, Other,
-    PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo,
-    Settled, StoreError, Transfer, TransferStore,
+    PeopleCheck, PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople,
+    SealedPrekey, SentTo, Settled, StoreError, Transfer, TransferStore,
 };
 
 /// Keeps data only as long as the program runs.
@@ -235,7 +235,12 @@ impl PeopleStore for MemoryStore {
 
 /// Runs every check on people, on an empty store. Needs a prekey.
 pub fn check_people(store: &mut (impl PeopleStore + PrekeyStore), prekey: Prekey) {
-    let list = |n: u8| SavedPeople { secret: n.into(), sealed: vec![n; 70_000] };
+    let check = |n| match n % 3 {
+        0 => PeopleCheck::Done,
+        1 => PeopleCheck::Due,
+        _ => PeopleCheck::Open,
+    };
+    let list = |n: u8| SavedPeople { secret: n.into(), sealed: vec![n; 70_000], check: check(n) };
     let (sam, kim, phone, mac) = (EntryHash([1; 32]), EntryHash([2; 32]), DeviceId([3; 32]), DeviceId([4; 32]));
     assert_eq!((store.people(), store.notes_sent(), store.known_removals()), (Ok(None), Ok(vec![]), Ok(vec![])));
     assert_eq!(store.save_people(Some(1), &list(1), &[], None), Err(StoreError::Changed), "nothing saved yet");

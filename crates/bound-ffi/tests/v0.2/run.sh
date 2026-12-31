@@ -9,5 +9,5 @@ git -C ../.. archive apple-v0.2.0-beta.2 Cargo.toml Cargo.lock crates | tar -x -
 mkdir -p "$old/crates/bound-ffi/examples"
 cp tests/v0.2/peer.rs "$old/crates/bound-ffi/tests/peer.rs"
 cp tests/v0.2/program.rs "$old/crates/bound-ffi/examples/peer.rs"
-cargo build --locked --manifest-path "$old/Cargo.toml" -p bound-ffi --example peer
+CARGO_TARGET_DIR="$old/target" cargo build --locked --manifest-path "$old/Cargo.toml" -p bound-ffi --example peer
 BOUND_OLD_PEER="$old/target/debug/examples/peer" cargo test --locked -p bound-ffi --test people_nearby -- --ignored old:: "$@"

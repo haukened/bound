@@ -1,5 +1,5 @@
 //! How an owner's devices recognize each other on a network, and nobody else recognizes them.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
 use bound_domain::{EntryHash, NearbyKey, OwnerSecret};
 use hmac::{Hmac, KeyInit, Mac};
@@ -17,7 +17,11 @@ const TAG: usize = 16;
 /// The most entries of the TXT record that hold tags for people.
 pub const MAX_TAG_ENTRIES: usize = 4;
 const PERSON_TAG: usize = 8;
-const TAGS_IN_ENTRY: usize = 30;
+/// With more people than fit, tags are shorter. An entry has the same length then.
+const SHORT_TAG: usize = 4;
+const ENTRY: usize = 240;
+/// The most TXT records that one name takes turns with. That's room for 1,200 people.
+pub const MAX_RECORDS: usize = 5;
 
 /// The name a device advertises. It says nothing to anyone who lacks the owner's secret, and two
 /// names can't be linked to each other, even at the same time.
@@ -34,33 +38,53 @@ impl Advertisement {
 }
 
 impl Advertisement {
-    /// The entries of the TXT record, which let other people recognize this device. `me` is the
-    /// owner's identity, and `keys` are those made for the people, the most important first: there's
-    /// room for 120. Everything else is random, so the record says roughly how many there are and
-    /// nothing more.
-    pub fn tags(&self, me: EntryHash, keys: &[NearbyKey], now: u64, rng: &mut impl CryptoRng) -> Result<Vec<Vec<u8>>, Refused> {
+    /// The TXT records that let other people recognize this device, each as its entries. `me` is the
+    /// owner's identity, and `keys` are those made for the people, the most important first. There's
+    /// one record for up to 240 of them. With more, advertise one after the other, again and again.
+    /// Everything else in them is random, so they say roughly how many there are and nothing more.
+    pub fn records(&self, me: EntryHash, keys: &[NearbyKey], now: u64, rng: &mut impl CryptoRng) -> Result<Vec<Vec<Vec<u8>>>, Refused> {
         let nonce = nonce_in(&self.0).ok_or(Refused)?;
-        let keys = keys.iter().take(MAX_TAG_ENTRIES * TAGS_IN_ENTRY);
-        let mut tags = keys.map(|key| person_tag(key, me, now / PERIOD_SECONDS, &nonce)).collect::<Result<Vec<_>, _>>()?;
-        while tags.is_empty() || !tags.len().is_multiple_of(TAGS_IN_ENTRY) {
-            tags.push(random(rng));
+        let tags = keys.iter().map(|key| person_tag(key, me, now / PERIOD_SECONDS, &nonce));
+        // Versions before 0.3.1 know only the longer ones.
+        if keys.len() <= MAX_TAG_ENTRIES * ENTRY / PERSON_TAG {
+            return Ok(vec![entries(tags.collect::<Result<_, _>>()?, ENTRY, rng)]);
         }
-        shuffle(&mut tags, rng);
-        Ok(tags.chunks(TAGS_IN_ENTRY).map(<[_]>::concat).collect())
+        let in_record = MAX_TAG_ENTRIES * ENTRY / SHORT_TAG;
+        let short = tags.take(MAX_RECORDS * in_record).map(|tag| tag?.first_chunk::<SHORT_TAG>().copied().ok_or(Refused));
+        let short = short.collect::<Result<Vec<_>, _>>()?;
+        Ok(short.chunks(in_record).map(|tags| entries(tags.to_vec(), MAX_TAG_ENTRIES * ENTRY, rng)).collect())
     }
+}
+
+/// Fills tags up with random ones to a multiple of this many bytes, and mixes them.
+fn entries<const N: usize>(mut tags: Vec<[u8; N]>, bytes: usize, rng: &mut impl CryptoRng) -> Vec<Vec<u8>> {
+    while tags.is_empty() || !(tags.len() * N).is_multiple_of(bytes) {
+        tags.push(random(rng));
+    }
+    shuffle(&mut tags, rng);
+    tags.chunks(ENTRY / N).map(<[_]>::concat).collect()
 }
 
 /// Which of these people a device with this name and these entries of its TXT record belongs to, if
 /// any. Each comes with a nearby key that they made for this owner. The periods before and after are
 /// accepted too. Anything else in the record is ignored.
+///
+/// It only compares the first 4 bytes of each tag, as nothing says how long they are. So with 500 people, one
+/// in some thousands of strangers' names looks like somebody's. They can't prove it.
 pub fn recognize_person(name: &str, entries: &[Vec<u8>], people: &[(EntryHash, NearbyKey)], now: u64) -> Option<usize> {
     let nonce = nonce_in(name)?;
-    let entries = entries.iter().take(MAX_TAG_ENTRIES).filter(|entry| entry.len() == TAGS_IN_ENTRY * PERSON_TAG);
-    let tags: Vec<&[u8; PERSON_TAG]> = entries.flat_map(|entry| entry.as_chunks().0).collect();
+    let entries = entries.iter().take(MAX_TAG_ENTRIES).filter(|entry| entry.len() == ENTRY);
+    let mut tags: Vec<[u8; SHORT_TAG]> = entries.flat_map(|entry| entry.as_chunks().0).copied().collect();
+    if tags.is_empty() {
+        return None;
+    }
+    tags.sort_unstable();
     let period = now / PERIOD_SECONDS;
     people.iter().position(|(person, key)| {
-        (period.saturating_sub(1)..=period.saturating_add(1))
-            .any(|period| person_tag(key, *person, period, &nonce).is_ok_and(|tag| tags.contains(&&tag)))
+        (period.saturating_sub(1)..=period.saturating_add(1)).any(|period| {
+            let tag = person_tag(key, *person, period, &nonce);
+            tag.is_ok_and(|tag| tag.first_chunk().is_some_and(|short| tags.binary_search(short).is_ok()))
+        })
     })
 }
 

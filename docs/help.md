@@ -82,6 +82,8 @@ The 24 words let you add a new device and remove the old ones if you lose them a
 
 Bound doesn't move to a new phone with a backup. Add the new phone from another device, or use the recovery key. Files that were still waiting can't be recovered, so send them again.
 
+If your relay has your people, Bound shows them to you first. Remove anyone who shouldn't be there. Until you've answered, nothing goes to them or comes from them.
+
 ## Removing a device
 
 A removed device gets no new files. Files it already saved stay on it. **Not updated** means another of your devices hasn't heard about the removal yet. It will when it next connects.

@@ -49,6 +49,74 @@ final class AccessibilityTests: AppTestCase {
         try visitDeletion(relay: 5)
     }
 
+    func testPeopleAfterRecovery() throws { try visitPeopleAfterRecovery(relay: 7) }
+
+    func testPeopleAfterRecoveryWithTheLargestText() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        try visitPeopleAfterRecovery(relay: 8)
+    }
+
+    /// Looks through the people that the relay had. The first time, Bound is closed before the answer, and somebody
+    /// is removed.
+    private func visitPeopleAfterRecovery(relay number: Int) throws {
+        let code = try relayCode(number), isLarge = !app.launchArguments.isEmpty
+        let lost = try OtherDevice(person: "Ana"), others = try ["Kim", "Sam"].map { try OtherDevice(person: $0) }
+        defer { for device in [lost] + others { device.stop() } }
+        add(relay: code, to: lost)
+        let added = expectation(description: "the people")
+        Task {
+            for other in others { try await lost.add(other) }
+            added.fulfill()
+        }
+        wait(for: [added], timeout: 30)
+        try lost.useOnlyRelay()
+        wait(for: "the relay") { lost.isOnline }
+        let online = Date.now
+        wait(for: "it to have the list") { online < .now - 3 }
+        lost.stop()
+
+        app.launch()
+        recover(with: lost.words)
+        let title = app.staticTexts["Your people"]
+        XCTAssertTrue(title.waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["Remove anyone who shouldn't be here."].exists)
+        let rows = ["Kim", "Sam"].map { app.buttons["\($0), Added \(Date.now.formatted(.dateTime.month().day().year())), Remove"] }
+        XCTAssertTrue(rows.allSatisfy(\.exists), app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: "; "))
+        audit("check-people")
+        if isLarge {
+            _ = reach(rows[1])
+            app.swipeUp()
+            audit("check-people-end")
+        } else {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(title.waitForExistence(timeout: 30))
+            rows[0].tap()
+            XCTAssertTrue(app.alerts["Remove Kim?"].waitForExistence(timeout: 30))
+            app.alerts.buttons["Remove"].tap()
+            XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 30))
+            XCTAssertFalse(rows[0].exists || app.buttons["Keep all"].exists)
+            audit("check-people-removed")
+        }
+        app.buttons[isLarge ? "Keep all" : "Continue"].tap()
+        // The device that added them is gone, so the owner has to confirm it.
+        confirmIfAsked()
+        if isLarge {
+            XCTAssertTrue(app.staticTexts["Recovered"].waitForExistence(timeout: 30))
+            app.buttons["Done"].tap()
+        }
+        let people = app.tabBars.buttons["People"]
+        XCTAssertTrue(people.waitForExistence(timeout: 30))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(people.waitForExistence(timeout: 30), "asked again")
+        people.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sam'")).firstMatch.waitForExistence(timeout: 30))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Kim'")).firstMatch.exists, isLarge)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'paused'")).firstMatch.exists)
+        XCTAssertEqual(problems, [])
+    }
+
     /// Deletes the identity while the relay is offline, and then hears that another device did it.
     private func visitDeletion(relay number: Int) throws {
         let code = try relayCode(number)

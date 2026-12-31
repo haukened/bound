@@ -41,6 +41,10 @@ struct RootView<Main: View>: View {
                 DeletionView(deletion: deletion)
             } else if let words = model.words {
                 RecoveryKeyView(words: words, identityID: identity.id())
+            } else if model.people?.needsCheck == true {
+                CheckPeopleView()
+            } else if model.hasRecovered, model.busy {
+                Screen("Recovering") { ProgressView().accessibilityHidden(true) } buttons: {}
             } else if model.hasRecovered {
                 Screen("Recovered") {
                     Text("Files that were waiting are gone. Send them again.")

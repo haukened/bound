@@ -13,6 +13,8 @@ use crate::{BoundError, BoundStore, DeviceSigner, Identity, number, people::TRIE
 /// The people as connections and transfers need them, from one version of the list.
 pub(crate) struct Known {
     pub version: Option<u64>,
+    /// The owner has yet to look through them after a recovery. Until then, only `added` has anybody.
+    pub needs_check: bool,
     /// Whoever the owner added and didn't remove.
     pub added: BTreeSet<EntryHash>,
     /// Those to whom files can go, and from whom they can come.
@@ -32,7 +34,7 @@ impl Known {
             let made = person.details.content().drops.iter();
             drops.extend(made.filter_map(|drop| Some((DropKey::new(&drop.seed).ok()?.id().ok()?, (*id, drop.seed.clone())))));
         }
-        Self { version: people.version(), added, reachable, heard, drops }
+        Self { version: people.version(), needs_check: people.needs_check(), added, reachable, heard, drops }
     }
 }
 
@@ -91,12 +93,12 @@ impl Identity {
         Ok(Arc::new(NearbyPeople { ours: ours.into_iter().map(|(_, id, key)| (id, key)).collect(), theirs }))
     }
 
-    /// The entries `0` to `3` of the TXT record that goes with a name from `advertised_name`. Take both
-    /// anew at the same time. Without `people`, no person can recognize this device, and nobody can tell
-    /// that from the record.
-    pub fn advertised_tags(&self, name: String, people: Option<Arc<NearbyPeople>>, now: u64) -> Result<Vec<Vec<u8>>, BoundError> {
+    /// The TXT records that go with a name from `advertised_name`, each as its entries `0` to `3`. Take
+    /// both anew at the same time. If there are several, advertise each for a few seconds, in turn.
+    /// Without `people`, no person can recognize this device, and nobody can tell that from the record.
+    pub fn advertised_records(&self, name: String, people: Option<Arc<NearbyPeople>>, now: u64) -> Result<Vec<Vec<Vec<u8>>>, BoundError> {
         let keys: Vec<_> = people.iter().flat_map(|people| people.ours.iter().map(|(_, key)| key.clone())).collect();
-        Ok(Advertisement(name).tags(self.log.id(), &keys, now, &mut rng())?)
+        Ok(Advertisement(name).records(self.log.id(), &keys, now, &mut rng())?)
     }
 }
 

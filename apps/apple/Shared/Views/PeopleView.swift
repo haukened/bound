@@ -277,6 +277,23 @@ private struct ApproveView: View {
     }
 }
 
+/// After a recovery, the owner looks through the people that the relay had before anything goes to them.
+struct CheckPeopleView: View {
+    @Environment(AppModel.self) private var model
+    @State private var toRemove: PersonInfo?
+    @State private var hasRemoved = false
+
+    var body: some View {
+        Screen("Your people", subtitle: "Remove anyone who shouldn't be here.") {
+            PeopleToRemove(people: model.people?.people ?? [], toRemove: $toRemove)
+        } buttons: {
+            Button(hasRemoved ? "Continue" : "Keep all") { Task { await model.keepPeople() } }
+                .buttonStyle(.boundMain).keyboardShortcut(.defaultAction).disabled(model.busy)
+        }
+        .modifier(RemovePerson(person: toRemove, isPresented: Binding(get: { toRemove != nil }, set: { if !$0 { toRemove = nil } })) { hasRemoved = true })
+    }
+}
+
 /// People with when they were added, since several can have the same name, and a way to remove each.
 private struct PeopleToRemove: View {
     let people: [PersonInfo]

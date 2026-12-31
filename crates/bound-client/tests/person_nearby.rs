@@ -16,14 +16,30 @@ const KEY: NearbyKey = NearbyKey([31; 32]);
 fn advertised() -> Advertisement {
     Advertisement::new(&OwnerSecret([9; 32]), NOW, &mut Counting(3)).unwrap()
 }
-fn keys(count: u8) -> Vec<NearbyKey> {
-    (0..count).map(|n| NearbyKey([100 + n; 32])).collect()
+fn keys(count: u16) -> Vec<NearbyKey> {
+    let key = |n: u16| {
+        let mut key = [100; 32];
+        // The shared vectors have these.
+        if n < 156 {
+            key = [100 + n as u8; 32]
+        } else {
+            key[..2].copy_from_slice(&n.to_be_bytes())
+        }
+        NearbyKey(key)
+    };
+    (0..count).map(key).collect()
+}
+/// The only record.
+fn record(name: &Advertisement, me: EntryHash, keys: &[NearbyKey], now: u64, rng: &mut impl rand_core::CryptoRng) -> Vec<Vec<u8>> {
+    let mut records = name.records(me, keys, now, rng).unwrap();
+    assert_eq!(records.len(), 1);
+    records.remove(0)
 }
 
 #[test]
 fn a_person_is_recognized_only_with_their_key() {
     let name = advertised();
-    let entries = name.tags(ANA, &[&keys(5)[..], &[KEY]].concat(), NOW, &mut rng()).unwrap();
+    let entries = record(&name, ANA, &[&keys(5)[..], &[KEY]].concat(), NOW, &mut rng());
     let find = |name: &str, entries: &[Vec<u8>], people: &[(EntryHash, NearbyKey)], now| recognize_person(name, entries, people, now);
     let people = [(SAM, NearbyKey([32; 32])), (ANA, KEY)];
     assert_eq!(find(&name.0, &entries, &people, NOW), Some(1));
@@ -48,16 +64,53 @@ fn a_person_is_recognized_only_with_their_key() {
 }
 
 #[test]
-fn the_record_only_tells_how_many_roughly() {
+fn the_records_only_tell_how_many_roughly() {
     let name = advertised();
-    for (count, entries) in [(0, 1), (1, 1), (30, 1), (31, 2), (120, 4), (150, 4)] {
-        let record = name.tags(ANA, &keys(count), NOW, &mut rng()).unwrap();
-        assert_eq!(record.len(), entries);
-        assert!(record.iter().all(|entry| entry.len() == 240));
-        let found = keys(count).into_iter().filter(|key| recognize_person(&name.0, &record, &[(ANA, key.clone())], NOW).is_some());
-        // The first ones have room.
-        assert_eq!(found.collect::<Vec<_>>(), keys(count.min(120)));
+    let records = |count| name.records(ANA, &keys(count), NOW, &mut rng()).unwrap();
+    for (count, number, entries) in
+        [(0, 1, 1), (1, 1, 1), (30, 1, 1), (31, 1, 2), (120, 1, 4), (121, 1, 4), (240, 1, 4), (241, 2, 4), (1000, 5, 4), (1300, 5, 4)]
+    {
+        let records = records(count);
+        assert_eq!(records.len(), number, "{count}");
+        assert!(records.iter().all(|record| record.len() == entries && record.iter().all(|entry| entry.len() == 240)), "{count}");
+        let is_found =
+            |key: &NearbyKey| records.iter().filter(|record| recognize_person(&name.0, record, &[(ANA, key.clone())], NOW).is_some()).count();
+        // The first ones have room, and each is in one record.
+        let found: Vec<_> = keys(count).iter().map(is_found).collect();
+        assert!(found.iter().take(1200).all(|times| *times >= 1), "{count}");
+        assert_eq!(found.iter().filter(|times| **times == 0).count(), usize::from(count).saturating_sub(1200), "{count}");
     }
+}
+
+/// How 0.3.0 looks at a record.
+#[test]
+fn versions_with_long_tags_find_the_first_120() {
+    let name = advertised();
+    let nonce: Vec<u8> = (0..8).map(|n| u8::from_str_radix(&name.0[2 * n..2 * n + 2], 16).unwrap()).collect();
+    let is_found = |record: &[Vec<u8>], key: &NearbyKey| {
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key.0).unwrap();
+        for part in [&b"bound/v1/person/name"[..], &ANA.0, &(NOW / PERIOD_SECONDS).to_be_bytes(), &nonce] {
+            mac.update(part);
+        }
+        record.iter().any(|entry| entry.chunks(8).any(|tag| tag == &mac.clone().finalize().into_bytes()[..8]))
+    };
+    let of_120 = record(&name, ANA, &keys(120), NOW, &mut rng());
+    assert!(keys(120).iter().all(|key| is_found(&of_120, key)));
+    let of_121 = record(&name, ANA, &keys(121), NOW, &mut rng());
+    assert!(!keys(121).iter().any(|key| is_found(&of_121, key)), "It recognizes them, and connects");
+}
+
+#[test]
+fn a_crowd_of_strangers_looks_like_nobody() {
+    let people: Vec<_> = keys(1000).into_iter().map(|key| (ANA, key)).collect();
+    let found = (0..200).filter(|_| {
+        let name = Advertisement::new(&OwnerSecret([9; 32]), NOW, &mut rng()).unwrap();
+        let record = record(&name, SAM, &keys(120), NOW, &mut rng());
+        recognize_person(&name.0, &record, &people, NOW).is_some()
+    });
+    // One would be seen in about 30 runs of this test.
+    assert!(found.count() <= 2);
 }
 
 fn greeted() -> [Greeting; 2] {
@@ -139,13 +192,13 @@ fn shared_vectors_match() {
     let name = advertised();
     let mut cases = Vec::new();
     for (title, keys) in [("one person", vec![KEY]), ("31 people", [&keys(30)[..], &[KEY]].concat())] {
-        let entries = name.tags(ANA, &keys, NOW, &mut Counting(7)).unwrap();
+        let entries = record(&name, ANA, &keys, NOW, &mut Counting(7));
         for (when, now) in [("", NOW), (", a period later", NOW + PERIOD_SECONDS)] {
             assert_eq!(recognize_person(&name.0, &entries, &[(ANA, KEY)], now), Some(0));
             cases.push(tags_case(&format!("{title}{when}"), None, &name, &entries, ANA, now));
         }
     }
-    let entries = name.tags(ANA, &[KEY], NOW, &mut Counting(7)).unwrap();
+    let entries = record(&name, ANA, &[KEY], NOW, &mut Counting(7));
     for (title, reader, now) in [("two periods later", ANA, NOW + 2 * PERIOD_SECONDS), ("made by somebody else", SAM, NOW)] {
         assert_eq!(recognize_person(&name.0, &entries, &[(reader, KEY)], now), None);
         cases.push(tags_case(title, Some("NotRecognized".into()), &name, &entries, reader, now));

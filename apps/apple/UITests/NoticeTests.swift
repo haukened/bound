@@ -268,25 +268,8 @@ final class NoticeTests: AppTestCase {
         wait(for: "the Mac to reach the relay") { self.mac.isOnline }
 
         app.launch()
-        XCTAssertTrue(app.buttons["Use recovery key"].waitForExistence(timeout: 30))
-        app.buttons["Use recovery key"].tap()
-        let key = app.textFields["Recovery key"]
-        XCTAssertTrue(key.waitForExistence(timeout: 30))
-        key.tap()
-        enter(mac.words.components(separatedBy: " "), into: "Recovery key")
-        app.buttons["Continue"].tap()
-        let address = app.textFields["Address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 30))
-        address.tap()
-        address.typeText("relay.example")
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.staticTexts["Name this iPhone"].waitForExistence(timeout: 30))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.staticTexts["Remove lost devices"].waitForExistence(timeout: 30))
         // It isn't lost.
-        app.switches["My Mac"].tap()
-        app.buttons["Continue"].tap()
-        confirmIfAsked()
+        recover(with: mac.words, keeping: "My Mac")
         XCTAssertTrue(app.staticTexts["Recovered"].waitForExistence(timeout: 30))
         app.buttons["Done"].tap()
         wait(for: "the Mac to hear of the iPhone", atMost: 60) { self.mac.deviceCount == 2 }

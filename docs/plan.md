@@ -233,6 +233,14 @@ In M10 and M11 the core and the apps change the same files of the iPhone and Mac
 | 2026-12-30 | v0.3 goes to everyone before an outside review, labelled experimental |
 | 2026-12-31 | The screens for adding a person don't say "Experimental" any more. The documents still say that nobody outside has reviewed it |
 
+## v0.3.1
+
+A small version that closes what v0.3.0 left open, and allows more people. Its stories are in [E21](stories/e21-loose-ends.md).
+
+| Milestone | Done when |
+|---|---|
+| **M13 Loose ends** | People follow a new relay whatever a clock says, the owner looks through their people after a recovery, and 500 people fit |
+
 ## Risks
 
 | Risk | Response |

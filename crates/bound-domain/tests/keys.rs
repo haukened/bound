@@ -1,5 +1,8 @@
 //! One key has one form, so one device has one ID.
+#![allow(clippy::unwrap_used)]
+
 use bound_domain::*;
+use p256::ecdsa::{SigningKey, signature::Signer};
 
 /// The x coordinate of the P-256 generator.
 const X: [u8; 32] =
@@ -20,4 +23,24 @@ fn points_off_the_curve_are_not_keys() {
     let mut bytes = [0xff; 33];
     bytes[0] = 2;
     assert_eq!(PublicKey::from_compressed(bytes), Err(InvalidKey));
+}
+
+#[test]
+fn a_right_signature_stays_right_and_no_other_does() {
+    let signing = |n: u8| SigningKey::from_slice(&[n; 32]).unwrap();
+    let public = |n| PublicKey::from_compressed(signing(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap();
+    let sign = |n: u8, message: &[u8]| {
+        let signature: p256::ecdsa::Signature = signing(n).sign(message);
+        Signature(signature.to_bytes().into())
+    };
+    let signature = sign(1, b"message");
+    // An app remembers the ones it checked before.
+    for _ in 0..3 {
+        assert!(is_signed_by(&public(1), b"message", &signature));
+        assert!(!is_signed_by(&public(1), b"messages", &signature));
+        assert!(!is_signed_by(&public(1), b"", &signature));
+        assert!(!is_signed_by(&public(2), b"message", &signature));
+        assert!(!is_signed_by(&public(1), b"message", &sign(2, b"message")));
+        assert!(!is_signed_by(&public(1), b"message", &Signature([0; 64])));
+    }
 }

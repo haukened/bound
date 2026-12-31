@@ -264,15 +264,15 @@ fn a_removed_or_limited_device_cannot_add_anybody() {
 }
 
 #[test]
-fn there_can_be_a_hundred_people() {
+fn there_can_be_500_people() {
     let mut ana = ana();
     let mut sam = sam();
     meet(&mut ana, &mut sam, 200);
     let one = ana.people().people().get(&sam.log.id()).unwrap().details.clone().unwrap().details.content().clone();
     let ana_id = ana.log.id();
     let mut kept = ana.people();
-    let others = (0..99u8).map(|n| {
-        let log = log_of(&[41], n);
+    let others = (0..499).map(|n: u16| {
+        let log = log_of(&[41 + (n / 250) as u8 * 3], (n % 250) as u8);
         let person = log.id();
         let part = standing_part(ana_id, person, Number::next(None, &ana.log).unwrap(), id(4), Standing { added: true, time: 1 });
         let signature = sign(6, part.signed_bytes());
@@ -281,9 +281,9 @@ fn there_can_be_a_hundred_people() {
         let signature = sign(4, part.signed_bytes());
         (person, Person { standing, details: Some(KnownPerson { details: part.with_signature(signature), log: Histories::one(log) }) })
     });
-    let hundred = People::new(None, others);
-    assert_eq!(hundred.iter().count(), 99);
-    kept.merge(hundred, 200, &mut rng()).unwrap();
+    let others = People::new(None, others);
+    assert_eq!(others.iter().count(), 499);
+    kept.merge(others, 200, &mut rng()).unwrap();
     kept.save(&mut ana.store, None, &mut rng()).unwrap();
 
     // Somebody who's there already can be added again.

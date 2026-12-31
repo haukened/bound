@@ -138,6 +138,41 @@ final class PeopleNearbyTests: TwoDevicesTestCase {
         watch.cancel()
     }
 
+    /// Everybody has so many people that the right tag isn't always there.
+    func testSomebodyWhoseRecordsTakeTurns() async throws {
+        phone.goAway()
+        network.showsOthers = true
+        try sam.meetOthers(makeLink: network.makeLink)
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertFalse(seesSam)
+        network.showsOthers = false
+        try await wait(for: "each to see the other") { self.seesSam && self.isSeenBySam }
+
+        let made = network.made
+        for _ in 0..<3 {
+            network.showsOthers = true
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertTrue(seesSam)
+            // Looks at everybody anew.
+            await model.load()
+            XCTAssertTrue(seesSam)
+        }
+        XCTAssertEqual(network.made, made)
+        let removed = await model.remove(person)
+        XCTAssertTrue(removed)
+        try await wait(for: "Sam to be gone") { self.model.nearby.people.isEmpty }
+    }
+
+    func testRecordsTakeTurns() {
+        let records = (0..<3).map { [Data([$0])] }, start = ContinuousClock.now
+        var turns = Turns(records, now: start)
+        XCTAssertEqual(turns.current, records[0])
+        XCTAssertNil(turns.next(now: start + .seconds(4)))
+        XCTAssertEqual((1...4).map { turns.next(now: start + .seconds(5 * $0)) }, [records[1], records[2], records[0], records[1]])
+        var one = Turns([records[0]], now: start)
+        XCTAssertNil(one.next(now: start + .seconds(60)))
+    }
+
     func testNotBeingSeenIsForOneDevice() async throws {
         try sam.meetOthers(makeLink: network.makeLink)
         try await wait(for: "each to see the other") { self.seesSam && self.isSeenBySam }

@@ -58,6 +58,16 @@ Nothing of it has been tried on real devices yet. That takes a second iPhone wit
 | **Delete my identity** on an iPhone with a Mac and a relay: Face ID is asked for once, the relay forgets the owner, notifications that were shown are gone, and the Mac says so | E14-08 |
 | Adding somebody, sending and receiving with VoiceOver | E14-02, E16-01, E17-01 |
 
+## Where v0.3.1 stands
+
+The code for the three stories of [v0.3.1](#v031) is written and tested automatically. Still to check on real devices:
+
+| Check | Stories |
+|---|---|
+| A new relay on one device, and a file from somebody who hears about it later | E21-01 |
+| Recovery on an iPhone and on a Mac, with the question about people, also in dark mode and with VoiceOver | E21-02 |
+| People see each other when more than 120 devices belong to somebody's people, also next to a device with v0.3.0 | E21-03 |
+
 ## M1 (12 stories)
 
 | ID | Story | Size | Depends on |
@@ -236,6 +246,16 @@ The stories below belong to [v0.3](../plan.md#v03).
 | ID | Story | Size | Depends on |
 |---|---|---|---|
 | [E20-04](e20-people-release.md) | Have the new cryptography reviewed | L | E9-06, E20-02 |
+
+## v0.3.1
+
+### M13 (3 stories)
+
+| ID | Story | Size | Depends on |
+|---|---|---|---|
+| [E21-01](e21-loose-ends.md) | Reach somebody after a change of relay | S | E18-03 |
+| [E21-02](e21-loose-ends.md) | Check my people after recovery | S | E14-06, E14-07 |
+| [E21-03](e21-loose-ends.md) | Have up to 500 people | M | E15-01, E14-05 |
 
 ## Template
 

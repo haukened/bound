@@ -162,6 +162,8 @@ Each device's own screen has its last contact and the date it was added, with **
 | Relay address | "Enter your relay's address", with "Your relay has a list of your devices. Without a relay, you have to set up Bound again." | **Continue** |
 | Name | As in setup | **Continue** |
 | Old devices | "Remove lost devices", with "They won't get any more of your files." Each has a switch, which starts on | **Continue**, then Face ID, Touch ID or passcode |
+| While Bound asks the relay | "Recovering" | |
+| Your people, only if the relay has any | "Your people", then "Remove anyone who shouldn't be here." Each row has the name, "Added Dec 30, 2026" and **Remove**, in red. It's asked once, and is there again if Bound was closed before the answer. Until then, nothing goes to people or comes from them | **Keep all**, or **Continue** once somebody was removed, then Face ID, Touch ID or passcode if a lost device had added them |
 | Result | "Recovered", with "Files that were waiting are gone. Send them again." | **Done** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 
@@ -278,7 +280,7 @@ One design and one scanner, for adding a device and, from v0.3, a person. The co
 | Own code, or another own device | "Not added, that's you" |
 | Already there | "Add Sam again?", then "Sam is already added. Do this if sending doesn't work." The keys are renewed |
 | Lost at the last step | "Not finished", then "Add Sam again.", with **Start again** |
-| 100 people | "Not added, 100 people at most", then "Remove somebody first." |
+| 500 people | "Not added, 500 people at most", then "Remove somebody first." |
 | Their device list has two histories | "Not added, their devices changed twice", then "They have to settle it in Bound." |
 | This device has a limit | "This iPhone has limits, so it can't add people. Use another one.", in the list |
 | Own devices in conflict | "Sending paused, devices changed twice", as elsewhere |
