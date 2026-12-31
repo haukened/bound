@@ -127,6 +127,10 @@ final class PeopleChangesTests: TwoDevicesTestCase {
 
         let isRemoved = await model.remove(person)
         XCTAssertTrue(isRemoved)
+        // An own device that hasn't heard of it yet would bring both histories back.
+        try await wait(for: "her phone to hear") { self.phone.people?.people.isEmpty == true }
+        phone.goAway()
+        try await wait(for: "the phone to leave") { self.model.nearby.devices.isEmpty }
         try await add(sam)
         XCTAssertEqual(person.status, .ready)
     }
