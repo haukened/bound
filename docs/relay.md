@@ -49,7 +49,7 @@ There is no open registration. Without an invite, the relay answers only a healt
 - Space for the declared size is reserved when the first part of an upload arrives, against the identity quota, total storage and free disk.
 - **An upload that stops** keeps that space for 2 hours after a part last arrived or began to. Then only the parts that are here take room, and the next one is accepted if the rest still fits. An upload without any part is forgotten at that time, and any other after 7 days without a new one. It isn't over then: its sender gets `404` for its status and can start again. A restart of the relay starts these times again.
 - Every minute the relay deletes expired transfers, abandoned uploads and lapsed leases. It also checks expiry before every new download, so a late cleanup never delivers an expired file. A download already running may finish within its current lease.
-- On delivery, decline, cancel, failure reported by the receiver, or expiry, the file and wrapped keys are deleted. A status record remains for 30 days: the transfer's ID, size, sending and receiving devices, times, result and receipt. For a person's file it has the drop instead of a sending device. The relay needs it to answer the sender and to refuse the same transfer a second time.
+- On delivery, decline, cancel, failure reported by the receiver, or expiry, the file and wrapped keys are deleted. A status record remains for 30 days: the transfer's ID, size, sending and receiving devices, times, result and receipt. For a person's file it has the drop instead of a sending device, and for one that any of the owner's devices could take it says so. The relay needs it to answer the sender and to refuse the same transfer a second time.
 - Deleted data may remain in filesystem snapshots or backups. Excluding transfers from backups avoids this.
 
 ## What the relay learns
@@ -57,6 +57,8 @@ There is no open registration. Without an invite, the relay answers only a healt
 IP addresses, device and identity IDs, file sizes, timing, lifetimes, the number of devices, and results. It doesn't learn filenames, types, previews or contents.
 
 Device names in the log are encrypted for the owner's devices, so the relay sees only opaque IDs.
+
+**A file for any of the owner's devices** (from v0.4) is stored once, with a wrapped key for each device that can take it. So the relay sees that the owner left the choice open, which devices could take the file, and which one did.
 
 ### What the relay learns about people
 
@@ -195,7 +197,7 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 
 - **Backup:** `bound-relay backup > relay-backup.sqlite` writes the identity logs, also while the relay runs. Waiting files, prekeys, push tokens and unused invites are left out. The apps send new push tokens within 30 days. Settings are in the container's environment, so keep those too.
 - **Restore:** `bound-relay restore < relay-backup.sqlite` checks a backup and puts it into an empty data folder. Start the relay afterwards, at the same address. Devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
-- **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation.
+- **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation. Until the relay has v0.4, apps don't upload files for any of the owner's devices to it, and say "Not sent, update your relay".
 - **Remove an identity:** `bound-relay identities` lists who may use the relay. `bound-relay remove <ID>` deletes an identity's log, transfers and status records, and the copy from before the last upgrade. It works at once, also while the relay runs. Your own backups still have the log.
 - **Owners can do the same** from Bound, from v0.3, with **Delete my identity** ([request](protocol.md#deleting-the-identity)). Nothing is left that says so, not even for you: the log has at most a line at `info`, without a device.
 - **After restoring a backup,** identities that were deleted since are back. Delete them again with `bound-relay remove <ID>`. The relay can't know which ones they are, so keep backups only as long as you need them.
@@ -210,6 +212,7 @@ From v0.2. Push tells an iPhone about a file while Bound is closed. **It's optio
 **What causes a push.** A transfer became **Stored**, and the device it's for saved a push token. Nothing else does, and no request asks for one.
 
 - There's one push for each transfer and device. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
+- A file for any of the owner's devices (from v0.4) causes one for each device that can take it. An app that doesn't know such files gets none for them: it has to say so when it [saves its token](protocol.md#files-for-any-of-the-owners-devices). So an app saves it again when it or the relay has been updated.
 - A device gets at most 60 in an hour. Beyond that, files wait without one. For files from people there's [another limit](#settings-for-people).
 - The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends: from 30 seconds up to an hour, and at least 15 minutes after an error on Apple's side, as Apple asks. Uploads never wait for it.
 - If Apple says that the token isn't valid, the relay deletes it. It also deletes the token of a removed device, and one that the app hasn't renewed for 90 days.

@@ -384,7 +384,7 @@ record = length of the ciphertext in 2 bytes || AES-256-GCM(key, nonce = number 
 - TLS inside still does its own work: it shows which device is on the other side, and keeps old connections secret if the discovery key leaks later.
 - **Versions before 0.3** send 32 random bytes as `nonce` and have no envelope. If the other side's nonce doesn't end with `envelope`, an own device goes on with bare TLS, as before. Nobody in between can bring that about for two newer devices, because the proofs cover both nonces. With an older device, somebody in between can still learn both signing keys and the newest entry's hash, but no file.
 
-**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, and both sides must name it. There is no resumption, so every connection proves both keys again.
+**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, or a [later one](#files-for-any-of-the-owners-devices) that both know, and both sides must name it. There is no resumption, so every connection proves both keys again.
 
 TLS only shows that the other side holds its key. Comparing logs shows whether that key belongs to the owner. Until then, only log entries are exchanged.
 
@@ -836,6 +836,55 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
 - **In the app's database,** a new step adds tables for people and notes, and a transfer says whether its other side is a device or a person. The existing table `contact` is about the last contact with an own device, so the new one is called `person`. The list is kept as it's sent, encrypted under an owner secret. So are the private halves of prekeys and fallbacks for people, each under a key from HKDF-SHA256 with the label `bound/v1/person/prekeys` and with the person's and the prekey's IDs as associated data. Saving a person and these keys is then one step, and so is destroying them. With each file for a person, the database keeps the drop that it's for, because the list may have a newer one by the time it's uploaded: `drop seed || relay address`, encrypted the same way with the label `bound/v1/person/sent-to` and the transfer's ID as associated data. Of the drops at relays it keeps in the clear only their IDs, whose they are, the hash of the relay's address, and what was last read and left there.
   A later step notes when this device learned of each removal, for the [90 days](#lan) that an old secret still counts.
 - **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
+
+## Files for any of the owner's devices
+
+From v0.4. The owner sends a file without choosing a device. All the others ask, and the first on which the owner taps **Save** gets it. That's the same as for [files for a person](#files-for-a-person), but among own devices. No device saves such a file by itself, whatever its settings say.
+
+The [transfer file](#transfer-file) is the same, except for the version:
+
+```text
+preamble = [3, suite, transfer ID, sender device ID, recipient identity ID, expires_at,
+            payload length, manifest length, part size]
+```
+
+- The recipient is the owner's own identity. The version alone says that every device has to ask. The number of wrapped keys doesn't, because only one device may be left that can open the file.
+- The file key is wrapped for each of the owner's other active devices that may receive and has left prekeys. If there's none, nothing is sent. A device that's added later can't open the file, so it isn't offered it.
+- The manifest is as in version 1. Its signature covers `bound/v3/transfer/manifest`, the header hash and the manifest. The labels of the keys for the file and the manifest don't change.
+- Each version is refused where another belongs: 1 is for one own device, 2 for a person, and 3 for any own device.
+- Once the file is over, each device destroys its prekey for it as soon as it hears that.
+
+**Nearby.** v0.4 also offers the application protocol `bound/3`, and prefers it. It has no new messages:
+
+- An `offer` with version 3 is sent only with `bound/3`. A device with an older one isn't offered such files, and hears nothing of them. After its update it's offered those that still wait, if it had left prekeys when they were sent.
+- `taken` is also used between own devices, for these files only.
+- `settled` also covers these files, and the sending device says what it knows about its own: who is getting one, or saved or declined it. With `bound/2`, they're left out.
+- The sending device decides who gets the file, as in [Claims](#files-for-a-person): the first `accept` counts, and if that connection is lost, the file is free again after 60 seconds. If the relay has the whole file too, the sending device asks for its status there first. If the file is claimed, nothing is given away directly. If there's no answer in 5 seconds, it is, so without internet two devices can end up with the file ([decision 0011](decisions/0011-one-device-takes-a-persons-file.md)).
+- A `declined` ends the file on all devices, unless another one is getting it. A device that no longer has the key or whose disk is full sends its `failed` receipt as always, but that doesn't end a file that others can open too.
+
+**At the relay.** An app says with `any=1` that it knows these files:
+
+| Request | With `any=1` |
+|---|---|
+| `GET /v1/inbox?after=&wait=60&people=1&any=1` | Adds a seventh field: `[[transfer IDs], [[transfer ID, device ID, state], ...]]`. The first are the files for any device that wait for the caller, and aren't in the second field of the inbox. The others say what the owner's devices did with some, as in the [sixth field](#relay-api-for-people) |
+| `PUT /v1/devices/{id}/push?any=1` | This device also gets pushes for these files. A token that was saved without it doesn't, so the app saves it again once the relay answers with the seventh field |
+| `GET /v1/transfers/{id}/offer?any=1`, `POST /v1/transfers/{id}/claim?any=1` | Without it, the relay answers `404` for such a file, as if it weren't there |
+
+- Without `any=1`, every answer is as in v0.3. So an older device isn't told about these files, gets no push for them, and can't take one, even if it could guess the ID.
+- **An older relay** ignores `any=1` and answers the inbox without the seventh field. It would refuse a file with version 3, so the app uploads none, says "Not sent, update your relay", and sends the file directly once another device is near. Once the relay has been updated, the file goes there.
+- Part 0 may name devices that were removed or may not receive. The relay leaves those out, as for a person's file, and refuses the file only if none is left.
+- A `declined` or `failed` gets `409` while another device has the claim. A `delivered` replaces a `declined`. A device that has no key for a file that others can open too says nothing to the relay.
+- Uploads, downloads, background downloads and receipts are the same as for one device. The file counts once toward the owner's share.
+
+**Old and new versions together:**
+
+| Together | What works |
+|---|---|
+| v0.4 app and own devices with v0.2 or v0.3 | Those show nothing of files for any device until they're updated. The others work |
+| v0.4 app and a v0.2 or v0.3 relay | A file for any device only goes directly |
+| v0.2 or v0.3 app and a v0.4 relay | Everything they have now. No answer they get has changed |
+
+**In the databases,** the app's says of a transfer whether it's for any device. The relay's says so too, and of a push token whether its device knows these files. Files that wait during the upgrade stay as they are.
 
 ## Compatibility
 
