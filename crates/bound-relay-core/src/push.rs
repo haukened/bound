@@ -7,7 +7,7 @@ use bound_wire::decode_push_token;
 
 use crate::{
     PartStore, Push, PushToken, Refusal, Relay, RelayStore, Session, StoreError, Transfer,
-    transfers::{is_over, may_receive},
+    transfers::{is_for_any, is_over, may_receive},
 };
 
 /// How long a device that has Bound open gets to read about a file by itself.
@@ -70,6 +70,11 @@ pub enum PushAnswer {
     NotNow(u64),
 }
 
+/// Whether the app that saved this token would find the transfer when it asks.
+fn would_find(token: &PushToken, transfer: &Transfer) -> bool {
+    token.knows_any || !is_for_any(transfer)
+}
+
 fn pause(tries: u64) -> u64 {
     (FIRST_PAUSE << tries.min(7)).min(HOUR)
 }
@@ -80,8 +85,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         self.pushes.is_on = true;
     }
 
-    /// `PUT /v1/devices/{id}/push`. Keeps the caller's own token.
-    pub fn save_push_token(&mut self, session: &Session, device: DeviceId, body: &[u8], now: u64) -> Result<(), Refusal> {
+    /// `PUT /v1/devices/{id}/push`, with `?any=1` from an app that knows files for any device. Keeps the
+    /// caller's own token.
+    pub fn save_push_token(&mut self, session: &Session, device: DeviceId, body: &[u8], knows_any: bool, now: u64) -> Result<(), Refusal> {
         self.log_of(session)?;
         if session.device != device {
             return Err(Refusal::Forbidden);
@@ -90,7 +96,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             return Err(Refusal::NotFound);
         }
         let token = decode_push_token(body).map_err(|_| Refusal::Malformed)?;
-        Ok(self.store.save_push_token(session.identity, device, &PushToken { token, saved_at: now })?)
+        Ok(self.store.save_push_token(session.identity, device, &PushToken { token, saved_at: now, knows_any })?)
     }
 
     /// `DELETE /v1/devices/{id}/push`.
@@ -126,7 +132,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
         let (identity, id) = (transfer.preamble.recipient, transfer.preamble.transfer);
         for device in &transfer.recipients {
-            if self.store.push_token(identity, *device)?.is_none() {
+            if self.store.push_token(identity, *device)?.is_none_or(|token| !would_find(&token, transfer)) {
                 continue;
             }
             let is_listening = self.pushes.listening.contains_key(&(identity, *device));
@@ -161,6 +167,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let log = self.store.log(identity)?.filter(|log| may_receive(log, &device));
         let token = self.store.push_token(identity, device)?.filter(|token| token.saved_at + TOKEN_SECONDS > now);
         let (Some(transfer), Some(_), Some(token)) = (transfer, log, token) else { return Ok(None) };
+        if !would_find(&token, &transfer) {
+            return Ok(None);
+        }
         if self.store.pushes_sent(identity, device, now.saturating_sub(HOUR))? >= MAX_EACH_HOUR {
             return Ok(None);
         }

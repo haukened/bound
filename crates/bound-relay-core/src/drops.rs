@@ -4,14 +4,14 @@ use alloc::vec::Vec;
 
 use bound_domain::{DropId, EntryHash, Outcome, Sender};
 use bound_wire::{
-    DropStatus, Fate, Inbox, MAX_DROPS, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, MAX_SETTLED, Malformed, NoteSlot, PeopleInbox, Settled, decode_new_drop,
-    decode_people_update, decode_receipt, decode_signed_receipt,
+    AnyInbox, DropStatus, Fate, Inbox, MAX_DROPS, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, MAX_SETTLED, Malformed, NoteSlot, PeopleInbox, Settled,
+    decode_new_drop, decode_people_update, decode_receipt, decode_signed_receipt,
 };
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    DropBox, End, How, Note, PartStore, Refusal, Relay, RelayStore, Session, Side, StoreError, Visitor,
-    transfers::{REMEMBER_SECONDS, is_from_person},
+    DropBox, End, How, Note, PartStore, Refusal, Relay, RelayStore, Session, Side, StoreError, Transfer, Visitor,
+    transfers::{Knows, REMEMBER_SECONDS, is_for_any, is_from_person},
 };
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
@@ -125,23 +125,44 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `GET /v1/inbox?after=&wait=&people=1`. The same as [`Relay::inbox`] for a device that knows
     /// about people.
     pub fn inbox_with_people(&self, session: &Session, after: u64, now: u64) -> Result<(Inbox, PeopleInbox), Refusal> {
-        let inbox = self.inbox_of(session, after, true, now)?;
+        let (inbox, _) = self.inbox_of(session, after, Knows { people: true, any: false }, now)?;
+        Ok((inbox, self.people_inbox(session, now)?))
+    }
+
+    /// `GET /v1/inbox?after=&wait=&people=1&any=1`. The same for a device that also knows about files for
+    /// any of its owner's devices.
+    pub fn inbox_with_any(&self, session: &Session, after: u64, now: u64) -> Result<(Inbox, PeopleInbox, AnyInbox), Refusal> {
+        let (inbox, waiting) = self.inbox_of(session, after, Knows { people: true, any: true }, now)?;
+        let answered = |most| self.store.answered_for_any(session.identity, now.saturating_sub(REMEMBER_SECONDS), most);
+        let settled = self.settled(session.identity, is_for_any, answered, now)?;
+        Ok((inbox, self.people_inbox(session, now)?, AnyInbox { waiting, settled }))
+    }
+
+    fn people_inbox(&self, session: &Session, now: u64) -> Result<PeopleInbox, Refusal> {
         let mut notes = Vec::new();
         for known in self.store.drops_of(session.identity)? {
             let theirs = self.store.notes(known.id)?.into_iter().filter(|note| !note.is_owners);
             notes.extend(theirs.map(|note| note.number).max().map(|number| (known.id, number)));
         }
-        Ok((inbox, PeopleInbox { list: self.store.people_hash(session.identity)?, notes, settled: self.settled(session.identity, now)? }))
+        let answered = |most| self.store.answered_from_people(session.identity, now.saturating_sub(REMEMBER_SECONDS), most);
+        let settled = self.settled(session.identity, is_from_person, answered, now)?;
+        Ok(PeopleInbox { list: self.store.people_hash(session.identity)?, notes, settled })
     }
 
-    /// What the identity's devices did with files from people: first those they're getting now, then
+    /// What the identity's devices did with files of one sort: first those they're getting now, then
     /// the others, the last ones first.
-    fn settled(&self, identity: EntryHash, now: u64) -> Result<Vec<Settled>, StoreError> {
+    fn settled(
+        &self,
+        identity: EntryHash,
+        is_one: fn(&Transfer) -> bool,
+        answered: impl FnOnce(usize) -> Result<Vec<Transfer>, StoreError>,
+        now: u64,
+    ) -> Result<Vec<Settled>, StoreError> {
         let open = self.store.open_transfers()?;
-        let ours = open.iter().filter(|t| t.preamble.recipient == identity && is_from_person(t));
+        let ours = open.iter().filter(|t| t.preamble.recipient == identity && is_one(t));
         let claimed = ours.filter_map(|t| Some(Settled { transfer: t.preamble.transfer, device: t.claimed_at(now)?, fate: Fate::Claimed }));
         let mut settled: Vec<_> = claimed.take(MAX_SETTLED).collect();
-        for t in self.store.answered_from_people(identity, now.saturating_sub(REMEMBER_SECONDS), MAX_SETTLED - settled.len())? {
+        for t in answered(MAX_SETTLED - settled.len())? {
             let Some(End { how: How::Answered(receipt), .. }) = &t.end else { continue };
             let receipt = decode_signed_receipt(receipt).ok().and_then(|(bytes, _)| decode_receipt(bytes).ok()).ok_or(StoreError)?;
             let fate = match receipt.outcome {

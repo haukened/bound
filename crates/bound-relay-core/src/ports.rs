@@ -110,6 +110,8 @@ pub struct PushToken {
     pub token: Vec<u8>,
     /// When the app last sent it.
     pub saved_at: u64,
+    /// Whether the app knows files for any of its owner's devices. An older one would find nothing.
+    pub knows_any: bool,
 }
 
 /// A device that may have to be told about a transfer.
@@ -198,7 +200,10 @@ pub trait RelayStore {
     /// first, and at most this many.
     fn answered_from_people(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError>;
 
-    /// How many transfers of this sender are over and not forgotten yet.
+    /// The same for transfers to any device of this identity.
+    fn answered_for_any(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError>;
+
+    /// How many transfers of this sender, whether a device or a drop, are over and not forgotten yet.
     fn ended_of(&self, sender: Sender) -> Result<u64, StoreError>;
 
     /// Forgets a transfer at once.

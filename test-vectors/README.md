@@ -18,6 +18,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `person-nearby.json` | Whether `txt`, next to the name `name_on_network`, is from the identity `advertiser` at the time `now`, with the `nearby_key` it made. And the proofs before TLS, over that key or the one from `owner_secret`, with the first two records that each side sends in the envelope: `first` and `second` |
 | `person-relay.json` | Requests with a drop's key, and what a relay and a device say about people. `what` says which body `bytes` is |
 | `person-lan.json` | Messages 12 to 15 on a direct connection. `what` is the type, and `bytes` the body |
+| `any-device.json` | What a relay and a device say about files for any of the owner's devices. `what` is `inbox`, with the last field in `waiting` and `settled`, or `part`, a header that's only valid for such a file |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
 | `folder.json` | See below |

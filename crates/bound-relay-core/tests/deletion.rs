@@ -21,7 +21,7 @@ fn full() -> (Tested, Disk, IdentityLog) {
     relay.turn_on_push();
     let to_ana = drop_id(ANA);
     relay.make_drop(&one, to_ana, &encode_new_drop(&public(ANA))).unwrap();
-    relay.save_push_token(&two, id(2), &encode_push_token(&[7; 32]), NOW).unwrap();
+    relay.save_push_token(&two, id(2), &encode_push_token(&[7; 32]), false, NOW).unwrap();
     for n in [1, 2, 3] {
         Upload::new(&log, n, 100).send_all(&mut relay, &disk);
     }
@@ -29,6 +29,7 @@ fn full() -> (Tested, Disk, IdentityLog) {
     relay.cancel(&one, TransferId([2; 16]), NOW).unwrap();
     Upload::new(&log, 4, 100).send(&mut relay, &disk, 1, NOW).unwrap();
     Upload::from_person(&log, 5, 100, ANA, &[2]).send_all(&mut relay, &disk);
+    Upload::for_any(&log, 6, 100, &[2]).send_all(&mut relay, &disk);
     let ana = Side::Visitor(Visitor { drop: to_ana });
     relay.replace_people(&one, &encode_people_update(&PeopleUpdate { previous: None, list: vec![5; 100] })).unwrap();
     let prekeys = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![public(50)] });
@@ -48,7 +49,7 @@ fn nothing_stays_of_a_deleted_identity() {
     let session = register(&mut relay, &other, 5, [3; 16], 50).unwrap();
 
     let gone = delete(&mut relay, &log, 1, 5, NOW, 60).unwrap();
-    assert_eq!(gone.open, 4, "one was cancelled before");
+    assert_eq!(gone.open, 5, "one was cancelled before");
     assert_eq!(gone.devices.len(), 2);
     assert!(disk.0.borrow().1.is_empty());
     assert!(relay.usage(&session).is_ok());

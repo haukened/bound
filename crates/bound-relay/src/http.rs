@@ -23,7 +23,9 @@ use axum::{
 };
 use bound_domain::{DeviceId, DropId, EntryHash, Outcome, PART_BYTES, Sender, TransferId};
 use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, ROOM_SECONDS, Refusal, Relay, Saved, Session, Side};
-use bound_wire::{MAX_FIRST_PART_BYTES, encode_batches, encode_inbox, encode_people_inbox, encode_relay_status, encode_relay_use, read_header};
+use bound_wire::{
+    MAX_FIRST_PART_BYTES, encode_any_inbox, encode_batches, encode_inbox, encode_people_inbox, encode_relay_status, encode_relay_use, read_header,
+};
 use futures_util::{StreamExt as _, stream};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -554,9 +556,9 @@ async fn publish_prekeys(State(app): Shared, Path(device): Path<String>, request
 }
 
 /// Without push, both say that there's no such thing, and the app takes that for an answer.
-async fn save_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+async fn save_push_token(State(app): Shared, Path(device): Path<String>, Query(knows): Query<Knows>, request: Request) -> Answer {
     let device = DeviceId(id(&device)?);
-    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, now());
+    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, knows.any(), now());
     let (session, ()) = signed(&app, request, MAX_BODY, save).await?;
     Ok(by(&session, StatusCode::NO_CONTENT))
 }
@@ -587,6 +589,19 @@ pub(crate) struct Waiting {
     #[serde(default)]
     pub(crate) wait: u64,
     people: Option<String>,
+    any: Option<String>,
+}
+
+/// Whether the app knows files for any of its owner's devices. Older ones say nothing.
+#[derive(serde::Deserialize)]
+struct Knows {
+    any: Option<String>,
+}
+
+impl Knows {
+    fn any(&self) -> bool {
+        self.any.as_deref() == Some("1")
+    }
 }
 
 /// Hears of changes. Make one before the first look, so that nothing is missed.
@@ -624,16 +639,21 @@ impl Changes {
     }
 }
 
-async fn inbox(State(app): Shared, Query(Waiting { after, wait, people }): Query<Waiting>, request: Request) -> Answer {
-    // Older apps take five fields and nothing else.
-    let with_people = people.as_deref() == Some("1");
-    let look = |relay: &Relay<_, _>, session: &Session| match with_people {
-        true => relay.inbox_with_people(session, after, now()).map(|(inbox, people)| (inbox, Some(people))),
-        false => relay.inbox(session, after, now()).map(|inbox| (inbox, None)),
+async fn inbox(State(app): Shared, Query(Waiting { after, wait, people, any }): Query<Waiting>, request: Request) -> Answer {
+    // Older apps take five fields, or six, and nothing else.
+    let [with_people, with_any] = [people, any].map(|knows| knows.as_deref() == Some("1"));
+    let look = |relay: &Relay<_, _>, session: &Session| match (with_people, with_any) {
+        (true, true) => relay.inbox_with_any(session, after, now()).map(|(inbox, people, any)| (inbox, Some((people, Some(any))))),
+        (true, false) => relay.inbox_with_people(session, after, now()).map(|(inbox, people)| (inbox, Some((people, None)))),
+        (false, _) => relay.inbox(session, after, now()).map(|inbox| (inbox, None)),
     };
     let changes = Changes::new(&app);
     let (session, mut found) = signed(&app, request, 0, |relay, session, _| look(relay, session)).await?;
-    let encode = |(inbox, people): &(_, Option<_>)| people.as_ref().map_or_else(|| encode_inbox(inbox), |people| encode_people_inbox(inbox, people));
+    let encode = |(inbox, more): &(_, Option<_>)| match more {
+        Some((people, Some(any))) => encode_any_inbox(inbox, people, any),
+        Some((people, None)) => encode_people_inbox(inbox, people),
+        None => encode_inbox(inbox),
+    };
     // Something may have ended since the last answer, which doesn't make `newest` go up.
     let told = app.told.lock().unwrap_or_else(PoisonError::into_inner).get(&session.device).copied();
     if found.0.newest <= after && told.is_none_or(|told| told == hash(&encode(&found))) {
@@ -776,9 +796,13 @@ async fn receive(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> R
     Ok(first)
 }
 
-async fn offer(State(app): Shared, Path(transfer): Path<String>, request: Request) -> Answer {
+async fn offer(State(app): Shared, Path(transfer): Path<String>, Query(knows): Query<Knows>, request: Request) -> Answer {
     let transfer = TransferId(id(&transfer)?);
-    let (session, part) = signed(&app, request, 0, |relay, session, _| relay.offer(session, transfer, now())).await?;
+    let read = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| {
+        relay.may_ask(transfer, knows.any())?;
+        relay.offer(session, transfer, now())
+    };
+    let (session, part) = signed(&app, request, 0, read).await?;
     let bytes = tokio::fs::read(app.parts.path(transfer, &part)).await.map_err(|_| missing())?;
     app.counters.sent(bytes.len());
     Ok(by(&session, bytes))
@@ -886,6 +910,8 @@ impl Reading {
 #[derive(serde::Deserialize)]
 struct Claiming {
     r#for: Option<String>,
+    #[serde(flatten)]
+    knows: Knows,
 }
 
 /// Answers with how many seconds the claim lasts, as clocks can differ.
@@ -897,7 +923,11 @@ async fn claim(State(app): Shared, Path(transfer): Path<String>, Query(claiming)
         Some(_) => return Err(refuse(Refusal::Malformed)),
     };
     let start = now();
-    let (session, until) = signed(&app, request, 0, |relay, session, _| relay.claim(session, transfer, in_background, start)).await?;
+    let claim = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| {
+        relay.may_ask(transfer, claiming.knows.any())?;
+        relay.claim(session, transfer, in_background, start)
+    };
+    let (session, until) = signed(&app, request, 0, claim).await?;
     // The owner's other devices say who's getting it.
     app.tell();
     Ok(by(&session, until.saturating_sub(start).to_string()))

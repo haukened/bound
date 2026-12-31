@@ -32,6 +32,14 @@ impl Memory {
         let (logs, invites, transfers) = (self.logs.len(), self.invites.len(), self.transfers.len());
         [logs, invites, transfers, self.prekeys.len(), self.tokens.len(), self.pushes.len(), people, drops, notes]
     }
+
+    fn answered(&self, is_one: impl Fn(&Transfer) -> bool, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError> {
+        let was_answered = |t: &&Transfer| t.end.as_ref().is_some_and(|end| end.at > after && matches!(end.how, How::Answered(_)));
+        let mut found: Vec<_> = self.transfers.values().filter(was_answered).filter(|t| is_one(t)).cloned().collect();
+        found.sort_by_key(|t| std::cmp::Reverse(t.end.as_ref().unwrap().at));
+        found.truncate(most);
+        Ok(found)
+    }
 }
 
 impl RelayStore for Memory {
@@ -82,17 +90,13 @@ impl RelayStore for Memory {
         Ok(self.transfers.values().filter(|t| t.end.is_none()).cloned().collect())
     }
     fn answered_from_people(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError> {
-        let is_one = |t: &&Transfer| {
-            let answered = t.end.as_ref().is_some_and(|end| end.at > after && matches!(end.how, How::Answered(_)));
-            answered && t.preamble.recipient == identity && t.preamble.sender.device().is_none()
-        };
-        let mut found: Vec<_> = self.transfers.values().filter(is_one).cloned().collect();
-        found.sort_by_key(|t| std::cmp::Reverse(t.end.as_ref().unwrap().at));
-        found.truncate(most);
-        Ok(found)
+        self.answered(|t| t.preamble.recipient == identity && t.preamble.sender.device().is_none(), after, most)
+    }
+    fn answered_for_any(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError> {
+        self.answered(|t| t.preamble.recipient == identity && t.preamble.sender.is_for_any(), after, most)
     }
     fn ended_of(&self, sender: Sender) -> Result<u64, StoreError> {
-        Ok(self.transfers.values().filter(|t| t.preamble.sender == sender && t.end.is_some()).count() as u64)
+        Ok(self.transfers.values().filter(|t| t.preamble.sender.bytes() == sender.bytes() && t.end.is_some()).count() as u64)
     }
     fn forget_transfer(&mut self, id: TransferId) -> Result<(), StoreError> {
         self.transfers.remove(&id);
@@ -380,6 +384,11 @@ impl Upload {
     /// A file that whoever has key `drop` sends to these devices.
     pub fn from_person(log: &IdentityLog, n: u8, payload_bytes: u64, drop: u8, to: &[u8]) -> Self {
         let preamble = Preamble { sender: Sender::Drop(drop_id(drop)), ..Self::new(log, n, payload_bytes).preamble };
+        Self::with_keys(preamble, to)
+    }
+    /// A file from device 1 for any of its owner's others, of which these can open it.
+    pub fn for_any(log: &IdentityLog, n: u8, payload_bytes: u64, to: &[u8]) -> Self {
+        let preamble = Preamble { sender: Sender::ForAny(id(1)), ..Self::new(log, n, payload_bytes).preamble };
         Self::with_keys(preamble, to)
     }
     pub fn id(&self) -> TransferId {

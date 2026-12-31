@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::*;
-use common::{Counting, id, log_of, public, rng, sign};
+use common::{Counting, case, changed, check_vectors, id, list, log_of, public, quoted, rng, sign};
 use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 
 const PHONE: u8 = 1;
@@ -144,4 +144,73 @@ fn a_part_says_that_it_is_for_any_device() {
     assert_eq!(uploaded.preamble, offer.preamble);
     assert!(is_signed_by(&public(PHONE), &part_to_sign(&uploaded), &signature));
     assert!(decode_upload_part(&header).is_err() && decode_person_part(&header).is_err());
+}
+
+/// `person-relay.json` has the fields before the last one, and `transfer.json` the file itself.
+#[test]
+fn vectors_match() {
+    let log = LogHead { sequence: 2, hash: EntryHash([2; 32]) };
+    let inbox = Inbox { newest: 8, waiting: vec![TransferId([1; 16])], log, prekeys: vec![], over: 4 };
+    let people = PeopleInbox::default();
+    let fates = [Fate::Claimed, Fate::Delivered, Fate::Declined];
+    let settled: Vec<_> =
+        fates.into_iter().zip(4..).map(|(fate, n)| Settled { transfer: TransferId([n; 16]), device: DeviceId([9; 32]), fate }).collect();
+    let any = AnyInbox { waiting: vec![TransferId([2; 16]), TransferId([3; 16])], settled };
+    let fields = |bytes: &[u8], any: &AnyInbox| {
+        let state = |fate| ["\"claimed\"", "\"delivered\"", "\"declined\""][fates.iter().position(|one| *one == fate).unwrap()];
+        let settled = any.settled.iter().map(|one| format!("[{}, {}, {}]", quoted(&one.transfer.0), quoted(&one.device.0), state(one.fate)));
+        [
+            ("what", "\"inbox\"".into()),
+            ("bytes", quoted(bytes)),
+            ("waiting", list(any.waiting.iter().map(|id| quoted(&id.0)))),
+            ("settled", list(settled)),
+        ]
+    };
+    let good = encode_any_inbox(&inbox, &people, &any);
+    let mut cases = vec![];
+    for (name, any) in [("an inbox with files for any device", any), ("an inbox without any yet", AnyInbox::default())] {
+        let bytes = encode_any_inbox(&inbox, &people, &any);
+        assert_eq!(decode_any_inbox(&bytes), Ok((inbox.clone(), people.clone(), any.clone())));
+        assert!((0..bytes.len()).all(|at| decode_any_inbox(&bytes[..at]).is_err()) && decode_any_inbox(&[&bytes[..], &[0]].concat()).is_err());
+        assert!(decode_people_inbox(&bytes).is_err() && decode_inbox(&bytes).is_err(), "older apps never get this");
+        cases.push(case(name, None, &fields(&bytes, &any)));
+    }
+    let many =
+        AnyInbox { waiting: vec![], settled: vec![Settled { transfer: TransferId([1; 16]), device: DeviceId([9; 32]), fate: Fate::Claimed }; 101] };
+    for (name, bytes) in [
+        ("an inbox without the seventh field", encode_people_inbox(&inbox, &people)),
+        ("an unknown state", changed(&good, good.len() - 1, 2, 3)),
+        ("101 files that are over", encode_any_inbox(&inbox, &people, &many)),
+    ] {
+        let why = decode_any_inbox(&bytes).unwrap_err();
+        cases.push(case(name, Some(format!("{why:?}")), &[("what", "\"inbox\"".into()), ("bytes", quoted(&bytes))]));
+    }
+
+    let preamble = |sender| Preamble {
+        transfer: TransferId([1; 16]),
+        sender,
+        recipient: EntryHash([3; 32]),
+        expires_at: NOW,
+        payload_bytes: 21,
+        manifest_bytes: 1040,
+        part_bytes: PART_BYTES,
+    };
+    let part = |sender| {
+        let part = PartToUpload::new(&Offer { preamble: preamble(sender), keys: vec![], manifest: vec![] }, 1, 21, [4; 32]).unwrap();
+        let header = part.header(&sign(PHONE, &part.to_sign()));
+        let about = [
+            ("what", "\"part\"".to_owned()),
+            ("path", format!("\"{}\"", part.path())),
+            ("sender_signing_key", quoted(public(PHONE).as_bytes())),
+            ("signed", quoted(&part.to_sign())),
+            ("Bound-Part", format!("\"{header}\"")),
+        ];
+        (decode_part_for_any(&read_header(&header).unwrap()).map(|(part, _)| part.preamble.sender), about)
+    };
+    let (sender, about) = part(Sender::ForAny(id(PHONE)));
+    assert_eq!(sender, Ok(Sender::ForAny(id(PHONE))));
+    cases.push(case("part of a file for any device", None, &about));
+    let (refused, about) = part(Sender::Device(id(PHONE)));
+    cases.push(case("part of a file for one device", Some(format!("{:?}", refused.unwrap_err())), &about));
+    check_vectors("any-device", &cases);
 }

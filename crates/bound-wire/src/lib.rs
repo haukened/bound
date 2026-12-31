@@ -48,9 +48,10 @@ pub use people_list::{
 pub use person::{PersonMessage, PersonProof, decode_person_message, encode_person_message, person_proof_to_sign};
 pub use person_lan::{PeopleRun, decode_people_run, decode_settled, decode_taken, encode_people_run, encode_settled, encode_taken};
 pub use person_relay::{
-    DropCaller, DropStatus, Fate, MAX_DROPS, MAX_NOTES_AT_DROP, MAX_SETTLED, NoteSlot, PeopleInbox, PeopleUpdate, Settled, decode_drop_caller,
-    decode_drop_status, decode_new_drop, decode_people_answer, decode_people_inbox, decode_people_update, drop_request_to_sign, encode_drop_caller,
-    encode_drop_status, encode_new_drop, encode_people_answer, encode_people_inbox, encode_people_update,
+    AnyInbox, DropCaller, DropStatus, Fate, MAX_DROPS, MAX_NOTES_AT_DROP, MAX_SETTLED, NoteSlot, PeopleInbox, PeopleUpdate, Settled,
+    decode_any_inbox, decode_drop_caller, decode_drop_status, decode_new_drop, decode_people_answer, decode_people_inbox, decode_people_update,
+    drop_request_to_sign, encode_any_inbox, encode_drop_caller, encode_drop_status, encode_new_drop, encode_people_answer, encode_people_inbox,
+    encode_people_update,
 };
 pub use prekeys::{
     MAX_PREKEYS, PrekeysLeft, UnsignedPrekeys, decode_prekeys, decode_prekeys_left, decode_signed_prekeys, encode_prekeys, encode_prekeys_left,

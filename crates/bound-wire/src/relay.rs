@@ -350,11 +350,16 @@ pub fn encode_inbox(inbox: &Inbox) -> Vec<u8> {
 }
 
 pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
-    e.u64(inbox.newest)?.array(inbox.waiting.len() as u64)?;
-    inbox.waiting.iter().try_for_each(|id| e.bytes(&id.0)?.ok())?;
+    e.u64(inbox.newest)?;
+    write_transfers(e, &inbox.waiting)?;
     e.bytes(&encode_log_head(&inbox.log))?.array(inbox.prekeys.len() as u64)?;
     inbox.prekeys.iter().try_for_each(|(device, left)| e.array(2)?.bytes(&device.0)?.bytes(&encode_prekeys_left(left))?.ok())?;
     e.u64(inbox.over)?.ok()
+}
+
+pub(crate) fn write_transfers(e: &mut Writer, transfers: &[TransferId]) -> Written {
+    e.array(transfers.len() as u64)?;
+    transfers.iter().try_for_each(|id| e.bytes(&id.0)?.ok())
 }
 
 /// Decodes what a relay has for a device.
@@ -367,13 +372,17 @@ pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
 
 pub(crate) fn read_inbox(d: &mut Decoder) -> Result<Inbox, Malformed> {
     let newest = d.u64()?;
-    let waiting = list(d, |d| Ok(TransferId(exact(d.bytes()?)?)))?;
+    let waiting = read_transfers(d)?;
     let log = decode_log_head(d.bytes()?)?;
     let prekeys = list(d, |d| {
         expect_array(d, 2)?;
         Ok((DeviceId(exact(d.bytes()?)?), decode_prekeys_left(d.bytes()?)?))
     })?;
     Ok(Inbox { newest, waiting, log, prekeys, over: d.u64()? })
+}
+
+pub(crate) fn read_transfers(d: &mut Decoder) -> Result<Vec<TransferId>, Malformed> {
+    list(d, |d| Ok(TransferId(exact(d.bytes()?)?)))
 }
 
 /// Where a transfer is, as a relay tells its sender.
