@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Sender, TransferId, VerifyingKey};
+use bound_domain::{DeviceId, DropId, Entry, EntryHash, IdentityLog, Sender, TransferId, VerifyingKey};
 use bound_relay_core::{Claim, DropBox, End, How, Note, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 use bound_wire::{NoteSlot, decode_log, decode_person_preamble, decode_preamble, decode_preamble_for_any, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -156,14 +156,44 @@ const UPGRADES: &[&str] = &[
 /// deletes everybody.
 const FIRST_OF_PROTOCOL_2: u32 = 5;
 
-/// How many checked logs to keep in memory.
+/// How many checked logs to keep in memory, and how many bytes of them.
 const MAX_KNOWN_LOGS: usize = 100;
+const MAX_KNOWN_BYTES: usize = 64 * 1024 * 1024;
+
+/// Checked logs, with the bytes of each and when it was used last. They make room for each other.
+#[derive(Default)]
+struct KnownLogs {
+    logs: BTreeMap<EntryHash, (Arc<IdentityLog>, usize, u64)>,
+    uses: u64,
+}
+
+impl KnownLogs {
+    fn get(&mut self, identity: EntryHash) -> Option<Arc<IdentityLog>> {
+        self.uses += 1;
+        let (log, _, used) = self.logs.get_mut(&identity)?;
+        *used = self.uses;
+        Some(log.clone())
+    }
+
+    /// Drops the ones that nobody used for longest until this one fits.
+    fn add(&mut self, log: Arc<IdentityLog>) {
+        // A log takes more room in memory than in the file, but less than twice as much.
+        let bytes = 2 * log.entries().iter().map(Entry::size).sum::<usize>();
+        self.logs.remove(&log.id());
+        while self.logs.len() >= MAX_KNOWN_LOGS || self.logs.values().map(|(_, bytes, _)| bytes).sum::<usize>() + bytes > MAX_KNOWN_BYTES {
+            let Some(oldest) = self.logs.iter().min_by_key(|(_, (.., used))| used).map(|(id, _)| *id) else { break };
+            self.logs.remove(&oldest);
+        }
+        self.uses += 1;
+        self.logs.insert(log.id(), (log, bytes, self.uses));
+    }
+}
 
 /// The relay's records.
 pub struct SqliteStore {
     db: Connection,
     /// Logs that were checked, as that takes long.
-    known: RefCell<BTreeMap<EntryHash, Arc<IdentityLog>>>,
+    known: RefCell<KnownLogs>,
     /// Changes whenever another process changed the file, such as the `remove` command.
     seen: Cell<i64>,
 }
@@ -261,12 +291,8 @@ impl SqliteStore {
     }
 
     fn know(&self, log: IdentityLog) -> Arc<IdentityLog> {
-        let mut known = self.known.borrow_mut();
-        if known.len() >= MAX_KNOWN_LOGS {
-            known.clear();
-        }
         let log = Arc::new(log);
-        known.insert(log.id(), log.clone());
+        self.known.borrow_mut().add(log.clone());
         log
     }
 
@@ -358,10 +384,10 @@ impl RelayStore for SqliteStore {
     fn log(&self, identity: EntryHash) -> Result<Option<Arc<IdentityLog>>, StoreError> {
         let version = self.db.pragma_query_value(None, "data_version", |row| row.get(0)).map_err(failed)?;
         if self.seen.replace(version) != version {
-            self.known.borrow_mut().clear();
+            self.known.take();
         }
-        if let Some(log) = self.known.borrow().get(&identity) {
-            return Ok(Some(log.clone()));
+        if let Some(log) = self.known.borrow_mut().get(identity) {
+            return Ok(Some(log));
         }
         let mut query = self.db.prepare("SELECT log FROM identity WHERE id = ?1").map_err(failed)?;
         let log: Option<Vec<u8>> = query.query_row([identity.0], |row| row.get(0)).optional().map_err(failed)?;
@@ -370,7 +396,7 @@ impl RelayStore for SqliteStore {
 
     fn save_log(&mut self, log: &IdentityLog, recovery: [u8; 32]) -> Result<(), StoreError> {
         // If saving fails, what's on disk counts.
-        self.known.borrow_mut().remove(&log.id());
+        self.known.borrow_mut().logs.remove(&log.id());
         let values = params![log.id().0, recovery, encode_log(log.entries()), signed(active(log))];
         let changed = self.db.execute("UPDATE identity SET recovery = ?2, log = ?3, devices = ?4 WHERE id = ?1", values).map_err(failed)?;
         if changed != 1 {
@@ -427,7 +453,7 @@ impl RelayStore for SqliteStore {
         }
         change.execute("DELETE FROM identity WHERE id = ?1", [identity.0]).map_err(failed)?;
         change.commit().map_err(failed)?;
-        self.known.borrow_mut().remove(&identity);
+        self.known.borrow_mut().logs.remove(&identity);
         Ok(theirs)
     }
 
