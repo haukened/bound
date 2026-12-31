@@ -48,7 +48,7 @@ Changing the CLA later means asking contributors to accept the new version.
 ## Dependencies
 
 - Licenses must be compatible with AGPL-3.0. Anything included in the iPhone or Mac apps must also be allowed in the App Store, so GPL and AGPL libraries owned by others are ruled out there.
-- Lock files are committed. CI checks licenses and known vulnerabilities.
+- Lock files are committed. `scripts/licenses.py` collects the licenses of everything in the apps, which show them in Settings. It refuses those that nobody has looked at yet, and CI checks that the file is up to date. Nothing looks for known vulnerabilities by itself yet.
 - Cryptography comes from CryptoKit and established Rust libraries. No custom primitives.
 
 ## Distribution

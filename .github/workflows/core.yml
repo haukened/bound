@@ -71,6 +71,7 @@ jobs:
         if: matrix.part == 'lint'
         run: |
           python3 scripts/check-dependencies.py
+          python3 scripts/licenses.py --check
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           # The core builds without the standard library.

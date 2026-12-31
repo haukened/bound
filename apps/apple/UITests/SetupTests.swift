@@ -88,6 +88,10 @@ final class SetupTests: AppTestCase {
         app.buttons["1 day"].tap()
         for page in ["Help", "Privacy policy"] { XCTAssertTrue(app.descendants(matching: .any)[page].firstMatch.exists) }
         XCTAssertFalse(app.buttons["Share log"].exists)
+        app.buttons["Licenses"].tap()
+        XCTAssertTrue(app.staticTexts["Sparkle, only in the Mac app"].waitForExistence(timeout: 30))
+        capture("licenses")
+        app.navigationBars.buttons.firstMatch.tap()
         app.switches["Debug logging"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Share log"].waitForExistence(timeout: 30))
         capture("70-settings")

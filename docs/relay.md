@@ -60,7 +60,7 @@ Device names in the log are encrypted for the owner's devices, so the relay sees
 
 ### What the relay learns about people
 
-> **For v0.3.** The relay and the core of the apps do all of this already, but no app has the screens for it yet. It changes nothing for v0.1 and v0.2.
+> **From v0.3.** It changes nothing for v0.1 and v0.2.
 
 A relay keeps a **drop** for each person its owner receives from ([decision 0007](decisions/0007-the-relay-knows-a-drop-not-a-sender.md)). Its operator is often the owner, or somebody the owner trusts, but doesn't have to be.
 
