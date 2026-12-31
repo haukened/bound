@@ -71,6 +71,8 @@ final class AppModel {
 
     let vault: Vault
     private var inBackground = false
+    /// iOS woke Bound for a transfer, and it isn't on screen.
+    private var isWoken = false
     /// A device that was added while there were others, one of which it may have replaced.
     private(set) var justAdded: DeviceInfo?
     private var hasLoaded = false
@@ -258,8 +260,8 @@ final class AppModel {
 
     /// iOS ends connections soon after the app leaves the screen.
     func moved(toBackground: Bool) async {
-        guard toBackground != inBackground else { return }
-        inBackground = toBackground
+        guard toBackground != inBackground || isWoken else { return }
+        (inBackground, isWoken) = (toBackground, false)
         log.debug(toBackground ? "Left the screen" : "On screen")
         if toBackground {
             #if os(iOS)
@@ -278,7 +280,7 @@ final class AppModel {
     /// iOS has news about uploads or downloads and gives Bound a few seconds. Saves what has come, finds
     /// out what has arrived, and hands over what's still missing.
     func wake() async {
-        inBackground = false
+        (inBackground, isWoken) = (false, true)
         hasLoaded = true
         await load()
         for _ in 0..<40 {
@@ -733,7 +735,7 @@ final class AppModel {
         // With no other device ever, and no people, there's nobody to look for, and no reason to ask for
         // Local Network. A removed device still has to hear about it.
         let hasOthers = opened.identity.hadOthers() || people?.people.isEmpty == false
-        guard hasOthers, !inBackground else { return nearby.stop() }
+        guard hasOthers, !inBackground, !isWoken else { return nearby.stop() }
         let known = ShownToPeople.isOn ? await nearbyPeople() : nil
         if let signer = try? await vault.signer(), let transfers = try? await vault.transfers(), !inBackground {
             nearby.use(opened.identity, signer: signer, transfers: transfers, people: known)

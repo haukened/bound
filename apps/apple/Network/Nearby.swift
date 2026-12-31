@@ -91,8 +91,8 @@ final class Nearby {
     private struct Session {
         let connection: NearbyConnection
         let worker: Worker
-        /// The advertised name it was made to, or `nil` if the other device connected.
-        let name: String?
+        /// The advertised name it was made to, or the one that it stands for if a person connected.
+        var name: String?
         var other: OtherSide?
         /// The logs were compared, and there's nothing to do until one changes.
         var isSettled = false
@@ -102,6 +102,13 @@ final class Nearby {
         var files: Set<Data> = []
         /// Some of a file went over it.
         var hasMoved = false
+    }
+
+    /// Whose a name is, as far as this device can tell from the name and its tags.
+    private enum Owner {
+        case own(secret: UInt32)
+        case person(FoundPerson)
+        case stranger
     }
 
     typealias MakeLink = @MainActor (@escaping (NearbyLink.Event) -> Void) -> any Link
@@ -126,7 +133,15 @@ final class Nearby {
     /// Names that were connected to already, with whose they are once that's known.
     @ObservationIgnored private var tried: [String: OtherSide?] = [:]
     @ObservationIgnored private var ownNames: Set<String> = []
+    @ObservationIgnored private var ownName = ""
+    /// Looking at a name takes some work, and there can be hundreds of strangers.
+    @ObservationIgnored private var owners: [String: (tags: [Data], owner: Owner)] = [:]
     @ObservationIgnored private var period: UInt64 = 0
+    /// When to take a new name, in seconds since 1970.
+    @ObservationIgnored private var nextName: UInt64 = 0
+    @ObservationIgnored private var hellos = Hellos()
+    /// The names of people in a crowd whom this device didn't connect to.
+    @ObservationIgnored private var deferred: Set<String> = []
     /// The connection that brought the change that is being loaded.
     @ObservationIgnored private var source: UInt64?
     /// How often in a row a connection to somebody broke before anything of a file went over it.
@@ -155,6 +170,8 @@ final class Nearby {
     /// connects to the others that it concerns.
     func updateTransfers() {
         for (number, session) in sessions { add(on: number) { try session.connection.updateTransfers() } }
+        // Nobody waits for the other side to connect if there's a file.
+        for (name, other) in hellos.awaited where hasWork(.person(other.person)) { tried[name] = nil }
         for (name, other) in tried {
             guard let other, hasWork(other) else { continue }
             let isConnected = sessions.values.contains {
@@ -172,6 +189,8 @@ final class Nearby {
         let isSame = self.identity?.version() == identity.version() && (known == nil) == (people == nil)
         let isKnownBySame = if let known, let people { known.advertisesSame(other: people) } else { true }
         (self.identity, self.signer, self.transfers, known) = (identity, signer, transfers, people)
+        (owners, deferred) = ([:], [])
+        if !isSame || !isKnownBySame { hellos.hasNews() }
         guard link != nil else { return start() }
         // Whoever stays connected hears what changed about people.
         defer { for (number, session) in sessions { exchangePeople(on: number, session.connection) } }
@@ -202,14 +221,14 @@ final class Nearby {
         for session in sessions.values { session.worker.stop() }
         (link, clock, identity, known, source) = (nil, nil, nil, nil, nil)
         (sessions, names, tried, ownNames, devices, people, failures, unknown) = ([:], [:], [:], [], [], [], [:], [:])
+        (owners, hellos, deferred) = ([:], Hellos(), [])
     }
 
     /// Forgets people who were here and wouldn't be recognized any more.
     private func forgetStrangers() {
-        let now = self.now
         tried = tried.filter { name, other in
             guard case .person = other else { return true }
-            return known?.recognize(name: name, tags: names[name] ?? [], now: now) != nil
+            if case .person = owner(of: name) { return true } else { return false }
         }
         update()
     }
@@ -236,10 +255,13 @@ final class Nearby {
 
     private func newName() throws -> AdvertisedName? {
         let now = self.now
-        period = now / 900
+        // If all devices did it at once, they would all connect at once too. Others accept a name for one
+        // more period.
+        nextName = (now / 900 + 1) * 900 + .random(in: 0...120)
         guard let identity else { return nil }
         let name = try identity.advertisedName(now: now)
         ownNames.insert(name)
+        ownName = name
         return AdvertisedName(name: name, tags: try identity.advertisedTags(name: name, people: known, now: now))
     }
 
@@ -251,7 +273,11 @@ final class Nearby {
         // Each change would redraw what's on screen.
         let isCutOff = !mayReachNetwork()
         if isCutOff != self.isCutOff { self.isCutOff = isCutOff }
-        if now / 900 != period { advertise() }
+        let now = self.now
+        if now / 900 != period { (period, owners) = (now / 900, [:]) }
+        // The clock may have been set back.
+        if now >= nextName || now + 1800 < nextName { advertise() }
+        connect()
         for (number, session) in sessions { add(on: number) { session.connection.tick() } }
     }
 
@@ -262,6 +288,9 @@ final class Nearby {
             self.names = names
             tried = tried.filter { names[$0.key] != nil }
             unknown = unknown.filter { names[$0.key] != nil }
+            owners = owners.filter { names[$0.key] == $0.value.tags }
+            deferred = deferred.filter { names[$0] != nil }
+            hellos.keep { names[$0] != nil }
             connect()
             update()
         case .connection(.opened(let number)):
@@ -298,30 +327,67 @@ final class Nearby {
         }
     }
 
-    /// Connects to every device of the owner and of people that hasn't been tried. Both sides do, because
-    /// only the one that connects learns which name belongs to whom.
+    /// Connects to every device of the owner that hasn't been tried, and to those of people that have a
+    /// file for this one or the reverse, or that are due for a hello. With own devices, both sides do,
+    /// because only the one that connects learns which name belongs to whom.
     private func connect() {
-        guard let link else { return }
-        for (name, tags) in names where tried[name] == nil && !ownNames.contains(name) {
+        guard link != nil else { return }
+        let new = names.keys.filter { !ownNames.contains($0) && (tried[$0] == nil || hellos.awaited[$0] != nil || deferred.contains($0)) }
+        guard !new.isEmpty else { return }
+        lazy var people = countPeople()
+        for name in new {
             do {
-                guard let connection = try connection(to: name, tags), let number = link.connect(to: name) else { continue }
-                log.debug("Connecting", .number(Int(number)))
-                tried[name] = .some(nil)
-                sessions[number] = Session(connection: connection, worker: worker(for: number), name: name)
+                switch owner(of: name) {
+                case .stranger: continue
+                case .own(let secret):
+                    guard let identity, let signer, let transfers else { return }
+                    connect(to: name, try .connecting(identity: identity, signer: signer, secret: secret, transfers: transfers))
+                case .person(let found):
+                    guard let identity, let signer, let transfers, let known else { return }
+                    let isForFile = tried[name] == nil && hasWork(.person(found.person))
+                    let decision = isForFile ? hellos.connectNow(name, to: found.person)
+                        : hellos.decide(name, of: found.person, people: people, own: ownName, now: .now)
+                    switch decision {
+                    case .connect:
+                        deferred.remove(name)
+                        connect(to: name, try .toPerson(identity: identity, signer: signer, people: known, found: found, transfers: transfers))
+                    case .wait: tried[name] = .some(nil)
+                    case .met: tried[name] = .person(found.person)
+                    case .leave:
+                        deferred.insert(name)
+                        if tried[name] != .person(found.person) { tried[name] = .person(found.person); update() }
+                    }
+                }
             } catch {
                 return failed(error)
             }
         }
     }
 
-    /// `nil` if it's a stranger's.
-    private func connection(to name: String, _ tags: [Data]) throws -> NearbyConnection? {
-        guard let identity, let signer, let transfers else { return nil }
-        if let secret = identity.recognize(name: name, now: now) {
-            return try .connecting(identity: identity, signer: signer, secret: secret, transfers: transfers)
+    private func connect(to name: String, _ connection: NearbyConnection) {
+        guard let number = link?.connect(to: name) else { return hellos.ended(name, hasMet: false, now: .now) }
+        log.debug("Connecting", .number(Int(number)))
+        if tried[name] == nil { tried[name] = .some(nil) }
+        sessions[number] = Session(connection: connection, worker: worker(for: number), name: name)
+    }
+
+    private func owner(of name: String) -> Owner {
+        if let owner = owners[name]?.owner { return owner }
+        let (tags, now) = (names[name] ?? [], self.now)
+        let owner: Owner = if let secret = identity?.recognize(name: name, now: now) {
+            .own(secret: secret)
+        } else if let found = known?.recognize(name: name, tags: tags, now: now) { .person(found) } else { .stranger }
+        owners[name] = (tags, owner)
+        return owner
+    }
+
+    /// How many different people are near, going by their tags.
+    private func countPeople() -> Int {
+        var people: Set<Data> = []
+        for name in names.keys where !ownNames.contains(name) {
+            if case .person(let found) = owner(of: name) { people.insert(found.person) }
         }
-        guard let known, let found = known.recognize(name: name, tags: tags, now: now) else { return nil }
-        return try .toPerson(identity: identity, signer: signer, people: known, found: found, transfers: transfers)
+        return people.count
     }
 
     /// A connection couldn't begin. If something was saved meanwhile, it can with that.
@@ -333,6 +399,7 @@ final class Nearby {
     private func ended(_ number: UInt64) {
         guard let session = sessions.removeValue(forKey: number) else { return }
         log.debug("Connection ended", .number(Int(number)))
+        if let name = session.name { hellos.ended(name, hasMet: session.other != nil, now: .now) }
         update()
         if let other = session.other, !session.files.isEmpty {
             // It may have broken off in the middle of a file, or just before.
@@ -416,6 +483,17 @@ final class Nearby {
 
     private func knows(_ other: OtherSide, on number: UInt64) {
         sessions[number]?.other = other
+        if case .person(let person) = other, sessions[number]?.name == nil { sessions[number]?.name = hellos.heard(from: person, now: .now) }
+        if let name = sessions[number]?.name, name == hellos.current {
+            // The next one waits for this.
+            after(.seconds(5)) { nearby in
+                guard let session = nearby.sessions[number], session.files.isEmpty, !nearby.hasWork(other) else {
+                    return nearby.hellos.ended(name, hasMet: true, now: .now)
+                }
+                nearby.link?.close(number)
+                nearby.ended(number)
+            }
+        }
         if let name = sessions[number]?.name {
             unknown[name] = nil
             // It can be gone from the network by now. Then nothing would take it out again.
