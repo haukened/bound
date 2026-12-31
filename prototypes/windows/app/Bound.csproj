@@ -11,6 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWinUI>true</UseWinUI>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Bound.ico</ApplicationIcon>
     <!-- No installer yet: everything it needs is in its folder. -->
     <WindowsPackageType>None</WindowsPackageType>
     <!-- Without this, publishing leaves out the compiled screens. -->
@@ -24,6 +25,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="Assets\Bound.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\*.svg" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\engine\target\release\bound_windows_engine.dll" Link="bound_windows_engine.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

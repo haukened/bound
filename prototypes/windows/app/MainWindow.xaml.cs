@@ -1,4 +1,7 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -36,13 +39,28 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        AppWindow.Resize(new(960, 760));
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico"));
+        Place();
+        // Left alone, the column would be as wide as what's in it, and move from screen to screen.
+        Root.SizeChanged += (_, _) => Column.Width = Footer.Width = Math.Min(560, Root.ActualWidth);
         Root.ActualThemeChanged += (_, _) => SetWordmark();
         SetWordmark();
         Show();
         Closed += (_, _) => engine?.Stop();
         _ = Start();
     }
+
+    /// <summary>Opens in the middle of the screen, and never larger than it. Windows counts the screen's own dots here.</summary>
+    private void Place()
+    {
+        var room = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        var scale = GetDpiForWindow(Win32Interop.GetWindowFromWindowId(AppWindow.Id)) / 96.0;
+        var (width, height) = (Math.Min((int)(960 * scale), room.Width), Math.Min((int)(760 * scale), room.Height));
+        AppWindow.MoveAndResize(new(room.X + (room.Width - width) / 2, room.Y + (room.Height - height) / 2, width, height));
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint window);
 
     private async Task Start()
     {

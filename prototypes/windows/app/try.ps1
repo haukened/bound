@@ -3,6 +3,19 @@
 param([string]$App, [string]$Engine, [string]$Pictures)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Look {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Setting { public uint Size, Flags; public string Scheme; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SystemParametersInfoW(uint action, uint size, ref Setting value, uint tell);
+    public static void Contrast(bool on) {
+        var value = new Setting { Flags = on ? 1u : 0u, Scheme = "High Contrast Black" };
+        value.Size = (uint)Marshal.SizeOf<Setting>();
+        if (!SystemParametersInfoW(0x43, value.Size, ref value, 2)) throw new System.ComponentModel.Win32Exception();
+    }
+}
+'@
 $automation = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 New-Item -ItemType Directory -Force $Pictures | Out-Null
@@ -77,12 +90,31 @@ try {
     $here = Join-Path $folder 'From here.txt'; Set-Content $here 'Hello from a window'
     Press 'Send'
     Start-Sleep 3
-    [System.Windows.Forms.SendKeys]::SendWait($here + '{ENTER}')
+    [System.Windows.Forms.SendKeys]::SendWait(($here -replace '[+^%~(){}\[\]]', '{$0}') + '{ENTER}')
     $null = Find $window 'To Second PC, Delivered'
     $receive.WaitForExit()
     if ((Get-Content (Join-Path $other 'Received\From here.txt')) -ne 'Hello from a window') { throw 'The file changed.' }
     Picture '5-home'; Show-All
     Write-Host "Memory: $([int]((Get-Process -Id $process.Id).WorkingSet64 / 1MB)) MB."
+
+    # Opened again, it knows who it is. Once for each way Windows can look.
+    $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    $access = 'HKCU:\Software\Microsoft\Accessibility'
+    foreach ($look in 'dark', 'large-text', 'contrast') {
+        $null = $process.CloseMainWindow()
+        if (-not $process.WaitForExit(10000)) { throw "It didn't close." }
+        New-Item -Force $access | Out-Null
+        Set-ItemProperty $themes AppsUseLightTheme ([int]($look -ne 'dark')) -Type DWord
+        Set-ItemProperty $access TextScaleFactor $(if ($look -eq 'large-text') { 200 } else { 100 }) -Type DWord
+        [Look]::Contrast($look -eq 'contrast')
+        $clock.Restart()
+        $process = Start-Process $App -PassThru
+        $window = Find $automation::RootElement 'Bound' 'Window' 60
+        $null = Find $window 'Second PC'
+        Write-Host "Opened again ($look) after $($clock.ElapsedMilliseconds) ms."
+        Picture "6-$look"
+        Press 'Add device'; $null = Find $window 'Code, 8 digits' 'Edit'; Picture "7-$look-code"; Press 'Cancel'
+    }
 } finally {
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }
     if (-not $process.HasExited) { $null = $process.CloseMainWindow(); if (-not $process.WaitForExit(10000)) { Stop-Process $process } }

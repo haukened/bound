@@ -10,9 +10,9 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
     <ScrollViewer>
-      <StackPanel MaxWidth="560" Padding="32,24" Spacing="24">
+      <StackPanel x:Name="Column" HorizontalAlignment="Center" Padding="32,24" Spacing="24">
         <InfoBar x:Name="Problem" Severity="Error" IsClosable="False" />
-        <Image x:Name="Wordmark" Width="220" Margin="0,120,0,0" AutomationProperties.Name="Bound" />
+        <Image x:Name="Wordmark" Width="220" HorizontalAlignment="Center" Margin="0,120,0,0" AutomationProperties.Name="Bound" />
         <StackPanel x:Name="Heading" Spacing="4">
           <TextBlock x:Name="ScreenTitle" Style="{StaticResource ScreenTitle}" Foreground="{ThemeResource BoundText}" />
           <TextBlock x:Name="Subtitle" TextWrapping="Wrap" Foreground="{ThemeResource BoundTextSecondary}" />
@@ -63,10 +63,12 @@
       </StackPanel>
     </ScrollViewer>
     <!-- The main button is the last one, as on the Mac. -->
-    <StackPanel Grid.Row="1" MaxWidth="560" Padding="32,8,32,32" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+    <Grid x:Name="Footer" Grid.Row="1" HorizontalAlignment="Center" Padding="32,8,32,32">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
       <Button x:Name="Third" Style="{StaticResource SoftButton}" Click="Pressed" />
       <Button x:Name="Second" Style="{StaticResource SoftButton}" Click="Pressed" />
       <Button x:Name="Main" Style="{StaticResource MainButton}" Click="Pressed" />
     </StackPanel>
+    </Grid>
   </Grid>
 </Window>
