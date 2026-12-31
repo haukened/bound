@@ -36,15 +36,15 @@ impl SealingProgress for Patient {
     }
 }
 
-struct Owned {
-    app: App,
-    transfers: Arc<Transfers>,
+pub struct Owned {
+    pub app: App,
+    pub transfers: Arc<Transfers>,
     folder: PathBuf,
     prekeys: Vec<NewPrekeySecrets>,
 }
 #[derive(Default)]
 pub struct Peer {
-    owned: Option<Owned>,
+    pub owned: Option<Owned>,
     words: String,
     pub near: Option<Arc<NearbyConnection>>,
     visiting: Option<Arc<RelayConnection>>,

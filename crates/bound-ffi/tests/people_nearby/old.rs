@@ -246,6 +246,56 @@ fn own_devices_of_both_versions_work_together() {
     }
 }
 
+/// A folder is a ZIP there, near and through both relays.
+#[test]
+#[ignore = "needs v0.2: run tests/v0.2/run.sh"]
+fn v02_gets_a_folder_as_a_zip() {
+    for at_relay in [New, Old] {
+        let folder = Folder::new(&format!("folder-{at_relay:?}"));
+        let (mut phone, mut mac) = (Side::device(New, &folder.0, 1, &[]), Side::device(Old, &folder.0, 4, &[]));
+        phone.act("start");
+        pair(&mut phone, &mut mac);
+        let mut relay = Side::relay(at_relay, &folder.0.join("relay"));
+        start_using(&mut relay, &mut phone);
+        visit_relay(&mut phone, &mut relay);
+        Near::new(&mut phone, &mut mac);
+        assert_eq!(visit_relay(&mut mac, &mut relay), ["told Connected"]);
+
+        for name in ["Near", "Far"] {
+            let top = folder.0.join(name);
+            std::fs::create_dir(&top).unwrap();
+            std::fs::write(top.join("a"), name).unwrap();
+            std::os::unix::fs::symlink("a", top.join("link")).unwrap();
+            let Side::New(peer) = &phone else { panic!() };
+            let owned = peer.owned.as_ref().unwrap();
+            let identity = owned.app.identity();
+            let to = identity.devices().into_iter().find(|device| !device.is_this_device).unwrap().id;
+            let found = FolderToSend::find(top.to_str().unwrap()).unwrap();
+            owned.transfers.send_folder(&identity, to, found, now() + 1000, now(), signer(&owned.app), Arc::new(Patient)).unwrap();
+
+            let zip = format!("{name}.zip");
+            if name == "Near" {
+                let mut near = Near::new(&mut phone, &mut mac);
+                near.0[1].act("take");
+                near.go_on("update");
+            } else {
+                visit_relay(&mut phone, &mut relay);
+                visit_relay(&mut mac, &mut relay);
+                assert_eq!(mac.status(&zip), "Waiting");
+                mac.act("take");
+                visit_relay(&mut mac, &mut relay);
+                visit_relay(&mut phone, &mut relay);
+            }
+            assert_eq!([phone.status(name), mac.status(&zip)], ["Delivered", "Delivered"]);
+            // Another program would find the same in it.
+            let (saved, private) = (folder.0.join("4/Inbox").join(&zip), folder.0.join("private"));
+            unpack_folder(saved.to_str().unwrap(), name, private.to_str().unwrap(), None).unwrap();
+            assert_eq!(std::fs::read_to_string(private.join("folder/link")).unwrap(), name);
+            std::fs::remove_dir_all(private).unwrap();
+        }
+    }
+}
+
 /// The owner deletes the identity on a new device. The other one has v0.2, or the relay has.
 #[test]
 #[ignore = "needs v0.2: run tests/v0.2/run.sh"]
