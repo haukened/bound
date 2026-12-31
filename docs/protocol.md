@@ -240,7 +240,7 @@ If a transfer still can't be opened, the receiver returns a `failed` receipt so 
 
 ## LAN
 
-**Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes.
+**Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes. It waits up to 2 minutes more, at random, so that not all devices do it at the same moment.
 
 The tag is HMAC-SHA-256 under the discovery key, over `bound/v1/discovery/name`, the period (seconds since 1970 divided by 900, as 8 big-endian bytes) and the 8 random bytes. Only the owner's devices recognize it. They accept the periods before and after their own, since clocks differ.
 
@@ -605,12 +605,24 @@ tag = the first 8 bytes of HMAC-SHA-256(nearby key,
 ```
 
 - `period` is as for names, in 8 bytes, and the periods before and after are accepted too. A reader looks at the first four entries, and ignores any that isn't 240 bytes long. The key is one that the **advertiser** made for the reader. So nobody can recognize an advertisement of their own that's played back.
-- A device that recognizes a tag connects, and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
+- A device that recognizes a tag connects when it's [time to](#when-to-connect-to-people), and both prove the key as [before TLS](#lan), with the labels `bound/v1/person/connecting` and `bound/v1/person/listening`. A wrong proof closes the connection before anything is shown. The [envelope](#lan) takes the nearby key in place of the discovery key, and there's always one: a nonce without its mark ends the connection.
 - TLS is the same as between own devices, but with the application protocol `bound-person/1`. So a connection between people can never be taken for one between own devices.
 - Each side checks that the other's TLS key belongs to an active device in the log it has for this person, or in the newer one that arrives. Until both notes are checked, nothing else is sent.
 - If the other side's key belongs to a device in the owner's own log, removed or not, the connection ends at once. Only a removed one would come as a person.
 - A note has keys in it, so a device sends its own only once the other's device is in that log. If it isn't there yet, the device sends just its owner's log, as `log_entries` without a note, and the note as soon as the other's log or note shows that the device belongs to them. Otherwise two new devices would wait for each other. If the log says that the device was removed, the connection ends at once.
 - If the owner doesn't want to be seen by people nearby, a device advertises only random tags, accepts no proofs of nearby keys, and doesn't look for people either.
+
+#### When to connect to people
+
+If everybody in an office has added everybody, connecting to each new name would take a number of connections that grows with the square of the people. So a device decides by how many different people it recognizes nearby. Its owner's own devices don't count, and always connect.
+
+- **For a file** that either side has for the other, a device connects at once, whatever follows here.
+- **With up to 8 people,** it connects to each new name. One connection serves both sides, so only the device whose own name is lower makes it. The other connects if it has heard nothing after 3 seconds, as it may not be recognized itself.
+- **With more,** it connects to each person once after it starts, and again when it has news: a change of the owner's log, or of the nearby keys it made. It does so with one person at a time, and closes the connection after 5 seconds without a file. It tries somebody who didn't answer again after a minute. Everybody whose tag it recognizes counts as nearby, although nothing was proven yet.
+- **A name is looked at once,** until its tags, the period or the list of people change. There can be hundreds of strangers' names.
+- **When iOS wakes the app** for a transfer, it doesn't look for anybody nearby.
+
+These rules can change without a new version of the protocol: devices with others work together with these.
 
 **Messages.** `log_entries`, `offer`, `accept`, `chunk`, `receipt` and `cancel` are as in [LAN](#lan). New:
 
