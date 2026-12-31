@@ -323,7 +323,7 @@ fn adding_again_leaves_one_with_new_keys() {
     meet(&mut ana, &mut sam, 200);
     let person = sam.log.id();
     ana.change(210, |people| people.rename(person, Some(name("Sammy")), 210, &mut rng()));
-    let before = ana.details(person).unwrap();
+    let (before, ana_before) = (ana.details(person).unwrap(), ana.clone());
     let mut world = World::new(sam, ana, false);
     world.now = 300;
     world.connect();
@@ -336,6 +336,8 @@ fn adding_again_leaves_one_with_new_keys() {
     assert_ne!(before.nearby.last(), after.nearby.last());
     assert_eq!(after.drops[0], before.drops[0], "the old one still works for a while");
     assert_eq!(world.owned[1].people().notes_sent(&person), 2);
+    let standing = |owned: &Owned| owned.people().everybody().get(&person).unwrap().standing.clone();
+    assert_eq!(standing(&world.owned[1]).content().time, standing(&ana_before).content().time, "they were never removed");
 }
 
 #[test]

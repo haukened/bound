@@ -571,7 +571,7 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
 - **Logs** are byte strings with their own encoding. There are two if the person's log has two histories, so that all of the owner's devices know. Nothing is then sent to that person or accepted from them. Of three or more, two are kept. There's none if it was too large for the list.
 
 - **Merging:** for each person, the standing with the higher number wins, and brings its details along. Otherwise, old details could return after somebody was removed and added again. With equal numbers, removed wins. Both added: the higher SHA-256 of the standing wins, and the details with the higher number do, then with the higher SHA-256. The own name is like the details. Each SHA-256 is over what was signed, followed by the signature.
-- **Logs are always merged** by their own rules, whichever standing wins, unless the person is removed. So a device that signs the list again with an older log can't undo a removal in it.
+- **Logs are always merged** by their own rules, whichever standing wins, unless the person is removed. So a device that signs the list again with an older log can't undo a removal in it. There's one exception. If the standings have different numbers and different times, the owner removed the person and added them again, which settled their history. From the older side, only logs that continue or overrule the newer side's then count. Whoever approves or adds somebody who's still in the list keeps the time.
 - The order of merging doesn't matter, with two exceptions. An entry of a log can be missing after the person was removed and added again, and with more than two histories another two can remain. Both end once the devices have merged each other's lists.
 - **Signatures** cover the following. Adding is signed with the admin key, everything else with the signing key. A device ignores parts signed by a device that is removed or has a limit. Without a standing there's no person, and without details they're null. The logs aren't covered, because they're merged separately and are signed themselves.
 
@@ -594,6 +594,8 @@ their nearby keys    = [[number, nearby key], ...]                    one or two
 Two v0.3 devices of one owner exchange the encrypted list on every connection, and again after every change. A device answers with its own list if that changed, so each knows which removals the other has heard of. Through a relay, a device replaces the whole block, and the relay refuses if somebody else did so meanwhile. Then the device merges and tries again.
 
 ### People nearby
+
+This extends a published method, the IETF draft [Privacy Extensions for DNS-SD](https://datatracker.ietf.org/doc/html/draft-ietf-dnssd-privacy-05). [Decision 0008](decisions/0008-recognizing-people-nearby.md#prior-work) says what's the same and what isn't.
 
 A device goes on advertising [one name](#lan), whose 8 random bytes also serve here. From v0.3 there's a TXT record. It has one to four entries with the keys `0` to `3`, and each holds 30 tags of 8 bytes. There are as few entries as the tags need, and always at least one, also for owners without people. Random bytes fill the rest, and the order is random. If there are more than 120 tags, those for confirmed keys come first and the last ones are left out.
 

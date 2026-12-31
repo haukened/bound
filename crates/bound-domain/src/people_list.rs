@@ -199,14 +199,20 @@ impl Person {
         let is_same_number = self.standing.number == other.standing.number;
         let rank = |standing: &SignedPart<Standing>| (!standing.content.added, standing.hash());
         if is_same_number && rank(&self.standing) < rank(&other.standing) {
-            self.standing = other.standing;
+            self.standing = other.standing.clone();
         }
         self.details = match (self.details.take(), other.details) {
             _ if !self.standing.content.added => None,
             (Some(mut ours), Some(theirs)) => {
                 // A log counts whoever passes it on. One that was signed again with an older copy
-                // must not undo a removal that's known here.
-                ours.log.merge(&theirs.log);
+                // must not undo a removal that's known here. But two histories must not come back after
+                // the owner removed and added the person, which gives the standing a new time. Approving
+                // or adding them again without that keeps the time, and settles nothing.
+                if is_same_number || self.standing.content.time == other.standing.content.time {
+                    ours.log.merge(&theirs.log);
+                } else {
+                    ours.log.merge_earlier(&theirs.log);
+                }
                 if is_same_number && ours.details.rank() < theirs.details.rank() {
                     ours.details = theirs.details;
                 }

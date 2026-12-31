@@ -213,8 +213,10 @@ impl Adding {
     /// or passcode.
     pub fn approve(&mut self, now: u64) -> Result<Vec<u8>, CannotAdd> {
         let State::Asking(other) = core::mem::replace(&mut self.state, State::Over) else { return Err(CannotAdd::Failed) };
-        let before = self.people.everybody().get(&other.id).map(|person| person.standing.number());
-        let part = self.people.keeper().adding(other.id, before, now)?;
+        let before = self.people.everybody().get(&other.id).map(|person| &person.standing);
+        // The time only changes after a removal. Merging tells by it that older histories are settled.
+        let since = before.filter(|standing| standing.content().added).map_or(now, |standing| standing.content().time);
+        let part = self.people.keeper().adding(other.id, before.map(SignedPart::number), since)?;
         let to_sign = part.signed_bytes().to_vec();
         self.state = State::Signing(other, part);
         Ok(to_sign)

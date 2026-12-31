@@ -80,6 +80,14 @@ impl Histories {
             self.0 = joined(core::mem::take(&mut self.0));
         }
     }
+
+    /// The same for what's from before the owner removed and added this person. That settled which history is
+    /// theirs, so only what continues or overrules it still counts.
+    pub(crate) fn merge_earlier(&mut self, other: &Self) {
+        let counts = |log: &&IdentityLog| self.0.is_empty() || self.0.iter().any(|ours| outranks(log, ours));
+        let counting = Self(other.0.iter().filter(counts).cloned().collect());
+        self.merge(&counting);
+    }
 }
 
 /// Drops every copy that another one continues or overrules.
