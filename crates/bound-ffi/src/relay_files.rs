@@ -64,8 +64,6 @@ pub(crate) struct Files {
     new_prekeys: Vec<NewPrekeys>,
     /// Whether the owner's relay takes files for any device. `None` until it has answered this process.
     pub knows_any: Option<bool>,
-    /// Files that somebody had before they were cancelled, as the app knows.
-    too_late: BTreeSet<TransferId>,
 }
 
 impl Files {
@@ -93,7 +91,6 @@ impl Files {
             over: None,
             new_prekeys: Vec::new(),
             knows_any: None,
-            too_late: BTreeSet::new(),
         }
     }
 
@@ -437,7 +434,7 @@ impl Running {
                 // The other device is getting it, or has it.
                 409 => {
                     let is_shared = |transfer: Transfer| transfer.other.has_several() && transfer.state == TransferState::Cancelled;
-                    let is_late = self.files.find(id)?.is_some_and(is_shared) && self.files.too_late.insert(id);
+                    let is_late = self.files.find(id)?.is_some_and(is_shared) && self.files.transfers.visits().told_late.insert(id);
                     let late = is_late.then(|| RelayStep::TooLate { transfer: id.0.into() });
                     return Ok(late.into_iter().chain([self.ask_status(id)]).collect());
                 }

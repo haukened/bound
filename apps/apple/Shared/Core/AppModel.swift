@@ -135,9 +135,11 @@ final class AppModel {
     private func reachOfAny(for file: TransferInfo) -> TransferInfo.Reach {
         guard case .ready(let identity) = stage, let rules = identity.devices().first(where: \.isThisDevice)?.rules else { return .away }
         guard rules.sends else { return .turnedOff }
-        let others = identity.receivers
+        // Another one that's near, or that uses the relay, doesn't help.
+        let others = identity.receivers.filter { file.openers.contains($0.id) }
+        guard !others.isEmpty else { return away }
         if others.contains(where: { nearby.devices.contains($0.id) && !nearby.tooOldForAny.contains($0.id) }) { return .nearby }
-        if relay.address != nil, !others.isEmpty, !rules.usesRelay || !others.contains(where: \.rules.usesRelay) { return .onlyNearby }
+        if relay.address != nil, !rules.usesRelay || !others.contains(where: \.rules.usesRelay) { return .onlyNearby }
         return reachThroughRelay(file)
     }
 

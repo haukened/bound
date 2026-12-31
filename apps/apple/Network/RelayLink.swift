@@ -356,6 +356,8 @@ final class RelayLink: RelayCarrier {
         if SystemUploads.shared.takeBackDelayed(from: mark) { return connect() }
         #endif
         (status, failures, notTaken, onlineSince) = (.online, 0, [:], .now)
+        // It may have been updated, and take what it didn't before.
+        moved(nil)
         #if os(iOS)
         sayHowToNotify()
         #endif
@@ -404,6 +406,8 @@ final class RelayLink: RelayCarrier {
         case .notTaken(let transfer, let refusal):
             log.notice("Not taken", .file(transfer), .state(refusal))
             notTaken[transfer] = refusal
+            // The list says so of files for any device.
+            moved(nil)
             askUsage()
         case .savePrekeys(let secrets): Task { await publish(secrets, on: connection) }
         case .ended(let problem): ended(problem)

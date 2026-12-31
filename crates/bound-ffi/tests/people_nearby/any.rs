@@ -395,7 +395,10 @@ fn a_cancelled_file_leaves_the_relay_unless_somebody_has_it() {
     let mut at_mac = Visit::home(&mac, &relay);
     at_mac.run_until(|step| matches!(step, RelayStep::Download { .. }));
     phone.transfers.cancel(id.clone()).unwrap();
-    assert!(sync(&phone, &relay).contains(&RelayStep::TooLate { transfer: id }));
+    let too_late = RelayStep::TooLate { transfer: id };
+    assert!(sync(&phone, &relay).contains(&too_late));
+    // Once is enough, however often it connects until then.
+    assert!(!sync(&phone, &relay).contains(&too_late));
     assert!(at_mac.run_for(usize::MAX));
     assert_eq!(mac.inbox().len(), 1);
     drop(at_mac);

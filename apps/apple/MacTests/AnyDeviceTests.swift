@@ -70,7 +70,7 @@ final class AnyDeviceTests: TwoDevicesTestCase {
         try await addTablet()
         var posted: [UNNotificationRequest] = []
         let notices = Notices(files: model.files, open: {}, isWindowOpen: { false }, post: { posted.append($0) })
-        model.files.refreshed = { notices.update(name: self.model.name) }
+        model.files.refreshed = { notices.update(name: self.model.nameInNotice) }
         await model.files.refresh()
         for name in ["One.pdf", "Two.pdf"] { _ = try phone.sendToAny(write(500_000, as: name), mediaType: "application/pdf") }
         try await wait(for: "both to ask") { self.model.files.waiting.count == 2 && self.tablet.files.count { $0.status == .waiting } == 2 }
@@ -84,6 +84,54 @@ final class AnyDeviceTests: TwoDevicesTestCase {
         XCTAssertEqual(Set(posted.map(\.content.title)), ["From My iPhone"])
     }
 
+    /// It says why nothing goes there, and goes on once the relay was updated.
+    func testAnOlderRelay() async throws {
+        guard let code = ProcessInfo.processInfo.environment["OLDER_RELAY_CODE"] else { throw XCTSkip("Run it with with-relay.sh.") }
+        let place = try XCTUnwrap(ProcessInfo.processInfo.environment["BOUND_TEST_RELAY"]), relay = try SlowRelay(to: place)
+        relay.turn(older: true)
+        setenv("BOUND_TEST_RELAY", relay.address, 1)
+        defer {
+            setenv("BOUND_TEST_RELAY", place, 1)
+            relay.stop()
+        }
+        try await addTablet()
+        try await phone.useRelay(code)
+        try await wait(for: "the news of the relay") { self.model.relay.status == .online }
+        try await wait(for: "the tablet to hear") { self.tablet.relayAddress != nil }
+        for device in [phone!, tablet!] { try device.useOnlyRelay() }
+        try await wait(for: "them to leave") { self.model.nearby.devices.isEmpty && self.tablet.isOnline }
+        XCTAssertEqual(model.relay.takesFilesForAny, false)
+        try await send(.chosen(write(1000, as: "Later.pdf")))
+        try await wait(for: "the reason") { self.model.status(of: self.sent("Later.pdf")) == "Not sent, update your relay" }
+        XCTAssertEqual(sent("Later.pdf").relayCopy, .nothing)
+
+        relay.turn(off: true)
+        relay.turn(older: false)
+        relay.turn(off: false)
+        try await wait(for: "all of it to be there") { self.sent("Later.pdf").isSent }
+        XCTAssertEqual(model.status(of: sent("Later.pdf")), "Sent")
+        try await wait(for: "the tablet to ask") { self.onTablet("Later.pdf")?.status == .waiting }
+    }
+
+    /// A device that's added after sending has no key for the file.
+    func testAnotherDeviceComesLater() async throws {
+        try await addTablet()
+        for device in [phone!, tablet!] { device.goAway() }
+        try await wait(for: "them to leave") { self.model.nearby.devices.isEmpty }
+        try await send(.chosen(write(1000, as: "Late.pdf")))
+        XCTAssertEqual(Set(sent("Late.pdf").openers), Set(identity.receivers.map(\.id)))
+        let new = try OtherDevice()
+        defer { new.stop() }
+        try await phone.addDevice(new, named: "New")
+        try new.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "the new one") { self.model.nearby.devices.count == 1 && self.identity.devices().count == 4 }
+        XCTAssertEqual(model.status(of: sent("Late.pdf")), "Not sent, no device nearby")
+        try tablet.meetOthers(makeLink: network.makeLink)
+        try await wait(for: "the tablet to ask") { self.onTablet("Late.pdf")?.status == .waiting }
+        XCTAssertEqual(model.status(of: sent("Late.pdf")), "Sending")
+        XCTAssertTrue(new.files.isEmpty)
+    }
+
     func testThroughTheRelay() async throws {
         guard let code = ProcessInfo.processInfo.environment["ANY_RELAY_CODE"] else { throw XCTSkip("Run it with with-relay.sh.") }
         try await addTablet()
@@ -93,6 +141,10 @@ final class AnyDeviceTests: TwoDevicesTestCase {
         for device in [phone!, tablet!] { try device.useOnlyRelay() }
         try await wait(for: "them to leave") { self.model.nearby.devices.isEmpty && self.phone.isOnline && self.tablet.isOnline }
         XCTAssertEqual(model.relay.takesFilesForAny, true)
+        var posted: [String] = []
+        let notices = Notices(files: model.files, open: {}, isWindowOpen: { false }, post: { posted.append($0.content.title) })
+        model.files.refreshed = { notices.update(name: self.model.nameInNotice) }
+        await model.files.refresh()
 
         try await send(.chosen(write(500_000, as: "One.pdf")))
         try await wait(for: "both to ask") { self.onPhone("One.pdf")?.status == .waiting && self.onTablet("One.pdf")?.status == .waiting }
@@ -102,6 +154,7 @@ final class AnyDeviceTests: TwoDevicesTestCase {
         try tablet.accept(onTablet("One.pdf")!)
         try await wait(for: "delivery") { self.sent("One.pdf").status == .delivered }
         XCTAssertEqual(model.name(of: sent("One.pdf")), "Tablet")
+        XCTAssertEqual(posted, ["Sent to any of your devices", "Delivered to Tablet"])
         try await wait(for: "the phone to hear") { self.onPhone("One.pdf")?.elsewhere?.state == .saved }
 
         _ = try phone.sendToAny(write(500_000, as: "Two.pdf"), mediaType: "application/pdf")

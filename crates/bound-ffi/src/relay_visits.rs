@@ -1,7 +1,7 @@
 //! Which other people's relays to contact, and when. Also what relays say of files that several devices can
 //! take.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{MutexGuard, PoisonError},
 };
 
@@ -45,6 +45,8 @@ pub(crate) struct Visits {
     /// Files that a device accepted directly, and whether another is getting them from the relay.
     asked: BTreeMap<TransferId, Option<bool>>,
     refusals: BTreeMap<TransferId, RelayRefusal>,
+    /// Files of which the owner has heard that it was too late to cancel them.
+    pub told_late: BTreeSet<TransferId>,
     /// The owner's relay that answered last, if it takes files for any device.
     knows_any: Option<String>,
     /// When each drop was tried last, whether the relay refused it, and how often it ever did.

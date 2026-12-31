@@ -133,6 +133,10 @@ pub struct TransferInfo {
     /// Whether it's for any of the owner's devices. Every one of them asks, and one takes it.
     #[uniffi(default = false)]
     pub is_for_any: bool,
+    /// While this device sends it to any other: those that can open it. One that was added later can't, and
+    /// neither can one that had left no keys here.
+    #[uniffi(default = [])]
+    pub openers: Vec<Vec<u8>>,
 }
 
 /// A file to send.
@@ -911,6 +915,8 @@ impl Transfers {
         let refusal = self.refusal(&transfer);
         let is_folder = is_folder(&transfer);
         let taken_by = self.taken_by(&transfer);
+        let is_to_any = transfer.direction == Direction::Sending && transfer.other.is_any() && transfer.state.needs_file();
+        let offer = is_to_any.then(|| self.offer(&transfer).ok().flatten()).flatten();
         let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state, at_relay, is_taken } = transfer;
         let is_sending = direction == Direction::Sending;
         let picture = Some(self.thumbnail(direction, id)).filter(|path| path.exists()).map(|path| path.to_string_lossy().into_owned());
@@ -946,6 +952,7 @@ impl Transfers {
             refusal,
             is_folder,
             is_for_any: other.is_any(),
+            openers: offer.map(|offer| offer.keys.iter().map(|key| key.device.0.into()).collect()).unwrap_or_default(),
         }
     }
 

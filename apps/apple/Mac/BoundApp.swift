@@ -22,7 +22,7 @@ struct BoundApp: App {
         FolderInbox.settleLeftovers()
         model.files.refreshed = { [weak notices, weak model] in
             guard let model, case .ready = model.stage else { return }
-            notices?.update(name: model.name)
+            notices?.update(name: model.nameInNotice)
         }
         let start = Date.now
         updates = Updates { [toSend] in
