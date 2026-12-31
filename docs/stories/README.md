@@ -80,7 +80,6 @@ The code for the stories of [v0.4.0](../plan.md#v040) is written, and tested aut
 | Finder and the iPhone's Files open a folder that an older version saved as a ZIP, also over 4 GB ([P19](../plan.md#v040-prototypes)) | E25-01 |
 | A file for any device on a locked iPhone, with "Save automatically" on and Bound closed. It's saved on the Mac, and the notification goes | E23-04, E23-05 |
 | Two pairs of devices with codes that begin the same, over Wi-Fi and over Bluetooth ([P21](../plan.md#v040-prototypes)) | E24-01, E24-02 |
-| The wait after five wrong codes, on an iPhone that was restarted | E24-03 |
 | Folders and any of my devices with VoiceOver | E25-03 |
 
 ## M1 (12 stories)
@@ -300,7 +299,7 @@ The stories below belong to [v0.3](../plan.md#v03).
 |---|---|---|---|
 | [E24-01](e24-typed-codes.md) | Show digits that nobody nearby uses | S | E1-10 |
 | [E24-02](e24-typed-codes.md) | Go on to the right device | M | E1-10, E1-11, P21 |
-| [E24-03](e24-typed-codes.md) | Count wrong codes together | S | E24-02 |
+| [E24-03](e24-typed-codes.md) | Pause after a wrong code | S | E24-02 |
 | [E25-01](e25-ready.md) | Keep older versions working | M | E22-05, E23-04, E24-02 |
 | [E25-02](e25-ready.md) | Say what's true | S | E22-05, E23-05, E24-03, E19-04 |
 | [E25-03](e25-ready.md) | Use the new screens with assistive technology | S | E22-05, E23-05, E24-03, E9-03 |

@@ -227,27 +227,18 @@ final class PeopleTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 60))
         app.buttons["Cancel"].tap()
 
-        // After five wrong answers, only the camera helps.
-        for _ in 0..<5 {
-            XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
-            app.buttons["Add a person"].tap()
-            let digits = try sam.showDigitsToPerson()
-            type(digits.dropLast() + (digits.last == "0" ? "1" : "0"))
-            XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
-            app.buttons["Start again"].tap()
-            app.buttons["Cancel"].tap()
-        }
-        app.terminate()
-        app.launch()
-        app.tabBars.buttons["People"].tap()
+        // After a wrong one, the next waits for a moment, also if Bound's sheet was closed.
+        XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
+        app.buttons["Add a person"].tap()
+        let wrong = try sam.showDigitsToPerson()
+        type(wrong.dropLast() + (wrong.last == "0" ? "1" : "0"))
+        XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
+        app.buttons["Start again"].tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
         app.buttons["Add a person"].tap()
         try type(sam.showDigitsToPerson())
-        XCTAssertTrue(app.staticTexts["Not added, too many wrong codes"].waitForExistence(timeout: 30))
-        XCTAssertTrue(app.staticTexts["Scan the code instead, or try again in an hour."].exists)
-        XCTAssertNil(sam.askedAbout)
-        capture("89-too-many")
-        app.buttons["Scan the code"].tap()
-        XCTAssertTrue(app.buttons["Enter code"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
     }
 
     func testCodesForDevicesAndPeopleAreNeverMixed() throws {

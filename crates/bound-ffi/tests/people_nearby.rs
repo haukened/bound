@@ -31,7 +31,7 @@ mod version {
         Pairing::show_digits(party, vec![], vec![]).unwrap()
     }
     pub fn typed(party: &PairingParty, digits: &str) -> Arc<Pairing> {
-        Pairing::typed(party, digits, Arc::new(Settings::default()), None).unwrap()
+        Pairing::typed(party, digits, None).unwrap()
     }
     pub fn send_to_any(
         transfers: &Transfers,

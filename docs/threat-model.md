@@ -33,7 +33,7 @@ Status: draft, not independently reviewed
 | QR interception | The QR code carries a fresh public key and a one-time secret; approval on the existing device; the secret changes every 5 seconds; a second device using the code stops both | E1-03 |
 | Pairing code sent by email or shown on a website | Connects only to nearby devices | E1-03 |
 | Code that asks for more than it says | Purpose is bound to the channel and shown before approval | E1-03 |
-| Guessing or overhearing a typed code | CPace; one attempt per code. From v0.4, five wrong answers an hour, however many codes there were | E1-10, E24-03 |
+| Guessing or overhearing a typed code | CPace; one attempt per code. From v0.4, 10 seconds between wrong answers | E1-10, E24-03 |
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code | E1-03, E1-10, E1-11 |
 | Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
 | Somebody else deletes the identity at a relay | Only the admin key can sign it, for one relay and once, and only on a device without limits | E14-08 |

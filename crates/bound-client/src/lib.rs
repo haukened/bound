@@ -33,7 +33,6 @@ pub mod store_tests;
 mod sync;
 mod transfer;
 mod typed_code;
-mod wrong_codes;
 
 pub use adding::{Adding, AddingStep, CannotAdd, NewPerson, check_person, prove_to_person};
 pub use bound_wire::{
@@ -82,4 +81,3 @@ pub use store::{
 pub use sync::{LogSync, SyncStep, Synced};
 pub use transfer::{FileKey, Payload, manifest_to_sign, open_manifest, open_person_manifest, seal_manifest, sealed_manifest_bytes};
 pub use typed_code::{AfterProof, AfterShare, ShownDigits, TypedAttempt, WrongCode};
-pub use wrong_codes::{Moment, WrongCodes};

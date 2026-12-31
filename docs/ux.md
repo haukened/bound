@@ -217,10 +217,9 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Situation | Text | Action |
 |---|---|---|
 | Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
-| Wrong code typed | [Full-screen warning](#codes-that-are-wrong-or-used-twice) | **Start again** |
+| Wrong code typed | [Full-screen warning](#codes-that-are-wrong-or-used-twice). The next typed code is tried 10 seconds later at the earliest, and until then it says "Connecting" | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
 | Digits typed, others answered, and none gave an answer that could be checked | Not added, another device answered, then "Show a new code, or scan it instead." On a Mac: "Show a new code, or a QR code on this Mac." | **Start again** |
-| Five wrong answers to typed codes within an hour | Not added, too many wrong codes, then "Scan the code instead, or try again in an hour." On a Mac: "Show a QR code instead, or try again in an hour." | **Scan the code**, on a Mac **Show a QR code** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
 | Clock is wrong, here or on the relay | Not added, clock is wrong, then "Check the date and time on this iPhone." | |

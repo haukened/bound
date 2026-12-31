@@ -516,7 +516,6 @@ fn typed_codes_work_with_an_old_version_on_either_side() {
 /// the right one has an odd number, and one to the other an even number.
 struct Typing {
     app: App,
-    settings: Arc<Settings>,
     right: Side,
     other: Side,
     digits: String,
@@ -534,14 +533,13 @@ impl Typing {
         let begins = other.say("digits")[..2].to_owned();
         let digits = std::iter::repeat_with(|| right.say("digits")).find(|digits| digits.starts_with(&begins)).unwrap();
         let app = person(test, 1, "Ana");
-        let mut new =
-            Self { app, settings: Arc::default(), right, other, digits, shares: Default::default(), lost: [false; 2], ending: None, _folder: folder };
+        let mut new = Self { app, right, other, digits, shares: Default::default(), lost: [false; 2], ending: None, _folder: folder };
         new.start(None);
         new
     }
     fn start(&mut self, before: Option<Arc<Pairing>>) {
         let party = PairingParty::existing(self.app.identity()).unwrap();
-        self.app.pairing = Some(Pairing::typed(&party, &self.digits, self.settings.clone(), before).unwrap());
+        self.app.pairing = Some(Pairing::typed(&party, &self.digits, before).unwrap());
     }
     fn side(&mut self, connection: u64) -> (usize, &mut Side) {
         if connection % 2 == 1 { (0, &mut self.right) } else { (1, &mut self.other) }
@@ -586,7 +584,6 @@ impl Typing {
     fn assert_added(&mut self) {
         assert!(self.app.finished);
         assert_eq!((self.app.identity().devices().len(), self.right.say("devices")), (2, "2".into()));
-        assert!(self.settings.kept().is_empty());
     }
 }
 
@@ -630,7 +627,6 @@ fn typed_again_the_code_tries_the_other_device_first() {
     typing.open(2);
     typing.wait_a_turn();
     assert_eq!(typing.ending, Some(PairingEnding::WrongCodeOthersNear));
-    assert_eq!(typing.settings.kept().len(), 32);
 
     for side in [&mut typing.right, &mut typing.other] {
         side.act("unpair");

@@ -130,7 +130,6 @@ final class PeopleTests: TwoDevicesTestCase {
         try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
         XCTAssertNil(eve.askedAbout)
         XCTAssertNil(eve.ending)
-        XCTAssertEqual(WrongCodes().kept(), Data(), "a right answer")
         model.stopPairing()
 
         // An answer that's wrong ends it. The next time, the other comes first.
@@ -143,7 +142,6 @@ final class PeopleTests: TwoDevicesTestCase {
         pairing.typed(again)
         try await wait(for: "the warning") { self.pairing.stage == .warning(.wrongCodeOthersNear) }
         XCTAssertEqual(eve.ending, .wrongCode)
-        XCTAssertEqual(WrongCodes().kept().count, 32)
         try await take("79-others-near", adding)
         sam.isSilent = false
         pairing.start(pairing.entry)
@@ -152,44 +150,42 @@ final class PeopleTests: TwoDevicesTestCase {
         XCTAssertEqual(names, [])
     }
 
-    func testFiveWrongCodesLeaveOnlyTheQRCode() async throws {
+    func testAPauseAfterAWrongCode() async throws {
         let sam = try OtherDevice(person: "Sam", makePairingLink: table.makeLink)
         defer { sam.stop() }
         try await startAdding(.type)
-        for _ in 0..<5 {
+        // However often it was wrong, a right one still works.
+        var last = ContinuousClock.now - .seconds(10)
+        for _ in 0..<6 {
             let digits = try sam.showDigitsToPerson()
             pairing.start(.type)
             pairing.typed(digits.dropLast() + (digits.last == "0" ? "1" : "0"))
             try await wait(for: "the warning") { self.pairing.stage == .warning(.wrongCode) }
+            XCTAssertGreaterThan(ContinuousClock.now - last, .seconds(9.5))
+            last = .now
         }
-        // A right one doesn't help now, not even after Bound was closed.
-        try await restart()
-        model.addPerson()
-        pairing.start(.type)
-        pairing.typed(try sam.showDigitsToPerson())
-        try await wait(for: "the end") { self.pairing.stage == .ended(.tooManyWrongCodes) }
-        XCTAssertNil(sam.askedAbout)
-        try await take("79-too-many", adding)
 
+        // Closing doesn't end the pause, and a scan doesn't wait for it.
+        model.stopPairing()
+        model.addPerson()
         pairing.start(.showCode)
         try await wait(for: "the code") { self.pairing.code != nil }
         try sam.scan(pairing.code!.text)
         try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
+        XCTAssertLessThan(ContinuousClock.now - last, .seconds(9))
         model.stopPairing()
 
-        // An hour later. The count says how long after the restart it was, and nobody can wait for that here.
-        var count = WrongCodes().kept()
-        for start in stride(from: count.startIndex, to: count.endIndex, by: 32) {
-            var uptime = count[start + 16..<start + 24].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-            try XCTSkipIf(uptime < 3700, "This Mac just started.")
-            uptime -= 3600
-            count.replaceSubrange(start + 16..<start + 24, with: (0..<8).map { UInt8(truncatingIfNeeded: uptime >> (56 - 8 * $0)) })
-        }
-        WrongCodes().keep(count: count)
+        // Leaving during the pause leaves nothing behind.
         model.addPerson()
         pairing.start(.type)
-        pairing.typed(try sam.showDigitsToPerson())
+        let digits = try sam.showDigitsToPerson()
+        pairing.typed(digits)
+        try await wait(for: "the pause") { self.pairing.stage == .connecting }
+        XCTAssertNil(sam.askedAbout)
+        pairing.start(.type)
+        pairing.typed(digits)
         try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
+        XCTAssertGreaterThan(ContinuousClock.now - last, .seconds(9.5))
     }
 
     func testDigitsBeginUnlikeOthersNearby() async throws {
@@ -205,12 +201,6 @@ final class PeopleTests: TwoDevicesTestCase {
             try await wait(for: "the digits") { self.pairing.digits != nil }
             XCTAssertTrue(["98", "99"].contains(pairing.digits!.prefix(2)), pairing.digits!)
         }
-    }
-
-    func testARestartIsTold() {
-        XCTAssertFalse(restartMark.isEmpty)
-        XCTAssertEqual(WrongCodes().uptime().restart, restartMark)
-        XCTAssertGreaterThanOrEqual(Double(WrongCodes().uptime().seconds) + 1, ProcessInfo.processInfo.systemUptime)
     }
 
     func testBothDevicesHaveTheSamePeople() async throws {

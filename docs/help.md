@@ -36,11 +36,9 @@ It's never saved by itself, also with **Save automatically** on. For that, send 
 
 Update your relay first, and then your devices. With an older relay, such files only go to a device nearby, and a device with an older version doesn't show them. They appear once it's updated, if they still wait.
 
-## Not added, too many wrong codes
+## Not added, another device answered
 
-After five wrong answers to typed codes within an hour, Bound takes no more of them for a while, so that nobody can go on guessing. Scan the code instead, or wait an hour.
-
-**Not added, another device answered** means that somebody else nearby is adding a device too, and none of the devices that answered had your code. Show a new code, or scan it.
+It means that somebody else nearby is adding a device too, and none of the devices that answered had your code. Show a new code, or scan it.
 
 ## Someone else used this code
 
@@ -52,7 +50,7 @@ Only approve a new device while it says it's waiting for you.
 
 A code works for one thing only. **Add a device** in **You** is for your own iPhones and Macs, which then share everything. **Add a person** in **People** is for somebody else. The two of you can send each other files, but neither sees the other's devices or files.
 
-If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**.
+If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**. After a wrong code, the next one takes a few seconds longer, so that nobody nearby can guess quickly.
 
 ## Sending to people is experimental
 

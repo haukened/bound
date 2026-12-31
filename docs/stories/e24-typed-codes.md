@@ -25,14 +25,13 @@ M16 · Size M · Depends on: E1-10, E1-11, P21 · Spec: [typed codes](../protoco
 - Given a v0.3 device shows the code, then all of this works with it.
 - Given 1,000 random orders of answers, silences and lost connections, then a device is only added after a right answer, and at most one answer was checked each time.
 
-## E24-03 Count wrong codes together
-**As a** user **I want** a limit on wrong codes over time **so that** trying again and again doesn't give anybody more guesses.
+## E24-03 Pause after a wrong code
+**As a** user **I want** a short pause after a wrong code **so that** nobody nearby can guess quickly, and I'm never locked out.
 
 M16 · Size S · Depends on: E24-02 · Spec: [typed codes](../protocol.md#with-a-typed-code)
 
-- Given five wrong answers within an hour on the device where codes are typed, then it takes no typed code until the first is an hour old, and says so. A QR code still works.
-- Given Bound is closed or the device restarted in between, then the count stays.
-- Given the clock is changed meanwhile, then nobody has to wait longer than an hour.
-- Given a device was added with a right code, then the count starts again.
-- Given silence from a device, then it doesn't count, because nothing was checked.
-- Given VoiceOver, then the message is read out when it appears.
+- Given a wrong answer on the device where codes are typed, then the next typed code is tried 10 seconds after it at the earliest. I can type it meanwhile.
+- Given I close the screen and open it again, then the pause still ends at the same time.
+- Given a QR code, then it doesn't wait.
+- Given any number of wrong codes, then a right one still works.
+- Given silence from a device, then there's no pause, because nothing was checked.

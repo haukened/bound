@@ -59,6 +59,9 @@ final class PairingModel {
     private var port: UInt16?
     private var isListening = false
     private var isSaving = false
+    /// After a wrong typed code, the next is only tried 10 seconds later, also if "Add a device" was closed
+    /// meanwhile. So nobody nearby gets many guesses.
+    private static var nextTry = ContinuousClock.now
 
     /// `finished` gets the person, if it was one.
     init(
@@ -125,8 +128,12 @@ final class PairingModel {
         Task {
             await preparing?.value
             guard stage == .code, entry == .type, let party else { return }
+            stage = .connecting
+            try? await Task.sleep(until: Self.nextTry)
+            // Nobody left or started again meanwhile.
+            guard self.party === party else { return }
             _ = use {
-                let pairing = try Pairing.typed(party: party, digits: digits, count: WrongCodes(), before: lastTyped)
+                let pairing = try Pairing.typed(party: party, digits: digits, before: lastTyped)
                 lastTyped = pairing
                 return pairing
             }
@@ -168,9 +175,6 @@ final class PairingModel {
             stage = .problem(.init(title: "Not added, both already set up", detail: nil))
         } catch CodeError.NeitherSetUp {
             stage = .problem(.init(title: "Not added, neither is set up", detail: "Choose Set up on one of them first."))
-        } catch CodeError.TooManyWrongCodes {
-            log.notice("Too many wrong codes")
-            stage = .ended(.tooManyWrongCodes)
         } catch {
             stage = .problem(.init(title: "Not added, code damaged", detail: nil))
         }
@@ -265,6 +269,7 @@ final class PairingModel {
                 finish()
             case .ended(let ending):
                 log.notice("Ended", .state(ending))
+                if entry == .type, ending == .wrongCode || ending == .wrongCodeOthersNear { Self.nextTry = .now + .seconds(10) }
                 switch ending {
                 case .codeUsedTwice: warn(.codeUsedTwice)
                 case .wrongCode: warn(.wrongCode)

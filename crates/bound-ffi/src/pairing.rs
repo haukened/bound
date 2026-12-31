@@ -6,8 +6,8 @@ use std::{
 };
 
 use bound_client::{
-    Adding, Carrier, Ending, Keeper, Moment, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, WrongCodes, read_device_code,
-    read_person_code, read_relay_code,
+    Adding, Carrier, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code,
+    read_relay_code,
 };
 use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
 
@@ -30,8 +30,6 @@ pub enum CodeError {
     BothSetUp,
     /// Neither device is set up, so there's nothing to join.
     NeitherSetUp,
-    /// There were five wrong typed codes within an hour. Until the first is an hour old, only QR codes work.
-    TooManyWrongCodes,
 }
 
 impl std::fmt::Display for CodeError {
@@ -110,13 +108,12 @@ pub enum PairingEnding {
     Cancelled,
     /// The other device's user said no.
     Declined,
-    /// The typed code was wrong, or two devices tried it.
+    /// The typed code was wrong, or two devices tried it. Whoever typed it waits 10 seconds before `typed`
+    /// is called again, and so after `WrongCodeOthersNear`.
     WrongCode,
     /// The answer to the typed code was wrong, but another device nearby showed a code that begins the
     /// same: "Another device nearby answered. Type the code again." Give this session to `typed` then.
     WrongCodeOthersNear,
-    /// As `CodeError::TooManyWrongCodes`, if another session used up the last one meanwhile.
-    TooManyWrongCodes,
     /// A second device knew the code. Show the full-screen warning.
     CodeUsedTwice,
     /// Five minutes passed.
@@ -153,32 +150,6 @@ pub struct AttachedNetwork {
     pub ip: String,
     /// How many leading bits all its addresses share.
     pub prefix: u8,
-}
-
-/// How long ago this device last started.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct Uptime {
-    /// Another text after each restart, such as Apple's `kern.bootsessionuuid`.
-    pub restart: String,
-    /// How many seconds ago it was, with those that the device slept (Apple's `CLOCK_MONOTONIC_RAW`).
-    pub seconds: u64,
-}
-
-/// Keeps count of wrong typed codes in the app's settings. A device that isn't set up yet has no other
-/// place. The app only carries this. It mustn't call Bound from here.
-#[uniffi::export(with_foreign)]
-pub trait WrongCodeCount: Send + Sync {
-    /// What `keep` got last, also before a restart. Empty if there was nothing.
-    fn kept(&self) -> Vec<u8>;
-    /// Keeps this instead.
-    fn keep(&self, count: Vec<u8>);
-    /// The time that setting the clock doesn't change.
-    fn uptime(&self) -> Uptime;
-}
-
-fn moment(count: &dyn WrongCodeCount) -> Moment {
-    let uptime = count.uptime();
-    Moment::new(&uptime.restart, uptime.seconds, unix_now())
 }
 
 /// What this device brings to a pairing session.
@@ -251,7 +222,7 @@ impl PairingParty {
             PartyData::New { .. } => (None, None),
             PartyData::Person(_, keeper) => (None, Some(keeper.clone())),
         };
-        Arc::new(Pairing(Mutex::new(Running { session, code, count: None, started, before, keeper, to_save: None, added: None })))
+        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, keeper, to_save: None, added: None })))
     }
 }
 
@@ -263,8 +234,6 @@ struct Running {
     session: PairingSession,
     /// The scanned code.
     code: Option<Invitation>,
-    /// Only for a typed code.
-    count: Option<Arc<dyn WrongCodeCount>>,
     started: Instant,
     /// The log this device had saved when the session started.
     before: Option<IdentityLog>,
@@ -328,18 +297,13 @@ impl Pairing {
     /// Bluetooth, and again after a connection closes. `before` is the last session with typed digits, if
     /// there was one. If they're the same digits, a device that wasn't checked then comes first.
     #[uniffi::constructor]
-    pub fn typed(party: &PairingParty, digits: &str, count: Arc<dyn WrongCodeCount>, before: Option<Arc<Pairing>>) -> Result<Arc<Self>, CodeError> {
+    pub fn typed(party: &PairingParty, digits: &str, before: Option<Arc<Pairing>>) -> Result<Arc<Self>, CodeError> {
         let code = TypedCode::parse(digits).ok_or(CodeError::Damaged)?;
-        if !WrongCodes::from_bytes(&count.kept()).may_type(&moment(&*count)) {
-            return Err(CodeError::TooManyWrongCodes);
-        }
         let session = match before {
             Some(before) => PairingSession::typed_again(party.party(), code, &mut before.lock().session, Duration::ZERO),
             None => PairingSession::typed(party.party(), code, Duration::ZERO),
         };
-        let pairing = party.start(session, None, Instant::now());
-        pairing.lock().count = Some(count);
-        Ok(pairing)
+        Ok(party.start(session, None, Instant::now()))
     }
 
     /// The text for the QR code now, or `None` if there's nothing to show. It changes every five
@@ -431,10 +395,6 @@ impl Pairing {
             }
             _ => return Err(BoundError::Finished),
         }
-        // A right code, so the count starts again.
-        if let Some(count) = &running.count {
-            count.keep(Vec::new());
-        }
         let steps = running.session.saved();
         Ok(running.translate(steps))
     }
@@ -483,23 +443,6 @@ impl Running {
         self.started.elapsed()
     }
 
-    /// Counts the answer as wrong before it looks, so that no crash gives anybody a guess that
-    /// wasn't counted.
-    fn check_answer(&mut self) -> Vec<Step> {
-        let Some(count) = &self.count else { return self.session.refuse_answer() };
-        let mut wrong = WrongCodes::from_bytes(&count.kept());
-        if !wrong.count(moment(&**count)) {
-            return self.session.refuse_answer();
-        }
-        count.keep(wrong.to_bytes());
-        let steps = self.session.check_answer();
-        if self.session.has_joined() {
-            wrong.take_back();
-            count.keep(wrong.to_bytes());
-        }
-        steps
-    }
-
     fn translate(&mut self, steps: Vec<Step>) -> Vec<PairingStep> {
         steps.into_iter().flat_map(|step| self.translate_one(step)).collect()
     }
@@ -507,7 +450,7 @@ impl Running {
     fn translate_one(&mut self, step: Step) -> Vec<PairingStep> {
         vec![match step {
             Step::CheckAnswer => {
-                let steps = self.check_answer();
+                let steps = self.session.check_answer();
                 return self.translate(steps);
             }
             Step::Send(connection, bytes) => PairingStep::Send { connection, bytes },
@@ -538,7 +481,6 @@ impl Running {
                     Ending::Declined => PairingEnding::Declined,
                     Ending::WrongCode => PairingEnding::WrongCode,
                     Ending::WrongCodeOthersNear => PairingEnding::WrongCodeOthersNear,
-                    Ending::TooManyWrongCodes => PairingEnding::TooManyWrongCodes,
                     Ending::CodeUsedTwice => PairingEnding::CodeUsedTwice,
                     Ending::Expired => PairingEnding::Expired,
                     Ending::AnotherAnswered => PairingEnding::AnotherAnswered,

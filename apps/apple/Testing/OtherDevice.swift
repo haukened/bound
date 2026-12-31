@@ -90,7 +90,7 @@ final class OtherDevice {
     func codeForDevice() throws -> String { try Pairing.showCode(party: .existing(identity: identity!)).codeText(addresses: [])! }
 
     /// Uses the digits or the QR code that the app shows for adding a person.
-    func type(_ digits: String) throws { try find(with: Pairing.typed(party: person(), digits: digits, count: Count(), before: nil)) }
+    func type(_ digits: String) throws { try find(with: Pairing.typed(party: person(), digits: digits, before: nil)) }
     func scan(_ text: String) throws { try find(with: Pairing.scanned(party: person(), text: text)) }
 
     /// Answers the question it was asked, after waiting.
@@ -179,13 +179,13 @@ final class OtherDevice {
     /// Adds whoever uses the app. `sign` and `save` do that device's part.
     func add(_ other: PairingParty, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: person())
-        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!, count: Count(), before: nil), sign: sign, save: save)
+        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!, before: nil), sign: sign, save: save)
     }
 
     /// Adds a new device without a network in between. `sign` and `save` do that device's part.
     func add(_ keys: DeviceKeys, named name: String, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: PairingParty.existing(identity: identity!))
-        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!, count: Count(), before: nil), sign: sign, save: save)
+        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!, before: nil), sign: sign, save: save)
     }
 
     private func connect(_ mine: Pairing, with theirs: Pairing, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
@@ -489,13 +489,6 @@ private final class Signer: DeviceSigner {
     let key: P256.Signing.PrivateKey
     init(key: P256.Signing.PrivateKey) { self.key = key }
     func sign(message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
-}
-
-/// No test has this device type a wrong code.
-private final class Count: WrongCodeCount {
-    func kept() -> Data { Data() }
-    func keep(count: Data) {}
-    func uptime() -> Uptime { Uptime(restart: "", seconds: 0) }
 }
 
 private final class Patient: SealingProgress {
