@@ -169,6 +169,7 @@ fn transfers_match() {
         ));
     }
     cases.extend(person_cases(&small));
+    cases.extend(any_cases(&small));
     check_vectors("transfer", &cases);
 }
 
@@ -282,6 +283,110 @@ fn person_cases(own: &Sent) -> Vec<String> {
     cases.push(format!(
         "    {{\"name\": \"{name}\", \"valid\": false, {refused}, \"sender_signing_key\": \"{}\",\n     \"offer\": \"{}\"}}",
         hex(public(PHONE).as_bytes()),
+        hex(&encoded)
+    ));
+    cases
+}
+
+const TABLET: u8 = 7;
+fn log_of_three() -> IdentityLog {
+    let mut log = log();
+    common::add_device(&mut log, PHONE, TABLET);
+    log
+}
+
+fn send_to_any(signed_by: u8) -> (Offer, Vec<u8>) {
+    let file = FileInfo { name: "Ünï.HEIC".into(), media_type: "image/heic".into(), size: 5, thumbnail: Some(vec![0xff, 0xd8, 0xff]) };
+    let prekeys = [MAC, TABLET].map(|device| (id(device), PREKEY.public().unwrap())).into();
+    let mut sealing = Sealing::for_any(&log_of_three(), id(PHONE), &prekeys, file, NOW + 7 * 86400, &mut Counting(120)).unwrap();
+    let chunk = sealing.seal(&[0, 1, 2, 3, 4]).unwrap();
+    let signature = sign(signed_by, &sealing.to_sign().unwrap());
+    (sealing.finish(&signature).unwrap(), chunk)
+}
+
+/// Receives like one of the owner's devices, where only a file for any of them belongs.
+fn receive_as_any(offer: &[u8], device: u8) -> Result<Manifest, String> {
+    let offer = decode_offer_for_any(offer).map_err(|why| format!("\"refused_at\": \"offer\", \"reason\": \"{why:?}\""))?;
+    open_as(&offer, device)
+}
+
+fn open_as(offer: &Offer, device: u8) -> Result<Manifest, String> {
+    let at = |step: &str| format!("\"refused_at\": \"{step}\"");
+    let inner = open_outer_by(offer, device).ok_or(at("wrapped key"))?;
+    unwrap_key(&inner, &offer.preamble, &PREKEY).map_err(|_| at("wrapped key"))?;
+    Ok(Opened::new(&log_of_three(), offer, &inner, &PREKEY).map_err(|_| at("manifest"))?.manifest)
+}
+
+fn any_cases(own: &Sent) -> Vec<String> {
+    let (offer, chunk) = send_to_any(PHONE);
+    let encoded = encode_offer(&offer);
+    let keys = |device: u8| {
+        format!(
+            "\"sender_signing_key\": \"{}\",\n     \"agreement_private_key\": \"{}\", \"prekey_private_key\": \"{}\"",
+            hex(public(PHONE).as_bytes()),
+            hex(&[device + 1; 32]),
+            hex(&PREKEY.0)
+        )
+    };
+    let mut cases = vec![];
+    let mut key = FileKey([0; 32]);
+    for (name, device) in [("for any device, on the first", MAC), ("for any device, on the second", TABLET)] {
+        let manifest = receive_as_any(&encoded, device).unwrap();
+        let (sealed, inner) = (wrapped_for(&offer, id(device)).unwrap().1, open_outer_by(&offer, device).unwrap());
+        key = unwrap_key(&inner, &offer.preamble, &PREKEY).unwrap();
+        cases.push(format!(
+            "    {{\"name\": \"{name}\", \"valid\": true, {},\n     \"file_name\": \"{}\", \"media_type\": \"{}\", \"size\": {}, \"file_hash\": \"{}\", \"thumbnail\": \"{}\",\n     \"preamble\": \"{}\",\n     \"wrapped_key\": \"{}\",\n     \"inner\": \"{}\", \"file_key\": \"{}\",\n     \"chunk_hashes\": [\"{}\"],\n     \"payload\": \"{}\",\n     \"offer\": \"{}\"}}",
+            keys(device),
+            manifest.name,
+            manifest.media_type,
+            manifest.size,
+            hex(&manifest.hash),
+            hex(manifest.thumbnail.as_ref().unwrap()),
+            hex(&encode_preamble(&offer.preamble)),
+            hex(sealed),
+            hex(&inner),
+            hex(&key.0),
+            hex(&sha256(&chunk)),
+            hex(&chunk),
+            hex(&encoded)
+        ));
+    }
+
+    // Each device that may open it knows the file key, and can lock it again. What it can't do is sign.
+    let relabelled = |sender: Sender| {
+        let mut other = offer.clone();
+        other.preamble.sender = sender;
+        for one in &mut other.keys {
+            let agreement_key = public(if one.device == id(MAC) { MAC + 1 } else { TABLET + 1 });
+            *one = wrap_key(&key, &other.preamble, one.device, &agreement_key, &PREKEY.public().unwrap(), &mut Counting(120)).unwrap();
+        }
+        other
+    };
+    let (for_person, as_own) = (encode_offer(&send_to_ana(&log(), PHONE, DROP, PHONE).offer), relabelled(id(PHONE).into()));
+    for (name, offer) in [
+        ("for any device, but for one", encode_offer(&own.offer)),
+        ("for any device, but for a person", for_person),
+        ("for any device, newer version", common::changed(&encoded, 4, 3, 4)),
+        ("for any device, signed by another device", encode_offer(&send_to_any(MAC).0)),
+        ("for any device, sent by another device than the one that signed", encode_offer(&relabelled(Sender::ForAny(id(TABLET))))),
+    ] {
+        let refused = receive_as_any(&offer, MAC).expect_err(name);
+        cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", keys(MAC), hex(&offer)));
+    }
+    // And the other way round: neither as it is, nor with its version changed.
+    let name = "for one device, but for any";
+    let refused = receive(&encoded, &[], &[]).expect_err(name);
+    cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", keys(MAC), hex(&encoded)));
+    let name = "for one device, but signed for any";
+    let refused = open_as(&as_own, MAC).expect_err(name);
+    let as_own = encode_offer(&as_own);
+    assert!(decode_offer(&as_own).is_ok());
+    cases.push(format!("    {{\"name\": \"{name}\", \"valid\": false, {refused}, {},\n     \"offer\": \"{}\"}}", keys(MAC), hex(&as_own)));
+    let name = "for a person, but for any device";
+    let refused = receive_as_ana(&encoded, &log()).expect_err(name);
+    cases.push(format!(
+        "    {{\"name\": \"{name}\", \"valid\": false, {refused}, \"recipient\": \"{}\",\n     \"offer\": \"{}\"}}",
+        hex(&ana().id().0),
         hex(&encoded)
     ));
     cases

@@ -187,7 +187,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let is_active = |identity, device| Ok(self.store.log(identity)?.is_some_and(|log| log.active(&device).is_some()));
         if let Ok((part, _)) = decode_upload_part(header).or_else(|_| decode_person_part(header)) {
             return match part.preamble.sender {
-                Sender::Device(device) => is_active(part.preamble.recipient, device),
+                Sender::Device(device) | Sender::ForAny(device) => is_active(part.preamble.recipient, device),
                 Sender::Drop(drop) => Ok(self.open_drop(drop).is_ok()),
             };
         }

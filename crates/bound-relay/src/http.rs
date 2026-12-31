@@ -700,7 +700,7 @@ async fn take(app: &App, ticket: &PartTicket, arrives: impl Fn() -> Result<Arriv
     let most = app.config.max_concurrent.div_ceil(2);
     let (_own, _person, _people);
     match ticket.sender {
-        Sender::Device(_) => _own = app.uploads_each.enter(ticket.identity, most).ok_or_else(too_many)?,
+        Sender::Device(_) | Sender::ForAny(_) => _own = app.uploads_each.enter(ticket.identity, most).ok_or_else(too_many)?,
         Sender::Drop(drop) => {
             _person = app.uploads_by_each.enter(drop, most.div_ceil(2)).ok_or_else(too_many)?;
             _people = app.uploads_by_people.try_acquire().map_err(|_| too_many())?;

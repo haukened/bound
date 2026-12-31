@@ -35,11 +35,13 @@ pub enum CannotSend {
     NotAllowed,
     /// The file's name is too long, or its thumbnail too large.
     Unsuitable,
-    /// None of the other person's devices has left a prekey for this one. The file waits for a note.
+    /// None of the devices that it's for has left a prekey for this one. A file for a person waits for
+    /// a note.
     NoPrekeys,
 }
 
-/// Encrypts one file for one device or for another person's, chunk by chunk.
+/// Encrypts one file for one device, for any of the owner's others or for another person's, chunk by
+/// chunk.
 pub struct Sealing {
     key: FileKey,
     offer: Offer,
@@ -65,6 +67,26 @@ impl Sealing {
     ) -> Result<Self, CannotSend> {
         let other = may_transfer(log, me, to).ok_or(CannotSend::NotAllowed)?;
         Self::start((me.into(), None), log.id(), &[(to, other, prekey)], file, expires_at, rng)
+    }
+
+    /// Starts a transfer from this device to all of the owner's others that may receive and have left a
+    /// prekey. One of them will take it.
+    pub fn for_any(
+        log: &IdentityLog,
+        me: DeviceId,
+        prekeys: &BTreeMap<DeviceId, Prekey>,
+        file: FileInfo,
+        expires_at: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Self, CannotSend> {
+        if any_receivers(log, me).next().is_none() {
+            return Err(CannotSend::NotAllowed);
+        }
+        let to: Vec<_> = prekeys.iter().filter_map(|(id, prekey)| Some((*id, may_transfer(log, me, *id)?, prekey))).collect();
+        if to.is_empty() {
+            return Err(CannotSend::NoPrekeys);
+        }
+        Self::start((Sender::ForAny(me), None), log.id(), &to, file, expires_at, rng)
     }
 
     /// Starts a transfer from this device to all of another person's devices that may receive and
@@ -174,6 +196,12 @@ impl Sealing {
         self.offer.manifest = seal_by(&self.key, &self.manifest, self.by.as_ref(), signature)?;
         Ok(self.offer)
     }
+}
+
+/// The devices that a file from this one to any of the owner's can be for, as far as the policies go.
+/// It's worth offering the choice once there are two.
+pub fn any_receivers(log: &IdentityLog, me: DeviceId) -> impl Iterator<Item = DeviceId> {
+    log.devices().map(|(id, _)| *id).filter(move |id| may_transfer(log, me, *id).is_some())
 }
 
 /// The receiver's agreement key, if both devices belong to the owner and the policy lets one send

@@ -6,7 +6,7 @@ use minicbor::Decoder;
 
 use crate::{
     cbor::{Malformed, encode, exact, expect_array},
-    transfer::{decode_person_preamble, decode_preamble, decode_wrapped_keys, encode_preamble, encode_wrapped_keys},
+    transfer::{decode_person_preamble, decode_preamble, decode_preamble_for_any, decode_wrapped_keys, encode_preamble, encode_wrapped_keys},
 };
 
 const VERSION: u8 = 1;
@@ -27,7 +27,7 @@ pub fn encode_offer(offer: &Offer) -> Vec<u8> {
     encode(|e| e.array(3)?.bytes(&encode_preamble(&offer.preamble))?.bytes(&encode_wrapped_keys(&offer.keys))?.bytes(&offer.manifest)?.ok())
 }
 
-/// Decodes an offer from another of the owner's devices.
+/// Decodes an offer from another of the owner's devices to this one.
 pub fn decode_offer(bytes: &[u8]) -> Result<Offer, Malformed> {
     read_offer(bytes, decode_preamble)
 }
@@ -35,6 +35,11 @@ pub fn decode_offer(bytes: &[u8]) -> Result<Offer, Malformed> {
 /// Decodes an offer from another person.
 pub fn decode_person_offer(bytes: &[u8]) -> Result<Offer, Malformed> {
     read_offer(bytes, decode_person_preamble)
+}
+
+/// Decodes an offer from another of the owner's devices to any of them.
+pub fn decode_offer_for_any(bytes: &[u8]) -> Result<Offer, Malformed> {
+    read_offer(bytes, decode_preamble_for_any)
 }
 
 fn read_offer(bytes: &[u8], decode_preamble: fn(&[u8]) -> Result<Preamble, Malformed>) -> Result<Offer, Malformed> {

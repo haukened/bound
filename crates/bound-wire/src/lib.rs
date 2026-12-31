@@ -57,19 +57,19 @@ pub use prekeys::{
     encode_signed_prekeys, prekeys_to_sign,
 };
 pub use receipt::{
-    Offer, decode_accept, decode_cancel, decode_offer, decode_person_offer, decode_receipt, decode_signed_receipt, encode_accept, encode_cancel,
-    encode_offer, encode_receipt, encode_signed_receipt, receipt_to_sign,
+    Offer, decode_accept, decode_cancel, decode_offer, decode_offer_for_any, decode_person_offer, decode_receipt, decode_signed_receipt,
+    encode_accept, encode_cancel, encode_offer, encode_receipt, encode_signed_receipt, receipt_to_sign,
 };
 pub use relay::{
     Caller, Fetch, Inbox, Invite, MAX_FIRST_PART_BYTES, MAX_PUSH_TOKEN_BYTES, MAX_RELAY_ADDRESS_BYTES, RelayStatus, RelayUse, Request, UploadPart,
-    decode_batches, decode_caller, decode_fetch, decode_inbox, decode_invite, decode_person_part, decode_push_token, decode_recovery,
-    decode_registration, decode_relay_status, decode_relay_use, decode_upload_part, deletion_to_sign, encode_batches, encode_caller, encode_fetch,
-    encode_inbox, encode_invite, encode_push_token, encode_recovery, encode_registration, encode_relay_status, encode_relay_use, encode_upload_part,
-    fetch_to_sign, is_relay_address, part_to_sign, recovery_to_sign, request_to_sign,
+    decode_batches, decode_caller, decode_fetch, decode_inbox, decode_invite, decode_part_for_any, decode_person_part, decode_push_token,
+    decode_recovery, decode_registration, decode_relay_status, decode_relay_use, decode_upload_part, deletion_to_sign, encode_batches, encode_caller,
+    encode_fetch, encode_inbox, encode_invite, encode_push_token, encode_recovery, encode_registration, encode_relay_status, encode_relay_use,
+    encode_upload_part, fetch_to_sign, is_relay_address, part_to_sign, recovery_to_sign, request_to_sign,
 };
 pub use sync::{LogEntries, LogHead, decode_log_entries, decode_log_head, encode_log_entries, encode_log_head};
 pub use transfer::{
     MAX_FILE_NAME_BYTES, MAX_THUMBNAIL_BYTES, MAX_WRAPPED_KEYS, decode_manifest, decode_person_manifest, decode_person_preamble, decode_preamble,
-    decode_wrapped_keys, encode_manifest, encode_person_manifest, encode_preamble, encode_wrapped_keys, read_signed_manifest, signed_manifest_bytes,
-    write_signed_manifest,
+    decode_preamble_for_any, decode_wrapped_keys, encode_manifest, encode_person_manifest, encode_preamble, encode_wrapped_keys,
+    read_signed_manifest, signed_manifest_bytes, write_signed_manifest,
 };

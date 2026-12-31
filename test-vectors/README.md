@@ -37,6 +37,8 @@ Byte `i` of each file is `i` modulo 251.
 
 A case called "for a person" is a file from another person, with version 2. It has the same steps, with these differences. `recipient` is the reader's identity, and `drop` is the one that it gave to the person whose log is `sender_log`. The signature is by `sender_device`, which must be active in that log. It's named in the manifest, after that person's identity.
 
+A case that starts with "for any device" is for whichever of the owner's other devices takes it, with version 3. The steps are the same, and each device has its own keys for the same `offer`. Decode it as that version, as only a reader that expects one is meant to accept it. The same goes for "for one device" and "for a person".
+
 In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arrive, in this order. `refused_at` is the step that must fail: `offer`, `wrapped key`, `manifest` or `chunks`. A file that ends early fails at `chunks`.
 
 ## Folders

@@ -129,7 +129,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
             return Err(Refusal::Malformed);
         }
         let is_allowed = match preamble.sender {
-            Sender::Device(device) => {
+            Sender::Device(device) | Sender::ForAny(device) => {
                 let log = self.store.log(preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
                 may_send(signed_by_active(&log, device, &part_to_sign(&part), &signature)?.policy)
             }
@@ -204,7 +204,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let all = self.store.open_transfers()?;
         let (recipient, sender) = (transfer.preamble.recipient, transfer.preamble.sender);
         let alike = |t: &&Transfer| match sender {
-            Sender::Device(_) => t.preamble.recipient == recipient && !is_from_person(t),
+            Sender::Device(_) | Sender::ForAny(_) => t.preamble.recipient == recipient && !is_from_person(t),
             Sender::Drop(_) => t.preamble.sender == sender,
         };
         let most = if is_from_person(&transfer) { MAX_UNFINISHED_FROM_PERSON } else { self.limits.unfinished };
@@ -305,7 +305,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         // Things can have changed during a long upload.
         let log = self.store.log(transfer.preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
         let is_allowed = match transfer.preamble.sender {
-            Sender::Device(device) => may_send(log.active(&device).ok_or(Refusal::Removed)?.policy),
+            Sender::Device(device) | Sender::ForAny(device) => may_send(log.active(&device).ok_or(Refusal::Removed)?.policy),
             Sender::Drop(drop) => self.open_drop(drop).map(|_| self.limits.allows_people)?,
         };
         if !is_allowed {
@@ -554,7 +554,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Whether the sender is still one of its owner's devices, or its drop is still there.
     fn is_active(&self, transfer: &Transfer) -> Result<bool, StoreError> {
         Ok(match transfer.preamble.sender {
-            Sender::Device(device) => self.store.log(transfer.preamble.recipient)?.is_some_and(|log| log.active(&device).is_some()),
+            Sender::Device(device) | Sender::ForAny(device) => {
+                self.store.log(transfer.preamble.recipient)?.is_some_and(|log| log.active(&device).is_some())
+            }
             Sender::Drop(drop) => self.store.drop_box(drop)?.is_some_and(|drop| drop.deleted_at.is_none()),
         })
     }
