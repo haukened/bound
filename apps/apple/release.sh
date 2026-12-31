@@ -255,6 +255,11 @@ case "$1" in
       [ "$(plist "$work/entitlements.plist" 'com\.apple\.security\.application-groups.0' 2>/dev/null)" = "group.$bundle" ] || fail "$place lacks the app group"
       ! grep -q aps-environment "$work/entitlements.plist" || fail "$place may do more than it should"
     done
+    # The app and its extensions share the core, so nothing starts without it.
+    codesign --verify --strict "$app/Frameworks/BoundCore.framework"
+    for program in "$app/Bound" "$app/PlugIns/BoundShare.appex/BoundShare" "$app/PlugIns/BoundNotice.appex/BoundNotice"; do
+      otool -L "$program" | grep -q '@rpath/BoundCore.framework/BoundCore' || fail "$program doesn't use the shared core"
+    done
     ! plist "$app/Info.plist" SUFeedURL >/dev/null 2>&1 && [ ! -e "$app/Frameworks/Sparkle.framework" ] || fail "The iPhone app must not update itself"
     remember iphone export/Bound.ipa
     ;;
