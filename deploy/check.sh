@@ -29,15 +29,15 @@ for _ in $(seq 60); do [ "$(get https://localhost/healthz)" = 200 ] && break; sl
 ok "answers over HTTPS" "$(get https://localhost/healthz)" 200
 ok "HTTP leads to HTTPS" "$(get http://localhost/healthz)" 308
 ok "metrics stay private" "$(get https://localhost/metrics)" 404
-ok "strangers get nothing" "$(get -H 'X-Forwarded-For: 203.0.113.7' https://localhost/v1/inbox)" 401
+ok "strangers get nothing" "$(get -H 'X-Forwarded-For: 203.0.113.7' https://localhost/v2/inbox)" 401
 log=$(compose logs --no-log-prefix relay 2>/dev/null | grep '"category":"security"')
 ok "sees who asks" "$(grep -c '"client_ip"' <<< "$log")" 1
 ok "doesn't believe what clients say" "$(grep -c 203.0.113.7 <<< "$log")" 0
 ok "doesn't take Caddy for the client" "$(grep -c '"172.30.30.2"' <<< "$log")" 0
 head -c 80000000 /dev/zero > "${TMPDIR:-/tmp}/large.$$"
-code=$(get -T "${TMPDIR:-/tmp}/large.$$" "https://localhost/v1/transfers/00000000000000000000000000000000/parts/1")
+code=$(get -T "${TMPDIR:-/tmp}/large.$$" "https://localhost/v2/transfers/00000000000000000000000000000000/parts/1")
 rm -f "${TMPDIR:-/tmp}/large.$$"
 ok "refuses large uploads from strangers" "$([[ $code =~ ^4 ]] && echo yes || echo "$code")" yes
-ok "makes invites" "$(compose exec -T relay /bound-relay invite | grep -c '^BOUND1R:')" 1
+ok "makes invites" "$(compose exec -T relay /bound-relay invite | grep -c '^BOUND2R:')" 1
 [ $fail = 0 ] || compose logs --tail 30
 exit $fail

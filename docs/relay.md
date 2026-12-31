@@ -77,7 +77,7 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 | File names, types, previews, contents | No | No |
 
 - If both people use the same relay, its operator can compare addresses and times, and so work out who knows whom. Bound can't prevent that. Hiding addresses would take a second operator in between, as with Oblivious HTTP ([RFC 9458](https://www.rfc-editor.org/rfc/rfc9458)).
-- Logs and metrics never have a drop's ID. Requests with one count as `POST /v1/drops/{id}` and so on, like today's.
+- Logs and metrics never have a drop's ID. Requests with one count as `POST /v2/drops/{id}` and so on, like today's.
 - The sender's address is in the same places as every other client's: in full in security events, and otherwise only with `BOUND_LOG_LEVEL=info`, shortened.
 
 ### Settings for people
@@ -120,7 +120,7 @@ The relay writes one JSON object per line and never writes log files itself. The
 - **Requests that aren't security events leave no line** unless the level is `info`. Use that only while you look for a fault. [Metrics](#health-state-and-metrics) count all requests at either level.
 - **stderr:** faults that need the operator, including the reason for a failed start.
 
-Common fields: `time` (UTC), `level`, `event`. At `info`, requests add `request_id`, `method`, `route` (the pattern, such as `/v1/transfers/{id}`), `status`, `bytes`, `duration_ms`, a shortened address in `client_net` (/24 for IPv4, /48 for IPv6), and a device pseudonym that changes at each restart.
+Common fields: `time` (UTC), `level`, `event`. At `info`, requests add `request_id`, `method`, `route` (the pattern, such as `/v2/transfers/{id}`), `status`, `bytes`, `duration_ms`, a shortened address in `client_net` (/24 for IPv4, /48 for IPv6), and a device pseudonym that changes at each restart.
 
 Logs never contain filenames, keys, tokens, request bodies, invite codes or raw URLs. Text from clients is length-limited and JSON-escaped, so it can't forge a log line. Debug logging follows the same rules.
 

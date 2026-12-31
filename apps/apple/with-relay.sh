@@ -32,7 +32,7 @@ for _ in $(seq 50); do "${ours[@]}" healthcheck 2>/dev/null && "${theirs[@]}" he
 # Typing two spaces on an iPhone makes a period.
 invite() {
   local code
-  while code=$("$@" invite | grep '^BOUND1R:') && [[ $code == *'  '* ]]; do :; done
+  while code=$("$@" invite | grep '^BOUND2R:') && [[ $code == *'  '* ]]; do :; done
   echo "$code"
 }
 # Several, with a character between them that no code has.
