@@ -162,6 +162,8 @@ Each device's own screen has its last contact and the date it was added, with **
 | Relay address | "Enter your relay's address", with "Your relay has a list of your devices. Without a relay, you have to set up Bound again." | **Continue** |
 | Name | As in setup | **Continue** |
 | Old devices | "Remove lost devices", with "They won't get any more of your files." Each has a switch, which starts on | **Continue**, then Face ID, Touch ID or passcode |
+| While Bound asks the relay | "Recovering" | |
+| Your people, only if the relay has any | "Your people", then "Remove anyone who shouldn't be here." Each row has the name, "Added Dec 30, 2026" and **Remove**, in red. It's asked once, and is there again if Bound was closed before the answer. Until then, nothing goes to people or comes from them | **Keep all**, or **Continue** once somebody was removed, then Face ID, Touch ID or passcode if a lost device had added them |
 | Result | "Recovered", with "Files that were waiting are gone. Send them again." | **Done** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 
