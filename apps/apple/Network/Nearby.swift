@@ -161,6 +161,9 @@ final class Nearby {
     @ObservationIgnored private var unknown: [String: Int] = [:]
     /// When a connection with files last ended.
     @ObservationIgnored private(set) var lastMoved: ContinuousClock.Instant?
+    /// Whether `reload` is at work, and whether something else was saved since it began.
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var loadsAgain = false
     /// How many files are being put in their place.
     @ObservationIgnored private var placing = 0
 
@@ -485,7 +488,10 @@ final class Nearby {
         }
     }
 
+    /// Only the owner's devices share the list. With anybody else, the connection's files would wait while
+    /// the keychain is read for nothing.
     private func exchangePeople(on number: UInt64, _ connection: NearbyConnection) {
+        guard case .device = sessions[number]?.other else { return }
         add(on: number) { [storage] in try await storage.exchangePeople(on: connection) }
     }
 
@@ -558,7 +564,7 @@ final class Nearby {
                 }
             case .peopleArrived: exchangePeople(on: number, session.connection)
             // Afterwards, `use` tells the others.
-            case .peopleChanged: Task { await changed() }
+            case .peopleChanged: reload()
             case .readyWithPerson(let person):
                 log.debug("Knows the person", .number(Int(number)), .person(person))
                 knows(.person(person), on: number)
@@ -613,11 +619,24 @@ final class Nearby {
         }
     }
 
+    /// Loads what was saved. When many people arrive at once, what they all changed is loaded together.
+    private func reload() {
+        guard !isLoading else { return loadsAgain = true }
+        isLoading = true
+        Task {
+            repeat {
+                loadsAgain = false
+                await changed()
+            } while loadsAgain
+            isLoading = false
+        }
+    }
+
     private func note(_ connection: NearbyConnection, isConflict: Bool = false) {
         Task {
             do {
                 if isConflict { try await storage.noteConflict(on: connection) } else { try await storage.noteContact(on: connection) }
-                await changed()
+                reload()
             } catch {
                 log.error("Not noted", .error(error))
             }
