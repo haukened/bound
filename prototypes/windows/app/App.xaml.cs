@@ -6,7 +6,18 @@ public partial class App : Application
 {
     private Window? window;
 
-    public App() => InitializeComponent();
+    public App()
+    {
+        UnhandledException += (_, what) => Note(what.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, what) => Note(what.ExceptionObject);
+        InitializeComponent();
+    }
+
+    /// <summary>Windows only says that the app ended. This says why.</summary>
+    private static void Note(object what)
+    {
+        if (Environment.GetEnvironmentVariable("BOUND_FOLDER") is { } folder) File.WriteAllText($"{folder}-crash.log", what.ToString());
+    }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {

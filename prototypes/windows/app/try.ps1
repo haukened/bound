@@ -46,6 +46,7 @@ function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
 }
 
+Get-ChildItem (Split-Path $App) | Where-Object Name -match '^Bound|\.pri$|\.xbf$' | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $process = Start-Process $App -PassThru
 try {

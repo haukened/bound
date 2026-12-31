@@ -13,6 +13,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- No installer yet: everything it needs is in its folder. -->
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- Without this, publishing leaves out the compiled screens. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
     <!-- The generated code calls the engine through pointers. -->

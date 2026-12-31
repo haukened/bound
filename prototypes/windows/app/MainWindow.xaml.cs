@@ -209,7 +209,7 @@ public sealed partial class MainWindow : Window
 
     private void Pressed(object sender, RoutedEventArgs _)
     {
-        (sender == Main ? main : sender == Second ? second : third)?.Invoke();
+        (ReferenceEquals(sender, Main) ? main : ReferenceEquals(sender, Second) ? second : third)?.Invoke();
         Show();
     }
 

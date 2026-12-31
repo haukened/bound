@@ -933,7 +933,13 @@ fn files_without_a_record_are_deleted_after_a_while() {
     make(&mac, "Outbox/cc", true);
     mac.restart();
     assert_eq!(mac.waiting_files(), 1, "a new one can still be in use");
-    std::fs::File::options().write(true).open(phone.folder.join("Outbox").join(&known)).unwrap().set_modified(old).unwrap();
+    let mut options = std::fs::File::options();
+    #[cfg(unix)]
+    options.read(true);
+    // Windows only opens a folder if it's told to, and only to change what it says of it.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(std::os::windows::fs::OpenOptionsExt::access_mode(&mut options, 0x100), 0x0200_0000);
+    options.open(phone.folder.join("Outbox").join(&known)).unwrap().set_modified(old).unwrap();
     let mut phone = phone;
     phone.restart();
     assert_eq!(phone.waiting_files(), 1);
