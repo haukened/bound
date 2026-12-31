@@ -18,9 +18,13 @@ mod probe {
 
     use windows_sys::Win32::Security::Cryptography::*;
 
-    /// A provider, and whether its keys are in hardware.
-    const PROVIDERS: [(&str, &str); 2] =
-        [("Security chip (TPM)", "Microsoft Platform Crypto Provider"), ("Windows, in software", "Microsoft Software Key Storage Provider")];
+    /// Where keys can be: the provider, and what to ask of it when a key is made.
+    const PLACES: [(&str, &str, u32); 3] = [
+        ("Security chip (TPM)", "Microsoft Platform Crypto Provider", 0),
+        // Windows itself can't read these either. A small second system next to it holds them.
+        ("Isolated from Windows (VBS)", "Microsoft Software Key Storage Provider", NCRYPT_USE_VIRTUAL_ISOLATION_FLAG),
+        ("Windows, in software", "Microsoft Software Key Storage Provider", 0),
+    ];
     const OVERWRITE: u32 = 0x80;
     const SILENT: u32 = 0x40;
 
@@ -47,6 +51,36 @@ mod probe {
 
     struct Key(NCRYPT_KEY_HANDLE);
 
+    /// A provider, and the flags for each new key.
+    #[derive(Clone, Copy)]
+    struct Place(NCRYPT_PROV_HANDLE, u32);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcAddress(module: *mut core::ffi::c_void, name: *const u8) -> *const core::ffi::c_void;
+        fn GetModuleHandleA(name: *const u8) -> *mut core::ffi::c_void;
+    }
+    type Encapsulate = unsafe extern "system" fn(NCRYPT_KEY_HANDLE, *mut u8, u32, *mut u32, *mut u8, u32, *mut u32, u32) -> i32;
+    type Decapsulate = unsafe extern "system" fn(NCRYPT_KEY_HANDLE, *const u8, u32, *mut u8, u32, *mut u32, u32) -> i32;
+
+    /// Makes a secret for the key, and has the key find it again. Older versions of Windows can't.
+    fn encapsulate(key: &Key) -> Result<(), String> {
+        // SAFETY: both functions have these parameters in ncrypt.h, and the buffers have the lengths given.
+        unsafe {
+            let library = GetModuleHandleA(c"ncrypt.dll".as_ptr().cast());
+            let (make, open) = (GetProcAddress(library, c"NCryptEncapsulate".as_ptr().cast()), GetProcAddress(library, c"NCryptDecapsulate".as_ptr().cast()));
+            if make.is_null() || open.is_null() {
+                return Err("this Windows has no such function".into());
+            }
+            let (make, open): (Encapsulate, Decapsulate) = (std::mem::transmute(make), std::mem::transmute(open));
+            let (mut ours, mut theirs, mut share) = ([0u8; 32], [1u8; 32], [0u8; 1088]);
+            let (mut size, mut share_size) = (0, 0);
+            check(make(key.0, ours.as_mut_ptr(), 32, &mut size, share.as_mut_ptr(), 1088, &mut share_size, 0)).map_err(|reason| format!("making: {reason}"))?;
+            check(open(key.0, share.as_ptr(), share_size, theirs.as_mut_ptr(), 32, &mut size, 0)).map_err(|reason| format!("opening: {reason}"))?;
+            if ours == theirs { Ok(()) } else { Err("not the same secret".into()) }
+        }
+    }
+
     impl Drop for Key {
         fn drop(&mut self) {
             // SAFETY: this is the only owner of a valid handle. Deleting a key also frees it.
@@ -58,12 +92,12 @@ mod probe {
         }
     }
 
-    fn make(provider: NCRYPT_PROV_HANDLE, algorithm: &str, parameters: Option<&str>) -> Result<Key, String> {
+    fn make(place: Place, algorithm: &str, parameters: Option<&str>) -> Result<Key, String> {
         let (algorithm, name) = (wide(algorithm), wide(&format!("bound-probe-{algorithm}")));
         let mut handle = 0;
         // SAFETY: the strings end with a zero and outlive the calls.
         unsafe {
-            check(NCryptCreatePersistedKey(provider, &mut handle, algorithm.as_ptr(), name.as_ptr(), 0, OVERWRITE))?;
+            check(NCryptCreatePersistedKey(place.0, &mut handle, algorithm.as_ptr(), name.as_ptr(), 0, OVERWRITE | place.1))?;
             if let Some(parameters) = parameters {
                 let (property, value) = (wide("ParameterSetName"), wide(parameters));
                 if let Err(reason) = check(NCryptSetProperty(handle, property.as_ptr(), value.as_ptr().cast(), value.len() as u32 * 2, 0)) {
@@ -92,23 +126,27 @@ mod probe {
     }
 
     fn sign(key: &Key) -> Result<usize, String> {
-        let (hash, mut signature, mut size) = ([7u8; 32], [0u8; 5000], 0);
-        // SAFETY: both buffers have the lengths that are given.
-        unsafe { check(NCryptSignHash(key.0, null(), hash.as_ptr(), 32, signature.as_mut_ptr(), 5000, &mut size, SILENT))? };
+        let (message, mut size) = ([7u8; 32], 0);
+        // SAFETY: the first call only asks for the size, and the second gets a buffer of that size.
+        unsafe {
+            check(NCryptSignHash(key.0, null(), message.as_ptr(), 32, null_mut(), 0, &mut size, 0)).map_err(|reason| format!("size: {reason}"))?;
+            let mut signature = vec![0; size as usize];
+            check(NCryptSignHash(key.0, null(), message.as_ptr(), 32, signature.as_mut_ptr(), size, &mut size, 0))?;
+        }
         Ok(size as usize)
     }
 
     /// What Bound needs: the shared secret itself, not something that Windows derived from it.
-    fn agree(provider: NCRYPT_PROV_HANDLE, key: &Key, other: &Key) -> Result<[u8; 32], String> {
+    fn agree(place: Place, key: &Key, other: &Key) -> Result<[u8; 32], String> {
         let (blob, kind, raw) = (export(other, "ECCPUBLICBLOB")?, wide("ECCPUBLICBLOB"), wide("TRUNCATE"));
         let (mut public, mut secret, mut shared, mut size) = (0, 0, [0u8; 32], 0);
         // SAFETY: the handles are valid until they're freed below, and the buffers have the lengths given.
         unsafe {
-            check(NCryptImportKey(provider, 0, kind.as_ptr(), null(), &mut public, blob.as_ptr(), blob.len() as u32, SILENT)).map_err(|reason| format!("import: {reason}"))?;
+            check(NCryptImportKey(place.0, 0, kind.as_ptr(), null(), &mut public, blob.as_ptr(), blob.len() as u32, SILENT)).map_err(|reason| format!("import: {reason}"))?;
             let agreed = check(NCryptSecretAgreement(key.0, public, &mut secret, SILENT)).map_err(|reason| format!("agreement: {reason}"));
             NCryptFreeObject(public);
             agreed?;
-            let derived = check(NCryptDeriveKey(secret, raw.as_ptr(), null(), shared.as_mut_ptr(), 32, &mut size, SILENT)).map_err(|reason| format!("raw secret: {reason}"));
+            let derived = check(NCryptDeriveKey(secret, raw.as_ptr(), null(), shared.as_mut_ptr(), 32, &mut size, 0)).map_err(|reason| format!("raw secret: {reason}"));
             NCryptFreeObject(secret);
             derived?;
         }
@@ -130,7 +168,7 @@ mod probe {
         for name in ["ML-KEM", "ML-DSA"] {
             say(name, software_algorithm(name));
         }
-        for (title, provider) in PROVIDERS {
+        for (title, provider, flags) in PLACES {
             println!("\n{title}:");
             let (name, mut handle) = (wide(provider), 0);
             // SAFETY: the name ends with a zero.
@@ -138,20 +176,24 @@ mod probe {
             if say("opens", opened).is_none() {
                 continue;
             }
-            if let Some(key) = say("P-256 key for signing", make(handle, "ECDSA_P256", None)) {
+            let place = Place(handle, flags);
+            if let Some(key) = say("P-256 key for signing", make(place, "ECDSA_P256", None)) {
                 say("  signs", sign(&key));
             }
-            if let Some(key) = say("P-256 key for agreement", make(handle, "ECDH_P256", None)) {
+            if let Some(key) = say("P-256 key for agreement", make(place, "ECDH_P256", None)) {
                 // One key is enough: agreeing with itself takes the same steps.
-                say("  gives the shared secret", agree(handle, &key, &key));
+                say("  gives the shared secret", agree(place, &key, &key));
                 let refused = if export(&key, "ECCPRIVATEBLOB").is_err() { Ok(()) } else { Err("it can be exported".into()) };
                 say("  never leaves", refused);
             }
-            if let Some(key) = say("ML-DSA-65 key", make(handle, "ML-DSA", Some("65"))) {
-                say("  signs", sign(&key));
+            if let Some(key) = say("ML-DSA-65 key", make(place, "ML-DSA", Some("65"))) {
+                let signed = sign(&key).and_then(|size| if size == 3309 { Ok(()) } else { Err(format!("{size} bytes")) });
+                say("  signs", signed);
             }
-            say("ML-KEM-768 key", make(handle, "ML-KEM", Some("768")));
-            say("AES key, to encrypt other keys with", make(handle, "AES", None));
+            if let Some(key) = say("ML-KEM-768 key", make(place, "ML-KEM", Some("768"))) {
+                say("  finds the secret", encapsulate(&key));
+            }
+            say("AES key, to encrypt other keys with", make(place, "AES", None));
             // SAFETY: the handle is valid, and every key made with it is gone.
             unsafe { NCryptFreeObject(handle) };
         }

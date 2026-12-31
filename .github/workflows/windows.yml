@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [bound-domain bound-wire bound-client, bound-lan bound-store, bound-ffi]
+        part: [bound-domain bound-wire bound-client, bound-lan, bound-store, bound-ffi]
     runs-on: windows-2025
     timeout-minutes: 40
     steps:

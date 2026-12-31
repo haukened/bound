@@ -834,7 +834,7 @@ fn a_folder_goes_as_it_is_or_not_at_all() {
     let top = phone.folder.join("Holiday.v1");
     std::fs::create_dir_all(top.join("empty")).unwrap();
     std::fs::write(top.join("a"), "sand").unwrap();
-    std::os::unix::fs::symlink("/etc", top.join("out")).unwrap();
+    link("/etc", top.join("out")).unwrap();
     let to = mac.app.identity().devices().remove(0).id;
     let find = || FolderToSend::find(top.to_str().unwrap()).unwrap();
     let send = |folder: &Arc<FolderToSend>| {
@@ -844,10 +844,10 @@ fn a_folder_goes_as_it_is_or_not_at_all() {
     let info = folder.info();
     assert_eq!((info.name.as_str(), info.files, info.left_out), ("Holiday.v1", 1, 1));
     // It may change until it's encrypted, but nobody was told that this one is left out.
-    std::os::unix::fs::symlink("/etc", top.join("out 2")).unwrap();
+    link("/etc", top.join("out 2")).unwrap();
     assert_eq!(send(&folder), Err(BoundError::Changed));
     std::fs::remove_file(top.join("a")).unwrap();
-    std::os::unix::fs::symlink("nowhere", top.join("a")).unwrap();
+    link("nowhere", top.join("a")).unwrap();
     assert_eq!(send(&folder), Err(BoundError::Changed));
     std::fs::remove_file(top.join("a")).unwrap();
     std::fs::remove_file(top.join("out 2")).unwrap();

@@ -1,6 +1,7 @@
 //! Keeps a client's data in one SQLite file, and the files it sends and receives next to it.
 //! Nothing outside this crate knows it's SQLite.
 
+mod disk;
 mod files;
 mod folders;
 

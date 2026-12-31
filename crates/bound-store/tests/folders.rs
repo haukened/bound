@@ -1,4 +1,6 @@
 //! Folders on disk: whatever arrives, and wherever Bound is stopped, nothing outside is touched.
+//! How Windows differs is in `windows_folders.rs`.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::{

@@ -12,6 +12,15 @@ pub mod relay;
 
 use std::sync::Arc;
 
+/// Makes a link on this disk. Windows wants to know what it leads to, and nothing here does.
+#[allow(dead_code)]
+pub fn link(target: &str, place: std::path::PathBuf) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, place);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, place)
+}
+
 use bound_ffi::*;
 use hpke::{Deserializable, Kem, Serializable, kem::MlKem768};
 use ml_dsa::{

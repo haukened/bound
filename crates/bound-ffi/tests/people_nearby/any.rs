@@ -108,7 +108,7 @@ fn a_folder_goes_to_one_of_them_as_well() {
     let folder = FolderToSend::find(top.to_str().unwrap()).unwrap();
     let sent = send(&folder).unwrap();
     assert_eq!((sent.name.as_str(), sent.is_folder, sent.is_for_any), ("Holiday", true, true));
-    std::os::unix::fs::symlink("/etc", top.join("out")).unwrap();
+    link("/etc", top.join("out")).unwrap();
     assert_eq!(send(&folder), Err(BoundError::Changed), "nobody was told that something is left out");
 
     let (mut to_mac, mut to_tablet) = (near(&phone, &mac), near(&phone, &tablet));
