@@ -197,6 +197,8 @@ final class PeopleTests: AppTestCase {
         // Whoever shows a code next sees both.
         let looked = expectation(description: "a look around")
         Task {
+            // The network takes a moment to accept a new name.
+            try await Task.sleep(for: .seconds(3))
             let link = PairingLink { _ in }, start = ContinuousClock.now
             let names = await link.lookAround().names
             XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))

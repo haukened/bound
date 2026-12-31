@@ -96,7 +96,8 @@ final class PairingLink: PairingCarrier {
         browser.start(queue: .main)
         let scan = BluetoothScan()
         // With all of it, the code is there within a second.
-        for _ in 0..<16 where !Task.isCancelled && !(scan.isOff && (isNetworkRefused || !mayReachNetwork())) {
+        let end = ContinuousClock.now + .milliseconds(800)
+        while ContinuousClock.now < end, !Task.isCancelled, !(scan.isOff && (isNetworkRefused || !mayReachNetwork())) {
             try? await Task.sleep(for: .milliseconds(50))
         }
         browser.cancel()
