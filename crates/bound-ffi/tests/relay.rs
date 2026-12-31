@@ -191,6 +191,9 @@ fn problems_are_told_apart() {
     assert_eq!(ended(open().failed(1)), RelayProblem::Offline);
     assert_eq!(ended(open().answered(1, 503, b"stopping")), RelayProblem::Offline);
     assert_eq!(ended(open().answered(1, 401, b"wrong_time")), RelayProblem::WrongTime);
+    assert_eq!(ended(open().answered(1, 401, b"removed")), RelayProblem::Refused);
+    // A system that lost its connection repeats a request by itself. The next one is signed afresh.
+    assert_eq!(ended(open().answered(1, 401, b"replayed")), RelayProblem::Offline);
     assert_eq!(ended(open().answered(1, 200, b"<html>")), RelayProblem::Damaged);
     assert_eq!(ended(open().answered(1, 302, b"")), RelayProblem::Damaged);
 

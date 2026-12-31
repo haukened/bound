@@ -30,6 +30,7 @@ private struct ShareView: View {
     let items: [NSItemProvider]
     let close: () -> Void
     @State private var files: [PickedFile]?
+    @State private var hasFolder = false
 
     var body: some View {
         Group {
@@ -46,6 +47,8 @@ private struct ShareView: View {
                     message("Sending is turned off", "Change it on another of your devices.")
                 } else if model.isInConflict {
                     message("Sending paused", "Open Bound to go on.")
+                } else if hasFolder {
+                    message("Not sent, folders can't be sent", nil)
                 } else if let files {
                     // Rather none than only some, without saying so.
                     if files.count == items.count, !files.isEmpty {
@@ -66,6 +69,7 @@ private struct ShareView: View {
             PickedFile.discardLeftovers()
             await model.loadOnce()
             var loaded: [PickedFile] = []
+            for item in items where await isFolder(item) { return hasFolder = true }
             for item in items { if let file = await load(item) { loaded.append(file) } }
             files = loaded
         }
@@ -84,9 +88,26 @@ private struct ShareView: View {
         }
     }
 
+    /// The Files app only says where a folder is.
+    private func isFolder(_ item: NSItemProvider) async -> Bool {
+        if item.registeredContentTypes.contains(where: { $0.conforms(to: .directory) }) { return true }
+        guard type(of: item) == nil, item.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { return false }
+        return await withCheckedContinuation { done in
+            _ = item.loadObject(ofClass: URL.self) { url, _ in
+                let isDirectory = (try? url?.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory
+                done.resume(returning: url?.hasDirectoryPath == true || isDirectory == true)
+            }
+        }
+    }
+
+    /// Where something is isn't its content.
+    private func type(of item: NSItemProvider) -> UTType? {
+        item.registeredContentTypes.first { $0.conforms(to: .data) && !$0.conforms(to: .url) }
+    }
+
     /// The original, as the other app has it.
     private func load(_ item: NSItemProvider) async -> PickedFile? {
-        guard let type = item.registeredContentTypes.first(where: { $0.conforms(to: .data) }) else { return nil }
+        guard let type = type(of: item) else { return nil }
         let copy: URL? = await withCheckedContinuation { done in
             _ = item.loadFileRepresentation(for: type) { file, _, _ in done.resume(returning: file.flatMap { try? PickedFile.copy($0) }) }
         }

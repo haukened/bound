@@ -277,11 +277,14 @@ final class ReceivingTests: AppTestCase {
         wait(for: "some of the last part") { relay.passed(2) > 5_000_000 }
         app.terminate()
         wait(for: "the rest of it", atMost: 60) { relay.passed(2) > 130_000_000 - 64 << 20 }
-        Thread.sleep(forTimeInterval: 3)
-        XCTAssertNil(try inFiles(second.lastPathComponent))
-
-        // It's put together without the relay, and the Mac hears of it later.
+        // What has passed also arrives.
+        Thread.sleep(forTimeInterval: 0.5)
         relay.turn(off: true)
+
+        // It's put together without the relay, and the Mac hears of it later. iOS decides when it starts Bound
+        // for that, which can be within seconds. Until then there's no file, and never a part of one.
+        Thread.sleep(forTimeInterval: 3)
+        if let early = try inFiles(second.lastPathComponent) { XCTAssertEqual(early, try Data(contentsOf: second)) }
         app.launch()
         open(second, "Received", atMost: 60)
         XCTAssertEqual(try inFiles(second.lastPathComponent), try Data(contentsOf: second))
