@@ -16,7 +16,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 
 | Screen | Text | Button |
 |---|---|---|
-| Welcome | Logo | **Set up**, **Add this iPhone** and **Use recovery key** |
+| Welcome | Logo. After an update from a version before 0.5.0, also **Set up Bound again** and why | **Set up**, **Add this iPhone** and **Use recovery key** |
 | Name | "Name this iPhone", with a field | **Continue**, then Face ID, Touch ID or passcode |
 | Recovery key | "Recovery key", then "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
 | Check | "Enter words 4, 11 and 19" | **Continue** |

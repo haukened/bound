@@ -1,4 +1,5 @@
 import LocalAuthentication
+import SwiftUI
 import XCTest
 @testable import Bound
 
@@ -27,6 +28,8 @@ final class FreshStartTests: TwoDevicesTestCase {
         XCTAssertEqual(try keychain.names(), [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: data.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path))
+
+        try await capture("welcome", [("again", AnyView(SetupView()), CGSize(width: 640, height: 560))])
 
         // It still says so if Bound is quit first.
         try await restart()

@@ -105,6 +105,16 @@ Bound doesn't move to a new phone with a backup. Add the new phone from another 
 
 If your relay has your people, Bound shows them to you first. Remove anyone who shouldn't be there. Until you've answered, nothing goes to them or comes from them.
 
+## Setting up again for version 0.5.0
+
+Version 0.5.0 has new keys that quantum computers can't break. Nothing made with the old ones works with it, so every device starts afresh:
+
+1. Update your relay, if you run one, and then all your devices.
+2. Choose **Set up** on one device, and save the new recovery key. The old one no longer works, so destroy it.
+3. Add your other devices, your relay and your people again.
+
+Files you saved are still there. Files that were still waiting are gone, so send them again.
+
 ## Removing a device
 
 A removed device gets no new files. Files it already saved stay on it. **Not updated** means another of your devices hasn't heard about the removal yet. It will when it next connects.
