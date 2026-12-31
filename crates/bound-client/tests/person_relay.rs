@@ -55,10 +55,10 @@ fn a_request_with_a_drops_key_is_for_one_relay_and_path() {
 fn every_limit_holds() {
     assert!(decode_drop_status(&encode_drop_status(&status(32))).is_ok());
     assert_eq!(decode_drop_status(&encode_drop_status(&status(33))), Err(Malformed::TooLarge));
-    assert!(decode_people_inbox(&encode_people_inbox(&inbox(), &people(250, 100))).is_ok());
-    let mut many = people(250, 1);
-    many.notes.push((DropId([255; 32]), 1));
-    assert_eq!(decode_people_inbox(&encode_people_inbox(&inbox(), &many)), Err(Malformed::TooLarge));
+    let drops = |count: u16| (0..count).map(|n| (DropId(core::array::from_fn(|at| if at < 2 { n.to_be_bytes()[at] } else { 0 })), 1)).collect();
+    let inbox_with = |count| encode_people_inbox(&inbox(), &PeopleInbox { notes: drops(count), ..people(0, 100) });
+    assert!(decode_people_inbox(&inbox_with(1250)).is_ok());
+    assert_eq!(decode_people_inbox(&inbox_with(1251)), Err(Malformed::TooLarge));
     assert_eq!(decode_people_inbox(&encode_people_inbox(&inbox(), &people(1, 101))), Err(Malformed::TooLarge));
     assert!(decode_settled(&encode_settled(&settled(100))).is_ok());
     assert_eq!(decode_settled(&encode_settled(&settled(101))), Err(Malformed::TooLarge));

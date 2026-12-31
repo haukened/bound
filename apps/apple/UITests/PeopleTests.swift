@@ -23,9 +23,6 @@ final class PeopleTests: AppTestCase {
         // The other person types what this iPhone shows.
         allowCamera()
         XCTAssertTrue(app.staticTexts["Add a person"].exists)
-        let experimental = app.staticTexts["Experimental. Nobody outside the project has checked the encryption for sending to people yet."]
-        XCTAssertTrue(experimental.exists)
-        XCTAssertLessThanOrEqual(experimental.frame.maxY, app.buttons["Show my code"].frame.minY, "All of it is visible")
         capture("72-scan")
         app.buttons["Show my code"].tap()
         XCTAssertTrue(app.staticTexts["Scan with Bound on their phone"].waitForExistence(timeout: 30))
@@ -165,6 +162,8 @@ final class PeopleTests: AppTestCase {
         app.buttons["Start again"].tap()
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 30))
         app.buttons["Cancel"].tap()
+        // The button behind the closing sheet can't be tapped yet.
+        XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 30))
 
         // Two devices scan what this iPhone shows.
         app.buttons["Add a person"].tap()

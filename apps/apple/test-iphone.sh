@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the iPhone app's tests, split between four simulators. Without arguments it does everything.
 # Usage: ./with-relay.sh ./test-iphone.sh [boot]
-# "boot" only starts the simulators, so that something else can go on while they do.
+# "boot" only starts the simulators afresh, so that something else can go on while they do.
 # DERIVED_DATA sets where Xcode builds.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -23,7 +23,11 @@ for number in $(seq $((${#groups[@]} + 1))); do
   id=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" --arg name "$name" '.devices[$runtime][]? | select(.name == $name) | .udid' | head -1)
   simulators+=("${id:-$(xcrun simctl create "$name" "$type" "$runtime")}")
 done
-for id in "${simulators[@]}"; do xcrun simctl boot "$id" 2>/dev/null || xcrun simctl list devices booted | grep -q "$id"; done
+# A cancelled run leaves its simulators on, with the test it was in the middle of.
+for id in "${simulators[@]}"; do
+  [ "${1:-}" != boot ] || xcrun simctl shutdown "$id" 2>/dev/null || true
+  xcrun simctl boot "$id" 2>/dev/null || xcrun simctl list devices booted | grep -q "$id"
+done
 [ "${1:-}" != boot ] || exit 0
 
 build=${DERIVED_DATA:-$(mktemp -d)}

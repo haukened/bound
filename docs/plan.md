@@ -231,6 +231,7 @@ In M10 and M11 the core and the apps change the same files of the iPhone and Mac
 | 2026-12-30 | One device takes a file, and two may if they're apart ([0011](decisions/0011-one-device-takes-a-persons-file.md)) |
 | 2026-12-30 | Files from people are never saved without asking, and nobody is told that they were removed |
 | 2026-12-30 | v0.3 goes to everyone before an outside review, labelled experimental |
+| 2026-12-31 | The screens for adding a person don't say "Experimental" any more. The documents still say that nobody outside has reviewed it |
 
 ## Risks
 

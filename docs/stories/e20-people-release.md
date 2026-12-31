@@ -27,7 +27,7 @@ M9 · Size M · Depends on: E9-04 · Spec: [people](../protocol.md#people)
 M12 · Size M · Depends on: E18-04, E19-04, E20-01 · Spec: [new uses](../protocol.md#new-uses-of-cryptography)
 
 - Given each row of that table, then the project has gone through it itself, in writing, and every critical and high finding is fixed before public release.
-- Given nobody outside the project has reviewed it, then the release notes, the help and the first screen for adding a person say "Experimental", and what that means in one sentence.
+- Given nobody outside the project has reviewed it, then the release notes and the help say "Experimental", and what that means in one sentence. The screens for adding a person said it too until 0.3.0 beta 4.
 - Given the README and the threat model, then neither calls v0.3 secure without saying that.
 
 ## E20-04 Have the new cryptography reviewed

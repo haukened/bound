@@ -91,10 +91,16 @@ final class ReceivingTests: AppTestCase {
         open(lease, "Received")
         XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 30))
         capture("74-in-files")
-        app.buttons["Open in Files"].tap()
         let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        let shown = files.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Lease \(tag)")).firstMatch
+        app.buttons["Open in Files"].tap()
         XCTAssertTrue(files.wait(for: .runningForeground, timeout: 30))
-        XCTAssertTrue(files.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Lease \(tag)")).firstMatch.waitForExistence(timeout: 30))
+        // When Files takes seconds to start, it sometimes forgets what to show, and the owner has to tap again.
+        if !shown.waitForExistence(timeout: 15) {
+            app.activate()
+            app.buttons["Open in Files"].tap()
+        }
+        XCTAssertTrue(shown.waitForExistence(timeout: 30))
         capture("75-files-app")
         files.terminate()
     }

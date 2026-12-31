@@ -14,7 +14,7 @@ use crate::{
 const VERSION: u8 = 1;
 const MAX_SMALL_BYTES: usize = 2048;
 /// The most drops that an identity can have at its relay.
-pub const MAX_DROPS: usize = 250;
+pub const MAX_DROPS: usize = 1250;
 /// The most notes that each side can leave at a drop.
 pub const MAX_NOTES_AT_DROP: usize = 32;
 /// The most files from people whose fate is told, by a relay or directly.
