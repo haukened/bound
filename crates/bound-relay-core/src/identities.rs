@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 
 use bound_domain::{DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, is_signed_by};
 use bound_wire::{
-    LogEntries, LogHead, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery, decode_registration,
-    decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log, encode_log_entries, prekeys_to_sign, recovery_to_sign,
+    LogEntries, LogHead, MAX_LOG_BYTES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery,
+    decode_registration, decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log, encode_log_entries, prekeys_to_sign, recovery_to_sign,
 };
 use sha2::{Digest, Sha256};
 
@@ -15,10 +15,6 @@ use crate::{
 
 /// The most entry bytes in one answer.
 const RUN_BYTES: usize = 256 * 1024;
-/// The largest log. Logs don't count towards what an identity may keep here, and one with ten
-/// devices takes about 5 KB. A thief who adds and removes devices all day gets to about 1 MB, which
-/// must leave room for removing the thief.
-pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 /// How long an invite works.
 pub const INVITE_SECONDS: u64 = 24 * 60 * 60;
 
@@ -42,7 +38,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         self.store.add_invite(hash_invite(code), now.saturating_add(INVITE_SECONDS))
     }
 
-    /// `POST /v1/identities`. A device of the new identity makes the request. If the identity is
+    /// `POST /v2/identities`. A device of the new identity makes the request. If the identity is
     /// here already, this works without an invite, as the answer to the first try may be lost.
     pub fn register(&mut self, proof: &[u8], path: &str, body: &[u8], now: u64) -> Result<Session, Refusal> {
         let (caller, signature) = decode_caller(proof).map_err(|_| Refusal::Malformed)?;
@@ -66,13 +62,13 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if self.store.register(code, now, &log, recovery_hash(&log))? { Ok(session) } else { Err(Refusal::BadInvite) }
     }
 
-    /// `GET /v1/identities/{id}/log?from=`. Entries from this position on, as many as fit.
+    /// `GET /v2/identities/{id}/log?from=`. Entries from this position on, as many as fit.
     pub fn log_from(&self, session: &Session, from: u64) -> Result<Vec<u8>, Refusal> {
         let log = self.log_of(session)?;
         run(&log, from)
     }
 
-    /// `GET /v1/recovery/{hash}?from=`. The same for someone who has only the recovery key. It has to
+    /// `GET /v2/recovery/{hash}?from=`. The same for someone who has only the recovery key. It has to
     /// sign, as every device that was ever removed knows the hash.
     pub fn recover(&self, recovery: [u8; 32], from: u64, proof: &[u8], now: u64) -> Result<Vec<u8>, Refusal> {
         let (time, signature) = decode_recovery(proof).map_err(|_| Refusal::Malformed)?;
@@ -92,7 +88,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         self.store.log(identity)?.map(drop).ok_or(Refusal::NotFound)
     }
 
-    /// `POST /v1/identities/{id}/log`. Anyone may bring entries, as their signatures speak for
+    /// `POST /v2/identities/{id}/log`. Anyone may bring entries, as their signatures speak for
     /// themselves. Returns whether there was anything new. `Conflict` means that the relay has
     /// something that the sender lacks.
     pub fn add_entries(&mut self, identity: EntryHash, body: &[u8]) -> Result<bool, Refusal> {
@@ -142,7 +138,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(true)
     }
 
-    /// `DELETE /v1/identities/{id}`. Deletes the caller's identity with everything about it. No word of it
+    /// `DELETE /v2/identities/{id}`. Deletes the caller's identity with everything about it. No word of it
     /// stays, so whoever asks afterwards, its devices and people too, hears what a stranger hears. Only the
     /// requests of the last minutes are remembered, so that nobody can repeat this one if the identity
     /// comes back.
@@ -171,7 +167,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(Deleted { devices: log.devices().map(|(id, _)| *id).collect(), open })
     }
 
-    /// `PUT /v1/devices/{id}/prekeys`. Keeps a batch that the caller made for another of its
+    /// `PUT /v2/devices/{id}/prekeys`. Keeps a batch that the caller made for another of its
     /// owner's devices.
     pub fn publish_prekeys(&mut self, session: &Session, body: &[u8]) -> Result<(), Refusal> {
         let log = self.log_of(session)?;
@@ -187,7 +183,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(self.store.save_prekeys(&whose, &prekeys)?)
     }
 
-    /// `GET /v1/devices/{id}/prekeys`. The signed batches that the device made for the caller. They
+    /// `GET /v2/devices/{id}/prekeys`. The signed batches that the device made for the caller. They
     /// stay until newer ones come, in case this answer is lost, so the caller must tell by their
     /// time which it had before.
     pub fn fetch_prekeys(&mut self, session: &Session, from: DeviceId) -> Result<Vec<Vec<u8>>, Refusal> {

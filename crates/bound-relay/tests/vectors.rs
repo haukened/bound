@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 fn cases(format: &str) -> Vec<Value> {
     let path = format!("{}/../../test-vectors/{format}.json", env!("CARGO_MANIFEST_DIR"));
     let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!((&file["format"], &file["version"]), (&format.into(), &1.into()));
+    assert_eq!((&file["format"], &file["version"]), (&format.into(), &2.into()));
     serde_json::from_value(file["cases"].take()).unwrap()
 }
 fn text<'a>(case: &'a Value, field: &str) -> &'a str {
@@ -42,14 +42,14 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
         let number = path.rsplit('/').next().unwrap().parse().unwrap();
         return relay.fetch(transfer.unwrap(), number, &header, NOW).map(|(_, part)| assert_eq!(part.number, number));
     }
-    if path == "/v1/identities" {
+    if path == "/v2/identities" {
         return relay.register(&header, path, &body, NOW).map(drop);
     }
-    if let Some((hash, from)) = path.strip_prefix("/v1/recovery/").and_then(|rest| rest.split_once("?from=")) {
+    if let Some((hash, from)) = path.strip_prefix("/v2/recovery/").and_then(|rest| rest.split_once("?from=")) {
         let hash = [&hash[..32], &hash[32..]].map(|half| u128::from_str_radix(half, 16).unwrap().to_be_bytes()).concat();
         return relay.recover(hash.try_into().unwrap(), from.parse().unwrap(), &header, NOW).map(drop);
     }
-    if method == "DELETE" && path.starts_with("/v1/identities/") {
+    if method == "DELETE" && path.starts_with("/v2/identities/") {
         let id = path.rsplit('/').next().unwrap();
         let id = [&id[..32], &id[32..]].map(|half| u128::from_str_radix(half, 16).unwrap().to_be_bytes()).concat();
         return relay.delete_identity(EntryHash(id.try_into().unwrap()), &header, NOW).map(drop);
@@ -61,7 +61,7 @@ fn answer(relay: &mut Tested, case: &Value) -> Result<(), Refusal> {
             let device = path.split('/').nth(3).unwrap();
             let device = [&device[..32], &device[32..]].map(|half| u128::from_str_radix(half, 16).unwrap().to_be_bytes()).concat();
             let device = DeviceId(device.try_into().unwrap());
-            if method == "PUT" { relay.save_push_token(&session, device, &body, false, NOW) } else { relay.remove_push_token(&session, device) }
+            if method == "PUT" { relay.save_push_token(&session, device, &body, NOW) } else { relay.remove_push_token(&session, device) }
         }
         "claim?for=background" => relay.claim(&session, transfer.unwrap(), true, NOW).map(|until| assert_eq!(until, NOW + 86400)),
         "receipt" => relay.answer(&session, transfer.unwrap(), &body, NOW).map(|outcome| assert_eq!(outcome, Some(Outcome::Delivered))),

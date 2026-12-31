@@ -23,14 +23,14 @@ fn a_file_goes_through_in_any_order() {
     assert_eq!(upload.send(&mut relay, &disk, 1, NOW), Ok(Saved::Partly));
 
     // Nobody sees it until it's complete.
-    assert!(relay.inbox(&two, 0, NOW).unwrap().waiting.is_empty());
+    assert!(relay.inbox(&two, 0, NOW).unwrap().0.waiting.is_empty());
     assert_eq!(relay.claim(&two, upload.id(), false, NOW), Err(Refusal::NotFound));
     assert_eq!(upload.send(&mut relay, &disk, 2, NOW), Ok(Saved::Stored));
     assert_eq!(relay.status(&one, upload.id(), NOW), Ok(RelayStatus::Stored));
 
-    let inbox = relay.inbox(&two, 0, NOW).unwrap();
+    let (inbox, ..) = relay.inbox(&two, 0, NOW).unwrap();
     assert_eq!((inbox.waiting, inbox.newest), (vec![upload.id()], 1));
-    assert!(relay.inbox(&one, 0, NOW).unwrap().waiting.is_empty(), "it's only for device 2");
+    assert!(relay.inbox(&one, 0, NOW).unwrap().0.waiting.is_empty(), "it's only for device 2");
     assert_eq!(relay.offer(&two, upload.id(), NOW).unwrap().hash, upload.part(0).hash);
     assert_eq!(relay.offer(&one, upload.id(), NOW), Err(Refusal::NotFound));
 
@@ -102,7 +102,7 @@ fn policy_counts_at_both_ends() {
     upload.send_all(&mut relay, &disk);
     let change = Change::SetPolicy { device: id(2), policy: Policy { may_use_relay: false, ..all } };
     relay.add_entries(log.id(), &entries(&and(&log, change, &[Some(1)]), 2)).unwrap();
-    assert!(relay.inbox(&two, 0, NOW).unwrap().waiting.is_empty());
+    assert!(relay.inbox(&two, 0, NOW).unwrap().0.waiting.is_empty());
     assert_eq!(relay.claim(&two, upload.id(), false, NOW), Err(Refusal::Forbidden));
 
     // The sender is removed during an upload.
@@ -176,7 +176,7 @@ fn time_runs_out() {
     assert_eq!(relay.clean_up(end - 1), Ok(0));
 
     // Even before anything is cleaned up.
-    assert_eq!(relay.inbox(&two, 0, end).unwrap().waiting, [late.id()]);
+    assert_eq!(relay.inbox(&two, 0, end).unwrap().0.waiting, [late.id()]);
     assert_eq!(relay.claim(&two, waiting.id(), false, end), Err(Refusal::Gone));
     assert_eq!(relay.offer(&two, waiting.id(), end), Err(Refusal::Gone));
     assert_eq!(relay.status(&one, waiting.id(), end), Ok(RelayStatus::Expired));
@@ -397,7 +397,7 @@ fn a_phone_downloads_parts_with_requests_from_before() {
 
     // An ordinary request's signature is of no use here, nor the other way round.
     let caller = Caller { identity: log.id(), device: id(2), time: NOW, nonce: [1; 16] };
-    let path = format!("/v1/transfers/{}/parts/1", "07".repeat(16));
+    let path = format!("/v2/transfers/{}/parts/1", "07".repeat(16));
     let request = Request { relay: ADDRESS, method: "GET", path: &path, body: [0; 32] };
     let other = encode_fetch(&good, &sign_with(6, &request_to_sign(&request, &caller)));
     assert_eq!(relay.fetch(upload.id(), 1, &other, NOW), Err(Refusal::Unauthorized));

@@ -1,7 +1,7 @@
 //! What the relay needs from the place where it keeps its data.
 use alloc::{sync::Arc, vec::Vec};
 
-use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Preamble, PublicKey, Sender, TransferId};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Preamble, Sender, TransferId, VerifyingKey};
 use bound_wire::NoteSlot;
 
 /// The data can't be read or saved. The operator has to look.
@@ -110,8 +110,6 @@ pub struct PushToken {
     pub token: Vec<u8>,
     /// When the app last sent it.
     pub saved_at: u64,
-    /// Whether the app knows files for any of its owner's devices. An older one would find nothing.
-    pub knows_any: bool,
 }
 
 /// A device that may have to be told about a transfer.
@@ -133,14 +131,14 @@ pub struct Push {
 
 /// A place where one other person can leave files and notes for an identity. What the relay knows of
 /// them is the key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropBox {
     /// Its name, which follows from the key.
     pub id: DropId,
     /// The identity that made it.
     pub owner: EntryHash,
     /// What the other person signs with.
-    pub key: PublicKey,
+    pub key: VerifyingKey,
     /// Goes up when a note is left, or a file that was sent here ends.
     pub newest: u64,
     /// When the owner deleted it. It's remembered for a while, to tell the other person's app.

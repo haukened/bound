@@ -85,7 +85,7 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 | Setting | Default |
 |---|---|
 | `BOUND_PEOPLE` | `on`. With `off`, nobody can make a drop, and only owners' devices can upload: `403 forbidden`. Files that are here can still be fetched, and drops deleted |
-| `BOUND_PERSON_QUOTA` | 5 GB, plus what encryption adds and 64 MiB for that person's notes. Never less than one file of the largest size needs |
+| `BOUND_PERSON_QUOTA` | 5 GB, plus what encryption adds and 128 MiB for that person's notes. Never less than one file of the largest size needs |
 | `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA`, of which it's a part |
 
 - An upload through a drop is refused from its headers, before the body is read, if the signature is wrong, a limit is reached or the drop is gone.
@@ -104,8 +104,8 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 A signature covers the whole body of a request, so the relay can check it only after reading that. Parts are the exception, as their header has a signature of its own. For other requests:
 
 - **Before reading,** the relay looks whether the identity, device or drop in the header is known here, and otherwise refuses. Only a registration may name a new one. Log entries for an unknown identity get `404`.
-- **Places** for bodies that are arriving are separate for owners' devices, for people, for log entries and for everyone else, such as new identities. One address can have 4 of each sort, and one identity or drop a quarter of them. Beyond 64 KiB, a body needs one of a few large places, but only once that much has arrived. An address can have 2 of those, and an identity or drop half.
-- **A body that stands still** for 20 seconds is given up with `429`. So is one that takes longer than 30 seconds plus what it needs at 1 KiB a second, or at 8 KiB a second beyond 64 KiB.
+- **Places** for bodies that are arriving are separate for owners' devices, for people, for log entries and for everyone else, such as new identities. One address can have 4 of each sort, and one identity or drop a quarter of them. Beyond 160 KiB, which is more than a batch of prekeys, a body needs one of a few large places, but only once that much has arrived. An address can have 2 of those, and an identity or drop half. If all places are full of the largest bodies there can be, they take about 340 MB of memory.
+- **A body that stands still** for 20 seconds is given up with `429`. So is one that takes longer than 30 seconds plus what it needs at 1 KiB a second, or at 8 KiB a second beyond 160 KiB.
 - **An address** that makes 20 bad requests in a minute has to wait until the minute is over, and each body that stopped counts as 3. A wrong clock and a removed device don't count. Requests with a good signature still work from there, also for log entries, as others can share the address.
 
 A part may stand still for 2 minutes, and take a minute plus what it needs at 16 KiB a second.
@@ -127,7 +127,7 @@ Logs never contain filenames, keys, tokens, request bodies, invite codes or raw 
 Tools such as CrowdSec can ban abusive addresses by reading these events, which are logged at either level. They have `"level":"warn"`, `"category":"security"` and the **full** `client_ip`:
 
 ```json
-{"time":"2026-12-28T21:04:11Z","level":"warn","category":"security","event":"auth_failed","reason":"bad_signature","client_ip":"203.0.113.7","route":"/v1/inbox","status":401,"request_id":"c1f0"}
+{"time":"2026-12-28T21:04:11Z","level":"warn","category":"security","event":"auth_failed","reason":"bad_signature","client_ip":"203.0.113.7","route":"/v2/inbox","status":401,"request_id":"c1f0"}
 ```
 
 | Event | Meaning | Suggested use |
@@ -197,7 +197,8 @@ Metrics are totals only. They never carry identity, device or transfer IDs, or c
 
 - **Backup:** `bound-relay backup > relay-backup.sqlite` writes the identity logs, also while the relay runs. Waiting files, prekeys, push tokens and unused invites are left out. The apps send new push tokens within 30 days. Settings are in the container's environment, so keep those too.
 - **Restore:** `bound-relay restore < relay-backup.sqlite` checks a backup and puts it into an empty data folder. Start the relay afterwards, at the same address. Devices push any log entries the backup is missing on next contact. Transfers whose files are missing are forgotten at start-up, with the log event `transfers_lost`, and their senders learn that they aren't there.
-- **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation. Until the relay has v0.4, apps don't upload files for any of the owner's devices to it, and say "Not sent, update your relay".
+- **Upgrade:** replace the container. Database changes run at start, after a copy to `before-upgrade.sqlite` in the data folder. If one fails, the relay stops and nothing has changed. An unsupported downgrade stops with an explanation.
+- **Upgrade to v0.5:** everyone starts anew, because all keys are of another kind. The first start deletes every identity, file, list and invite, and keeps the settings. Apps before v0.5 no longer work with the relay, and apps from v0.5 on don't work with an older one. So update the relay and the apps together, then invite everyone again with `bound-relay invite`. A backup from before can't be restored. To go back, stop the relay, delete `relay.sqlite` and the files whose names begin with that, rename `before-upgrade.sqlite` to `relay.sqlite`, and start the older version. The files that waited are gone.
 - **Remove an identity:** `bound-relay identities` lists who may use the relay. `bound-relay remove <ID>` deletes an identity's log, transfers and status records, and the copy from before the last upgrade. It works at once, also while the relay runs. Your own backups still have the log.
 - **Owners can do the same** from Bound, from v0.3, with **Delete my identity** ([request](protocol.md#deleting-the-identity)). Nothing is left that says so, not even for you: the log has at most a line at `info`, without a device.
 - **After restoring a backup,** identities that were deleted since are back. Delete them again with `bound-relay remove <ID>`. The relay can't know which ones they are, so keep backups only as long as you need them.
@@ -212,7 +213,7 @@ From v0.2. Push tells an iPhone about a file while Bound is closed. **It's optio
 **What causes a push.** A transfer became **Stored**, and the device it's for saved a push token. Nothing else does, and no request asks for one.
 
 - There's one push for each transfer and device. If the device has an inbox request open, the relay first gives it 10 seconds, and sends nothing if the device reads the offer in that time.
-- A file for any of the owner's devices (from v0.4) causes one for each device that can take it. An app that doesn't know such files gets none for them: it has to say so when it [saves its token](protocol.md#files-for-any-of-the-owners-devices). So an app saves it again when it or the relay has been updated.
+- A file for any of the owner's devices (from v0.4) causes one for each device that can take it.
 - A device gets at most 60 in an hour. Beyond that, files wait without one. For files from people there's [another limit](#settings-for-people).
 - The queue is in the database, so a restart loses nothing. If Apple can't be reached or says to slow down, the relay tries again after longer and longer pauses, until the transfer ends: from 30 seconds up to an hour, and at least 15 minutes after an error on Apple's side, as Apple asks. Uploads never wait for it.
 - If Apple says that the token isn't valid, the relay deletes it. It also deletes the token of a removed device, and one that the app hasn't renewed for 90 days.

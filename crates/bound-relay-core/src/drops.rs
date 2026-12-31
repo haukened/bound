@@ -11,17 +11,17 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     DropBox, End, How, Note, PartStore, Refusal, Relay, RelayStore, Session, Side, StoreError, Transfer, Visitor,
-    transfers::{Knows, REMEMBER_SECONDS, is_for_any, is_from_person},
+    transfers::{REMEMBER_SECONDS, is_for_any, is_from_person},
 };
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
-    /// `GET /v1/people`. The encrypted list of the caller's identity, if there's one.
+    /// `GET /v2/people`. The encrypted list of the caller's identity, if there's one.
     pub fn people(&self, session: &Session) -> Result<Option<Vec<u8>>, Refusal> {
         self.log_of(session)?;
         Ok(self.store.people(session.identity)?)
     }
 
-    /// `PUT /v1/people`. Only works for a device that knows the list it replaces, so that nothing
+    /// `PUT /v2/people`. Only works for a device that knows the list it replaces, so that nothing
     /// gets lost.
     pub fn replace_people(&mut self, session: &Session, body: &[u8]) -> Result<(), Refusal> {
         self.log_of(session)?;
@@ -40,7 +40,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(self.store.save_people(session.identity, hash, &update.list)?)
     }
 
-    /// `PUT /v1/drops/{id}`. Lets whoever gets this key leave files and notes for the caller's
+    /// `PUT /v2/drops/{id}`. Lets whoever gets this key leave files and notes for the caller's
     /// identity. Works again for the same key, as the first answer may be lost.
     pub fn make_drop(&mut self, session: &Session, id: DropId, body: &[u8]) -> Result<(), Refusal> {
         self.log_of(session)?;
@@ -60,7 +60,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(self.store.save_drop(&DropBox { id, owner: session.identity, key, newest: 0, deleted_at: None })?)
     }
 
-    /// `DELETE /v1/drops/{id}`. Everything in it goes at once. Returns how many transfers that ended.
+    /// `DELETE /v2/drops/{id}`. Everything in it goes at once. Returns how many transfers that ended.
     pub fn delete_drop(&mut self, session: &Session, id: DropId, now: u64) -> Result<u64, Refusal> {
         self.log_of(session)?;
         let known = self.store.drop_box(id)?.filter(|known| known.owner == session.identity).ok_or(Refusal::NotFound)?;
@@ -79,7 +79,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(ended)
     }
 
-    /// `GET /v1/drops/{id}?after=&wait=`. The caller waits, and asks again, while nothing changes.
+    /// `GET /v2/drops/{id}?after=&wait=`. The caller waits, and asks again, while nothing changes.
     pub fn drop_status(&self, side: &Side, id: DropId, after: u64) -> Result<DropStatus, Refusal> {
         let known = self.reach(side, id)?;
         let is_owner = matches!(side, Side::Owner(_));
@@ -93,13 +93,13 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         })
     }
 
-    /// `GET /v1/drops/{id}/notes/{slot}`. A note that the other side left.
+    /// `GET /v2/drops/{id}/notes/{slot}`. A note that the other side left.
     pub fn read_note(&self, side: &Side, id: DropId, slot: NoteSlot) -> Result<Vec<u8>, Refusal> {
         self.reach(side, id)?;
         self.store.note(id, matches!(side, Side::Visitor(_)), slot)?.ok_or(Refusal::NotFound)
     }
 
-    /// `PUT /v1/drops/{id}/notes/{slot}`. Leaves a note, or replaces one from the same side.
+    /// `PUT /v2/drops/{id}/notes/{slot}`. Leaves a note, or replaces one from the same side.
     pub fn leave_note(&mut self, side: &Side, id: DropId, slot: NoteSlot, sealed: &[u8], now: u64) -> Result<(), Refusal> {
         let known = self.reach(side, id)?;
         let is_owners = matches!(side, Side::Owner(_));
@@ -122,17 +122,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(self.store.save_note(id, &Note { is_owners, slot, number: next(&known, now), bytes }, sealed)?)
     }
 
-    /// `GET /v1/inbox?after=&wait=&people=1`. The same as [`Relay::inbox`] for a device that knows
-    /// about people.
-    pub fn inbox_with_people(&self, session: &Session, after: u64, now: u64) -> Result<(Inbox, PeopleInbox), Refusal> {
-        let (inbox, _) = self.inbox_of(session, after, Knows { people: true, any: false }, now)?;
-        Ok((inbox, self.people_inbox(session, now)?))
-    }
-
-    /// `GET /v1/inbox?after=&wait=&people=1&any=1`. The same for a device that also knows about files for
-    /// any of its owner's devices.
-    pub fn inbox_with_any(&self, session: &Session, after: u64, now: u64) -> Result<(Inbox, PeopleInbox, AnyInbox), Refusal> {
-        let (inbox, waiting) = self.inbox_of(session, after, Knows { people: true, any: true }, now)?;
+    /// `GET /v2/inbox?after=&wait=`. The caller waits, and asks again, while there's nothing newer than
+    /// `after`.
+    pub fn inbox(&self, session: &Session, after: u64, now: u64) -> Result<(Inbox, PeopleInbox, AnyInbox), Refusal> {
+        let (inbox, waiting) = self.waiting(session, after, now)?;
         let answered = |most| self.store.answered_for_any(session.identity, now.saturating_sub(REMEMBER_SECONDS), most);
         let settled = self.settled(session.identity, is_for_any, answered, now)?;
         Ok((inbox, self.people_inbox(session, now)?, AnyInbox { waiting, settled }))

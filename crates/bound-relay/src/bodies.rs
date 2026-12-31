@@ -12,9 +12,9 @@ use tokio::{
 
 use crate::gate::{Crowd, Place, client};
 
-/// Most bodies are smaller than this. More takes one of the few large places, but only once that much
+/// Most bodies are smaller than this, also a batch of 100 prekeys. More takes one of the few large places, but only once that much
 /// has arrived, so a few who say that they'll send a lot don't keep others out.
-pub const SMALL_BODY: usize = 64 * 1024;
+pub const SMALL_BODY: usize = 160 * 1024;
 /// How long a body may stand still.
 const IDLE: Duration = Duration::from_secs(20);
 /// How long a body may take, plus what it needs at these speeds, in bytes per second. The second is for
@@ -85,7 +85,7 @@ impl Places {
 }
 
 /// Places for all bodies. Each sort of source has its own, so that none can keep out another. The
-/// large ones need at most about 45 MB of memory together.
+/// large ones need at most about 240 MB of memory together, and the small ones 100 MB.
 pub struct Bodies {
     owners: Places,
     visitors: Places,

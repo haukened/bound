@@ -1,10 +1,18 @@
 //! A relay in memory, and devices that sign what they say to it.
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{Arc, LazyLock, OnceLock},
+};
 
 use bound_domain::*;
 use bound_relay_core::*;
 use bound_wire::*;
-use p256::ecdsa::{SigningKey, signature::Signer as _};
+use ml_dsa::{
+    MlDsa65, SigningKey,
+    signature::{Keypair as _, Signer as _},
+};
 use sha2::{Digest, Sha256};
 
 pub const NOW: u64 = 1_800_000_000;
@@ -180,16 +188,16 @@ impl RelayStore for Memory {
         Ok(())
     }
     fn drop_box(&self, id: DropId) -> Result<Option<DropBox>, StoreError> {
-        Ok(self.drops.get(&id).copied())
+        Ok(self.drops.get(&id).cloned())
     }
     fn drops_of(&self, identity: EntryHash) -> Result<Vec<DropBox>, StoreError> {
-        Ok(self.drops.values().filter(|drop| drop.owner == identity && drop.deleted_at.is_none()).copied().collect())
+        Ok(self.drops.values().filter(|drop| drop.owner == identity && drop.deleted_at.is_none()).cloned().collect())
     }
     fn save_drop(&mut self, drop: &DropBox) -> Result<(), StoreError> {
         if drop.deleted_at.is_some() {
             self.notes.retain(|(id, ..), _| *id != drop.id);
         }
-        self.drops.insert(drop.id, *drop);
+        self.drops.insert(drop.id, drop.clone());
         Ok(())
     }
     fn notes(&self, drop: DropId) -> Result<Vec<Note>, StoreError> {
@@ -231,20 +239,30 @@ impl PartStore for Disk {
 }
 
 /// Device `n` has keys 3n, 3n+1 and 3n+2.
-pub fn key(n: u8) -> SigningKey {
-    SigningKey::from_slice(&[n; 32]).unwrap()
+pub fn key(n: u8) -> &'static SigningKey<MlDsa65> {
+    static KEYS: [OnceLock<SigningKey<MlDsa65>>; 256] = [const { OnceLock::new() }; 256];
+    KEYS[usize::from(n)].get_or_init(|| SigningKey::from_seed(&[n; 32].into()))
 }
-pub fn public(n: u8) -> PublicKey {
-    PublicKey::from_compressed(key(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+pub fn public(n: u8) -> VerifyingKey {
+    VerifyingKey::new(&key(n).verifying_key().encode()).unwrap()
 }
 pub fn sign_with(n: u8, bytes: &[u8]) -> Signature {
-    let signature: p256::ecdsa::Signature = key(n).sign(bytes);
-    Signature(signature.to_bytes().into())
+    Signature::new(&key(n).sign(bytes).encode()).unwrap()
+}
+/// A key to seal for. Nothing is encrypted here, so it only has to be valid: numbers that ML-KEM knows, and
+/// the generator of P-256.
+pub fn sealing(n: u8) -> SealingKey {
+    static POINT: LazyLock<[u8; 65]> = LazyLock::new(|| {
+        let x = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
+        let compressed = [&[3], x.as_slice()].concat();
+        CodeKey::from_compressed(compressed.try_into().unwrap()).unwrap().to_uncompressed()
+    });
+    SealingKey::new(&[&[n, 0, 0].repeat(384)[..], &[n; 32], &*POINT].concat()).unwrap()
 }
 pub fn device(n: u8) -> Device {
     Device {
         signing_key: public(3 * n),
-        agreement_key: public(3 * n + 1),
+        agreement_key: sealing(3 * n + 1),
         admin_key: public(3 * n + 2),
         protection: KeyProtection::Hardware,
         sealed_name: vec![n; 40],
@@ -279,8 +297,8 @@ pub fn entry(log: Option<&IdentityLog>, change: Change, by: &[Option<u8>]) -> En
     unsigned.with_signatures(signatures)
 }
 pub fn started(n: u8) -> IdentityLog {
-    let recovery = RecoveryKeys { signing_key: public(RECOVERY), agreement_key: public(RECOVERY + 1) };
-    IdentityLog::start(entry(None, Change::Create { device: device(n), recovery, sealed_secrets: vec![8; 113] }, &[Some(n), None])).unwrap()
+    let recovery = RecoveryKeys { signing_key: public(RECOVERY), agreement_key: sealing(RECOVERY + 1) };
+    IdentityLog::start(entry(None, Change::Create { device: device(n), recovery, sealed_secrets: vec![8; 1201] }, &[Some(n), None])).unwrap()
 }
 pub fn and(log: &IdentityLog, change: Change, by: &[Option<u8>]) -> IdentityLog {
     let mut longer = log.clone();
@@ -291,7 +309,7 @@ pub fn enroll(log: &IdentityLog, n: u8, policy: Policy) -> IdentityLog {
     and(log, Change::Enroll { device: device(n), policy }, &[Some(1), Some(n)])
 }
 pub fn revoke(log: &IdentityLog, n: u8, by: Option<u8>) -> IdentityLog {
-    let sealed_secrets = log.readers_without(&id(n)).map(|to| SealedSecret { to, sealed: vec![9; 113] }).collect();
+    let sealed_secrets = log.readers_without(&id(n)).map(|to| SealedSecret { to, sealed: vec![9; 1201] }).collect();
     and(log, Change::Revoke { device: id(n), sealed_secrets }, &[by])
 }
 /// Device 1, and 2 which may do anything.
@@ -339,7 +357,7 @@ pub fn deletion_proof(identity: EntryHash, n: u8, by: u8, time: u64, nonce: [u8;
 }
 pub fn register(relay: &mut Tested, log: &IdentityLog, by: u8, code: [u8; 16], nonce: u8) -> Result<Session, Refusal> {
     let body = encode_registration(&code, &encode_log(log.entries()));
-    relay.register(&proof(log.id(), by, NOW, nonce, ("POST", "/v1/identities", &body)), "/v1/identities", &body, NOW)
+    relay.register(&proof(log.id(), by, NOW, nonce, ("POST", "/v2/identities", &body)), "/v2/identities", &body, NOW)
 }
 
 /// A relay with this identity, and a session for each of the first two devices.

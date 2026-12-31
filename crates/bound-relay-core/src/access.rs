@@ -4,7 +4,7 @@ use alloc::{
     sync::Arc,
 };
 
-use bound_domain::{Device, DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, PublicKey, Sender, Signature, is_signed_by};
+use bound_domain::{Device, DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, Sender, Signature, VerifyingKey, is_signed_by};
 use bound_wire::{Caller, Request, decode_caller, decode_drop_caller, decode_fetch, drop_request_to_sign, request_to_sign};
 use sha2::{Digest, Sha256};
 
@@ -226,7 +226,7 @@ pub(crate) fn confirmed_by_owner<'a>(log: &'a IdentityLog, id: DeviceId, message
 }
 
 fn signed_with<'a>(
-    key: fn(&Device) -> &PublicKey,
+    key: fn(&Device) -> &VerifyingKey,
     log: &'a IdentityLog,
     id: DeviceId,
     message: &[u8],

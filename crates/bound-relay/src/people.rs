@@ -69,7 +69,7 @@ pub(crate) async fn delete_drop(State(app): Shared, Path(drop): Path<String>, re
 pub(crate) async fn drop_status(
     State(app): Shared,
     Path(drop): Path<String>,
-    Query(Waiting { after, wait, .. }): Query<Waiting>,
+    Query(Waiting { after, wait }): Query<Waiting>,
     request: Request,
 ) -> Answer {
     let drop = DropId(id(&drop)?);

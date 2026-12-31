@@ -20,11 +20,11 @@ fn send(relay: &mut Tested, disk: &Disk, log: &IdentityLog, n: u8) -> Upload {
     file
 }
 fn any(relay: &Tested, session: &Session, now: u64) -> AnyInbox {
-    relay.inbox_with_any(session, 0, now).unwrap().2
+    relay.inbox(session, 0, now).unwrap().2
 }
 
 #[test]
-fn each_device_hears_of_it_and_older_ones_do_not() {
+fn each_device_hears_of_it() {
     let (mut relay, disk, log, [one, two, three, four]) = with_four();
     let own = Upload::new(&log, 1, MIB);
     own.send_all(&mut relay, &disk);
@@ -36,19 +36,12 @@ fn each_device_hears_of_it_and_older_ones_do_not() {
     for session in [&one, &four] {
         assert_eq!(any(&relay, session, NOW), AnyInbox::default());
     }
-    let (inbox, ..) = relay.inbox_with_any(&two, 0, NOW).unwrap();
+    let (inbox, ..) = relay.inbox(&two, 0, NOW).unwrap();
     assert_eq!((inbox.waiting.as_slice(), inbox.newest), ([own.id()].as_slice(), 2), "others stay where they were");
-    // To an older app it's as if there were no such file, whichever way it asks.
-    let (with_people, _) = relay.inbox_with_people(&two, 0, NOW).unwrap();
-    for inbox in [with_people, relay.inbox(&two, 0, NOW).unwrap()] {
-        assert_eq!((inbox.waiting.as_slice(), inbox.newest), ([own.id()].as_slice(), 1));
-    }
-    assert_eq!((relay.may_ask(file.id(), false), relay.may_ask(file.id(), true)), (Err(Refusal::NotFound), Ok(())));
-    assert_eq!(relay.may_ask(own.id(), false), Ok(()));
     // Also once something happened to it.
     relay.claim(&two, file.id(), false, NOW).unwrap();
     relay.answer(&two, file.id(), &file.receipt(Outcome::Delivered, 2), NOW).unwrap();
-    assert_eq!(relay.inbox_with_people(&three, 0, NOW).unwrap().1.settled, []);
+    assert_eq!(relay.inbox(&three, 0, NOW).unwrap().1.settled, [], "it isn't from a person");
     assert_eq!(any(&relay, &three, NOW).settled, [Settled { transfer: file.id(), device: id(2), fate: Fate::Delivered }]);
 }
 
@@ -85,11 +78,11 @@ fn one_device_takes_it_and_the_others_leave_it_alone() {
     assert!(settled(&relay, NOW + 1).contains(&fate(&file, 3, Fate::Delivered)));
     assert_eq!(relay.answer(&two, file.id(), &file.receipt(Outcome::Declined, 2), NOW + 2), Err(Refusal::Conflict));
 
-    let over = relay.inbox(&one, 0, NOW).unwrap().over;
+    let over = relay.inbox(&one, 0, NOW).unwrap().0.over;
     let file = send(&mut relay, &disk, &log, 9);
     assert_eq!(relay.cancel(&one, file.id(), NOW), Ok(true));
     assert_eq!((relay.offer(&two, file.id(), NOW), relay.claim(&three, file.id(), false, NOW)), (Err(Refusal::Gone), Err(Refusal::Gone)));
-    assert_eq!((over, relay.inbox(&one, 0, NOW).unwrap().over), (2, 3), "the sender learns that something ended");
+    assert_eq!((over, relay.inbox(&one, 0, NOW).unwrap().0.over), (2, 3), "the sender learns that something ended");
 }
 
 #[test]
@@ -121,42 +114,29 @@ fn part_0_says_the_same_as_the_header() {
     for other in [&as_own, &as_persons] {
         assert_eq!(relay.part_saved(&ticket, Some(&other.offer), NOW), Err(Refusal::Malformed));
     }
-    assert_eq!(as_own.arrive(&mut relay, 1, NOW), Err(Refusal::Conflict), "the same transfer in another version");
+    assert_eq!(as_own.arrive(&mut relay, 1, NOW), Err(Refusal::Conflict), "the same transfer of another kind");
     let stranger = Upload::header(&file.part(1), 2);
     assert_eq!(relay.part_arrives(file.id(), 1, &stranger, NOW), Err(Refusal::Unauthorized), "signed by another device");
     assert_eq!(relay.part_saved(&ticket, Some(&file.offer), NOW), Ok(Saved::Partly));
 }
 
 #[test]
-fn only_phones_that_know_such_files_are_told() {
-    let (mut relay, disk, log, [_, two, three, _]) = with_four();
+fn every_phone_that_could_take_it_is_told() {
+    let (mut relay, disk, log, sessions) = with_four();
     relay.turn_on_push();
-    let save = |relay: &mut Tested, session: &Session, knows_any| {
-        relay.save_push_token(session, session.device, &encode_push_token(&session.device.0), knows_any, NOW).unwrap();
-    };
-    // Which phones Apple is asked to tell.
-    let told = |relay: &mut Tested| {
-        let mut tokens = vec![];
-        while let NextPush::Send(push) = relay.next_push(NOW).unwrap() {
-            relay.pushed(&push, PushAnswer::Sent, NOW).unwrap();
-            tokens.push(push.token);
-        }
-        tokens
-    };
-    save(&mut relay, &two, false);
-    save(&mut relay, &three, true);
+    for session in &sessions {
+        relay.save_push_token(session, session.device, &encode_push_token(&session.device.0), NOW).unwrap();
+    }
     send(&mut relay, &disk, &log, 7);
-    assert_eq!(told(&mut relay), [id(3).0]);
-    Upload::new(&log, 8, MIB).send_all(&mut relay, &disk);
-    assert_eq!(told(&mut relay), [id(2).0], "about other files it hears as before");
-    // An app that was updated says so when it saves its token again.
-    save(&mut relay, &two, true);
-    send(&mut relay, &disk, &log, 9);
-    assert_eq!(told(&mut relay).len(), 2);
-    // And the other way round, also when the push was waiting already.
-    send(&mut relay, &disk, &log, 10);
-    save(&mut relay, &two, false);
-    assert_eq!(told(&mut relay), [id(3).0]);
+    let mut tokens = vec![];
+    while let NextPush::Send(push) = relay.next_push(NOW).unwrap() {
+        relay.pushed(&push, PushAnswer::Sent, NOW).unwrap();
+        tokens.push(push.token);
+    }
+    let mut expected = [id(2).0, id(3).0];
+    tokens.sort();
+    expected.sort();
+    assert_eq!(tokens, expected);
 }
 
 #[test]

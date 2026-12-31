@@ -21,7 +21,7 @@ fn full() -> (Tested, Disk, IdentityLog) {
     relay.turn_on_push();
     let to_ana = drop_id(ANA);
     relay.make_drop(&one, to_ana, &encode_new_drop(&public(ANA))).unwrap();
-    relay.save_push_token(&two, id(2), &encode_push_token(&[7; 32]), false, NOW).unwrap();
+    relay.save_push_token(&two, id(2), &encode_push_token(&[7; 32]), NOW).unwrap();
     for n in [1, 2, 3] {
         Upload::new(&log, n, 100).send_all(&mut relay, &disk);
     }
@@ -32,7 +32,7 @@ fn full() -> (Tested, Disk, IdentityLog) {
     Upload::for_any(&log, 6, 100, &[2]).send_all(&mut relay, &disk);
     let ana = Side::Visitor(Visitor { drop: to_ana });
     relay.replace_people(&one, &encode_people_update(&PeopleUpdate { previous: None, list: vec![5; 100] })).unwrap();
-    let prekeys = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![public(50)] });
+    let prekeys = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![sealing(50)] });
     relay.publish_prekeys(&two, &encode_signed_prekeys(&prekeys, &sign_with(6, &prekeys_to_sign(&prekeys)))).unwrap();
     relay.leave_note(&ana, to_ana, NoteSlot([1; 16]), b"hers", NOW).unwrap();
     let sizes = relay.store().sizes();
@@ -73,7 +73,7 @@ fn everyone_hears_what_a_stranger_hears() {
     });
     delete(&mut relay, &log, 2, 8, NOW, 60).unwrap();
 
-    let get = ("GET", "/v1/inbox", b"".as_slice());
+    let get = ("GET", "/v2/inbox", b"".as_slice());
     for (log, n) in [(&log, 1), (&log, 2), (&stranger, 6)] {
         let sent = proof(log.id(), n, NOW, 70 + n, get);
         assert_eq!(relay.check(&sent, get.0, get.1, get.2, NOW), Err(Refusal::Unauthorized));
@@ -130,7 +130,7 @@ fn only_the_admin_key_of_a_device_without_limits_deletes() {
     let caller = Caller { identity: log.id(), device: id(1), time: NOW, nonce: [62; 16] };
     let elsewhere = encode_caller(&caller, &sign_with(5, &deletion_to_sign("https://other.example", &caller)));
     assert_eq!(relay.delete_identity(log.id(), &elsewhere, NOW), Err(Refusal::Unauthorized));
-    let request = Request { relay: ADDRESS, method: "DELETE", path: "/v1/identities", body: Sha256::digest(b"").into() };
+    let request = Request { relay: ADDRESS, method: "DELETE", path: "/v2/identities", body: Sha256::digest(b"").into() };
     let other = encode_caller(&caller, &sign_with(5, &request_to_sign(&request, &caller)));
     assert_eq!(relay.delete_identity(log.id(), &other, NOW), Err(Refusal::Unauthorized));
     assert!(relay.has_identity(log.id()).is_ok());
@@ -148,5 +148,5 @@ fn a_deletion_cant_be_repeated_after_coming_back() {
     assert_eq!(relay.delete_identity(log.id(), &sent, NOW + 600), Err(Refusal::Replayed));
     assert_eq!(relay.delete_identity(log.id(), &sent, NOW + 601), Err(Refusal::WrongTime));
     let session = Session { identity: log.id(), device: id(2) };
-    assert!(relay.inbox(&session, 0, NOW).unwrap().waiting.is_empty(), "it starts with nothing");
+    assert!(relay.inbox(&session, 0, NOW).unwrap().0.waiting.is_empty(), "it starts with nothing");
 }

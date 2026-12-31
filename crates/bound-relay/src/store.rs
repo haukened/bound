@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, PublicKey, Sender, TransferId};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Sender, TransferId, VerifyingKey};
 use bound_relay_core::{Claim, DropBox, End, How, Note, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 use bound_wire::{NoteSlot, decode_log, decode_person_preamble, decode_preamble, decode_preamble_for_any, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -125,7 +125,36 @@ const UPGRADES: &[&str] = &[
     ALTER TABLE transfer ADD COLUMN any_to BLOB;
     CREATE INDEX answered_for_any ON transfer (any_to, ended_at) WHERE any_to IS NOT NULL AND ending = 2;
 ",
+    "
+    -- Version 2 of the protocol has keys of other kinds, and everyone starts anew. Nothing from before is of use.
+    DELETE FROM transfer;
+    DELETE FROM identity;
+    DELETE FROM invite;
+    ALTER TABLE push_token DROP COLUMN knows_any;
+    DROP TABLE note;
+    DROP TABLE drop_box;
+    CREATE TABLE drop_box (
+        id BLOB PRIMARY KEY CHECK (length(id) = 32),
+        identity BLOB NOT NULL REFERENCES identity (id) ON DELETE CASCADE,
+        key BLOB NOT NULL CHECK (length(key) = 1952),
+        newest INTEGER NOT NULL,
+        deleted_at INTEGER
+    ) STRICT;
+    CREATE INDEX drop_of_identity ON drop_box (identity);
+    CREATE TABLE note (
+        drop_id BLOB NOT NULL REFERENCES drop_box (id) ON DELETE CASCADE,
+        is_owners INTEGER NOT NULL,
+        slot BLOB NOT NULL CHECK (length(slot) = 16),
+        number INTEGER NOT NULL,
+        sealed BLOB NOT NULL,
+        PRIMARY KEY (drop_id, is_owners, slot)
+    ) STRICT;
+",
 ];
+
+/// How many steps lead to the first version that can read what the file has. Before that, the last step
+/// deletes everybody.
+const FIRST_OF_PROTOCOL_2: u32 = 5;
 
 /// How many checked logs to keep in memory.
 const MAX_KNOWN_LOGS: usize = 100;
@@ -191,6 +220,10 @@ impl SqliteStore {
         let application: i32 = db.pragma_query_value(None, "application_id", |row| row.get(0)).map_err(|_| "that isn't a backup")?;
         if application != APPLICATION_ID {
             return Err("that isn't a backup of a relay".into());
+        }
+        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(reason)?;
+        if version < FIRST_OF_PROTOCOL_2 {
+            return Err("that's a backup of a relay before version 0.5, and nobody in it can use this one. Start with an empty relay instead".into());
         }
         let result: String = db.pragma_query_value(None, "integrity_check", |row| row.get(0)).map_err(reason)?;
         drop(db);
@@ -258,7 +291,7 @@ impl SqliteStore {
         let read = |row: &Row| {
             let (id, owner, newest) = (DropId(row.get(0)?), EntryHash(row.get(1)?), unsigned(row, 3)?);
             let deleted_at = row.get::<_, Option<i64>>(4)?.map(i64::unsigned_abs);
-            Ok(PublicKey::from_compressed(row.get(2)?).map(|key| DropBox { id, owner, key, newest, deleted_at }))
+            Ok(VerifyingKey::new(&row.get::<_, Vec<u8>>(2)?).map(|key| DropBox { id, owner, key, newest, deleted_at }))
         };
         let mut query = self.db.prepare(&sql).map_err(failed)?;
         let found = query.query_map([id], read).map_err(failed)?.collect::<Result<Result<Vec<_>, _>, _>>().map_err(failed)?;
@@ -507,14 +540,14 @@ impl RelayStore for SqliteStore {
     }
 
     fn save_push_token(&mut self, identity: EntryHash, device: DeviceId, token: &PushToken) -> Result<(), StoreError> {
-        let sql = "INSERT OR REPLACE INTO push_token (identity, device, token, saved_at, knows_any) VALUES (?1, ?2, ?3, ?4, ?5)";
-        self.db.execute(sql, params![identity.0, device.0, token.token, signed(token.saved_at), token.knows_any]).map_err(failed)?;
+        let sql = "INSERT OR REPLACE INTO push_token (identity, device, token, saved_at) VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![identity.0, device.0, token.token, signed(token.saved_at)]).map_err(failed)?;
         Ok(())
     }
 
     fn push_token(&self, identity: EntryHash, device: DeviceId) -> Result<Option<PushToken>, StoreError> {
-        let sql = "SELECT token, saved_at, knows_any FROM push_token WHERE identity = ?1 AND device = ?2";
-        let read = |row: &Row| Ok(PushToken { token: row.get(0)?, saved_at: unsigned(row, 1)?, knows_any: row.get(2)? });
+        let sql = "SELECT token, saved_at FROM push_token WHERE identity = ?1 AND device = ?2";
+        let read = |row: &Row| Ok(PushToken { token: row.get(0)?, saved_at: unsigned(row, 1)? });
         self.db.query_row(sql, [identity.0, device.0], read).optional().map_err(failed)
     }
 
@@ -697,11 +730,11 @@ fn damaged(what: &str) -> StoreError {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
-    /// Databases out there were made with these. Add a step instead of changing one. The fourth can
+    /// Databases out there were made with these. Add a step instead of changing one. The fifth can
     /// still change until a relay has it.
     #[test]
     fn shipped_steps_never_change() {
@@ -714,6 +747,46 @@ mod tests {
         for (step, expected) in UPGRADES.iter().zip(shipped) {
             assert_eq!(crate::hex(&<[u8; 32]>::from(sha2::Sha256::digest(step))), expected);
         }
+    }
+
+    #[test]
+    fn nothing_stays_of_protocol_1_but_the_count() {
+        let folder = std::env::temp_dir().join(format!("bound-relay-protocol-1-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("relay.sqlite");
+        let old = SqliteStore::open_with(&path, &UPGRADES[..4]).unwrap().db;
+        let one_of_each = "
+            INSERT INTO identity VALUES (zeroblob(32), zeroblob(32), x'01', 1);
+            INSERT INTO invite VALUES (zeroblob(32), 1);
+            INSERT INTO transfer (id, sender, preamble, their_expiry, expires_at, recipients) VALUES (zeroblob(16), zeroblob(32), x'01', 1, 1, x'');
+            INSERT INTO part VALUES (zeroblob(16), 0, 1, zeroblob(32));
+            INSERT INTO prekeys VALUES (zeroblob(32), zeroblob(32), zeroblob(32), 0, x'01', 1, 1, 0);
+            INSERT INTO push_token VALUES (zeroblob(32), zeroblob(32), x'01', 1, 1);
+            INSERT INTO push VALUES (zeroblob(16), zeroblob(32), zeroblob(32), 1, 0, NULL);
+            INSERT INTO drop_box VALUES (zeroblob(32), zeroblob(32), zeroblob(33), 1, NULL);
+            INSERT INTO note VALUES (zeroblob(32), 0, zeroblob(16), 1, x'01');
+            INSERT INTO people VALUES (zeroblob(32), zeroblob(32), x'01');
+            UPDATE counter SET last = 7;";
+        old.execute_batch(one_of_each).unwrap();
+        let count = |db: &Connection| {
+            let mut tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").unwrap();
+            let tables: Vec<String> = tables.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            let rows = tables.iter().map(|table| db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, u32>(0)).unwrap());
+            (rows.collect::<Vec<_>>(), tables)
+        };
+        assert_eq!(count(&old).0, [1; 11]);
+        drop(old);
+
+        let mut store = SqliteStore::open(&path).unwrap();
+        let (rows, tables) = count(&store.db);
+        assert!(rows.iter().zip(&tables).all(|(rows, table)| (*rows == 1) == (table == "counter")), "{rows:?} in {tables:?}");
+        assert_eq!(store.next_number(), Ok(8), "numbers still only go up");
+        assert_eq!(
+            SqliteStore::check(&copy_before_upgrade(&path)).unwrap_err().split(',').next(),
+            Some("that's a backup of a relay before version 0.5")
+        );
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

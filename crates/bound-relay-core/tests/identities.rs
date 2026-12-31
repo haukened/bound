@@ -33,13 +33,13 @@ fn an_invite_lets_one_identity_in() {
 fn only_a_devices_own_fresh_requests_count() {
     let log = two_devices();
     let (mut relay, _, session, _) = with_identity(&log, limits());
-    let get = ("GET", "/v1/inbox", b"".as_slice());
+    let get = ("GET", "/v2/inbox", b"".as_slice());
     let mut check = |n, time, nonce, request, now| relay.check(&proof(log.id(), n, time, nonce, request), get.0, get.1, get.2, now);
     assert_eq!(check(1, NOW, 10, get, NOW), Ok(session));
     assert_eq!(check(1, NOW, 10, get, NOW), Err(Refusal::Replayed));
     assert_eq!(check(2, NOW, 10, get, NOW).map(|s| s.device), Ok(id(2)), "each device counts for itself");
     assert_eq!(check(3, NOW, 11, get, NOW), Err(Refusal::Unauthorized));
-    for other in [("PUT", get.1, get.2), (get.0, "/v1/inbox?wait=60", get.2), (get.0, get.1, b"x".as_slice())] {
+    for other in [("PUT", get.1, get.2), (get.0, "/v2/inbox?wait=60", get.2), (get.0, get.1, b"x".as_slice())] {
         assert_eq!(check(1, NOW, 12, other, NOW), Err(Refusal::Unauthorized));
     }
     assert_eq!(check(1, NOW, 13, get, NOW + 301), Err(Refusal::WrongTime));
@@ -90,10 +90,10 @@ fn devices_leave_prekeys_for_each_other() {
     let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
     let (mut relay, _, one, two) = with_identity(&log, limits());
     let batch = |from: u8, to: u8, time, is_fallback| {
-        let bytes = encode_prekeys(&UnsignedPrekeys { device: id(from), sender: id(to), time, is_fallback, keys: vec![public(50)] });
+        let bytes = encode_prekeys(&UnsignedPrekeys { device: id(from), sender: id(to), time, is_fallback, keys: vec![sealing(50)] });
         encode_signed_prekeys(&bytes, &sign_with(3 * from, &prekeys_to_sign(&bytes)))
     };
-    let left = |relay: &Tested| relay.inbox(&two, 0, NOW).unwrap().prekeys.into_iter().find(|(device, _)| *device == id(1)).unwrap().1;
+    let left = |relay: &Tested| relay.inbox(&two, 0, NOW).unwrap().0.prekeys.into_iter().find(|(device, _)| *device == id(1)).unwrap().1;
     assert_eq!(left(&relay), PrekeysLeft { one_time: 0, fallback: None });
     relay.publish_prekeys(&two, &batch(2, 1, NOW, false)).unwrap();
     relay.publish_prekeys(&two, &batch(2, 1, NOW, true)).unwrap();
@@ -116,7 +116,7 @@ fn devices_leave_prekeys_for_each_other() {
 fn another_identity_cant_claim_a_device() {
     let log = two_devices();
     let (mut relay, _, one, two) = with_identity(&log, limits());
-    let bytes = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![public(50)] });
+    let bytes = encode_prekeys(&UnsignedPrekeys { device: id(2), sender: id(1), time: NOW, is_fallback: false, keys: vec![sealing(50)] });
     let batch = encode_signed_prekeys(&bytes, &sign_with(6, &prekeys_to_sign(&bytes)));
     relay.publish_prekeys(&two, &batch).unwrap();
 
@@ -124,7 +124,7 @@ fn another_identity_cant_claim_a_device() {
     relay.invite(&[2; 16], NOW).unwrap();
     let theirs = started(4);
     register(&mut relay, &theirs, 4, [2; 16], 1).unwrap();
-    let stolen = Device { admin_key: public(100), agreement_key: public(101), ..device(2) };
+    let stolen = Device { admin_key: public(100), agreement_key: sealing(101), ..device(2) };
     let mut enrolled = entry(Some(&theirs), Change::Enroll { device: stolen, policy: Policy::UNRESTRICTED }, &[Some(4)]);
     let own = Signed { by: Signer::Device(id(2)), signature: sign_with(100, enrolled.signed_bytes()) };
     let both = [enrolled.signatures(), &[own]].concat();
@@ -152,8 +152,10 @@ fn a_thief_cant_fill_the_log() {
         full.append(entry(Some(&log), Change::Enroll { device: device(n), policy: Policy::UNRESTRICTED }, &[Some(2), Some(n)])),
         Err(RejectedEntry::TooManyDevices)
     );
-    let largest = encode_log(revoke(&log, 3, Some(2)).entries()).len() - encode_log(log.entries()).len();
-    assert!(largest * MAX_LOG_ENTRIES / 2 + 1024 * MAX_LOG_ENTRIES / 2 < MAX_LOG_BYTES, "{largest}");
+    let size = |log: &IdentityLog| encode_log(log.entries()).len();
+    let removed = revoke(&log, 3, Some(2));
+    let (removal, addition) = (size(&removed) - size(&log), size(&enroll(&removed, n, Policy::UNRESTRICTED)) - size(&removed));
+    assert!((removal + addition) * MAX_LOG_ENTRIES / 2 < MAX_LOG_BYTES, "{removal} and {addition}");
     relay.add_entries(log.id(), &entries(&log, 2)).unwrap();
     let removed = revoke(&log, 2, Some(1));
     relay.add_entries(log.id(), &entries(&removed, log.entries().len())).unwrap();
@@ -163,7 +165,7 @@ fn a_thief_cant_fill_the_log() {
     revoke(&back, 2, Some(n));
 
     // Room for removals that hold more than they should doesn't exist.
-    let sealed_secrets = log.readers_without(&id(3)).map(|to| SealedSecret { to, sealed: vec![9; 114] }).collect();
+    let sealed_secrets = log.readers_without(&id(3)).map(|to| SealedSecret { to, sealed: vec![9; 1202] }).collect();
     let large = and(&log, Change::Revoke { device: id(3), sealed_secrets }, &[Some(2)]);
     assert_eq!(relay.add_entries(log.id(), &entries(&large, log.entries().len())), Err(Refusal::Malformed));
     // Another identity's log is refused before its signatures are checked.

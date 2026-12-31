@@ -22,7 +22,7 @@ use push::Pushes;
 use transfers::Progress;
 
 pub use access::{Session, Side, Visitor};
-pub use identities::{Deleted, INVITE_SECONDS, MAX_LOG_BYTES, hash_invite};
+pub use identities::{Deleted, INVITE_SECONDS, hash_invite};
 pub use ports::{Claim, DropBox, End, How, Note, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
 pub use push::{NextPush, PushAnswer, PushToSend};
 pub use transfers::{Arrival, Kept, PartTicket, ROOM_SECONDS, Saved, Totals};

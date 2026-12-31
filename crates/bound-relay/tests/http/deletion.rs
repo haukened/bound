@@ -14,7 +14,7 @@ impl Server {
     }
 }
 fn identity_path(log: &IdentityLog) -> String {
-    format!("/v1/identities/{}", hex(&log.id().0))
+    format!("/v2/identities/{}", hex(&log.id().0))
 }
 /// Whether any file in this folder has these bytes.
 fn is_on_disk(folder: &Path, bytes: &[u8]) -> bool {
@@ -41,7 +41,7 @@ async fn an_owner_leaves_nothing_behind() {
     let status = format!("{}?after={}&wait=30", drop_path(ANA), now() + 99);
     let started = Instant::now();
     let (own, theirs, answer) =
-        tokio::join!(server.signed(&log, 2, "GET", "/v1/inbox?after=99&wait=30", b""), server.visit(ANA, "GET", &status, b""), async {
+        tokio::join!(server.signed(&log, 2, "GET", "/v2/inbox?after=99&wait=30", b""), server.visit(ANA, "GET", &status, b""), async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             server.delete_with(&log, 3).await.is(401, "unauthorized");
             server.delete(&log).await
@@ -75,7 +75,7 @@ async fn afterwards_it_is_unknown() {
     for server in [&was_here, &never_was] {
         let (log, by, drop, path) = (&log, 1, ANA, identity_path(&log));
         let recovery: [u8; 32] = Sha256::digest(log.recovery().signing_key.as_bytes()).into();
-        let recovery_path = format!("/v1/recovery/{}?from=0", hex(&recovery));
+        let recovery_path = format!("/v2/recovery/{}?from=0", hex(&recovery));
         let signature = sign_with(common::RECOVERY, &recovery_to_sign(ADDRESS, &recovery, 0, now()));
         let recovery_header = [("Bound-Request", write_header(&encode_recovery(now(), &signature)))];
         let registration = encode_registration(&[1; 16], &encode_log(log.entries()));
@@ -84,14 +84,14 @@ async fn afterwards_it_is_unknown() {
         let fetch = |by| server.fetch(log, by, &file, 1);
         answers.push(
             [
-                server.signed(log, by, "GET", "/v1/inbox?after=0&wait=0", b"").await,
-                server.signed(log, by, "GET", "/v1/usage", b"").await,
+                server.signed(log, by, "GET", "/v2/inbox?after=0&wait=0", b"").await,
+                server.signed(log, by, "GET", "/v2/usage", b"").await,
                 server.signed(log, by, "GET", &format!("{path}/log?from=0"), b"").await,
-                server.signed(log, by, "PUT", "/v1/people", b"x").await,
+                server.signed(log, by, "PUT", "/v2/people", b"x").await,
                 server.signed(log, by, "PUT", &drop_path(drop), b"x").await,
                 ask(server.outside, "POST", &format!("{path}/log"), &[], &common::entries(log, 0)).await,
                 ask(server.outside, "GET", &recovery_path, &recovery_header, b"").await,
-                server.signed(log, by, "POST", "/v1/identities", &registration).await,
+                server.signed(log, by, "POST", "/v2/identities", &registration).await,
                 ask(server.outside, "DELETE", &path, &deletion, b"").await,
                 fetch(by).await,
                 server.put(&file, 1, file.body(1)).await,

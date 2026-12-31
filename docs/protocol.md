@@ -498,7 +498,7 @@ There are three exceptions:
 | `POST /v2/identities` | Register an identity with a setup code |
 | `GET /v2/identities/{id}/log?from=` | Read log entries, from a position on |
 | `POST /v2/identities/{id}/log` | Append log entries |
-| `DELETE /v2/identities/{id}` | [Delete the identity](#deleting-the-identity) and everything with it (from v0.3) |
+| `DELETE /v2/identities/{id}` | [Delete the identity](#deleting-the-identity) and everything with it |
 | `GET /v2/recovery/{hash}?from=` | Find a log by the SHA-256 of the recovery signing key, which must sign |
 | `PUT`, `GET /v2/devices/{id}/prekeys` | Publish or fetch prekey batches |
 | `PUT /v2/transfers/{id}/parts/{n}` | Upload one part |
@@ -507,15 +507,15 @@ There are three exceptions:
 | `GET /v2/transfers/{id}/offer` | Read part 0, before the owner decides |
 | `POST`, `DELETE /v2/transfers/{id}/claim` | Take, renew or release a 10-minute lease, or a [longer one](#downloading-in-parts) with `?for=background` |
 | `GET /v2/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
-| `GET /v2/transfers/{id}/parts/{n}` | Download one part in the background (from v0.2) |
-| `PUT`, `DELETE /v2/devices/{id}/push` | Save or delete this device's push token (from v0.2) |
+| `GET /v2/transfers/{id}/parts/{n}` | Download one part in the background |
+| `PUT`, `DELETE /v2/devices/{id}/push` | Save or delete this device's push token |
 | `POST /v2/transfers/{id}/receipt` | Submit the receipt |
 | `GET /v2/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v2/transfers/{id}` | Sender cancels |
 
 **Recovery.** Every device that was ever removed knows the recovery key's hash, so the recovery key signs the request. The `Bound-Request` header holds `[2, time, signature]`. The signature covers `bound/v2/relay/recovery` and `[relay address, hash, from, time]`, and the time may differ from the relay's by 5 minutes.
 
-**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over]`. `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. What changed since the last answer to the same device counts too, so nothing is missed between two requests. A device therefore also hears about new log entries, and when another device has used up its prekeys.
+**Inbox.** The answer is `[newest, [transfer IDs], log head, [[device, prekeys left]], over, people, any]`. The last two are about [people](#relay-api-for-people) and [files for any device](#files-for-any-of-the-owners-devices). `over` is how many of the transfers that the caller sent have ended and aren't forgotten yet, so a sender hears of a receipt at once and then asks for the status. Each complete transfer gets the next number, and `newest` is the highest. With `wait`, the relay holds the request, for at most 60 seconds, until there is something newer than `after` or until anything else in the answer changes. What changed since the last answer to the same device counts too, so nothing is missed between two requests. A device therefore also hears about new log entries, and when another device has used up its prekeys.
 
 **Leaving.** A device that learns that the relay was removed connects to it once more, only to send the new log entries. The owner's other devices then get them there and stop too. If that fails, they learn it when they're near. If the owner knows people, it also leaves [notes](#notes) with the new address for them. Files that the relay still has expire there.
 
@@ -662,7 +662,7 @@ proof = "bound/v2/person/proof" || [binding, side, identity ID of the showing si
 
 The messages are encoded like those for [enrollment](#then-either-way), with the same limits. `log` is a byte string, and so are a note's `contents`, which hold their own encoding.
 
-`binding` is 32 bytes from the channel, with the label `bound/v2/person/binding`: from the HPKE exporter after a QR code, and from HKDF-SHA256 after a typed one. `side` is 0 for the showing side and 1 for the joining one. Without the proof, somebody could present another person's log as theirs. With both identities and the binding in it, it can't be used in another session.
+`binding` is 32 bytes from the channel, with the label `bound/v2/person/binding` from the HPKE exporter, after the exchange with ML-KEM. `side` is 0 for the showing side and 1 for the joining one. Without the proof, somebody could present another person's log as theirs. With both identities and the binding in it, it can't be used in another session.
 
 ### Notes
 
@@ -834,11 +834,10 @@ Time and nonce are checked as for `Bound-Request`. For uploads, `Bound-Part` sta
 | `GET /v2/drops/{id}?after=&wait=60` | Both | `[2, newest, largest file, room left, [[slot, number], ...], over]`. Waits like the inbox |
 | `GET`, `PUT /v2/drops/{id}/notes/{slot}` | Both | Read a note of the other side, or replace an own one. A slot is 16 random bytes that a device picks once |
 | `PUT /v2/transfers/{id}/parts/{n}`, `GET .../status`, `DELETE /v2/transfers/{id}` | Drop | As for own devices |
-| `GET /v2/inbox?after=&wait=60&people=1` | Owner | Adds a sixth field: `[SHA-256 of the list or null, [[drop ID, number], ...], [[transfer ID, device ID, state], ...]]` |
+| `GET /v2/inbox?after=&wait=60` | Owner | `people`, the sixth field, is `[SHA-256 of the list or null, [[drop ID, number], ...], [[transfer ID, device ID, state], ...]]` |
 
 - The body of a note is the [sealed note](#notes) itself. For a drop, the slots are those of the notes that the **other** side left, in ascending order, and `number` goes up when a note is replaced. Numbers count for one drop only and skip some, so they say nothing about the rest of the relay. The inbox has the drops with notes for the owner, in order of their IDs, and `number` goes up with every new one. The owner then asks for the drop, to learn the slots. The other fields of a drop are in bytes, and `over` counts the files that were sent there and are over.
-- A relay that doesn't know about people ignores `people=1` and answers with five fields. A relay that does leaves files from people out of the list for a device that doesn't ask with `people=1`, as it couldn't read them.
-- In the inbox, `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days: first the claimed ones, then the others, the newest first. So the other devices can say who took a file.
+- In the inbox, files from people are in the second field with all others. `state` is 0 for claimed, 1 for delivered and 2 for declined, for the last 100 files from people in 30 days: first the claimed ones, then the others, the newest first. So the other devices can say who took a file.
 - `PUT /v2/people` also succeeds if the relay has exactly this list already, as the first answer may be lost. The list doesn't count toward the owner's share, and works with people turned off.
 - An identity can have 1,250 drops, a drop 32 notes for each side, and a note 2 MiB. Notes count toward the drop's share, which has room for them besides the files. `room left` is the largest encrypted file that still fits.
 - When part 0 of a file for a person names devices that were removed or may not receive, the relay leaves those out and doesn't refuse the file. The sender may not have heard yet. If none is left, it refuses.
@@ -892,22 +891,17 @@ preamble = [2, 2, 2, transfer ID, sender device ID, recipient identity ID, expir
 - The sending device decides who gets the file, as in [Claims](#files-for-a-person): the first `accept` counts, and if that connection is lost, the file is free again after 60 seconds. If the relay has the whole file too, the sending device asks for its status there first. If the file is claimed, nothing is given away directly. If there's no answer in 5 seconds, it is, so without internet two devices can end up with the file ([decision 0011](decisions/0011-one-device-takes-a-persons-file.md)).
 - A `declined` ends the file on all devices, unless another one is getting it. A device that no longer has the key or whose disk is full sends its `failed` receipt as always, but that doesn't end a file that others can open too.
 
-**At the relay.** An app says with `any=1` that it knows these files:
+**At the relay.** `any`, the seventh field of the inbox, is `[[transfer IDs], [[transfer ID, device ID, state], ...]]`. The first are the files for any device that wait for the caller, and aren't in the second field. The others say what the owner's devices did with some, as in the [sixth field](#relay-api-for-people).
 
-| Request | With `any=1` |
-|---|---|
-| `GET /v2/inbox?after=&wait=60&people=1&any=1` | Adds a seventh field: `[[transfer IDs], [[transfer ID, device ID, state], ...]]`. The first are the files for any device that wait for the caller, and aren't in the second field of the inbox. The others say what the owner's devices did with some, as in the [sixth field](#relay-api-for-people) |
-| `PUT /v2/devices/{id}/push?any=1` | This device also gets pushes for these files. A token that was saved without it doesn't, so the app saves it again once the relay answers with the seventh field |
-| `GET /v2/transfers/{id}/offer?any=1`, `POST /v2/transfers/{id}/claim?any=1` | Without it, the relay answers `404` for such a file, as if it weren't there |
-
-- Without `any=1`, every answer is as in v0.3. So an older device isn't told about these files, gets no push for them, and can't take one, even if it could guess the ID.
-- **An older relay** ignores `any=1` and answers the inbox without the seventh field. It would refuse a file with version 3, so the app uploads none, says "Not sent, update your relay", and sends the file directly once another device is near. Once the relay has been updated, the file goes there.
 - Part 0 may name devices that were removed or may not receive. The relay leaves those out, as for a person's file, and refuses the file only if none is left.
 - A `declined` or `failed` gets `409` while another device has the claim. A `delivered` replaces a `declined`. A device that has no key for a file that others can open too says nothing to the relay.
 - Uploads, downloads, background downloads and receipts are the same as for one device. The file counts once toward the owner's share.
 
 ## Compatibility
 
-**Version 1,** of Bound before 0.5.0, had P-256 keys only. Nothing of it is read any more, so nobody can push a device back to it: every encoding has another version number, every label begins with `bound/v2`, the relay's paths with `/v2`, and codes with `BOUND2`. An old database isn't converted. Everyone set Bound up again with 0.5.0.
+**Version 1,** of Bound before 0.5.0, had P-256 keys only. Nothing of it is read any more, so nobody can push a device back to it: every encoding has another version number, every label begins with `bound/v2`, the relay's paths with `/v2`, and codes with `BOUND2`. Old data isn't converted. Everyone set Bound up again with 0.5.0.
+
+- **An older app at a relay** gets `404` with `old_app` for everything under `/v1`. It shows that the relay refused it.
+- **An app at an older relay** gets `404` with an empty body, which no relay since 0.5.0 sends. It then says that the relay has to be updated.
 
 `test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, folders, receipts and invalid cases. Every implementation must pass all of them.
