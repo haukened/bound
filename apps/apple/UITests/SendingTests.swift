@@ -113,42 +113,67 @@ final class SendingTests: AppTestCase {
         photos.terminate()
     }
 
-    func testAFolderIsNotShared() throws {
+    /// The share sheet leaves folders to the app.
+    func testSendAFolder() throws {
         let mac = try pairWithMac()
         defer { mac.stop() }
-        let name = "Trip \(UUID().uuidString.prefix(6))", folder = try onMyiPhone().appending(path: name)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data("Hello".utf8).write(to: folder.appending(path: "a.txt"))
+        mac.savesAutomatically = true
+        let (files, name) = (FileManager.default, "Trip \(UUID().uuidString.prefix(6))")
+        let original = try onMyiPhone().appending(path: name), tool = original.appending(path: "Parts/tool").path
+        defer { try? files.removeItem(at: original) }
+        try files.createDirectory(at: original.appending(path: "Parts"), withIntermediateDirectories: true)
+        try Data("#!/bin/sh".utf8).write(to: URL(filePath: tool))
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool)
+        try files.createSymbolicLink(atPath: original.appending(path: "latest").path, withDestinationPath: "Parts/tool")
+        try files.createSymbolicLink(atPath: original.appending(path: "outside").path, withDestinationPath: "/etc")
 
-        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
-        files.launch()
-        browse(to: name, in: files).press(forDuration: 1.5)
-        files.buttons["Share"].firstMatch.tap()
-        let bound = files.cells["Bound"].firstMatch
-        XCTAssertTrue(bound.waitForExistence(timeout: 30))
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["Folder"].waitForExistence(timeout: 30))
+        capture("90-send-menu")
+        app.buttons["Folder"].tap()
+        browse(to: name, in: app).tap()
+        Thread.sleep(forTimeInterval: 2)
+        capture("91-picker")
+        // While the bar above still moves, a tap does nothing.
+        for _ in 0..<3 where !app.staticTexts["Send to"].waitForExistence(timeout: 5) { app.buttons["Open"].firstMatch.tap() }
+        XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["\(name), 1 file, 9 bytes"].exists || app.staticTexts[name].exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '1 item will be left out'")).firstMatch.exists)
+        capture("92-folder-send-to")
+        send()
+        XCTAssertTrue(app.staticTexts["Delivered"].waitForExistence(timeout: 30))
+        let arrived = mac.place(of: name)
+        XCTAssertEqual(try Data(contentsOf: arrived.appending(path: "Parts/tool")), Data("#!/bin/sh".utf8))
+        XCTAssertTrue(files.isExecutableFile(atPath: arrived.appending(path: "Parts/tool").path))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: arrived.path).sorted(), ["Parts", "latest"])
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: arrived.appending(path: "latest").path), "Parts/tool")
+        app.buttons["Done"].tap()
+
+        let filesApp = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        filesApp.launch()
+        browse(to: name, in: filesApp).press(forDuration: 1.5)
+        capture("93-files-menu")
+        filesApp.buttons["Share"].firstMatch.tap()
+        let bound = filesApp.cells["Bound"].firstMatch
+        let isOffered = bound.waitForExistence(timeout: 30)
+        capture("94-share-folder")
+        XCTAssertTrue(isOffered)
         // While it still moves in, a tap does nothing.
         Thread.sleep(forTimeInterval: 2)
         bound.tap()
-        let told = files.staticTexts["Not sent, folders can't be sent"].waitForExistence(timeout: 30)
-        if !told { capture("49-share-folder-missing") }
-        XCTAssertTrue(told, "Files shows \(files.staticTexts.allElementsBoundByIndex.map(\.label)), Bound still offered: \(bound.exists)")
-        capture("49-share-folder")
-        files.buttons["Close"].firstMatch.tap()
-        XCTAssertEqual(mac.files.count, 0)
-        files.terminate()
+        let isTold = filesApp.staticTexts["Open Bound to send a folder"].waitForExistence(timeout: 30)
+        capture("95-share-refuses")
+        XCTAssertTrue(isTold)
+        filesApp.buttons["Close"].firstMatch.tap()
+        XCTAssertEqual(mac.files.count, 1)
+        filesApp.terminate()
     }
 
     /// Where the Files app keeps what isn't in any app's folder.
     private func onMyiPhone() throws -> URL {
         let groups = URL(filePath: ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"]!).appending(path: "Containers/Shared/AppGroup")
-        let all = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil)
-        // iCloud Drive and Photos have a folder like this too.
-        let local = all.first {
-            let about = NSDictionary(contentsOf: $0.appending(path: ".com.apple.mobile_container_manager.metadata.plist"))
-            return about?["MCMMetadataIdentifier"] as? String == "group.com.apple.FileProvider.LocalStorage"
-        }
-        return try XCTUnwrap(local).appending(path: "File Provider Storage")
+        let all = try FileManager.default.contentsOfDirectory(at: groups, includingPropertiesForKeys: nil).map { $0.appending(path: "File Provider Storage") }
+        return try XCTUnwrap(all.first { FileManager.default.fileExists(atPath: $0.path) })
     }
 
     /// Finds a folder in the Files app or its picker.
