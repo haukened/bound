@@ -367,7 +367,7 @@ extension AppTestCase {
     }
 
     /// Opens "Send to" with the newest photo.
-    func pickPhoto(with button: String = "Send") {
+    func pickPhoto(with button: String = "Send", arrives: Bool = true) {
         app.buttons[button].tap()
         XCTAssertTrue(app.buttons["Photo"].waitForExistence(timeout: 30))
         app.buttons["Photo"].tap()
@@ -386,6 +386,6 @@ extension AppTestCase {
         // A swipe can have put the first one below the button that closes Photos.
         let isClear = { (photo: XCUIElement) in photo.frame.midY > 160 }
         (isClear(photo) ? photo : photos.allElementsBoundByIndex.first { isClear($0) && $0.isHittable }!).tap()
-        XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30))
+        if arrives { XCTAssertTrue(app.staticTexts["Send to"].waitForExistence(timeout: 30)) }
     }
 }

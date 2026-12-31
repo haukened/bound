@@ -3,6 +3,19 @@ import XCTest
 /// Sends photos from the simulator's library to `OtherDevice`.
 @MainActor
 final class SendingTests: AppTestCase {
+    /// Photos can take long to get one from iCloud, or never answer.
+    func testCancelAPhotoThatDoesNotCome() throws {
+        app.launchEnvironment["BOUND_TEST_NO_PHOTO"] = "1"
+        let mac = try pairWithMac()
+        defer { mac.stop() }
+        pickPhoto(arrives: false)
+        XCTAssertTrue(app.staticTexts["Getting photo"].waitForExistence(timeout: 30))
+        capture("46-getting-photo")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["Getting photo"].waitForNonExistence(timeout: 30))
+        pickPhoto()
+    }
+
     func testSendAPhoto() throws {
         let mac = try pairWithMac()
         defer { mac.stop() }

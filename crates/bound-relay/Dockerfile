@@ -10,6 +10,8 @@ RUN mkdir /empty
 FROM scratch
 COPY --from=build /src/target/release/bound-relay /bound-relay
 COPY --from=build --chown=10001:10001 /empty /data
+# Only /data can be written to. SQLite needs room for temporary files to clean up a large database.
+ENV SQLITE_TMPDIR=/data
 USER 10001:10001
 VOLUME /data
 EXPOSE 8080 9090

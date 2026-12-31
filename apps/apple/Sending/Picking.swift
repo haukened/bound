@@ -35,28 +35,45 @@ struct SendButton: View {
     @State private var picked: PickedFile?
     /// Still known when the sheet has closed.
     @State private var last: PickedFile?
-    @State private var isLoading = false
+    /// What's on its way from Photos or Files. From iCloud, that can take a while.
+    @State private var loading: Task<Void, Never>?
+    @State private var isPhoto = false
+    /// Long enough to say so.
+    @State private var isSlow = false
 
     var body: some View {
-        Menu {
-            Button("Photo", systemImage: "photo") { picksPhoto = true }
-            Button("File", systemImage: "doc") { (picksFolder, picksFile) = (false, true) }
-            Button("Folder", systemImage: "folder") { (picksFolder, picksFile) = (true, true) }
-        } label: {
-            Text(title)
+        VStack(spacing: Space.small) {
+            if isSlow {
+                HStack(spacing: Space.small) {
+                    ProgressView().accessibilityHidden(true)
+                    Text(isPhoto ? "Getting photo" : "Getting file").foregroundStyle(Color.boundTextSecondary)
+                }
+                Button("Cancel", action: cancel).buttonStyle(.boundSoft)
+            } else {
+                Menu {
+                    Button("Photo", systemImage: "photo") { picksPhoto = true }
+                    Button("File", systemImage: "doc") { (picksFolder, picksFile) = (false, true) }
+                    Button("Folder", systemImage: "folder") { (picksFolder, picksFile) = (true, true) }
+                } label: {
+                    Text(title)
+                }
+                .menuStyle(.button)
+                .buttonStyle(isMain ? .boundMain : .boundSoft)
+                .disabled(loading != nil || model.isInConflict)
+            }
         }
-        .menuStyle(.button)
-        .buttonStyle(isMain ? .boundMain : .boundSoft)
-        .disabled(isLoading || model.isInConflict)
         // "Current" is the original, not a copy that's easier to open elsewhere.
         .photosPicker(isPresented: $picksPhoto, selection: $photo, preferredItemEncoding: .current)
         .fileImporter(isPresented: $picksFile, allowedContentTypes: [picksFolder ? .folder : .item]) { result in
-            if case .success(let url) = result { Task { await open { try await PickedFile.chosen(url) } } }
+            if case .success(let url) = result { open { try await PickedFile.chosen(url) } }
         }
         .onChange(of: photo) {
             guard let item = photo else { return }
-            photo = nil
-            Task { await open { try await load(item) } }
+            open(isPhoto: true) {
+                // Not before: iOS could end the picker while it still copies.
+                defer { if photo == item { photo = nil } }
+                return try await load(item)
+            }
         }
         .sheet(item: $picked, onDismiss: {
             last?.discard()
@@ -66,19 +83,46 @@ struct SendButton: View {
         }
     }
 
+    #if DEBUG
+    private static var isMissing = false
+    #endif
+
     private func load(_ item: PhotosPickerItem) async throws -> PickedFile {
+        #if DEBUG
+        // The first photo never comes.
+        if ProcessInfo.processInfo.environment["BOUND_TEST_NO_PHOTO"] != nil, !Self.isMissing {
+            Self.isMissing = true
+            await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in }
+        }
+        #endif
         guard let file = try await item.loadTransferable(type: LibraryFile.self) else { throw PickFailure.unreadable }
         return try await PickedFile.copied(file.url)
     }
 
-    private func open(_ load: () async throws -> PickedFile) async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            picked = try await load()
-            last = picked
-        } catch {
-            model.files.problem = (error as? PickFailure ?? .unreadable).problem
+    private func open(isPhoto: Bool = false, _ load: @escaping () async throws -> PickedFile) {
+        self.isPhoto = isPhoto
+        loading = Task {
+            let clock = Task {
+                try await Task.sleep(for: .seconds(1))
+                isSlow = true
+            }
+            defer { clock.cancel() }
+            do {
+                let file = try await load()
+                // Cancelled in the meantime, so another can be on its way.
+                guard !Task.isCancelled else { return file.discard() }
+                (picked, last) = (file, file)
+            } catch {
+                guard !Task.isCancelled else { return }
+                model.files.problem = (error as? PickFailure ?? .unreadable).problem
+            }
+            (loading, isSlow) = (nil, false)
         }
+    }
+
+    /// Works even if the system never answers.
+    private func cancel() {
+        loading?.cancel()
+        (loading, isSlow, photo) = (nil, false, nil)
     }
 }

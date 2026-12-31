@@ -156,7 +156,12 @@ final class ReceivingTests: TwoDevicesTestCase {
         try DebugLog.stop()
         XCTAssertFalse(DebugLog.isOn)
         log.notice("After")
-        let first = try self.log().split(separator: "\n")
+        // The rest of the app writes to the same log whenever it has something to say.
+        func own() throws -> [Substring] {
+            let lines = try self.log().split(separator: "\n")
+            return [lines[0]] + lines.dropFirst().filter { $0.split(separator: " ")[1] == "test" }
+        }
+        let first = try own()
         // The tests have the version of the app.
         let version = try XCTUnwrap(Bundle(for: Self.self).infoDictionary?["CFBundleShortVersionString"] as? String)
         XCTAssertTrue(first[0].hasPrefix("Bound \(version) ("), String(first[0]))
@@ -165,7 +170,7 @@ final class ReceivingTests: TwoDevicesTestCase {
 
         try DebugLog.start()
         log.notice("During", .file(id), .number(7))
-        XCTAssertNotEqual(try self.log().split(separator: "\n")[1].suffix(20), first[1].suffix(20), "labels can't be matched across logs")
+        XCTAssertNotEqual(try own()[1].suffix(20), first[1].suffix(20), "labels can't be matched across logs")
     }
 
     private func log() throws -> String { try String(contentsOf: XCTUnwrap(DebugLog.file), encoding: .utf8) }
