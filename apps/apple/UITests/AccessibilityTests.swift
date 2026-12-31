@@ -155,6 +155,9 @@ final class AccessibilityTests: AppTestCase {
         XCTAssertTrue(shown.waitForExistence(timeout: 30))
         reach(shown.switches.firstMatch).tap()
         XCTAssertTrue(app.staticTexts["People can reach you only through your relay."].waitForExistence(timeout: 30))
+        // The last rows are behind the tabs until then, where contrast is measured in vain.
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["Version"].firstMatch.isHittable)
         audit("not-shown")
         XCTAssertEqual(problems, [])
     }
