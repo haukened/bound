@@ -243,3 +243,20 @@ fn a_device_that_may_have_missed_a_removal_is_noticed() {
     assert!(!may_miss_a_removal(&new, Some(removal)));
     assert!(!may_miss_a_removal(&new, Some(new.head())));
 }
+
+#[test]
+fn a_relay_gets_a_long_log_in_small_requests() {
+    let devices: Vec<u8> = (0..14).map(|n| 1 + 3 * n).collect();
+    let mut log = common::log_of(&devices, 0);
+    devices[8..].iter().for_each(|device| common::remove(&mut log, 1, *device));
+    let runs = whole_log(&log, None);
+    assert!(runs.len() > 3 && runs.iter().all(|run| run.len() <= 64 * 1024), "{}", runs.len());
+    let read = runs.iter().map(|run| bound_wire::decode_log_entries(run).unwrap());
+    let mut entries = Vec::new();
+    for run in read {
+        assert_eq!(run.first, entries.len() as u64);
+        assert!(!run.entries.is_empty());
+        entries.extend(run.entries);
+    }
+    assert_eq!(entries, log.entries());
+}

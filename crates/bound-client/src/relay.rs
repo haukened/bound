@@ -231,9 +231,13 @@ pub fn compare_with_relay(log: &IdentityLog, theirs: LogHead, resend: bool) -> L
     LogAtRelay::Behind(whole_log(log, Some(theirs)))
 }
 
+/// The most entry bytes in one request. A relay has few places for bodies beyond 64 KiB, and the largest
+/// entry, a removal that 32 others read, takes about 43 KB.
+const RUN_BYTES: usize = 60 * 1024;
+
 /// The entries that may be missing at a relay with this head, or all of them, in messages.
 pub fn whole_log(log: &IdentityLog, theirs: Option<LogHead>) -> Vec<Vec<u8>> {
-    let runs = missing_after(log, None, theirs);
+    let runs = missing_after(log, None, theirs, RUN_BYTES);
     runs.iter().filter(|run| !run.entries.is_empty()).map(encode_log_entries).collect()
 }
 

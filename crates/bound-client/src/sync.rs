@@ -82,7 +82,7 @@ impl LogSync {
     pub fn receive_head(&mut self, bytes: &[u8]) -> Result<Vec<SyncStep>, Failed> {
         let head = decode_log_head(bytes).map_err(|_| Failed)?;
         if self.other_head.replace(head).is_none() {
-            return Ok(missing_after(&self.log, Some(self.other), Some(head))
+            return Ok(missing_after(&self.log, Some(self.other), Some(head), RUN_BYTES)
                 .into_iter()
                 .map(|run| SyncStep::SendEntries(encode_log_entries(&run)))
                 .collect());
@@ -156,9 +156,10 @@ impl LogSync {
     }
 }
 
-/// What `other` may lack, given its newest entry. Always ends with a run marked last, even if it's
-/// empty. A relay is no device, so it gets everything.
-pub(crate) fn missing_after(log: &IdentityLog, other: Option<DeviceId>, head: Option<LogHead>) -> Vec<LogEntries> {
+/// What `other` may lack, given its newest entry, in runs of at most this many entry bytes, or of one
+/// entry. Always ends with a run marked last, even if it's empty. A relay is no device, so it gets
+/// everything.
+pub(crate) fn missing_after(log: &IdentityLog, other: Option<DeviceId>, head: Option<LogHead>, most: usize) -> Vec<LogEntries> {
     // A removed device learns that it was, and nothing that came later.
     let removal = |entry: &Entry| matches!(&entry.content().change, Change::Revoke { device, .. } if Some(*device) == other);
     let entries = log.entries();
@@ -180,7 +181,7 @@ pub(crate) fn missing_after(log: &IdentityLog, other: Option<DeviceId>, head: Op
     let mut size = 0;
     for (at, entry) in entries.iter().enumerate().take(end).skip(start) {
         let length = encode_entry(entry).len();
-        if size + length > RUN_BYTES {
+        if size > 0 && size + length > most {
             runs.push(LogEntries { first: at as u64, is_last: false, entries: Vec::new() });
             size = 0;
         }
