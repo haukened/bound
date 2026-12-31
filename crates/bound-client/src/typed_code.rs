@@ -19,6 +19,9 @@ use crate::{
     pairing::{Purpose, SESSION_LASTS, random},
 };
 
+/// How many secrets the last six digits can be.
+const SECRETS: u32 = 1_000_000;
+
 /// The codes on the two devices differ, or someone is in between. Start again with a new code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrongCode;
@@ -69,13 +72,20 @@ pub enum AfterProof {
 }
 
 impl ShownDigits {
-    /// Makes a new code and session.
-    pub fn new(purpose: Purpose, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
-        // Numbers past the last whole multiple would make some codes likelier.
-        let number = (0..64).map(|_| u32::from_le_bytes(random(rng))).find(|n| *n < 4_200_000_000).ok_or(Refused)?;
+    /// Makes a new code and session. The code begins with none of the numbers `in_use`, all below 100,
+    /// unless every one is.
+    pub fn new(purpose: Purpose, in_use: &[u32], rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
+        let number = below(100_000_000, rng)?;
+        let (mut public, secret) = (number / SECRETS, number % SECRETS);
+        let free: Vec<u32> = (0..100).filter(|public| !in_use.contains(public)).collect();
+        // Chosen without looking at the secret digits, so it says nothing about them.
+        if !free.is_empty() && !free.contains(&public) {
+            let any = usize::try_from(below(free.len() as u32, rng)?).map_err(|_| Refused)?;
+            public = *free.get(any).ok_or(Refused)?;
+        }
         Ok(Self {
             purpose,
-            code: TypedCode::from_number(number % 100_000_000).ok_or(Refused)?,
+            code: TypedCode::from_number(public * SECRETS + secret).ok_or(Refused)?,
             session: SessionId(random(rng)),
             ends: now.saturating_add(SESSION_LASTS),
             state: State::Waiting,
@@ -176,6 +186,13 @@ impl TypedAttempt {
         let channel = open(End::Joining, &agreed).map_err(|_| WrongCode)?;
         Ok((channel, agreed.proof(&self.share).map_err(|_| WrongCode)?))
     }
+}
+
+/// Any number below this one, each as likely as the others.
+fn below(end: u32, rng: &mut impl CryptoRng) -> Result<u32, Refused> {
+    // Numbers past the last whole multiple would make some likelier.
+    let whole = u32::MAX - u32::MAX % end;
+    Ok((0..64).map(|_| u32::from_le_bytes(random(rng))).find(|n| *n < whole).ok_or(Refused)? % end)
 }
 
 /// What both devices must agree on besides the secret digits.

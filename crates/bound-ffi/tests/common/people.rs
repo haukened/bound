@@ -38,7 +38,7 @@ pub fn party(app: &App) -> Arc<PairingParty> {
 /// The first scans the second's code, or types their digits.
 pub fn add(one: &mut App, two: &mut App, with_digits: bool) {
     let (scanned, shown) = if with_digits {
-        let shown = Pairing::show_digits(&party(two)).unwrap();
+        let shown = Pairing::show_digits(&party(two), vec![], vec![]).unwrap();
         (Pairing::typed(&party(one), &shown.digits().unwrap()).unwrap(), shown)
     } else {
         let shown = Pairing::show_code(&party(two)).unwrap();

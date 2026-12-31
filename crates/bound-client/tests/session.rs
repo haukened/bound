@@ -6,7 +6,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::{read_device_code, write_frame};
-use common::{at, device, name, public, rng, sign};
+use common::{at, device, hex, name, public, rng, sign};
 
 const PHONE: usize = 0;
 const MAC: usize = 1;
@@ -49,7 +49,7 @@ impl World {
     }
     /// The phone shows digits and the Mac types them.
     fn digits(typed: impl Fn(&TypedCode) -> TypedCode) -> Self {
-        let phone = PairingSession::show_digits(phone(), &mut rng(), at(0)).unwrap();
+        let phone = PairingSession::show_digits(phone(), &[], &[], &mut rng(), at(0)).unwrap();
         let mac = PairingSession::typed(mac(), typed(phone.digits(at(1)).unwrap()), at(1));
         Self::new(phone, mac)
     }
@@ -360,4 +360,23 @@ fn wifi_and_bluetooth_can_connect_at_once() {
             world.assert_added();
         }
     }
+}
+
+#[test]
+fn digits_begin_unlike_those_nearby() {
+    // Seen over Wi-Fi, over Bluetooth, or both, among things that say nothing.
+    let (mut names, mut services) = (vec!["".to_string(), "4".into(), hex(&[0x42; 16])], vec![[7; 16]]);
+    let mut begins = std::collections::BTreeSet::new();
+    for number in 0..100 {
+        let shown = PairingSession::show_digits(phone(), &names, &services, &mut rng(), at(0)).unwrap();
+        assert!(begins.insert(shown.digits(at(0)).unwrap().public().to_vec()), "{number}");
+        if number % 3 != 0 {
+            names.push(shown.service_name().unwrap());
+        }
+        if number % 3 != 1 {
+            services.push(shown.bluetooth_service());
+        }
+    }
+    let shown = PairingSession::show_digits(phone(), &names, &services, &mut rng(), at(0)).unwrap();
+    assert!(shown.digits(at(0)).is_some(), "all are in use, so it's any of them");
 }

@@ -101,6 +101,8 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 2. Both run CPace, a password-authenticated key exchange (PAKE), with the six digits. Someone listening can't work them out. An attacker who gets in between has one guess in a million against each device.
 3. **One wrong code ends the session.** The next attempt gets a new code. The session also ends if a second device tries before the first has proved it knows the code.
 
+**Digits that nobody nearby uses.** Before it shows a code, a device looks around for up to a second, for services of others that show one ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)). Its first two digits are any that it hasn't seen, or any at all if it has seen all 100 or can't look. The other six are chosen first and don't depend on it. Two devices can still begin with the same digits, for example if neither could see the other.
+
 **The exchange.** CPace is used as in [draft-irtf-cfrg-cpace-21](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/21/), suite `CPACE-P256_XMD:SHA-256_SSWU_NU_-SHA256`, with roles and key confirmation.
 
 | Step | From | Contents |

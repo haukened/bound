@@ -388,7 +388,7 @@ fn digits_for_a_device_never_add_a_person() {
     };
     let person = || Party::Person(Box::new(sam().adding()));
     for (shows, types) in [(device(), person()), (person(), Party::New { me: common::device(31), name: name("New") })] {
-        let mut shown = PairingSession::show_digits(shows, &mut rng(), at(0)).unwrap();
+        let mut shown = PairingSession::show_digits(shows, &[], &[], &mut rng(), at(0)).unwrap();
         let mut typed = PairingSession::typed(types, shown.digits(at(1)).unwrap().clone(), at(1));
         let mut to_typed = shown.opened(1);
         let mut to_shown = typed.opened(1);

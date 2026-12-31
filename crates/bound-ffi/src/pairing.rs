@@ -249,10 +249,14 @@ impl Pairing {
         Ok(party.start(session, None, Instant::now()))
     }
 
-    /// Shows eight digits.
-    #[uniffi::constructor]
-    pub fn show_digits(party: &PairingParty) -> Result<Arc<Self>, BoundError> {
-        let session = PairingSession::show_digits(party.party(), &mut rng(), Duration::ZERO)?;
+    /// Shows eight digits. So that they begin unlike those on other devices nearby, look around first, for
+    /// at most a second. `names` are those of all `_bound-pair._tcp` services, and `services` the UUIDs of
+    /// all Bluetooth services, each as 16 bytes. Others among them do no harm. Without any, the digits can
+    /// begin with anything.
+    #[uniffi::constructor(default(names = [], services = []))]
+    pub fn show_digits(party: &PairingParty, names: Vec<String>, services: Vec<Vec<u8>>) -> Result<Arc<Self>, BoundError> {
+        let services: Vec<_> = services.into_iter().filter_map(|service| service.try_into().ok()).collect();
+        let session = PairingSession::show_digits(party.party(), &names, &services, &mut rng(), Duration::ZERO)?;
         Ok(party.start(session, None, Instant::now()))
     }
 

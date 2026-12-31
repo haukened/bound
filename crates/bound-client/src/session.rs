@@ -213,9 +213,15 @@ impl PairingSession {
         Ok(Self::new(Code::Shown(shown), party, true, now))
     }
 
-    /// Shows eight digits.
-    pub fn show_digits(party: Party, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
-        let shown = ShownDigits::new(party.purpose(true), rng, now)?;
+    /// Shows eight digits. They begin unlike those of the devices nearby that show some too, as far as
+    /// their [`Self::service_name`] or [`Self::bluetooth_service`] is among these.
+    pub fn show_digits(party: Party, names: &[String], services: &[[u8; 16]], rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
+        let is_used = |number: &u32| {
+            let public = alloc::format!("{number:02}");
+            names.iter().any(|name| name.starts_with(&digits_prefix(public.as_bytes()))) || services.contains(&service_for_digits(public.as_bytes()))
+        };
+        let in_use: Vec<_> = (0..100).filter(is_used).collect();
+        let shown = ShownDigits::new(party.purpose(true), &in_use, rng, now)?;
         Ok(Self::new(Code::ShownDigits { shown, guesser: None }, party, true, now))
     }
 
