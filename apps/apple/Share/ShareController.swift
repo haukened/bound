@@ -48,7 +48,7 @@ private struct ShareView: View {
                 } else if model.isInConflict {
                     message("Sending paused", "Open Bound to go on.")
                 } else if hasFolder {
-                    message("Not sent, folders can't be sent", nil)
+                    message("Open Bound to send a folder", nil)
                 } else if let files {
                     // Rather none than only some, without saying so.
                     if files.count == items.count, !files.isEmpty {
@@ -88,15 +88,12 @@ private struct ShareView: View {
         }
     }
 
-    /// The Files app only says where a folder is.
+    /// The Files app only says where a folder is. Nothing is loaded, so there's no copy of it.
     private func isFolder(_ item: NSItemProvider) async -> Bool {
         if item.registeredContentTypes.contains(where: { $0.conforms(to: .directory) }) { return true }
         guard type(of: item) == nil, item.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { return false }
         return await withCheckedContinuation { done in
-            _ = item.loadObject(ofClass: URL.self) { url, _ in
-                let isDirectory = (try? url?.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory
-                done.resume(returning: url?.hasDirectoryPath == true || isDirectory == true)
-            }
+            _ = item.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url.map { $0.hasDirectoryPath || $0.isFolder } ?? false) }
         }
     }
 

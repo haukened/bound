@@ -111,14 +111,8 @@ final class SendingTests: TwoDevicesTestCase {
         toSend.finish(toSend.picked[0].id)
     }
 
-    func testAFolderOrAnUnreadableFileSendsNothing() async throws {
-        let file = try write(10, as: "Lease.pdf"), inner = folder.appending(path: "Papers")
-        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
-        await toSend.add([file, inner])
-        XCTAssertEqual(model.problem?.title, "Not sent, folders can't be sent")
-        XCTAssertTrue(toSend.picked.isEmpty)
-
-        model.problem = nil
+    func testAnUnreadableFileSendsNothing() async throws {
+        let file = try write(10, as: "Lease.pdf")
         await toSend.add([file, folder.appending(path: "Gone.pdf")])
         XCTAssertEqual(model.problem?.title, "Not sent, file can't be read")
         XCTAssertTrue(toSend.picked.isEmpty)
@@ -150,9 +144,6 @@ final class SendingTests: TwoDevicesTestCase {
         toSend.finish(toSend.picked[0].id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: files[1].url.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
-
-        await toSend.add([NSItemProvider(object: folder as NSURL)])
-        XCTAssertEqual(model.problem?.title, "Not sent, folders can't be sent")
     }
 
     func testMoreFilesWaitForTheirTurn() async throws {

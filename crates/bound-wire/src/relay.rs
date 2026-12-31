@@ -8,7 +8,7 @@ use crate::{
     cbor::{Malformed, Writer, Written, encode, exact, expect_array},
     prekeys::{PrekeysLeft, decode_prekeys_left, encode_prekeys_left},
     sync::{LogHead, decode_log_head, encode_log_head},
-    transfer::{decode_person_preamble, decode_preamble, encode_preamble},
+    transfer::{decode_person_preamble, decode_preamble, decode_preamble_for_any, encode_preamble},
 };
 
 const VERSION: u8 = 1;
@@ -146,8 +146,8 @@ pub fn encode_upload_part(part: &UploadPart, signature: &Signature) -> Vec<u8> {
     })
 }
 
-/// Decodes a part's description, from one of the owner's devices. The signature is checked
-/// elsewhere.
+/// Decodes a part's description, from one of the owner's devices for another. The signature is
+/// checked elsewhere.
 pub fn decode_upload_part(bytes: &[u8]) -> Result<(UploadPart, Signature), Malformed> {
     read_upload_part(bytes, decode_preamble)
 }
@@ -156,6 +156,12 @@ pub fn decode_upload_part(bytes: &[u8]) -> Result<(UploadPart, Signature), Malfo
 /// elsewhere.
 pub fn decode_person_part(bytes: &[u8]) -> Result<(UploadPart, Signature), Malformed> {
     read_upload_part(bytes, decode_person_preamble)
+}
+
+/// Decodes a part's description, from one of the owner's devices for any of the others. The signature
+/// is checked elsewhere.
+pub fn decode_part_for_any(bytes: &[u8]) -> Result<(UploadPart, Signature), Malformed> {
+    read_upload_part(bytes, decode_preamble_for_any)
 }
 
 fn read_upload_part(bytes: &[u8], decode_preamble: fn(&[u8]) -> Result<Preamble, Malformed>) -> Result<(UploadPart, Signature), Malformed> {
@@ -344,11 +350,16 @@ pub fn encode_inbox(inbox: &Inbox) -> Vec<u8> {
 }
 
 pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
-    e.u64(inbox.newest)?.array(inbox.waiting.len() as u64)?;
-    inbox.waiting.iter().try_for_each(|id| e.bytes(&id.0)?.ok())?;
+    e.u64(inbox.newest)?;
+    write_transfers(e, &inbox.waiting)?;
     e.bytes(&encode_log_head(&inbox.log))?.array(inbox.prekeys.len() as u64)?;
     inbox.prekeys.iter().try_for_each(|(device, left)| e.array(2)?.bytes(&device.0)?.bytes(&encode_prekeys_left(left))?.ok())?;
     e.u64(inbox.over)?.ok()
+}
+
+pub(crate) fn write_transfers(e: &mut Writer, transfers: &[TransferId]) -> Written {
+    e.array(transfers.len() as u64)?;
+    transfers.iter().try_for_each(|id| e.bytes(&id.0)?.ok())
 }
 
 /// Decodes what a relay has for a device.
@@ -361,13 +372,17 @@ pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
 
 pub(crate) fn read_inbox(d: &mut Decoder) -> Result<Inbox, Malformed> {
     let newest = d.u64()?;
-    let waiting = list(d, |d| Ok(TransferId(exact(d.bytes()?)?)))?;
+    let waiting = read_transfers(d)?;
     let log = decode_log_head(d.bytes()?)?;
     let prekeys = list(d, |d| {
         expect_array(d, 2)?;
         Ok((DeviceId(exact(d.bytes()?)?), decode_prekeys_left(d.bytes()?)?))
     })?;
     Ok(Inbox { newest, waiting, log, prekeys, over: d.u64()? })
+}
+
+pub(crate) fn read_transfers(d: &mut Decoder) -> Result<Vec<TransferId>, Malformed> {
+    list(d, |d| Ok(TransferId(exact(d.bytes()?)?)))
 }
 
 /// Where a transfer is, as a relay tells its sender.

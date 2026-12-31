@@ -13,7 +13,7 @@ struct FilePicture: View {
             if let path, let picture = Image(jpegAt: path) {
                 picture.resizable().scaledToFill()
             } else {
-                Image(systemName: kind == "Photo" ? "photo" : kind == "Video" ? "film" : "doc")
+                Image(systemName: ["Photo": "photo", "Video": "film", "Folder": "folder"][kind] ?? "doc")
                     .font(.system(size: size * 0.4))
                     .foregroundStyle(Color.boundText)
                     .frame(width: size, height: size)
@@ -143,6 +143,9 @@ extension TransferInfo {
     /// Where its preview is, if there's one to ask for. Files that aren't pictures only have their type and size.
     var coveredPreview: String? { kind == "Photo" || kind == "Video" ? preview : nil }
 }
+
+/// Why a folder was saved as a ZIP.
+let cannotHold = "This \(deviceKind) can't hold some of its names or links."
 
 extension FilesModel {
     /// How much of a file has moved, from 0 to 1, while it does.

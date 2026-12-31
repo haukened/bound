@@ -153,7 +153,7 @@ final class PeopleChangesTests: TwoDevicesTestCase {
         phone.goAway()
         try await wait(for: "the phone to leave") { self.model.nearby.devices.isEmpty }
         // No older version runs here, so this stands for having met one.
-        model.nearby.note(other.id, isTooOldForPeople: true)
+        model.nearby.note(other.id, isTooOldForPeople: true, forAny: true)
         try await take("141-older", AnyView(NavigationStack { DeviceView(device: other) }))
         XCTAssertEqual(model.nearby.tooOldForPeople, [other.id])
         // It has been updated.

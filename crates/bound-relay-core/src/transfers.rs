@@ -1,10 +1,11 @@
 //! Encrypted files on their way.
 use alloc::{collections::BTreeSet, vec, vec::Vec};
 
-use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, Sender, TransferId, encrypted_bytes};
+use bound_domain::{DeviceId, EntryHash, IdentityLog, Outcome, PART_BYTES, Policy, Sender, Signature, TransferId, encrypted_bytes};
 use bound_wire::{
-    Inbox, MAX_FIRST_PART_BYTES, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer,
-    decode_person_offer, decode_person_part, decode_receipt, decode_signed_receipt, decode_upload_part, fetch_to_sign, part_to_sign, receipt_to_sign,
+    Inbox, MAX_FIRST_PART_BYTES, MAX_NOTE_BYTES, MAX_NOTES_AT_DROP, Malformed, RelayStatus, RelayUse, UploadPart, decode_fetch, decode_offer,
+    decode_offer_for_any, decode_part_for_any, decode_person_offer, decode_person_part, decode_receipt, decode_signed_receipt, decode_upload_part,
+    fetch_to_sign, part_to_sign, receipt_to_sign,
 };
 
 use crate::{
@@ -123,13 +124,13 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `PUT /v1/transfers/{id}/parts/{n}`, before the body is read. Takes the decoded `Bound-Part`
     /// header.
     pub fn part_arrives(&mut self, id: TransferId, number: u64, header: &[u8], now: u64) -> Result<Arrival, Refusal> {
-        let (part, signature) = decode_upload_part(header).or_else(|_| decode_person_part(header)).map_err(|_| Refusal::Malformed)?;
+        let (part, signature) = read_part_header(header).map_err(|_| Refusal::Malformed)?;
         let preamble = &part.preamble;
         if (preamble.transfer, part.number) != (id, number) {
             return Err(Refusal::Malformed);
         }
         let is_allowed = match preamble.sender {
-            Sender::Device(device) => {
+            Sender::Device(device) | Sender::ForAny(device) => {
                 let log = self.store.log(preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
                 may_send(signed_by_active(&log, device, &part_to_sign(&part), &signature)?.policy)
             }
@@ -204,7 +205,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let all = self.store.open_transfers()?;
         let (recipient, sender) = (transfer.preamble.recipient, transfer.preamble.sender);
         let alike = |t: &&Transfer| match sender {
-            Sender::Device(_) => t.preamble.recipient == recipient && !is_from_person(t),
+            Sender::Device(_) | Sender::ForAny(_) => t.preamble.recipient == recipient && !is_from_person(t),
             Sender::Drop(_) => t.preamble.sender == sender,
         };
         let most = if is_from_person(&transfer) { MAX_UNFINISHED_FROM_PERSON } else { self.limits.unfinished };
@@ -305,7 +306,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         // Things can have changed during a long upload.
         let log = self.store.log(transfer.preamble.recipient)?.ok_or(Refusal::Unauthorized)?;
         let is_allowed = match transfer.preamble.sender {
-            Sender::Device(device) => may_send(log.active(&device).ok_or(Refusal::Removed)?.policy),
+            Sender::Device(device) | Sender::ForAny(device) => may_send(log.active(&device).ok_or(Refusal::Removed)?.policy),
             Sender::Drop(drop) => self.open_drop(drop).map(|_| self.limits.allows_people)?,
         };
         if !is_allowed {
@@ -313,13 +314,17 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
         if ticket.part.number == 0 {
             let first = first.ok_or(Refusal::Malformed)?;
-            let offer = if is_from_person(&transfer) { decode_person_offer(first) } else { decode_offer(first) };
+            let offer = match transfer.preamble.sender {
+                Sender::Device(_) => decode_offer(first),
+                Sender::Drop(_) => decode_person_offer(first),
+                Sender::ForAny(_) => decode_offer_for_any(first),
+            };
             let offer = offer.ok().filter(|offer| offer.preamble == transfer.preamble).ok_or(Refusal::Malformed)?;
             let mut recipients: Vec<_> = offer.keys.iter().map(|key| key.device).collect();
             let count = recipients.len();
             recipients.retain(|id| may_receive(&log, id));
-            // Another person may not have heard yet which devices are left.
-            if recipients.is_empty() || !is_from_person(&transfer) && recipients.len() < count {
+            // Whoever sends to several may not have heard yet which devices are left.
+            if recipients.is_empty() || !is_for_several(&transfer) && recipients.len() < count {
                 return Err(Refusal::Forbidden);
             }
             transfer.recipients = recipients;
@@ -341,22 +346,24 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// `GET /v1/inbox?after=&wait=`. The caller waits, and asks again, while there's nothing newer
     /// than `after`.
     pub fn inbox(&self, session: &Session, after: u64, now: u64) -> Result<Inbox, Refusal> {
-        // Whoever doesn't ask about people is too old to read their files.
-        self.inbox_of(session, after, false, now)
+        // Whoever doesn't ask about people or files for any device is too old to read them.
+        Ok(self.inbox_of(session, after, Knows::default(), now)?.0)
     }
 
-    pub(crate) fn inbox_of(&self, session: &Session, after: u64, with_people: bool, now: u64) -> Result<Inbox, Refusal> {
+    /// Also returns the files for any of the owner's devices, apart from the others.
+    pub(crate) fn inbox_of(&self, session: &Session, after: u64, knows: Knows, now: u64) -> Result<(Inbox, Vec<TransferId>), Refusal> {
         let log = self.log_of(session)?;
         let mut waiting: Vec<_> = match may_receive(&log, &session.device) {
             true => self.store.open_transfers()?.into_iter().filter(|t| is_for(t, session) && !is_over(t, now)).collect(),
             false => vec![],
         };
-        waiting.retain(|t| t.stored.is_some() && (with_people || !is_from_person(t)));
+        waiting.retain(|t| t.stored.is_some() && knows.sort_of(t));
         waiting.sort_unstable_by_key(|t| t.stored);
         let newest = waiting.last().and_then(|t| t.stored).unwrap_or(0).max(after);
-        let waiting = waiting.into_iter().map(|t| t.preamble.transfer).collect();
+        let (for_any, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(is_for_any);
+        let [for_any, waiting] = [for_any, waiting].map(|some| some.iter().map(|t| t.preamble.transfer).collect());
         let over = self.store.ended_of(session.device.into())?;
-        Ok(Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)?, over })
+        Ok((Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)?, over }, for_any))
     }
 
     /// `GET /v1/usage`. What the caller's identity uses.
@@ -364,6 +371,13 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         self.log_of(session)?;
         let used = self.taken(&self.store.open_transfers()?, session.identity, session.device.into(), true)?.identity;
         Ok(RelayUse { used, allowed: self.limits.identity_bytes, largest_file: self.limits.file_bytes })
+    }
+
+    /// Whether a device may ask for this offer or claim it, given whether its request says that it knows
+    /// files for any device. One that doesn't hears nothing of them, and couldn't read them.
+    pub fn may_ask(&self, id: TransferId, knows_any: bool) -> Result<(), Refusal> {
+        let is_unknown = !knows_any && self.store.transfer(id)?.is_some_and(|transfer| is_for_any(&transfer));
+        if is_unknown { Err(Refusal::NotFound) } else { Ok(()) }
     }
 
     /// `GET /v1/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.
@@ -464,12 +478,12 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
                 // It can have come another way after all.
                 Some(Outcome::Failed(_)) => {}
                 // Another of the owner's devices declined it, but this one has it.
-                Some(Outcome::Declined) if is_from_person(&transfer) && receipt.outcome == Outcome::Delivered => {}
+                Some(Outcome::Declined) if is_for_several(&transfer) && receipt.outcome == Outcome::Delivered => {}
                 _ => return Err(Refusal::Conflict),
             }
         } else if transfer.end.is_some() && receipt.outcome != Outcome::Delivered {
             return Err(Refusal::Gone);
-        } else if is_from_person(&transfer)
+        } else if is_for_several(&transfer)
             && receipt.outcome != Outcome::Delivered
             && transfer.claimed_at(now).is_some_and(|device| device != session.device)
         {
@@ -554,7 +568,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// Whether the sender is still one of its owner's devices, or its drop is still there.
     fn is_active(&self, transfer: &Transfer) -> Result<bool, StoreError> {
         Ok(match transfer.preamble.sender {
-            Sender::Device(device) => self.store.log(transfer.preamble.recipient)?.is_some_and(|log| log.active(&device).is_some()),
+            Sender::Device(device) | Sender::ForAny(device) => {
+                self.store.log(transfer.preamble.recipient)?.is_some_and(|log| log.active(&device).is_some())
+            }
             Sender::Drop(drop) => self.store.drop_box(drop)?.is_some_and(|drop| drop.deleted_at.is_none()),
         })
     }
@@ -622,11 +638,15 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     }
 
     fn sent_by(&self, by: Side, id: TransferId) -> Result<Transfer, Refusal> {
-        let sender = match by {
-            Side::Owner(session) => self.log_of(&session).map(|_| Sender::Device(session.device))?,
-            Side::Visitor(Visitor { drop }) => self.open_drop(drop).map(|_| Sender::Drop(drop))?,
+        let is_theirs = |sender: Sender| match by {
+            Side::Owner(session) => sender.device() == Some(session.device),
+            Side::Visitor(Visitor { drop }) => sender == Sender::Drop(drop),
         };
-        self.store.transfer(id)?.filter(|t| t.preamble.sender == sender).ok_or(Refusal::NotFound)
+        match by {
+            Side::Owner(session) => self.log_of(&session).map(drop)?,
+            Side::Visitor(Visitor { drop: id }) => self.open_drop(id).map(drop)?,
+        }
+        self.store.transfer(id)?.filter(|t| is_theirs(t.preamble.sender)).ok_or(Refusal::NotFound)
     }
 }
 
@@ -645,9 +665,41 @@ struct Taken {
     sender: u64,
 }
 
+/// What a device that asks for its inbox can read, besides files that are only for it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Knows {
+    pub(crate) people: bool,
+    pub(crate) any: bool,
+}
+
+impl Knows {
+    fn sort_of(self, transfer: &Transfer) -> bool {
+        match transfer.preamble.sender {
+            Sender::Device(_) => true,
+            Sender::Drop(_) => self.people,
+            Sender::ForAny(_) => self.any,
+        }
+    }
+}
+
+/// Reads a `Bound-Part` header, from whomever and for whomever it is.
+pub(crate) fn read_part_header(header: &[u8]) -> Result<(UploadPart, Signature), Malformed> {
+    decode_upload_part(header).or_else(|_| decode_person_part(header)).or_else(|_| decode_part_for_any(header))
+}
+
 /// Whether it came through a drop, and not from one of the owner's devices.
 pub(crate) fn is_from_person(transfer: &Transfer) -> bool {
     matches!(transfer.preamble.sender, Sender::Drop(_))
+}
+
+/// Whether it's for any of the owner's devices.
+pub(crate) fn is_for_any(transfer: &Transfer) -> bool {
+    transfer.preamble.sender.is_for_any()
+}
+
+/// Whether one device takes it and the others leave it alone.
+fn is_for_several(transfer: &Transfer) -> bool {
+    transfer.preamble.sender.is_for_several()
 }
 
 /// Whether its time is up. A device that's getting it may finish until its claim lapses.

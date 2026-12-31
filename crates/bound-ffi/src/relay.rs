@@ -5,8 +5,8 @@ use std::{
 };
 
 use bound_client::{
-    DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_people_inbox,
-    decode_relay_use, read_relay_code,
+    DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_any_inbox, decode_inbox,
+    decode_people_inbox, decode_relay_use, read_relay_code,
 };
 use bound_domain::{DeviceId, DropId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
 
@@ -110,6 +110,8 @@ pub enum RelayRefusal {
     /// The other person's relay takes nothing from the owner any more: they removed the owner, or changed
     /// something that this device hasn't heard of. "Not sent, no longer available".
     Gone,
+    /// The owner's relay doesn't know files for any device yet: "Not sent, update your relay".
+    TooOld,
 }
 
 /// Why the relay can't be used now.
@@ -270,7 +272,8 @@ pub enum RelayStep {
     /// The operator turned people off: "This relay only takes files from your own devices". All else goes
     /// on.
     PeopleOff,
-    /// Somebody already has this file, or is getting it, so it can't be cancelled.
+    /// Somebody already has this file, or is getting it, so it can't be cancelled. Only for one that several
+    /// devices could take.
     TooLate {
         /// The transfer.
         transfer: Vec<u8>,
@@ -456,6 +459,12 @@ impl RelayConnection {
         vec![running.ask_inbox(0)]
     }
 
+    /// Whether the relay takes files for any of the owner's devices. `None` before `Connected`, unless this
+    /// process has heard it from the relay before. An older relay doesn't, and `TooOld` says so for each file.
+    pub fn takes_files_for_any(&self) -> Option<bool> {
+        self.lock().files.knows_any
+    }
+
     /// Asks how much of the relay is in use.
     pub fn ask_usage(&self) -> Vec<RelayStep> {
         vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
@@ -463,13 +472,16 @@ impl RelayConnection {
 
     /// Has the relay tell this device about files through Apple. Call on `Connected` with the bytes
     /// that Apple gave the app, whenever they changed and at least every 30 days. `PushTokenSaved` or
-    /// `NoPush` follows.
+    /// `NoPush` follows. Also call it once `takes_files_for_any` is `true` for the first time at this relay,
+    /// or it won't tell this device about those.
     pub fn save_push_token(&self, token: &[u8]) -> Result<Vec<RelayStep>, BoundError> {
         if token.is_empty() || token.len() > MAX_PUSH_TOKEN_BYTES {
             return Err(BoundError::Invalid);
         }
         let mut running = self.lock();
-        let what = ("PUT", bound_client::push_path(running.me), bound_client::encode_push_token(token));
+        // Without the last part, the relay wouldn't tell this device about files for any device.
+        let path = format!("{}?any=1", bound_client::push_path(running.me));
+        let what = ("PUT", path, bound_client::encode_push_token(token));
         Ok(vec![running.ask(Purpose::SavePushToken, what, 0)])
     }
 
@@ -651,6 +663,8 @@ impl RelayConnection {
         if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
             return Err(BoundError::NotAllowed);
         }
+        let mut files = Files::new(transfers.clone());
+        files.knows_any = transfers.visits().knows_any(&relay);
         Ok(Arc::new(Self(Mutex::new(Running {
             relay,
             log: identity.log.clone(),
@@ -664,7 +678,7 @@ impl RelayConnection {
             has_sent_log: false,
             is_connected: false,
             newest: 0,
-            files: Files::new(transfers.clone()),
+            files,
             incoming: Incoming::new(transfers),
             folk,
             farewell: None,
@@ -715,9 +729,9 @@ impl Running {
     }
 
     pub(crate) fn ask_inbox(&mut self, wait: u32) -> RelayStep {
-        // Older relays ignore the last part.
-        let people = if self.folk.is_some() { "&people=1" } else { "" };
-        let path = format!("/v1/inbox?after={}&wait={wait}{people}", self.newest);
+        // Older relays ignore what they don't know.
+        let knows = if self.folk.is_some() { "&people=1&any=1" } else { "" };
+        let path = format!("/v1/inbox?after={}&wait={wait}{knows}", self.newest);
         self.ask(Purpose::Inbox, ("GET", path, Vec::new()), wait)
     }
 
@@ -795,10 +809,10 @@ impl Running {
                 }
             }
             Purpose::Inbox => {
-                let (inbox, people) = match decode_people_inbox(body) {
-                    Ok((inbox, people)) => (inbox, Some(people)),
-                    Err(_) => (decode_inbox(body).map_err(|_| RelayProblem::Damaged)?, None),
-                };
+                let with_any = decode_any_inbox(body).map(|(inbox, people, any)| (inbox, Some(people), Some(any)));
+                let with_people = || decode_people_inbox(body).map(|(inbox, people)| (inbox, Some(people), None));
+                let read = with_any.or_else(|_| with_people()).or_else(|_| decode_inbox(body).map(|inbox| (inbox, None, None)));
+                let (mut inbox, mut people, any) = read.map_err(|_| RelayProblem::Damaged)?;
                 match bound_client::compare_with_relay(&self.log, inbox.log, !self.has_sent_log) {
                     LogAtRelay::Different => self.read_log(),
                     LogAtRelay::Behind(runs) => self.send_log(runs),
@@ -807,6 +821,12 @@ impl Running {
                             return Ok(vec![step]);
                         }
                         self.newest = self.newest.max(inbox.newest);
+                        self.files.knows_any = Some(any.is_some());
+                        self.files.transfers.visits().note_knows_any(&self.relay, any.is_some());
+                        if let (Some(people), Some(any)) = (&mut people, any) {
+                            inbox.waiting.extend(any.waiting);
+                            people.settled.extend(any.settled);
+                        }
                         let mut steps = vec![self.ask_inbox(WAIT)];
                         if !core::mem::replace(&mut self.is_connected, true) {
                             steps.insert(0, RelayStep::Connected);

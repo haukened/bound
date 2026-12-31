@@ -5,10 +5,10 @@ use bound_domain::{DeviceId, DropId, PublicKey, Signature, TransferId};
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, encode, exact, expect_array, read_key},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key},
     note::{read_optional, read_up_to},
     people_list::MAX_PEOPLE_BYTES,
-    relay::{Inbox, Request, read_inbox, start, write_inbox},
+    relay::{Inbox, Request, read_inbox, read_transfers, start, write_inbox, write_transfers},
 };
 
 const VERSION: u8 = 1;
@@ -17,7 +17,7 @@ const MAX_SMALL_BYTES: usize = 2048;
 pub const MAX_DROPS: usize = 1250;
 /// The most notes that each side can leave at a drop.
 pub const MAX_NOTES_AT_DROP: usize = 32;
-/// The most files from people whose fate is told, by a relay or directly.
+/// The most files of one sort whose fate is told, by a relay or directly.
 pub const MAX_SETTLED: usize = 100;
 
 /// Who makes a request with a drop's key, and when.
@@ -162,7 +162,7 @@ pub fn decode_drop_status(bytes: &[u8]) -> Result<DropStatus, Malformed> {
     if encode_drop_status(&status) == bytes { Ok(status) } else { Err(Malformed::NotCanonical) }
 }
 
-/// What one of the owner's devices did with a file from another person.
+/// What one of the owner's devices did with a file that others could have taken too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fate {
     /// It's getting it.
@@ -192,7 +192,7 @@ impl Fate {
     }
 }
 
-/// A file from another person, and what became of it.
+/// A file that several of the owner's devices could take, and what became of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settled {
     /// The transfer.
@@ -220,23 +220,35 @@ pub fn encode_people_inbox(inbox: &Inbox, people: &PeopleInbox) -> Vec<u8> {
     encode(|e| {
         e.array(6)?;
         write_inbox(e, inbox)?;
-        e.array(3)?;
-        match &people.list {
-            Some(hash) => e.bytes(hash)?,
-            None => e.null()?,
-        };
-        e.array(people.notes.len() as u64)?;
-        people.notes.iter().try_for_each(|(drop, number)| e.array(2)?.bytes(&drop.0)?.u64(*number)?.ok())?;
-        e.array(people.settled.len() as u64)?;
-        people.settled.iter().try_for_each(|one| e.array(3)?.bytes(&one.transfer.0)?.bytes(&one.device.0)?.u8(one.fate.number())?.ok())
+        write_people(e, people)
     })
+}
+
+fn write_people(e: &mut Writer, people: &PeopleInbox) -> Written {
+    e.array(3)?;
+    match &people.list {
+        Some(hash) => e.bytes(hash)?,
+        None => e.null()?,
+    };
+    e.array(people.notes.len() as u64)?;
+    people.notes.iter().try_for_each(|(drop, number)| e.array(2)?.bytes(&drop.0)?.u64(*number)?.ok())?;
+    write_settled(e, &people.settled)
+}
+
+fn write_settled(e: &mut Writer, settled: &[Settled]) -> Written {
+    e.array(settled.len() as u64)?;
+    settled.iter().try_for_each(|one| e.array(3)?.bytes(&one.transfer.0)?.bytes(&one.device.0)?.u8(one.fate.number())?.ok())
 }
 
 /// Decodes what a relay has for a device that knows about people.
 pub fn decode_people_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox), Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 6)?;
-    let inbox = read_inbox(d)?;
+    let (inbox, people) = (read_inbox(d)?, read_people(d)?);
+    if encode_people_inbox(&inbox, &people) == bytes { Ok((inbox, people)) } else { Err(Malformed::NotCanonical) }
+}
+
+fn read_people(d: &mut Decoder) -> Result<PeopleInbox, Malformed> {
     expect_array(d, 3)?;
     let list = read_optional(d, |d| exact(d.bytes()?))?;
     let notes = read_up_to(d, MAX_DROPS, |d| {
@@ -246,10 +258,44 @@ pub fn decode_people_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox), Malform
     if !notes.is_sorted_by(|a, b| a.0 < b.0) {
         return Err(Malformed::Invalid);
     }
-    let settled = read_up_to(d, MAX_SETTLED, |d| {
+    Ok(PeopleInbox { list, notes, settled: read_settled(d)? })
+}
+
+fn read_settled(d: &mut Decoder) -> Result<Vec<Settled>, Malformed> {
+    read_up_to(d, MAX_SETTLED, |d| {
         expect_array(d, 3)?;
         Ok(Settled { transfer: TransferId(exact(d.bytes()?)?), device: DeviceId(exact(d.bytes()?)?), fate: Fate::read(d)? })
-    })?;
-    let people = PeopleInbox { list, notes, settled };
-    if encode_people_inbox(&inbox, &people) == bytes { Ok((inbox, people)) } else { Err(Malformed::NotCanonical) }
+    })
+}
+
+/// What a relay has of files for any of the owner's devices. Only for a device that asks for it. That
+/// it's there tells the device that the relay takes such files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnyInbox {
+    /// Those that wait for the device, oldest first. They aren't in [`Inbox::waiting`].
+    pub waiting: Vec<TransferId>,
+    /// What this owner's devices did with some lately.
+    pub settled: Vec<Settled>,
+}
+
+/// Encodes what a relay has for a device that knows about people and about files for any device.
+pub fn encode_any_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> Vec<u8> {
+    encode(|e| {
+        e.array(7)?;
+        write_inbox(e, inbox)?;
+        write_people(e, people)?;
+        e.array(2)?;
+        write_transfers(e, &any.waiting)?;
+        write_settled(e, &any.settled)
+    })
+}
+
+/// Decodes what a relay has for a device that knows about people and about files for any device.
+pub fn decode_any_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox, AnyInbox), Malformed> {
+    let d = &mut Decoder::new(bytes);
+    expect_array(d, 7)?;
+    let (inbox, people) = (read_inbox(d)?, read_people(d)?);
+    expect_array(d, 2)?;
+    let any = AnyInbox { waiting: read_transfers(d)?, settled: read_settled(d)? };
+    if encode_any_inbox(&inbox, &people, &any) == bytes { Ok((inbox, people, any)) } else { Err(Malformed::NotCanonical) }
 }

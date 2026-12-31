@@ -311,8 +311,11 @@ actor Vault: NearbyStorage, RelayStorage {
     private func place(_ file: ArrivedFile) async -> PlaceResult {
         do {
             var file = file
-            file.mediaType = try received(file.transfer)?.mediaType
-            try await inbox.place(file)
+            if let known = try received(file.transfer) {
+                (file.mediaType, file.isFolder) = (known.mediaType, known.isFolder)
+                if known.isFolder { file.name = known.name }
+            }
+            do { try await inbox.place(file) } catch BoundError.Damaged where file.isFolder { return .damaged }
             return .done
         } catch {
             log.error("Not saved", .error(error))

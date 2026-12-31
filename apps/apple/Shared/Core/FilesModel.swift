@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 private let log = Log("files")
 
-/// A file the owner picked, before it's sent.
+/// A file or folder the owner picked, before it's sent.
 final class PickedFile: Identifiable, Sendable {
     let id = UUID()
     let url: URL
@@ -13,6 +13,8 @@ final class PickedFile: Identifiable, Sendable {
     let type: UTType
     let size: UInt64
     let thumbnail: Data?
+    /// What was found if it's a folder.
+    let folder: FolderToSend?
     /// Deletes Bound's copy, or gives up access to the original.
     let letGo: @Sendable () -> Void
     private let isOver = Mutex(false)
@@ -26,8 +28,8 @@ final class PickedFile: Identifiable, Sendable {
         if !wasOver { letGo() }
     }
 
-    init(url: URL, name: String, type: UTType, size: UInt64, thumbnail: Data?, letGo: @escaping @Sendable () -> Void) {
-        (self.url, self.name, self.type, self.size, self.thumbnail, self.letGo) = (url, name, type, size, thumbnail, letGo)
+    init(url: URL, name: String, type: UTType, size: UInt64, thumbnail: Data?, folder: FolderToSend? = nil, letGo: @escaping @Sendable () -> Void) {
+        (self.url, self.name, self.type, self.size, self.thumbnail, self.folder, self.letGo) = (url, name, type, size, thumbnail, folder, letGo)
     }
 }
 
@@ -124,7 +126,11 @@ final class FilesModel {
     }
 
     func hasWork(with other: OtherSide) -> Bool {
-        all.contains { $0.otherSide == other && ($0.isSending ? $0.status == .waiting : $0.status == .accepted) }
+        all.contains { file in
+            guard file.isSending else { return file.otherSide == other && file.status == .accepted }
+            let isForOther = if file.isForAny, case .device = other { true } else { file.otherSide == other }
+            return isForOther && file.status == .waiting
+        }
     }
 
     /// What became of a file that should be sent.
@@ -156,6 +162,21 @@ final class FilesModel {
             // Off the main thread, and not in the vault, which others need meanwhile.
             let sent = try await Task.detached(priority: .userInitiated) {
                 switch receiver {
+                case .device(let device) where file.folder != nil:
+                    try reading(file.url) {
+                        try transfers.sendFolder(
+                            identity: identity, device: device.id, folder: file.folder!, expiresAt: toSend.expiresAt, now: now(), signer: signer,
+                            progress: Patient()
+                        )
+                    }
+                case .any where file.folder != nil:
+                    try reading(file.url) {
+                        try transfers.sendFolderToAny(
+                            identity: identity, folder: file.folder!, expiresAt: toSend.expiresAt, now: now(), signer: signer, progress: Patient()
+                        )
+                    }
+                case .person where file.folder != nil: throw BoundError.NotAllowed
+                case .any: try transfers.sendToAny(identity: identity, file: toSend, now: now(), signer: signer, progress: Patient())
                 case .device(let device):
                     try transfers.send(identity: identity, device: device.id, file: toSend, now: now(), signer: signer, progress: Patient())
                 case .person(let person):
@@ -166,21 +187,28 @@ final class FilesModel {
             update()
             return .sent(sent)
         } catch BoundError.NoPrekeys {
-            if case .person = receiver {
+            switch receiver {
+            case .person:
                 isDone = false
                 return .waitsForKeys
+            case .device(let device):
+                problem = .init(
+                    title: "Not sent, \(device.shownName) not nearby",
+                    detail: "Open Bound on \(device.shownName) near this \(deviceKind), then try again."
+                )
+            case .any:
+                problem = .init(
+                    title: "Not sent, no device nearby",
+                    detail: "Open Bound on another of your devices near this \(deviceKind), then try again."
+                )
             }
-            problem = .init(
-                title: "Not sent, \(receiver.name) not nearby",
-                detail: "Open Bound on \(receiver.name) near this \(deviceKind), then try again."
-            )
         } catch BoundError.NotAllowed where receiver.isPerson {
             // Something changed since they were chosen.
             problem = .init(title: "Not sent, sending to \(receiver.name) paused", detail: nil)
         } catch BoundError.Changed {
-            problem = .init(title: "Not sent, file changed", detail: nil)
+            problem = .init(title: file.folder == nil ? "Not sent, file changed" : "Not sent, folder changed", detail: nil)
         } catch {
-            problem = AppModel.problem("Not sent", error, log)
+            problem = PickFailure(error)?.problem ?? AppModel.problem("Not sent", error, log)
         }
         return .failed
     }
@@ -227,23 +255,37 @@ final class FilesModel {
     }
 }
 
-/// Whom a file can go to: one of the owner's devices, or a person, whichever device they use.
+/// Whom a file can go to: one of the owner's devices, whichever of them the owner saves it on, or a person,
+/// whichever device they use.
 enum Receiver: Sendable {
-    case device(DeviceInfo), person(PersonInfo)
+    case any, device(DeviceInfo), person(PersonInfo)
+
+    /// No device or person has this one.
+    static let anyID = Data("any".utf8)
 
     var id: Data {
         switch self {
+        case .any: Self.anyID
         case .device(let device): device.id
         case .person(let person): person.id
         }
     }
     var name: String {
         switch self {
+        case .any: "Any of my devices"
         case .device(let device): device.shownName
         case .person(let person): person.name
         }
     }
     var isPerson: Bool { if case .person = self { true } else { false } }
+}
+
+/// Has the system fetch everything in a folder first, such as from iCloud, and lets nobody else save in it
+/// meanwhile, if they ask.
+private func reading<Result>(_ folder: URL, _ read: () throws -> Result) throws -> Result {
+    var result = Swift.Result<Result, any Error> { throw BoundError.Unreadable }
+    NSFileCoordinator().coordinate(readingItemAt: folder, error: nil) { _ in result = .init(catching: read) }
+    return try result.get()
 }
 
 /// How much more space a file needs on this device, if there isn't enough.
@@ -297,6 +339,8 @@ extension TransferInfo {
     /// How its device can be reached now, or why it can't.
     enum Reach: Equatable {
         case nearby, relay, relayOffline, relayFull, away
+        /// The owner's relay doesn't know files for any device.
+        case relayTooOld
         /// The owner keeps one of the two away from the relay.
         case onlyNearby
         /// Wi-Fi is off on this device, and nothing else would do.
@@ -340,9 +384,12 @@ extension TransferInfo {
             case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
             case .tooLarge(nil): "Not sent, too large"
             case .needsWiFi: "Waiting for Wi-Fi"
+            case .relayTooOld: "Not sent, update your relay"
+            case .turnedOff where isForAny: "Not sent, sending is turned off"
             case .turnedOff: "Not sent, turned off for \(name)"
             case .paused: "Not sent, sending paused"
             case .noWiFi: "Not sent, Wi-Fi off"
+            case .away where isForAny, .onlyNearby where isForAny, .removed where isForAny: "Not sent, no device nearby"
             case .away, .onlyNearby, .removed: "Not sent, \(name) not nearby"
             }
         case .waiting where reach == .removed || relayCopy == .over && !isNearby: "No longer available"
@@ -355,7 +402,7 @@ extension TransferInfo {
             case .paused: "Not received, sending paused"
             case .noWiFi: "Not received, Wi-Fi off"
             case .needsWiFi: "Waiting for Wi-Fi"
-            case .away, .onlyNearby, .relayFull, .tooLarge, .removed, .gone, .unknown, .wrongTime: "Not received, \(name) not nearby"
+            case .away, .onlyNearby, .relayFull, .relayTooOld, .tooLarge, .removed, .gone, .unknown, .wrongTime: "Not received, \(name) not nearby"
             }
         case .delivered: isSending ? "Delivered" : "Received"
         case .declined: isSending ? "Not delivered, declined" : "Declined"
@@ -364,8 +411,8 @@ extension TransferInfo {
         case .failed(.cannotOpen): isSending ? "Not delivered, can't be opened" : "Not received, can't be opened"
         case .failed(.damaged): isSending ? "Not delivered, file damaged" : "Not received, file damaged"
         case .failed(.noSpace) where isSending: "Not delivered, storage full"
-        // While it's put together, one of its parts is there twice.
-        case .failed(.noSpace): missingSpace(for: size, besides: 65 << 20).map { "Not saved, \($0) needed" } ?? "Not saved, storage full"
+        // While it's put together, one of its parts is there twice. A folder is unpacked besides.
+        case .failed(.noSpace): missingSpace(for: isFolder ? size * 2 : size, besides: 65 << 20).map { "Not saved, \($0) needed" } ?? "Not saved, storage full"
         }
     }
 

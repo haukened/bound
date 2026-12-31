@@ -104,3 +104,40 @@ fn codes_say_what_they_are_for() {
     let identity = new.change.finish(&store, sign(31, &new.change)).unwrap();
     assert_eq!(PairingParty::person(identity, &store, Arc::new(TestSigner(31))).err(), Some(BoundError::Invalid), "no name yet");
 }
+
+/// Carries messages between somebody who types and somebody who shows, until neither says anything.
+fn exchange_steps(typed: &Pairing, shown: &Pairing) -> Vec<PairingStep> {
+    let (mut to_typed, mut to_shown) = (shown.opened(1), typed.opened(1));
+    let mut seen = vec![];
+    while !to_typed.is_empty() || !to_shown.is_empty() {
+        let (from_shown, from_typed) = (std::mem::take(&mut to_typed), std::mem::take(&mut to_shown));
+        for step in from_shown {
+            if let PairingStep::Send { bytes, .. } = step {
+                to_shown.extend(typed.received(1, &bytes));
+            }
+        }
+        for step in from_typed {
+            if let PairingStep::Send { bytes, .. } = &step {
+                to_typed.extend(shown.received(1, bytes));
+            }
+            seen.push(step);
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_right_code_works_after_many_wrong_ones() {
+    let (mut ana, mut sam) = (person("wrong-ana", 1, "Ana"), person("wrong-sam", 11, "Sam"));
+    let mut before = None;
+    for _ in 0..10 {
+        let shown = Pairing::show_digits(&party(&sam), vec![], vec![]).unwrap();
+        let digits = shown.digits().unwrap();
+        let other = if digits.ends_with('0') { "1" } else { "0" };
+        let typed = Pairing::typed(&party(&ana), &format!("{}{other}", &digits[..7]), before).unwrap();
+        assert_eq!(exchange_steps(&typed, &shown).last(), Some(&PairingStep::Ended { ending: PairingEnding::WrongCode }));
+        before = Some(typed);
+    }
+    add(&mut ana, &mut sam, true);
+    assert_eq!(names(&ana), ["Sam"]);
+}

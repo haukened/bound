@@ -36,15 +36,24 @@ pub fn part_of(folder: &Path, number: u64) -> PathBuf {
 }
 
 /// Writes encrypted chunks to the parts of a new folder.
-struct Parts<'a> {
+pub(crate) struct Parts<'a> {
     folder: &'a Path,
     number: u64,
     open: Option<File>,
     left: u64,
 }
 
-impl Parts<'_> {
-    fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+impl<'a> Parts<'a> {
+    pub(crate) fn new(folder: &'a Path) -> io::Result<Self> {
+        fs::create_dir(folder)?;
+        Ok(Self { folder, number: 0, open: None, left: 0 })
+    }
+
+    pub(crate) fn finish(self) -> io::Result<()> {
+        self.open.map_or(Ok(()), |last| last.sync_all())
+    }
+
+    pub(crate) fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
             let file = match &mut self.open {
                 Some(file) if self.left > 0 => file,
@@ -72,8 +81,7 @@ impl Parts<'_> {
 pub fn seal_file(from: &Path, to: &Path, sealing: &mut Sealing, mut progress: impl FnMut(u64) -> bool) -> Result<(), FileError> {
     let mut write = || {
         let mut source = File::open(from)?;
-        fs::create_dir(to)?;
-        let mut parts = Parts { folder: to, number: 0, open: None, left: 0 };
+        let mut parts = Parts::new(to)?;
         let mut done = 0;
         while sealing.chunks_left() > 0 {
             let mut plain = Vec::new();
@@ -88,7 +96,7 @@ pub fn seal_file(from: &Path, to: &Path, sealing: &mut Sealing, mut progress: im
         if source.read(&mut [0])? > 0 {
             return Err(FileError::Damaged);
         }
-        Ok(parts.open.map_or(Ok(()), |last| last.sync_all())?)
+        Ok(parts.finish()?)
     };
     let result = write();
     if result.is_err() {

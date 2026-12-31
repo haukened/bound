@@ -11,6 +11,8 @@ use crate::cbor::{Malformed, encode, exact, expect_array};
 const VERSION: u8 = 1;
 /// From one person to another.
 const PERSON_VERSION: u8 = 2;
+/// For any of the owner's devices.
+const ANY_VERSION: u8 = 3;
 /// HPKE with P-256, HKDF-SHA256 and AES-256-GCM, then AES-256-GCM chunks.
 const SUITE: u8 = 1;
 /// The recipient is one device. 1 is reserved for a key that all of a person's devices share.
@@ -31,6 +33,7 @@ pub fn encode_preamble(preamble: &Preamble) -> Vec<u8> {
     let (version, sender) = match &preamble.sender {
         Sender::Device(device) => (VERSION, &device.0),
         Sender::Drop(drop) => (PERSON_VERSION, &drop.0),
+        Sender::ForAny(device) => (ANY_VERSION, &device.0),
     };
     encode(|e| {
         e.array(9)?.u8(version)?.u8(SUITE)?.bytes(&preamble.transfer.0)?.bytes(sender)?;
@@ -39,7 +42,7 @@ pub fn encode_preamble(preamble: &Preamble) -> Vec<u8> {
     })
 }
 
-/// Decodes the preamble of a transfer between an owner's devices.
+/// Decodes the preamble of a transfer from one of an owner's devices to another.
 pub fn decode_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
     read_preamble(bytes, VERSION, |sender| Sender::Device(DeviceId(sender)))
 }
@@ -47,6 +50,11 @@ pub fn decode_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
 /// Decodes the preamble of a transfer from another person.
 pub fn decode_person_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
     read_preamble(bytes, PERSON_VERSION, |sender| Sender::Drop(DropId(sender)))
+}
+
+/// Decodes the preamble of a transfer for any of the owner's devices.
+pub fn decode_preamble_for_any(bytes: &[u8]) -> Result<Preamble, Malformed> {
+    read_preamble(bytes, ANY_VERSION, |sender| Sender::ForAny(DeviceId(sender)))
 }
 
 fn read_preamble(bytes: &[u8], version: u8, sender: fn([u8; 32]) -> Sender) -> Result<Preamble, Malformed> {

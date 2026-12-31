@@ -13,14 +13,15 @@ enum PushRecord {
     static var isThere: Bool { settings?.object(forKey: key) != nil }
 
     /// Whether the relay needn't hear about it now.
-    static func isFresh(_ token: Data, at relay: String) -> Bool {
+    /// `takesAny` is whether the relay knows files for any of the owner's devices by now.
+    static func isFresh(_ token: Data, at relay: String, takesAny: Bool) -> Bool {
         guard let saved = settings?.dictionary(forKey: key), saved["relay"] as? String == relay, saved["token"] as? Data == token,
-              let date = saved["date"] as? Date else { return false }
+              let date = saved["date"] as? Date, !takesAny || saved["any"] as? Bool == true else { return false }
         return abs(date.timeIntervalSinceNow) < longest
     }
 
-    static func note(_ token: Data, at relay: String, isSaved: Bool) {
-        settings?.set(["relay": relay, "token": token, "date": isSaved ? Date.now : .distantPast], forKey: key)
+    static func note(_ token: Data, at relay: String, isSaved: Bool, takesAny: Bool) {
+        settings?.set(["relay": relay, "token": token, "date": isSaved ? Date.now : .distantPast, "any": takesAny], forKey: key)
     }
 
     /// This relay is about to be told to forget it, and may not answer.

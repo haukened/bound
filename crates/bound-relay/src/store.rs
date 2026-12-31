@@ -10,7 +10,7 @@ use std::{
 
 use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, PublicKey, Sender, TransferId};
 use bound_relay_core::{Claim, DropBox, End, How, Note, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
-use bound_wire::{NoteSlot, decode_log, decode_person_preamble, decode_preamble, encode_log, encode_preamble};
+use bound_wire::{NoteSlot, decode_log, decode_person_preamble, decode_preamble, decode_preamble_for_any, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::log;
@@ -117,6 +117,13 @@ const UPGRADES: &[&str] = &[
     -- The identity that a file from a person is for. Files between own devices have none.
     ALTER TABLE transfer ADD COLUMN person_to BLOB;
     CREATE INDEX answered_from_person ON transfer (person_to, ended_at) WHERE person_to IS NOT NULL AND ending = 2;
+",
+    "
+    -- Whether the app that saved the token knows files for any of its owner's devices. Those from before don't.
+    ALTER TABLE push_token ADD COLUMN knows_any INTEGER NOT NULL DEFAULT 0 CHECK (knows_any IN (0, 1));
+    -- The identity that a file for any of its devices is for. Other files have none.
+    ALTER TABLE transfer ADD COLUMN any_to BLOB;
+    CREATE INDEX answered_for_any ON transfer (any_to, ended_at) WHERE any_to IS NOT NULL AND ending = 2;
 ",
 ];
 
@@ -409,6 +416,11 @@ impl RelayStore for SqliteStore {
         self.read_transfers(condition, params![identity.0, signed(after), signed(most as u64)])
     }
 
+    fn answered_for_any(&self, identity: EntryHash, after: u64, most: usize) -> Result<Vec<Transfer>, StoreError> {
+        let condition = "any_to = ?1 AND ending = 2 AND ended_at > ?2 ORDER BY ended_at DESC, id LIMIT ?3";
+        self.read_transfers(condition, params![identity.0, signed(after), signed(most as u64)])
+    }
+
     fn ended_of(&self, sender: Sender) -> Result<u64, StoreError> {
         let sql = "SELECT count(*) FROM transfer WHERE sender = ?1 AND ended_at IS NOT NULL";
         self.db.query_row(sql, [sender.bytes()], |row| unsigned(row, 0)).map_err(failed)
@@ -430,7 +442,7 @@ impl RelayStore for SqliteStore {
         let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let sql = "INSERT INTO transfer
             (id, preamble, their_expiry, expires_at, recipients, stored, claimed_by, claimed_until, ended_at, ending, receipt,
-            sender, person_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            sender, person_to, any_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             ON CONFLICT (id) DO UPDATE SET recipients = excluded.recipients, stored = excluded.stored, claimed_by = excluded.claimed_by,
             claimed_until = excluded.claimed_until, ended_at = excluded.ended_at, ending = excluded.ending, receipt = excluded.receipt";
         let recipients: Vec<u8> = recipients.iter().flat_map(|device| device.0).collect();
@@ -448,6 +460,7 @@ impl RelayStore for SqliteStore {
             receipt,
             preamble.sender.bytes(),
             preamble.sender.device().is_none().then_some(preamble.recipient.0),
+            preamble.sender.is_for_any().then_some(preamble.recipient.0),
         ];
         change.execute(sql, values).map_err(failed)?;
         for part in parts {
@@ -494,14 +507,14 @@ impl RelayStore for SqliteStore {
     }
 
     fn save_push_token(&mut self, identity: EntryHash, device: DeviceId, token: &PushToken) -> Result<(), StoreError> {
-        let sql = "INSERT OR REPLACE INTO push_token (identity, device, token, saved_at) VALUES (?1, ?2, ?3, ?4)";
-        self.db.execute(sql, params![identity.0, device.0, token.token, signed(token.saved_at)]).map_err(failed)?;
+        let sql = "INSERT OR REPLACE INTO push_token (identity, device, token, saved_at, knows_any) VALUES (?1, ?2, ?3, ?4, ?5)";
+        self.db.execute(sql, params![identity.0, device.0, token.token, signed(token.saved_at), token.knows_any]).map_err(failed)?;
         Ok(())
     }
 
     fn push_token(&self, identity: EntryHash, device: DeviceId) -> Result<Option<PushToken>, StoreError> {
-        let sql = "SELECT token, saved_at FROM push_token WHERE identity = ?1 AND device = ?2";
-        let read = |row: &Row| Ok(PushToken { token: row.get(0)?, saved_at: unsigned(row, 1)? });
+        let sql = "SELECT token, saved_at, knows_any FROM push_token WHERE identity = ?1 AND device = ?2";
+        let read = |row: &Row| Ok(PushToken { token: row.get(0)?, saved_at: unsigned(row, 1)?, knows_any: row.get(2)? });
         self.db.query_row(sql, [identity.0, device.0], read).optional().map_err(failed)
     }
 
@@ -622,7 +635,8 @@ fn read_log(bytes: &[u8]) -> Result<IdentityLog, StoreError> {
 
 fn read_transfer(row: &Row) -> Result<Transfer, StoreError> {
     let preamble: Vec<u8> = row.get(1).map_err(failed)?;
-    let preamble = decode_preamble(&preamble).or_else(|_| decode_person_preamble(&preamble)).map_err(|_| damaged("a transfer"))?;
+    let preamble = decode_preamble(&preamble).or_else(|_| decode_person_preamble(&preamble)).or_else(|_| decode_preamble_for_any(&preamble));
+    let preamble = preamble.map_err(|_| damaged("a transfer"))?;
     read_rest(row, preamble).map_err(failed)
 }
 
@@ -687,13 +701,16 @@ fn damaged(what: &str) -> StoreError {
 mod tests {
     use super::*;
 
-    /// Databases out there were made with these. Add a step instead of changing one. The third can
-    /// still change until it's released.
+    /// Databases out there were made with these. Add a step instead of changing one. The fourth can
+    /// still change until a relay has it.
     #[test]
     fn shipped_steps_never_change() {
         use sha2::Digest as _;
-        let shipped =
-            ["13a8d973b9ba360891c0e75763e23f844a19d9fc8047d260657ff77500e48ea9", "3a1a1dabdf32afa207d8f0da86d7fb27032c70e0fa68e8ca84f904e64305cf33"];
+        let shipped = [
+            "13a8d973b9ba360891c0e75763e23f844a19d9fc8047d260657ff77500e48ea9",
+            "3a1a1dabdf32afa207d8f0da86d7fb27032c70e0fa68e8ca84f904e64305cf33",
+            "1026e575072821bd935ecbc32d6315ec29ea987c084709fda3eec4de5dd3a597",
+        ];
         for (step, expected) in UPGRADES.iter().zip(shipped) {
             assert_eq!(crate::hex(&<[u8; 32]>::from(sha2::Sha256::digest(step))), expected);
         }

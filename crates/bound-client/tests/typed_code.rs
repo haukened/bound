@@ -10,7 +10,7 @@ use common::{Counting, at, check_vectors, hex, rng};
 const DEVICE: Purpose = Purpose::AddDevice(Role::Existing);
 
 fn shown() -> (ShownDigits, TypedCode) {
-    let shown = ShownDigits::new(DEVICE, &mut rng(), at(0)).unwrap();
+    let shown = ShownDigits::new(DEVICE, &[], &mut rng(), at(0)).unwrap();
     let code = shown.code(at(0)).unwrap().clone();
     (shown, code)
 }
@@ -49,6 +49,30 @@ fn the_right_code_opens_a_channel() {
     let frame = showing.seal(b"My iPhone").unwrap();
     assert_eq!(typing.open(&frame), Ok(Some(b"My iPhone".to_vec())));
     assert_eq!(shown.code(at(1)), None, "the code disappears");
+}
+
+#[test]
+fn a_code_begins_with_a_number_that_is_free() {
+    let new = |in_use: &[u32], seed: u8| ShownDigits::new(DEVICE, in_use, &mut Counting(seed), at(0)).unwrap().code(at(0)).unwrap().clone();
+    let begins = |code: &TypedCode| core::str::from_utf8(code.public()).unwrap().parse::<u32>().unwrap();
+    let all: Vec<u32> = (0..100).collect();
+    for seed in 0..=255 {
+        let any = new(&[], seed);
+        // In the way of what it would have been. The secret digits stay the same, so they don't depend on it.
+        let other = new(&[begins(&any)], seed);
+        assert_ne!(other.public(), any.public());
+        assert_eq!(other.secret(), any.secret());
+        let only = new(&all[1..], seed);
+        assert_eq!((only.public(), only.secret()), (&b"00"[..], any.secret()), "one is left");
+        assert!(new(&all, seed) == any, "none is left");
+    }
+    // Every free one comes up, and nothing else.
+    let mut seen = [0; 100];
+    for _ in 0..2_000 {
+        let shown = ShownDigits::new(DEVICE, &all[10..], &mut rng(), at(0)).unwrap();
+        seen[begins(shown.code(at(0)).unwrap()) as usize] += 1;
+    }
+    assert!(seen[..10].iter().all(|times| *times > 100) && seen[10..] == [0; 90], "{seen:?}");
 }
 
 #[test]
@@ -159,7 +183,7 @@ fn shared_vectors_match() {
     let cases: Vec<_> = purposes
         .iter()
         .map(|(name, purpose)| {
-            let mut shown = ShownDigits::new(*purpose, &mut Counting(0), at(0)).unwrap();
+            let mut shown = ShownDigits::new(*purpose, &[], &mut Counting(0), at(0)).unwrap();
             let code = shown.code(at(0)).unwrap().clone();
             // Each side's one-time private key is the next 32 bytes its random source gives.
             let attempt = TypedAttempt::start(*purpose, &code, shown.session(), &mut Counting(100)).unwrap();

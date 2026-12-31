@@ -21,6 +21,7 @@ CPace won the IETF research group's PAKE selection, has a suite for the curve we
 
 - No new unreviewed dependency, but about 100 lines of our own protocol code. It must be part of the security review before public release (E9).
 - CPace is still a draft in the final stage before becoming an RFC. If the RFC differs, we change to match it before release.
+- The typing device can have a run with several devices nearby at once, each with its own scalar and session ID. A share says nothing about the code. Only checking an answer does, so it does that once for each time the code is typed, and waits 10 seconds after a wrong one. A limit on wrong codes over time was built first and dropped: it could lock the owner out, also because of somebody else nearby, and a person gives up long before the guesses add up.
 - If a reviewed library appears, it can replace the module without changing the protocol.
 
 ## Alternatives

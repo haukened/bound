@@ -17,6 +17,8 @@ final class SlowRelay: Sendable {
         var redirects: String?
         /// How many uploaded parts the relay won't know what to do with.
         var losesUploads = 0
+        /// Whether it says nothing of files for any device, as before v0.4.
+        var isOlder = false
         var open: [ObjectIdentifier: [NWConnection]] = [:]
     }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -56,6 +58,8 @@ final class SlowRelay: Sendable {
     func loseUploads(_ count: Int) { state.withLock { $0.losesUploads = count } }
     /// How many of those are still to come.
     var losesUploads: Int { state.withLock { $0.losesUploads } }
+
+    func turn(older: Bool) { state.withLock { $0.isOlder = older } }
 
     func turn(off: Bool) {
         let open = state.withLock { state in
@@ -115,6 +119,7 @@ final class SlowRelay: Sendable {
                 return answer
             }
             if let instead { return (Data(instead.utf8), 0) }
+            if state.withLock({ $0.isOlder }), let older = Self.older(data) { return (older, 0) }
             guard let (path, bytes) = part.withLock({ part in
                 part?.bytes += data.count
                 return part
@@ -135,6 +140,15 @@ final class SlowRelay: Sendable {
                 return (data, Double(data.count) / state.bytesPerSecond)
             }
         }
+    }
+
+    /// The answer for an inbox without its seventh field, which has to be empty.
+    private static func older(_ answer: Data) -> Data? {
+        guard let end = answer.firstRange(of: Data("\r\n\r\n".utf8))?.upperBound, end < answer.endIndex, answer[end] == 0x87,
+              answer.suffix(3) == Data([0x82, 0x80, 0x80]) else { return nil }
+        let size = answer.distance(from: end, to: answer.endIndex)
+        let head = String(decoding: answer[..<end], as: UTF8.self).replacing("content-length: \(size)", with: "content-length: \(size - 3)")
+        return Data(head.utf8) + [0x86] + answer[(end + 1)...].dropLast(3)
     }
 
     /// `change` can keep the bytes, which ends the connection, and says how long to wait first.

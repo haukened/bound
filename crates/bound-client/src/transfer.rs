@@ -23,6 +23,8 @@ use crate::{channel::Refused, pairing::random};
 const MANIFEST: &[u8] = b"bound/v1/transfer/manifest";
 /// The label of the signature for another person.
 const PERSON_MANIFEST: &[u8] = b"bound/v2/transfer/manifest";
+/// The label of the signature for any own device.
+const ANY_MANIFEST: &[u8] = b"bound/v3/transfer/manifest";
 
 /// Opens one transfer's file and manifest. New for every transfer, which is why nonces can count.
 #[derive(Clone, PartialEq, Eq)]
@@ -118,8 +120,7 @@ pub fn manifest_to_sign(preamble: &Preamble, keys: &[WrappedKey], manifest: &Man
 
 pub(crate) fn to_sign_by(preamble: &Preamble, keys: &[WrappedKey], manifest: &Manifest, by: Option<&SentBy>) -> Result<Vec<u8>, Refused> {
     let encoded = encode_for(manifest, by).map_err(|_| Refused)?;
-    let label = if by.is_some() { PERSON_MANIFEST } else { MANIFEST };
-    Ok(signed_part(label, preamble, keys, &encoded))
+    Ok(signed_part(preamble, keys, &encoded))
 }
 
 /// Encrypts the manifest with its signature.
@@ -136,12 +137,12 @@ pub(crate) fn seal_by(key: &FileKey, manifest: &Manifest, by: Option<&SentBy>, s
 
 /// Decrypts the manifest, and checks that this sender made it for this transfer.
 pub fn open_manifest(key: &FileKey, preamble: &Preamble, keys: &[WrappedKey], sender: &PublicKey, sealed: &[u8]) -> Result<Manifest, Refused> {
-    if preamble.sender != Sender::Device(DeviceId::of(sender)) {
+    if preamble.sender.device() != Some(DeviceId::of(sender)) {
         return Err(Refused);
     }
     let plain = decrypt_manifest(key, preamble, sealed)?;
     let (encoded, signature) = read_signed_manifest(&plain).map_err(|_| Refused)?;
-    if !is_signed_by(sender, &signed_part(MANIFEST, preamble, keys, encoded), &signature) {
+    if !is_signed_by(sender, &signed_part(preamble, keys, encoded), &signature) {
         return Err(Refused);
     }
     fitting(preamble, decode_manifest(encoded).map_err(|_| Refused)?)
@@ -165,7 +166,7 @@ pub fn open_person_manifest(
     let (encoded, signature) = read_signed_manifest(&plain).map_err(|_| Refused)?;
     let (manifest, by) = decode_person_manifest(encoded).map_err(|_| Refused)?;
     let device = person.active(&by.device).filter(|_| by.identity == person.id()).ok_or(Refused)?;
-    if !is_signed_by(&device.device.signing_key, &signed_part(PERSON_MANIFEST, preamble, keys, encoded), &signature) {
+    if !is_signed_by(&device.device.signing_key, &signed_part(preamble, keys, encoded), &signature) {
         return Err(Refused);
     }
     Ok((fitting(preamble, manifest)?, by.device))
@@ -186,7 +187,12 @@ fn fitting(preamble: &Preamble, manifest: Manifest) -> Result<Manifest, Refused>
     if encrypted_bytes(manifest.size) == Some(preamble.payload_bytes) { Ok(manifest) } else { Err(Refused) }
 }
 
-fn signed_part(label: &[u8], preamble: &Preamble, keys: &[WrappedKey], encoded: &[u8]) -> Vec<u8> {
+fn signed_part(preamble: &Preamble, keys: &[WrappedKey], encoded: &[u8]) -> Vec<u8> {
+    let label = match preamble.sender {
+        Sender::Device(_) => MANIFEST,
+        Sender::Drop(_) => PERSON_MANIFEST,
+        Sender::ForAny(_) => ANY_MANIFEST,
+    };
     [label, &header_hash(preamble, keys), encoded].concat()
 }
 

@@ -92,6 +92,12 @@ final class NoticeTests: AppTestCase {
         XCTAssertTrue(notice("Received from My Mac", "Fourth \(tag).pdf").waitForExistence(timeout: 30))
         capture("96-saved")
         closeNotices()
+
+        // One for any of the owner's devices asks all the same.
+        let fifth = try send("Fifth \(tag).pdf", toAny: true)
+        ask(about: fifth)
+        try choose("Save", about: "Fifth \(tag).pdf")
+        wait(for: "delivery", atMost: 90) { self.status(of: fifth) == .delivered }
     }
 
     /// A push can say anything if the process that checks it doesn't run. It gets no buttons then, and
@@ -246,12 +252,13 @@ final class NoticeTests: AppTestCase {
 
     private func status(of file: TransferInfo) -> TransferStatus? { sender.files.first { $0.id == file.id }?.status }
 
-    private func send(_ name: String, size: Int = 3_000_000) throws -> TransferInfo {
+    private func send(_ name: String, size: Int = 3_000_000, toAny: Bool = false) throws -> TransferInfo {
         let file = folder.appending(path: name)
         try Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31) }).write(to: file)
         var sent: TransferInfo?
         // The keys to encrypt it with come through the relay.
         wait(for: "keys to encrypt files with", atMost: 60) {
+            if toAny { sent = sent ?? (try? self.mac.sendToAny(file, mediaType: "application/pdf")) }
             sent = sent ?? (try? self.sam.map { try $0.send(file, to: $0.people!.people[0].id, mediaType: "application/pdf") } ?? self.mac.send(file, mediaType: "application/pdf"))
             return sent != nil
         }

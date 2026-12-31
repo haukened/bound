@@ -6,8 +6,8 @@
 	<!-- True, because Bound brings its own encryption besides Apple's. See docs/licensing-and-release.md. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<!-- For files that are dropped on the Dock icon. With this rank, Bound isn't offered in "Open With" and never
-	     becomes the usual app for anything. Folders are only taken to say that they can't be sent. -->
+	<!-- For files and folders that are dropped on the Dock icon. With this rank, Bound isn't offered in
+	     "Open With" and never becomes the usual app for anything. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

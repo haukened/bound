@@ -17,7 +17,7 @@ private struct LibraryFile: Transferable {
     }
 }
 
-/// "Send": picks a photo or a file, then opens "Send to".
+/// "Send": picks a photo, a file or a folder, then opens "Send to".
 struct SendButton: View {
     let identity: Identity
     /// Already chosen in "Send to", if the owner started from it.
@@ -29,6 +29,8 @@ struct SendButton: View {
     @Environment(AppModel.self) private var model
     @State private var picksPhoto = false
     @State private var picksFile = false
+    /// Otherwise a file.
+    @State private var picksFolder = false
     @State private var photo: PhotosPickerItem?
     @State private var picked: PickedFile?
     /// Still known when the sheet has closed.
@@ -38,7 +40,8 @@ struct SendButton: View {
     var body: some View {
         Menu {
             Button("Photo", systemImage: "photo") { picksPhoto = true }
-            Button("File", systemImage: "doc") { picksFile = true }
+            Button("File", systemImage: "doc") { (picksFolder, picksFile) = (false, true) }
+            Button("Folder", systemImage: "folder") { (picksFolder, picksFile) = (true, true) }
         } label: {
             Text(title)
         }
@@ -47,7 +50,7 @@ struct SendButton: View {
         .disabled(isLoading || model.isInConflict)
         // "Current" is the original, not a copy that's easier to open elsewhere.
         .photosPicker(isPresented: $picksPhoto, selection: $photo, preferredItemEncoding: .current)
-        .fileImporter(isPresented: $picksFile, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $picksFile, allowedContentTypes: [picksFolder ? .folder : .item]) { result in
             if case .success(let url) = result { Task { await open { try await PickedFile.chosen(url) } } }
         }
         .onChange(of: photo) {

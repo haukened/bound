@@ -18,11 +18,32 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Adding, AddingStep, AfterProof, AfterShare, Approval, ApprovalStep, CannotAdd, Channel, Connected, Failed, Joining, JoiningStep, NewPerson,
-    Purpose, Refused, ShownCode, ShownDigits, TypedAttempt, join_device, join_person, pairing::SESSION_LASTS,
+    Purpose, Refused, ShownCode, ShownDigits, join_device, join_person,
+    looking::{Checked, Looking, Move},
+    pairing::SESSION_LASTS,
 };
 
 /// The platform's number for a connection. Never use one twice in a session.
 pub type ConnectionId = u64;
+
+/// What a connection goes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    /// Wi-Fi or a cable.
+    Network,
+    /// Bluetooth.
+    Bluetooth,
+}
+
+impl Carrier {
+    /// How long a device can say nothing before others get their turn.
+    pub(crate) fn patience(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Network => 5,
+            Self::Bluetooth => 10,
+        })
+    }
+}
 
 /// Until a connection has proved that it saw the code, it can't make this device hold much.
 const MAX_FIRST_BYTES: usize = 4096;
@@ -89,6 +110,9 @@ pub enum Step {
     Send(ConnectionId, Vec<u8>),
     /// Close this connection, once everything before is sent.
     Close(ConnectionId),
+    /// An answer to the typed code is there. Call [`PairingSession::check_answer`]. This comes at most once
+    /// in a session, because each answer that's checked is a guess at the code.
+    CheckAnswer,
     /// Stop showing the code, because a device has used it.
     HideCode,
     /// Ask whether to add this device. Then call [`PairingSession::accept`] or [`PairingSession::cancel`].
@@ -138,10 +162,16 @@ pub enum Ending {
     Declined,
     /// The typed code was wrong, or two devices tried it.
     WrongCode,
+    /// The answer to the typed code was wrong, but another device nearby showed a code that begins the
+    /// same. [`PairingSession::typed_again`] with the same code tries that one first.
+    WrongCodeOthersNear,
     /// A second device knew the code. Warn the user, because someone may be interfering.
     CodeUsedTwice,
     /// Five minutes passed.
     Expired,
+    /// Five minutes passed. Some device showed a code that begins like the typed one, but none gave an
+    /// answer that could be checked.
+    AnotherAnswered,
     /// The other device stopped, or broke the rules.
     Failed,
     /// The new device is in the log, but never said that it finished. Or the person is saved here,
@@ -186,18 +216,7 @@ enum Code {
         /// The first message, which is repeated on every connection.
         first: Vec<u8>,
     },
-    Typed {
-        /// The digits that anyone may see.
-        public: Vec<u8>,
-        state: Typed,
-    },
-}
-
-enum Typed {
-    Waiting { purpose: Purpose, code: TypedCode },
-    Trying { session: SessionId, attempt: TypedAttempt },
-    Proved { session: SessionId, share: Vec<u8>, answer: Vec<u8>, proof: [u8; 32] },
-    Over,
+    Typed(Looking),
 }
 
 enum Enrollment {
@@ -213,9 +232,15 @@ impl PairingSession {
         Ok(Self::new(Code::Shown(shown), party, true, now))
     }
 
-    /// Shows eight digits.
-    pub fn show_digits(party: Party, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
-        let shown = ShownDigits::new(party.purpose(true), rng, now)?;
+    /// Shows eight digits. They begin unlike those of the devices nearby that show some too, as far as
+    /// their [`Self::service_name`] or [`Self::bluetooth_service`] is among these.
+    pub fn show_digits(party: Party, names: &[String], services: &[[u8; 16]], rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
+        let is_used = |number: &u32| {
+            let public = alloc::format!("{number:02}");
+            names.iter().any(|name| name.starts_with(&digits_prefix(public.as_bytes()))) || services.contains(&service_for_digits(public.as_bytes()))
+        };
+        let in_use: Vec<_> = (0..100).filter(is_used).collect();
+        let shown = ShownDigits::new(party.purpose(true), &in_use, rng, now)?;
         Ok(Self::new(Code::ShownDigits { shown, guesser: None }, party, true, now))
     }
 
@@ -243,9 +268,18 @@ impl PairingSession {
     /// Uses typed digits.
     pub fn typed(party: Party, code: TypedCode, now: Duration) -> Self {
         // Digits don't say who showed them, or what for. If it's anything else, they won't match.
-        let public = code.public().into();
-        let state = Typed::Waiting { purpose: party.purpose(false), code };
-        Self::new(Code::Typed { public, state }, party, false, now)
+        let looking = Looking::new(party.purpose(false), code, now);
+        Self::new(Code::Typed(looking), party, false, now)
+    }
+
+    /// Uses typed digits after a session that ended without success. If they're the same as then, devices
+    /// that it hasn't checked an answer of come first.
+    pub fn typed_again(party: Party, code: TypedCode, before: &mut Self, now: Duration) -> Self {
+        let mut session = Self::typed(party, code, now);
+        if let (Code::Typed(looking), Code::Typed(before)) = (&mut session.code, &mut before.code) {
+            looking.go_on_from(before);
+        }
+        session
     }
 
     fn new(code: Code, party: Party, showed_code: bool, now: Duration) -> Self {
@@ -300,7 +334,7 @@ impl PairingSession {
     pub fn may_be_other(&self, service_name: &str) -> bool {
         match &self.code {
             Code::Scanned { session, .. } => service_name == hex(&session.0),
-            Code::Typed { public, .. } => service_name.starts_with(&digits_prefix(public)),
+            Code::Typed(looking) => service_name.starts_with(&digits_prefix(looking.public())),
             _ => false,
         }
     }
@@ -312,30 +346,38 @@ impl PairingSession {
             Code::Shown(shown) => shown.session().0,
             Code::Scanned { session, .. } => session.0,
             Code::ShownDigits { shown, .. } => service_for_digits(shown.public()),
-            Code::Typed { public, .. } => service_for_digits(public),
+            Code::Typed(looking) => service_for_digits(looking.public()),
         }
     }
 
-    /// Call at least every few seconds, so the session ends on time.
+    /// Call every second or so, so that the session ends on time and nobody holds up the others.
     pub fn tick(&mut self, now: Duration) -> Vec<Step> {
-        if self.over || self.is_final() || now < self.ends { Vec::new() } else { self.end(Ending::Expired) }
+        if self.over || self.is_final() {
+            return Vec::new();
+        }
+        if now < self.ends {
+            return self.look(now);
+        }
+        let only_others = matches!(&self.code, Code::Typed(looking) if self.channel.is_none() && looking.heard_any());
+        self.end(if only_others { Ending::AnotherAnswered } else { Ending::Expired })
     }
 
-    /// A connection opened, in either direction.
-    pub fn opened(&mut self, id: ConnectionId) -> Vec<Step> {
+    /// A connection opened, in either direction. After typing a code, open one to every device that may be
+    /// the other. They take turns.
+    pub fn opened(&mut self, id: ConnectionId, carrier: Carrier, now: Duration) -> Vec<Step> {
         if self.over || self.connections.len() >= MAX_CONNECTIONS || (self.live.is_some() && !self.showing()) {
             return vec![Step::Close(id)];
         }
         self.connections.push((id, FrameReader::default()));
-        match &self.code {
+        match &mut self.code {
             Code::Shown(_) => Vec::new(),
             Code::ShownDigits { shown, .. } => vec![send(id, kind::SESSION, &shown.session().0)],
             Code::Scanned { first, .. } => {
                 let first = send(id, kind::FIRST, first);
                 self.take(id, vec![first])
             }
-            Code::Typed { .. } => {
-                self.live = Some(id);
+            Code::Typed(looking) => {
+                looking.opened(id, carrier, now);
                 Vec::new()
             }
         }
@@ -346,6 +388,9 @@ impl PairingSession {
         self.connections.retain(|(other, _)| *other != id);
         if self.live == Some(id) {
             self.live = None;
+        }
+        if let Code::Typed(looking) = &mut self.code {
+            looking.closed(id);
         }
     }
 
@@ -370,8 +415,45 @@ impl PairingSession {
                     steps.push(Step::Close(id));
                 }
             }
+            steps.extend(self.look(now));
         }
         steps
+    }
+
+    /// Checks the answer that [`Step::CheckAnswer`] was about. Does nothing if there's none, or it was
+    /// checked before.
+    pub fn check_answer(&mut self) -> Vec<Step> {
+        let Code::Typed(looking) = &mut self.code else { return Vec::new() };
+        if self.over {
+            return Vec::new();
+        }
+        let Some(checked) = looking.check() else { return Vec::new() };
+        let (Checked::Right { id, .. } | Checked::Wrong { id, .. }) = checked;
+        let is_open = self.connections.iter().any(|(other, _)| *other == id);
+        let tell = |proof: &[u8]| is_open.then(|| send(id, kind::PROOF, proof)).into_iter().collect::<Vec<_>>();
+        match checked {
+            Checked::Right { channel, proof, .. } => {
+                let mut steps = tell(&proof);
+                self.channel = Some(channel);
+                // If it's gone, it hears the rest once it's back.
+                self.live = is_open.then_some(id);
+                steps.extend(self.close_others(id));
+                let hello = self.hello();
+                let sent = self.seal(&hello);
+                steps.extend(self.or_fail(sent));
+                steps
+            }
+            Checked::Wrong { others_near, .. } => {
+                let mut steps = tell(&[]);
+                steps.extend(self.end(if others_near { Ending::WrongCodeOthersNear } else { Ending::WrongCode }));
+                steps
+            }
+        }
+    }
+
+    /// Whether the other device has proved that it saw the same code.
+    pub fn has_joined(&self) -> bool {
+        self.channel.is_some()
     }
 
     /// The user agreed to what [`Step::AskToAdd`], [`Step::AskToJoin`] or [`Step::AskToAddPerson`] asked.
@@ -491,27 +573,43 @@ impl PairingSession {
                 AfterProof::Again => Ok(self.take(id, Vec::new())),
                 AfterProof::WrongCode => Ok(self.end(Ending::WrongCode)),
             },
-            (Code::Typed { state: typed, .. }, kind::SESSION) if is_live => {
+            (Code::Typed(looking), kind::SESSION) => {
                 let session = SessionId(frame.body.as_slice().try_into().map_err(|_| Refused)?);
-                Ok(vec![send(id, kind::SHARE, &typed.share_for(session, rng)?)])
+                Ok(looking.named(id, session, rng)?.map(|share| send(id, kind::SHARE, &share)).into_iter().collect())
             }
-            (Code::Typed { state: typed, .. }, kind::ANSWER) if is_live => match typed.answered(&frame.body)? {
-                Answered::Joined(channel, proof) => {
-                    self.channel = Some(channel);
-                    let mut steps = vec![send(id, kind::PROOF, &proof)];
-                    let hello = self.hello();
-                    steps.extend(self.seal(&hello).map_err(|_| Refused)?);
+            (Code::Typed(looking), kind::ANSWER) => match looking.answered(id, &frame.body)? {
+                Some(proof) => {
+                    let mut steps = self.take(id, vec![send(id, kind::PROOF, &proof)]);
+                    steps.extend(self.close_others(id));
                     Ok(steps)
                 }
-                Answered::Again(proof) => Ok(self.take(id, vec![send(id, kind::PROOF, &proof)])),
-                Answered::WrongCode => {
-                    let mut steps = vec![send(id, kind::PROOF, &[])];
-                    steps.extend(self.end(Ending::WrongCode));
-                    Ok(steps)
-                }
+                None => Ok(Vec::new()),
             },
             _ => Err(Refused),
         }
+    }
+
+    /// Lets the devices that may show the typed code take their turns, until one has proved that it does.
+    fn look(&mut self, now: Duration) -> Vec<Step> {
+        let Code::Typed(looking) = &mut self.code else { return Vec::new() };
+        if self.over || self.live.is_some() {
+            return Vec::new();
+        }
+        let moves = looking.next(now);
+        let step = |next| match next {
+            Move::Ask(id, share) => send(id, kind::SHARE, &share),
+            Move::Check => Step::CheckAnswer,
+            Move::Close(id) => {
+                self.connections.retain(|(other, _)| *other != id);
+                Step::Close(id)
+            }
+        };
+        moves.into_iter().map(step).collect()
+    }
+
+    fn close_others(&mut self, id: ConnectionId) -> Vec<Step> {
+        let others: Vec<_> = self.connections.iter().map(|(other, _)| *other).filter(|other| *other != id).collect();
+        others.into_iter().map(|other| (self.closed(other), Step::Close(other)).1).collect()
     }
 
     /// A device proved that it saw the code on this screen.
@@ -656,46 +754,6 @@ impl PairingSession {
         self.live = None;
         steps.extend(self.connections.drain(..).map(|(id, _)| Step::Close(id)));
         steps
-    }
-}
-
-enum Answered {
-    Joined(Channel, [u8; 32]),
-    Again([u8; 32]),
-    WrongCode,
-}
-
-impl Typed {
-    /// The share to send in this session. Always the same one, so reconnecting isn't a second guess.
-    fn share_for(&mut self, with: SessionId, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
-        if let Self::Waiting { purpose, code } = self {
-            let attempt = TypedAttempt::start(*purpose, code, with, rng)?;
-            *self = Self::Trying { session: with, attempt };
-        }
-        match self {
-            Self::Trying { session, attempt } if *session == with => Ok(attempt.share().into()),
-            Self::Proved { session, share, .. } if *session == with => Ok(share.clone()),
-            _ => Err(Refused),
-        }
-    }
-
-    fn answered(&mut self, body: &[u8]) -> Result<Answered, Refused> {
-        match core::mem::replace(self, Self::Over) {
-            Self::Trying { session, attempt } => {
-                let share = attempt.share().into();
-                let Ok((channel, proof)) = attempt.finish(body) else { return Ok(Answered::WrongCode) };
-                *self = Self::Proved { session, share, answer: body.into(), proof };
-                Ok(Answered::Joined(channel, proof))
-            }
-            before => {
-                let again = match &before {
-                    Self::Proved { answer, proof, .. } if answer == body => Ok(Answered::Again(*proof)),
-                    _ => Err(Refused),
-                };
-                *self = before;
-                again
-            }
-        }
     }
 }
 

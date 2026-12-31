@@ -562,6 +562,13 @@ pub fn check_transfers(store: &mut impl TransferStore) {
     assert_eq!(store.transfer(Sending, three.id), Ok(Some(three.clone())), "it isn't over");
     store.move_transfer(Sending, three.id, Waiting, Declined, None).unwrap();
     store.move_transfer(Sending, three.id, Declined, Delivered, None).unwrap();
+
+    // For any of the owner's devices, in both directions.
+    for (direction, device) in [(Sending, None), (Receiving, Some(DeviceId([4; 32])))] {
+        let any = Transfer { other: Other::Any { device }, ..make(4, direction, 400) };
+        store.add_transfer(&any, &[7]).unwrap();
+        assert_eq!(store.transfer(direction, any.id), Ok(Some(any)));
+    }
 }
 
 /// Runs every check on conflicts, on an empty store.

@@ -28,7 +28,15 @@ struct ReceivedView: View {
                         .font(.subheadline).monospacedDigit().foregroundStyle(Color.boundTextSecondary)
                 }
             }
-            if let place { Text(place == .photos ? "Saved in Photos" : "Saved in Files") }
+            if deviceInbox.isSavedAsZip(file) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Saved as a ZIP")
+                    Text(cannotHold).font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+                }
+                .accessibilityElement(children: .combine)
+            } else if let place {
+                Text(place == .photos ? "Saved in Photos" : "Saved in Files")
+            }
         } buttons: {
             if model.asksOwner(about: file) {
                 Button("Save") { Task { await model.files.accept(file) } }.buttonStyle(.boundMain)

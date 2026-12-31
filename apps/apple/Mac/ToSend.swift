@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Files that were picked, dropped or shared, until "Send to" is closed.
+/// Files and folders that were picked, dropped or shared, until "Send to" is closed.
 @MainActor @Observable
 final class ToSend {
     struct Picked: Identifiable {

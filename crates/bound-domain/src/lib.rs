@@ -6,6 +6,7 @@ extern crate alloc;
 
 mod enrollment;
 mod entry;
+mod folder;
 mod histories;
 mod keys;
 mod log;
@@ -20,6 +21,7 @@ mod transfer;
 
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
 pub use entry::{Change, Device, Entry, EntryContent, KeyProtection, Policy, RecoveryKeys, SealedSecret, Signed, Signer};
+pub use folder::{Folder, FolderItem, ItemKind, MAX_FOLDER_ITEMS, MAX_FOLDER_LEVELS, MAX_ITEM_NAME_BYTES, MAX_ITEM_PATH_BYTES, RefusedFolder};
 pub use histories::Histories;
 pub use keys::{DeviceId, EntryHash, InvalidKey, PublicKey, Signature};
 pub use log::{DeviceRecord, IdentityLog, MAX_DEVICES, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog};

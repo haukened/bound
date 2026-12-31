@@ -123,7 +123,7 @@ impl World {
     pub fn new(shows: Owned, other: Owned, with_digits: bool) -> Self {
         let party = |owned: &Owned| Party::Person(Box::new(owned.adding()));
         let sessions = if with_digits {
-            let shown = PairingSession::show_digits(party(&shows), &mut rng(), at(0)).unwrap();
+            let shown = PairingSession::show_digits(party(&shows), &[], &[], &mut rng(), at(0)).unwrap();
             let typed = PairingSession::typed(party(&other), shown.digits(at(1)).unwrap().clone(), at(1));
             [shown, typed]
         } else {
@@ -140,7 +140,7 @@ impl World {
         let id = self.connections;
         self.open.push(id);
         for side in [0, 1] {
-            let steps = self.sessions[side].opened(id);
+            let steps = self.sessions[side].opened(id, Carrier::Network, at(1));
             self.carry_out(side, steps);
         }
         id
@@ -173,6 +173,10 @@ impl World {
                     people.add(&new);
                     people.save(&mut owned.store, Some(&new), &mut rng()).unwrap();
                     let more = self.sessions[side].saved();
+                    self.carry_out(side, more);
+                }
+                Step::CheckAnswer => {
+                    let more = self.sessions[side].check_answer();
                     self.carry_out(side, more);
                 }
                 Step::WaitFor(name) => self.seen[side].push(format!("wait {}", name.as_str())),

@@ -6,7 +6,7 @@ use std::{
 
 use bound_client::{
     AtRelay, Direction, Inbox, Offer, OnOffer, Opened, Other, PartToFetch, PrekeySecret, Reachable, Transfer, TransferStore, decode_offer,
-    decode_person_offer, transfer_path,
+    decode_offer_for_any, decode_person_offer, transfer_path,
 };
 use bound_domain::{CHUNK_BYTES, CHUNK_OVERHEAD, DropId, EntryHash, Outcome, PART_BYTES, Problem, TransferId, TransferState};
 use bound_store::{FileError, part_of, parts_folder};
@@ -16,7 +16,7 @@ use crate::{
     nearby::unix_now,
     relay::{Purpose, Running, problem},
     relay_files::{is_soon_after, stored},
-    transfers::{CannotOpen, Claim, TakenIn, sealed_key, sign, write_receipt},
+    transfers::{CannotOpen, Claim, TakenIn, is_folder, sealed_key, sign, write_receipt},
 };
 
 /// The most offers that one connection keeps.
@@ -172,6 +172,12 @@ impl Incoming {
     }
 }
 
+/// Where an offer is. A relay hides files for any device from an app that doesn't say that it knows them.
+/// Older relays ignore that.
+fn offer_path(id: TransferId) -> String {
+    format!("{}/offer?any=1", transfer_path(id))
+}
+
 type Steps = Result<Vec<RelayStep>, RelayProblem>;
 
 impl Running {
@@ -194,7 +200,7 @@ impl Running {
                 Some(known) => steps.extend(self.repeat(known)?),
                 None => {
                     self.incoming.asked.insert(*id);
-                    let path = format!("{}/offer", transfer_path(*id));
+                    let path = offer_path(*id);
                     steps.push(self.ask(Purpose::Incoming(InboxPurpose::Offer(*id)), ("GET", path, Vec::new()), 0));
                 }
             }
@@ -202,7 +208,7 @@ impl Running {
         for gone in all.iter().filter(|transfer| transfer.direction == Direction::Receiving && transfer.at_relay == AtRelay::Something) {
             let is_asked = |purpose: &Purpose| matches!(purpose, Purpose::Incoming(InboxPurpose::Missing(id)) if *id == gone.id);
             if !inbox.waiting.contains(&gone.id) && !self.asked.values().any(is_asked) {
-                let path = format!("{}/offer", transfer_path(gone.id));
+                let path = offer_path(gone.id);
                 steps.push(self.ask(Purpose::Incoming(InboxPurpose::Missing(gone.id)), ("GET", path, Vec::new()), 0));
             }
         }
@@ -252,7 +258,7 @@ impl Running {
     pub fn inbox_answered(&mut self, purpose: InboxPurpose, status: u16, body: &[u8]) -> Steps {
         match (purpose, status) {
             (InboxPurpose::Offer(id), 200) => {
-                let offer = decode_offer(body).or_else(|_| decode_person_offer(body));
+                let offer = decode_offer(body).or_else(|_| decode_person_offer(body)).or_else(|_| decode_offer_for_any(body));
                 self.offered(id, offer.map_err(|_| RelayProblem::Damaged)?)
             }
             (InboxPurpose::Claim(id), 200) => {
@@ -393,7 +399,11 @@ impl Running {
         let Some(offer) = self.incoming.offers.get(&id) else { return Ok(Vec::new()) };
         let taken = if let Some(sender) = offer.preamble.sender.device() {
             let open = || found.and_then(|(inner, prekey)| Opened::new(&self.log, offer, inner, &prekey?).ok());
-            self.incoming.transfers.take_in(offer, Other::Device(sender), open, wanted, unix_now())
+            // The owner chooses the device, so each of them asks.
+            let is_for_any = offer.preamble.sender.is_for_any();
+            let (from, wanted) =
+                if is_for_any { (Other::Any { device: Some(sender) }, TransferState::Waiting) } else { (Other::Device(sender), wanted) };
+            self.incoming.transfers.take_in(offer, from, open, wanted, unix_now())
         } else {
             let Some((person, Reachable { log: Some(log), details })) = self.sender_of(offer)? else { return Ok(Vec::new()) };
             let drops = Reachable { log: None, details }.drops();
@@ -412,6 +422,16 @@ impl Running {
         let taken = taken.map_err(stored)?;
         let (state, is_new, opened) = match taken {
             TakenIn::Kept { state, is_new, opened } => (state, is_new, opened),
+            // Another device may still be able to.
+            TakenIn::CannotOpen(known) if offer.preamble.sender.is_for_any() && offer.keys.len() > 1 => {
+                let failed = TransferState::Failed(Problem::CannotOpen);
+                let mut steps = self.cannot_open(id, CannotOpen::NoKey)?;
+                if let Some(known) = known.filter(|known| known.state.can_become(failed)) {
+                    self.incoming.transfers.end(&known, failed, None).map_err(stored)?;
+                    steps.push(RelayStep::TransfersChanged);
+                }
+                return Ok(steps);
+            }
             TakenIn::CannotOpen(_) => return self.fail(id, Problem::CannotOpen),
             TakenIn::Over(answered) => {
                 self.incoming.offers.remove(&id);
@@ -463,7 +483,7 @@ impl Running {
     pub fn ask_about(&mut self, id: TransferId) -> RelayStep {
         self.incoming.only = Some(id);
         self.incoming.by_system.get_or_insert_default();
-        self.ask(Purpose::Incoming(InboxPurpose::Offer(id)), ("GET", format!("{}/offer", transfer_path(id)), Vec::new()), 0)
+        self.ask(Purpose::Incoming(InboxPurpose::Offer(id)), ("GET", offer_path(id), Vec::new()), 0)
     }
 
     /// Goes on with files that were opened, all at once, as the system can download them while the app
@@ -541,7 +561,7 @@ impl Running {
         if is_busy || !may_ask || self.is_claiming(id) || self.incoming.later.contains_key(&id) {
             return Ok(Vec::new());
         }
-        let path = format!("{}/claim?for=background", transfer_path(id));
+        let path = format!("{}/claim?for=background&any=1", transfer_path(id));
         Ok(vec![self.ask(Purpose::Incoming(InboxPurpose::LongClaim(id, missing)), ("POST", path, Vec::new()), 0)])
     }
 
@@ -551,9 +571,9 @@ impl Running {
 
     /// Prepares a request for each part that's missing. They stay good for as long as the claim.
     fn hand_over_downloads(&mut self, id: TransferId, missing: &[(u64, u64)], valid_until: u64) -> Steps {
-        if !self.incoming.find(id)?.is_some_and(|known| known.state == TransferState::Accepted) {
+        let Some(known) = self.incoming.find(id)?.filter(|known| known.state == TransferState::Accepted) else {
             return Ok(vec![self.release(id)]);
-        }
+        };
         let folder = parts_folder(&self.incoming.transfers.file(Direction::Receiving, id));
         match std::fs::create_dir_all(&folder).map_err(FileError::from) {
             Ok(()) => {}
@@ -574,7 +594,11 @@ impl Running {
             });
         }
         // A part is only deleted once what was in it is saved, with the chunk that lies across its end.
-        let space = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().saturating_add(PART_BYTES.get() + CHUNK_BYTES);
+        let mut space = missing.iter().map(|(_, bytes)| bytes).sum::<u64>().saturating_add(PART_BYTES.get() + CHUNK_BYTES);
+        if is_folder(&known) {
+            // It's unpacked while the packed one is still there.
+            space = space.saturating_add(known.size);
+        }
         self.incoming.by_system.get_or_insert_default().insert(id);
         Ok(vec![RelayStep::HandOverDownloads { transfer: id.0.into(), downloads, valid_until, space }])
     }
@@ -634,7 +658,7 @@ impl Running {
     }
 
     fn ask_to_claim(&mut self, id: TransferId, purpose: InboxPurpose) -> RelayStep {
-        self.ask(Purpose::Incoming(purpose), ("POST", format!("{}/claim", transfer_path(id)), Vec::new()), 0)
+        self.ask(Purpose::Incoming(purpose), ("POST", format!("{}/claim?any=1", transfer_path(id)), Vec::new()), 0)
     }
 
     fn is_arriving(&self, id: TransferId) -> bool {
@@ -730,6 +754,10 @@ impl Running {
             PlaceResult::DiskFull => {
                 self.incoming.transfers.delete_file(Direction::Receiving, id);
                 self.is_full(id)?
+            }
+            PlaceResult::Damaged => {
+                self.incoming.transfers.delete_file(Direction::Receiving, id);
+                self.fail(id, Problem::Damaged)?
             }
         };
         drop(claim);

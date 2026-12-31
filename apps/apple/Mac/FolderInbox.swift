@@ -15,6 +15,7 @@ struct FolderInbox: Inbox {
         static let savesAutomatically = "savesAutomatically"
         static let isChosen = "inboxIsChosen"
         static let saved = "savedFiles"
+        static let zips = "savedAsZip"
     }
 
     var canReceive: Bool { true }
@@ -27,6 +28,7 @@ struct FolderInbox: Inbox {
         // Bound may have stopped after saving it, but before the core knew.
         let saved = Self.settings.dictionary(forKey: Setting.saved)?[file.transfer.base64EncodedString()] as? String
         if let saved, FileManager.default.fileExists(atPath: saved) { return }
+        if file.isFolder { return try withFolder { try saveUnpacked(file, in: $0) } }
         // macOS then warns before it opens the file. It's marked first, so that it's never there without.
         try Self.quarantine(URL(filePath: file.path))
         let place = try withFolder { try placeFile(path: file.path, folder: $0.path, name: file.name) }
@@ -34,7 +36,29 @@ struct FolderInbox: Inbox {
         remember(place, for: file.transfer)
     }
 
-    func forgetPlaces() { Self.settings.removeObject(forKey: Setting.saved) }
+    /// Unpacks a folder under a hidden name in the inbox, which is on the same disk.
+    private func saveUnpacked(_ file: ArrivedFile, in folder: URL) throws {
+        let hidden = unpackingPlace(of: file.transfer, in: folder)
+        remember(try saveFolder(file, by: hidden, in: folder, marking: Marking()), in: folder, for: file.transfer)
+        try? FileManager.default.removeItem(at: hidden)
+    }
+
+    /// macOS marks what an app in the sandbox writes, but Bound doesn't rely on that.
+    private final class Marking: UnpackingProgress {
+        func made(path: String) -> Bool { (try? quarantine(URL(filePath: path))) != nil }
+    }
+
+    /// Cleans up in the inbox after a Bound that was stopped while it unpacked a folder.
+    static func settleLeftovers() {
+        try? deviceInbox.withFolder { folder in
+            settleUnpacking(in: folder, for: folder) { deviceInbox.remember($0, in: folder, for: $1) }
+        }
+    }
+
+    func forgetPlaces() {
+        Self.settleLeftovers()
+        for key in [Setting.saved, Setting.zips] { Self.settings.removeObject(forKey: key) }
+    }
 
     /// Changes the folder to one that the owner picked.
     static func use(_ folder: URL) throws {
@@ -75,6 +99,20 @@ struct FolderInbox: Inbox {
     private func remember(_ place: String, for transfer: Data) {
         // Two files can be saved at the same time.
         Self.writing.withLock { _ in Self.write(place, for: transfer) }
+    }
+
+    private func remember(_ saved: SavedFolder, in folder: URL, for transfer: Data) {
+        if saved.isZip {
+            Self.writing.withLock { _ in
+                let zips = Self.settings.stringArray(forKey: Setting.zips) ?? []
+                Self.settings.set(Array((zips + [transfer.base64EncodedString()]).suffix(500)), forKey: Setting.zips)
+            }
+        }
+        remember(folder.appending(path: saved.name).path, for: transfer)
+    }
+
+    func isSavedAsZip(_ file: TransferInfo) -> Bool {
+        file.isFolder && Self.place(of: file) != nil && Self.settings.stringArray(forKey: Setting.zips)?.contains(file.id.base64EncodedString()) == true
     }
 
     private static func write(_ place: String, for transfer: Data) {

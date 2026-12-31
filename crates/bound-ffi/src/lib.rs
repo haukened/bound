@@ -77,6 +77,12 @@ pub enum BoundError {
     /// There's no key to encrypt a file with for the other device, or for any of a person's. Connecting
     /// to one brings some.
     NoPrekeys,
+    /// Something in a folder can't be read.
+    Unreadable,
+    /// A folder has too many files in it.
+    TooManyItems,
+    /// Something in a folder is in too many other folders, or their names are too long together.
+    PathTooLong,
 }
 
 impl fmt::Display for BoundError {
@@ -229,6 +235,11 @@ impl Identity {
         // Settling a conflict changes who signed, but not the hashes.
         let settled = self.log.entries().iter().filter(|entry| entry.overrules()).count();
         self.log.head().0.into_iter().chain((settled as u64).to_be_bytes()).collect()
+    }
+
+    /// Whether to offer the choice "Any of my devices": there have to be two others that may receive.
+    pub fn can_send_to_any(&self) -> bool {
+        self.conflicting.is_none() && bound_client::any_receivers(&self.log, self.me).nth(1).is_some()
     }
 
     /// The devices in it now: this one first, then the others in the order they were added.

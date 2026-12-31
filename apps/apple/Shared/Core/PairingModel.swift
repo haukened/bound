@@ -17,7 +17,7 @@ final class PairingModel {
     }
 
     /// Something that fills the screen, and leaves no way to go on.
-    enum Warning { case codeUsedTwice, codeForDevice, codeForPerson, wrongCode }
+    enum Warning { case codeUsedTwice, codeForDevice, codeForPerson, wrongCode, wrongCodeOthersNear }
 
     enum Stage: Equatable {
         /// Showing or reading a code, as `entry` says.
@@ -52,11 +52,16 @@ final class PairingModel {
     private var preparing: Task<Void, Never>?
     private var party: PairingParty?
     private var pairing: Pairing?
+    /// The last one with typed digits. If the same are typed again, the core tries another device first.
+    private var lastTyped: Pairing?
     private var link: (any PairingCarrier)?
     private var clock: Task<Void, Never>?
     private var port: UInt16?
     private var isListening = false
     private var isSaving = false
+    /// After a wrong typed code, the next is only tried 10 seconds later, also if "Add a device" was closed
+    /// meanwhile. So nobody nearby gets many guesses.
+    private static var nextTry = ContinuousClock.now
 
     /// `finished` gets the person, if it was one.
     init(
@@ -80,20 +85,30 @@ final class PairingModel {
         name = nil
         preparing = Task {
             do {
+                async let others = entry == .showDigits ? lookAround() : Surroundings()
                 let party = try await makeParty()
+                let surroundings = await others
                 guard !Task.isCancelled else { return }
                 self.party = party
-                show(entry, for: party)
+                show(entry, for: party, among: surroundings)
             } catch {
                 if !Task.isCancelled { fail("Not added", error) }
             }
         }
     }
 
-    private func show(_ entry: Entry, for party: PairingParty) {
+    private func lookAround() async -> Surroundings {
+        let link = makeLink { _ in }
+        defer { link.stop() }
+        return await link.lookAround()
+    }
+
+    private func show(_ entry: Entry, for party: PairingParty, among others: Surroundings) {
         guard entry == .showCode || entry == .showDigits else { return }
         do {
-            let pairing = try entry == .showCode ? Pairing.showCode(party: party) : Pairing.showDigits(party: party)
+            let pairing = try entry == .showCode
+                ? Pairing.showCode(party: party)
+                : Pairing.showDigits(party: party, names: Array(others.names), services: Array(others.services))
             let link = begin(pairing)
             if let name = pairing.serviceName() { try link.listen(as: name, bluetooth: pairing.bluetoothService()) }
         } catch {
@@ -113,7 +128,15 @@ final class PairingModel {
         Task {
             await preparing?.value
             guard stage == .code, entry == .type, let party else { return }
-            _ = use { try Pairing.typed(party: party, digits: digits) }
+            stage = .connecting
+            try? await Task.sleep(until: Self.nextTry)
+            // Nobody left or started again meanwhile.
+            guard self.party === party else { return }
+            _ = use {
+                let pairing = try Pairing.typed(party: party, digits: digits, before: lastTyped)
+                lastTyped = pairing
+                return pairing
+            }
         }
     }
 
@@ -212,7 +235,7 @@ final class PairingModel {
             refreshCode()
         case .connection(.opened(let connection)):
             log.debug("Connected", .number(Int(connection)))
-            run(pairing.opened(connection: connection), of: pairing)
+            run(StreamConnections.isOne(connection) ? pairing.openedOverBluetooth(connection: connection) : pairing.opened(connection: connection), of: pairing)
         case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes), of: pairing)
         case .connection(.closed(let connection)): pairing.closed(connection: connection)
         // `checkReach` sees to this.
@@ -246,9 +269,11 @@ final class PairingModel {
                 finish()
             case .ended(let ending):
                 log.notice("Ended", .state(ending))
+                if entry == .type, ending == .wrongCode || ending == .wrongCodeOthersNear { Self.nextTry = .now + .seconds(10) }
                 switch ending {
                 case .codeUsedTwice: warn(.codeUsedTwice)
                 case .wrongCode: warn(.wrongCode)
+                case .wrongCodeOthersNear: warn(.wrongCodeOthersNear)
                 default:
                     // What is being saved stays, even if the other side left meanwhile.
                     let isSaved = isSaving && purpose != .thisDevice

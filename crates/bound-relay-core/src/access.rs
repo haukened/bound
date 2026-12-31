@@ -5,12 +5,10 @@ use alloc::{
 };
 
 use bound_domain::{Device, DeviceId, DeviceRecord, DropId, EntryHash, IdentityLog, PublicKey, Sender, Signature, is_signed_by};
-use bound_wire::{
-    Caller, Request, decode_caller, decode_drop_caller, decode_fetch, decode_person_part, decode_upload_part, drop_request_to_sign, request_to_sign,
-};
+use bound_wire::{Caller, Request, decode_caller, decode_drop_caller, decode_fetch, drop_request_to_sign, request_to_sign};
 use sha2::{Digest, Sha256};
 
-use crate::{DropBox, PartStore, Refusal, Relay, RelayStore};
+use crate::{DropBox, PartStore, Refusal, Relay, RelayStore, transfers::read_part_header};
 
 /// How far a device's clock may differ from the relay's.
 pub(crate) const CLOCK_SECONDS: u64 = 5 * 60;
@@ -185,9 +183,9 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
     /// signature is checked next, before anything else happens.
     pub fn may_move_parts(&self, header: &[u8]) -> Result<bool, Refusal> {
         let is_active = |identity, device| Ok(self.store.log(identity)?.is_some_and(|log| log.active(&device).is_some()));
-        if let Ok((part, _)) = decode_upload_part(header).or_else(|_| decode_person_part(header)) {
+        if let Ok((part, _)) = read_part_header(header) {
             return match part.preamble.sender {
-                Sender::Device(device) => is_active(part.preamble.recipient, device),
+                Sender::Device(device) | Sender::ForAny(device) => is_active(part.preamble.recipient, device),
                 Sender::Drop(drop) => Ok(self.open_drop(drop).is_ok()),
             };
         }

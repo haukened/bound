@@ -76,6 +76,7 @@ struct ChooseFolderButton: View {
             .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in
                 guard case .success(let folder) = result else { return }
                 do {
+                    FolderInbox.settleLeftovers()
                     try FolderInbox.use(folder)
                     // Files that couldn't be saved can be now.
                     model.nearby.updateTransfers()

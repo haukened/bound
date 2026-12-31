@@ -122,13 +122,19 @@ pub enum Other {
         /// Which of their devices sends it. `None` if it goes to them, as any of their devices may take it.
         device: Option<DeviceId>,
     },
+    /// The owner's other devices, one of which takes it.
+    Any {
+        /// Which of them sends it. `None` if this device does.
+        device: Option<DeviceId>,
+    },
 }
 
 impl Other {
-    /// The owner's device, unless it's a person.
+    /// The owner's device on the other side. `None` for a person, and for a file that goes to any device.
     pub fn device(self) -> Option<DeviceId> {
         match self {
             Self::Device(device) => Some(device),
+            Self::Any { device } => device,
             Self::Person { .. } => None,
         }
     }
@@ -136,9 +142,19 @@ impl Other {
     /// The person, unless it's one of the owner's devices.
     pub fn person(self) -> Option<EntryHash> {
         match self {
-            Self::Device(_) => None,
+            Self::Device(_) | Self::Any { .. } => None,
             Self::Person { person, .. } => Some(person),
         }
+    }
+
+    /// Whether it's for any of the owner's devices.
+    pub fn is_any(self) -> bool {
+        matches!(self, Self::Any { .. })
+    }
+
+    /// Whether one of several devices takes the file, so that each has to hear what the others did.
+    pub fn has_several(self) -> bool {
+        !matches!(self, Self::Device(_))
     }
 }
 
@@ -166,7 +182,7 @@ pub struct Transfer {
     pub state: TransferState,
     /// What the relay has of it.
     pub at_relay: AtRelay,
-    /// Whether a person's file went to another of the owner's devices first.
+    /// Whether the file went to another of the owner's devices first.
     pub is_taken: bool,
 }
 
@@ -222,8 +238,8 @@ pub trait TransferStore {
     /// That drop. `None` if it was never noted, or the transfer was forgotten.
     fn sent_to(&self, id: TransferId) -> Result<Option<SentTo>, StoreError>;
 
-    /// Notes what another of the owner's devices did with a person's file, instead of what was noted
-    /// before.
+    /// Notes what another of the owner's devices did with a file that this one could receive too, instead
+    /// of what was noted before.
     fn note_settled(&mut self, settled: &Settled) -> Result<(), StoreError>;
 
     /// All of those whose transfers aren't forgotten.

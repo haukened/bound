@@ -6,11 +6,11 @@ pub type Answer = (u16, Vec<u8>);
 pub type Lie<'a> = &'a dyn Fn(&RelayRequest, Answer) -> Answer;
 
 /// A connection to a relay, doing what an app does.
-struct Visit<'a> {
+pub struct Visit<'a> {
     device: &'a Device,
     relay: &'a TestRelay,
-    connection: Arc<RelayConnection>,
-    waiting: Vec<RelayStep>,
+    pub connection: Arc<RelayConnection>,
+    pub waiting: Vec<RelayStep>,
     /// What the app was told, except for requests and files.
     told: Vec<RelayStep>,
     /// The request that the relay would answer once something happens.
@@ -19,17 +19,17 @@ struct Visit<'a> {
     lie: Option<Lie<'a>>,
     nearby: Vec<Vec<u8>>,
     /// What the system uploads and downloads. The other side of it is `None` without such a system.
-    uploads: Vec<(Vec<u8>, RelayUpload)>,
-    downloads: Vec<(Vec<u8>, RelayDownload)>,
+    pub uploads: Vec<(Vec<u8>, RelayUpload)>,
+    pub downloads: Vec<(Vec<u8>, RelayDownload)>,
 }
 impl<'a> Visit<'a> {
-    fn new(device: &'a Device, relay: &'a TestRelay, connection: Arc<RelayConnection>) -> Self {
+    pub fn new(device: &'a Device, relay: &'a TestRelay, connection: Arc<RelayConnection>) -> Self {
         let waiting = connection.start();
         let (told, uploads, downloads) = (vec![], vec![], vec![]);
         Self { device, relay, connection, waiting, told, held: None, lie: None, nearby: vec![], uploads, downloads }
     }
     /// To the owner's own relay.
-    fn home(device: &'a Device, relay: &'a TestRelay) -> Self {
+    pub fn home(device: &'a Device, relay: &'a TestRelay) -> Self {
         let connection = RelayConnection::open(&device.app.identity(), device.signer(), device.transfers.clone());
         Self::new(device, relay, connection.unwrap())
     }
@@ -48,7 +48,7 @@ impl<'a> Visit<'a> {
         Self::new(device, relay, connection.unwrap())
     }
     /// Goes on until the relay would wait, or until it was asked this often. Returns whether it would wait.
-    fn run_for(&mut self, mut messages: usize) -> bool {
+    pub fn run_for(&mut self, mut messages: usize) -> bool {
         while !self.waiting.is_empty() {
             let step = self.waiting.remove(0);
             let is_message = matches!(&step, RelayStep::Ask { request } if request.waits == 0);
@@ -64,12 +64,12 @@ impl<'a> Visit<'a> {
         }
         true
     }
-    fn run(mut self) -> Vec<RelayStep> {
+    pub fn run(mut self) -> Vec<RelayStep> {
         assert!(self.run_for(usize::MAX));
         std::mem::take(&mut self.told)
     }
     /// The owner did something.
-    fn update(&mut self) {
+    pub fn update(&mut self) {
         self.waiting.extend(self.connection.update_transfers(self.nearby.clone()));
         assert!(self.run_for(usize::MAX));
     }
@@ -102,11 +102,7 @@ impl<'a> Visit<'a> {
                 let steps = self.connection.arrived(request.number, &body);
                 [steps, self.connection.answered(request.number, status, &[])].concat()
             }
-            RelayStep::OpenFileKey { key } => {
-                assert!(key.is_from_person);
-                let opened = OpenedFileKey { inner: open_inner(self.device.app.first_key, &key), prekey: vec![] };
-                self.connection.file_key_opened(key.transfer, Some(opened), true).unwrap()
-            }
+            RelayStep::OpenFileKey { key } => self.connection.file_key_opened(key.transfer.clone(), self.device.open(&key), true).unwrap(),
             RelayStep::OpenNoteKey { keys, context } => self.connection.note_key_opened(open_note_key(self.device.app.first_key, &keys, &context)),
             RelayStep::PlaceFile { path, name, .. } => {
                 place_file(&path, self.device.folder.join("Inbox").to_str().unwrap(), &name).unwrap();
@@ -116,7 +112,10 @@ impl<'a> Visit<'a> {
                 self.told.push(RelayStep::Connected);
                 self.connection.update_transfers(self.nearby.clone())
             }
-            RelayStep::SavePrekeys { .. } => self.connection.publish_prekeys(),
+            RelayStep::SavePrekeys { secrets } => {
+                self.device.prekeys.lock().unwrap().extend(secrets);
+                self.connection.publish_prekeys()
+            }
             RelayStep::Save { secrets } => {
                 assert_eq!(secrets, []);
                 self.connection.save(&self.device.app.store).unwrap();
@@ -208,8 +207,8 @@ fn sam_at_home(test: &str) -> (TestRelay, [Device; 2]) {
     sync(&friends[1], &relay);
     (relay, friends)
 }
-const WAITING: [TransferStatus; 1] = [TransferStatus::Waiting];
-const DELIVERED: [TransferStatus; 1] = [TransferStatus::Delivered];
+pub const WAITING: [TransferStatus; 1] = [TransferStatus::Waiting];
+pub const DELIVERED: [TransferStatus; 1] = [TransferStatus::Delivered];
 const TRANSFERS: RelayStep = RelayStep::TransfersChanged;
 
 #[test]
@@ -316,7 +315,7 @@ pub fn sams_devices(test: &str) -> (TestRelay, [Device; 3]) {
 }
 impl Visit<'_> {
     /// Goes on until this step is next.
-    fn run_until(&mut self, is_it: impl Fn(&RelayStep) -> bool) {
+    pub fn run_until(&mut self, is_it: impl Fn(&RelayStep) -> bool) {
         while !self.waiting.first().is_some_and(&is_it) {
             let step = self.waiting.remove(0);
             let more = self.carry_out(step);
@@ -844,8 +843,8 @@ fn a_file_from_an_unknown_device_waits_for_its_note() {
     let mac = with_another("unknown-mac", 4, &mut ana);
     mac.send(&sam, "One.txt", b"one").unwrap();
     visit(&mac, &relay);
-    let hide = |_: &RelayRequest, (status, body): Answer| match bound_wire::decode_people_inbox(&body) {
-        Ok((inbox, people)) => (status, bound_wire::encode_people_inbox(&inbox, &bound_wire::PeopleInbox { notes: vec![], ..people })),
+    let hide = |_: &RelayRequest, (status, body): Answer| match bound_wire::decode_any_inbox(&body) {
+        Ok((inbox, people, any)) => (status, bound_wire::encode_any_inbox(&inbox, &bound_wire::PeopleInbox { notes: vec![], ..people }, &any)),
         Err(_) => (status, body),
     };
     let mut at_home = Visit::home(&sam, &relay);

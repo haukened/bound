@@ -3,7 +3,7 @@
 ## E9-01 Install signed apps
 **As a** user **I want** ready-to-install apps **so that** I never need to compile anything.
 
-M4 · Size M · Depends on: E4-03 · Spec: [distribution](../licensing-and-release.md#distribution-for-v01)
+M4 · Size M · Depends on: E4-03 · Spec: [distribution](../licensing-and-release.md#distribution)
 
 - Given the TestFlight link, then the iPhone app installs and works with a release relay.
 - Given the Mac download, then it's signed and notarized and opens without a security override.
@@ -12,7 +12,7 @@ M4 · Size M · Depends on: E4-03 · Spec: [distribution](../licensing-and-relea
 ## E9-02 Verify the relay image
 **As an** operator **I want** a signed image **so that** I know what I'm running.
 
-M4 · Size S · Depends on: E7-01 · Spec: [distribution](../licensing-and-release.md#distribution-for-v01)
+M4 · Size S · Depends on: E7-01 · Spec: [distribution](../licensing-and-release.md#distribution)
 
 - Given a release, then the documented command verifies its signature and links it to the source tag.
 - Given a modified image, then verification fails.

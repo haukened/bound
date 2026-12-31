@@ -1,11 +1,21 @@
 import Foundation
 import Network
 
+/// What was seen of other devices, some of which may be showing a code.
+struct Surroundings: Sendable {
+    /// The names of services for adding a device or a person.
+    var names: Set<String> = []
+    /// The UUIDs of Bluetooth services, whatever they're for, each as 16 bytes.
+    var services: Set<Data> = []
+}
+
 /// How `PairingModel` reaches the other device. Tests have one without a network.
 @MainActor
 protocol PairingCarrier: AnyObject {
     /// Whether neither Wi-Fi nor Bluetooth can work now, because they're off or not allowed.
     var isCutOff: Bool { get }
+    /// Looks around for less than a second, before a code is shown.
+    func lookAround() async -> Surroundings
     /// Waits for the other device. Uses Bluetooth too if given its service.
     func listen(as name: String, bluetooth service: Data?) throws
     /// Looks for the other device, and keeps connecting to it until stopped. Uses Bluetooth too if
@@ -54,6 +64,8 @@ final class PairingLink: PairingCarrier {
     /// Where the other device may be.
     private var candidates: Set<Place> = []
     private var trying: [UInt64: Place] = [:]
+    /// How often `Pairing` closed a connection to each.
+    private var closings: [Place: Int] = [:]
     /// Connections the other device has answered on.
     private var answered: Set<UInt64> = []
     /// Connections given up because nothing came.
@@ -67,6 +79,31 @@ final class PairingLink: PairingCarrier {
     }
 
     var isCutOff: Bool { (bluetooth?.isOff ?? true) && (isNetworkRefused || !mayReachNetwork()) }
+
+    func lookAround() async -> Surroundings {
+        var seen = Surroundings()
+        let browser = NWBrowser(for: .bonjour(type: Self.service, domain: nil), using: Connections.parameters)
+        browser.stateUpdateHandler = { [weak self] state in
+            MainActor.assumeIsolated { if case .waiting(let error) = state { self?.connections.check(error) } }
+        }
+        browser.browseResultsChangedHandler = { results, _ in
+            MainActor.assumeIsolated {
+                for case .service(let name, _, _, _) in results.map(\.endpoint) where name.hasPrefix(Self.mark) {
+                    seen.names.insert(String(name.dropFirst(Self.mark.count)))
+                }
+            }
+        }
+        browser.start(queue: .main)
+        let scan = BluetoothScan()
+        // With all of it, the code is there within a second.
+        let end = ContinuousClock.now + .milliseconds(800)
+        while ContinuousClock.now < end, !Task.isCancelled, !(scan.isOff && (isNetworkRefused || !mayReachNetwork())) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        browser.cancel()
+        seen.services = scan.stop()
+        return seen
+    }
 
     func listen(as name: String, bluetooth service: Data?) throws {
         let listener = try NWListener(using: Connections.parameters)
@@ -131,8 +168,15 @@ final class PairingLink: PairingCarrier {
     }
 
     func close(_ number: UInt64) {
-        trying[number] = nil
         if isBluetooth(number) { bluetooth?.close(number) } else { connections.close(number) }
+        // `Pairing` is done with this connection, but the device may still be the right one.
+        guard let place = trying[number] else { return }
+        let before = closings[place, default: 0]
+        closings[place] = before + 1
+        after(min(.milliseconds(500 << min(before, 4)), .seconds(5))) { link in
+            link.trying[number] = nil
+            link.connect()
+        }
     }
 
     func stop() {
@@ -143,7 +187,7 @@ final class PairingLink: PairingCarrier {
         connections.closeAll()
     }
 
-    private func isBluetooth(_ number: UInt64) -> Bool { number >= StreamConnections.firstNumber }
+    private func isBluetooth(_ number: UInt64) -> Bool { StreamConnections.isOne(number) }
 
     private func makeBluetooth(_ service: Data) -> BluetoothLink {
         BluetoothLink(service: service) { [weak self] event in
@@ -199,7 +243,7 @@ final class PairingLink: PairingCarrier {
     private func expectAnswer(on number: UInt64) {
         // There's little room on Bluetooth, so nobody may keep it by doing nothing.
         guard trying[number] != nil || isBluetooth(number) else { return }
-        after(.seconds(5)) { link in
+        after(.seconds(trying[number] != nil && isBluetooth(number) ? 10 : 5)) { link in
             guard !link.answered.contains(number) else { return }
             if link.trying[number] != nil { link.silent.insert(number) }
             if link.isBluetooth(number) { link.bluetooth?.lost(number) } else { link.connections.lost(number) }

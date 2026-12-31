@@ -23,8 +23,11 @@ pub struct PrekeyId(pub [u8; 16]);
 /// Who sends a transfer, as far as a relay may know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
-    /// Another of the owner's devices.
+    /// Another of the owner's devices, for one that was chosen.
     Device(DeviceId),
+    /// Another of the owner's devices, for whichever takes it first. Every device asks its user, whatever
+    /// its settings say, so this isn't the same as [`Sender::Device`] with several keys.
+    ForAny(DeviceId),
     /// Whoever was given this drop, which is one other person. Only the manifest says which device.
     Drop(DropId),
 }
@@ -33,15 +36,25 @@ impl Sender {
     /// The owner's device, unless it's another person.
     pub fn device(self) -> Option<DeviceId> {
         match self {
-            Self::Device(device) => Some(device),
+            Self::Device(device) | Self::ForAny(device) => Some(device),
             Self::Drop(_) => None,
         }
+    }
+
+    /// Whether it's for any of the owner's devices.
+    pub fn is_for_any(self) -> bool {
+        matches!(self, Self::ForAny(_))
+    }
+
+    /// Whether several devices may be able to open it, and the first to take it gets it.
+    pub fn is_for_several(self) -> bool {
+        !matches!(self, Self::Device(_))
     }
 
     /// The ID, whichever it is.
     pub fn bytes(self) -> [u8; 32] {
         match self {
-            Self::Device(DeviceId(id)) | Self::Drop(DropId(id)) => id,
+            Self::Device(DeviceId(id)) | Self::ForAny(DeviceId(id)) | Self::Drop(DropId(id)) => id,
         }
     }
 }

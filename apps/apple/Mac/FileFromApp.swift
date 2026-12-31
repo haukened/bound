@@ -1,7 +1,7 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// A file that another app dropped or shared. The share extension uses this too.
+/// A file or folder that another app dropped or shared. The share extension uses this too.
 @MainActor
 struct FileFromApp {
     let url: URL
@@ -32,6 +32,8 @@ struct FileFromApp {
             _ = item.loadFileRepresentation(for: type) { file, _, _ in
                 // It's only lent until this returns.
                 done.resume(returning: file.flatMap { file in
+                    // A folder is only sent from where it is.
+                    if (try? file.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { return nil }
                     let folder = URL.temporaryDirectory.appending(path: folderPrefix + UUID().uuidString)
                     let copy = folder.appending(path: file.lastPathComponent)
                     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

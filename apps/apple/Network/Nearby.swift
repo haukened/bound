@@ -24,9 +24,11 @@ protocol NearbyStorage: Sendable {
 struct ArrivedFile: Sendable {
     let transfer: Data
     let path: String
-    let name: String
+    var name: String
     /// What the sender says it is.
     var mediaType: String?
+    /// A packed folder from one of the owner's devices. `name` is the folder's own.
+    var isFolder = false
 }
 
 /// Who's on the other side: one of the owner's devices, or any device of a person.
@@ -80,9 +82,13 @@ final class Nearby {
     /// Somebody wants a file directly that may also be at their relay. It has 5 seconds to say whether
     /// another of their devices is getting it.
     @ObservationIgnored var askTheirRelay: (_ person: Data) -> Void = { _ in }
+    /// The same for a file for any of the owner's devices, and the owner's own relay.
+    @ObservationIgnored var askOwnRelay: () -> Void = {}
     /// The IDs of own devices with a version of Bound that doesn't know about people, as they were last met
     /// since the app started.
     private(set) var tooOldForPeople: Set<Data> = []
+    /// The same for files for any of the owner's devices.
+    private(set) var tooOldForAny: Set<Data> = []
     /// Whether the user lets Bound use the local network.
     private(set) var isAllowed = true
     /// Whether Wi-Fi is off and there's no other network, so that no device can be near.
@@ -155,6 +161,9 @@ final class Nearby {
     @ObservationIgnored private var unknown: [String: Int] = [:]
     /// When a connection with files last ended.
     @ObservationIgnored private(set) var lastMoved: ContinuousClock.Instant?
+    /// Whether `reload` is at work, and whether something else was saved since it began.
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var loadsAgain = false
     /// How many files are being put in their place.
     @ObservationIgnored private var placing = 0
 
@@ -479,7 +488,10 @@ final class Nearby {
         }
     }
 
+    /// Only the owner's devices share the list. With anybody else, the connection's files would wait while
+    /// the keychain is read for nothing.
     private func exchangePeople(on number: UInt64, _ connection: NearbyConnection) {
+        guard case .device = sessions[number]?.other else { return }
         add(on: number) { [storage] in try await storage.exchangePeople(on: connection) }
     }
 
@@ -516,9 +528,9 @@ final class Nearby {
         update()
     }
 
-    func note(_ device: Data, isTooOldForPeople isTooOld: Bool) {
-        guard tooOldForPeople.contains(device) != isTooOld else { return }
-        if isTooOld { tooOldForPeople.insert(device) } else { tooOldForPeople.remove(device) }
+    func note(_ device: Data, isTooOldForPeople: Bool, forAny isTooOldForAny: Bool) {
+        if tooOldForPeople.contains(device) != isTooOldForPeople { tooOldForPeople.formSymmetricDifference([device]) }
+        if tooOldForAny.contains(device) != isTooOldForAny { tooOldForAny.formSymmetricDifference([device]) }
     }
 
     private func run(_ steps: [NearbyStep], on number: UInt64) {
@@ -533,7 +545,7 @@ final class Nearby {
             case .ready(let device):
                 log.debug("Knows the device", .number(Int(number)), .device(device))
                 knows(.device(device), on: number)
-                note(device, isTooOldForPeople: session.connection.isOtherTooOldForPeople())
+                note(device, isTooOldForPeople: session.connection.isOtherTooOldForPeople(), forAny: session.connection.isOtherTooOldForAny())
                 note(session.connection)
                 add(on: number) { [storage] in try await storage.sayPrekeysLeft(on: session.connection) }
                 exchangePeople(on: number, session.connection)
@@ -552,12 +564,13 @@ final class Nearby {
                 }
             case .peopleArrived: exchangePeople(on: number, session.connection)
             // Afterwards, `use` tells the others.
-            case .peopleChanged: Task { await changed() }
+            case .peopleChanged: reload()
             case .readyWithPerson(let person):
                 log.debug("Knows the person", .number(Int(number)), .person(person))
                 knows(.person(person), on: number)
                 add(on: number) { try session.connection.updateTransfers() }
             case .askTheirRelay(let person): askTheirRelay(person)
+            case .askOwnRelay: askOwnRelay()
             case .transfersChanged: moved(nil)
             case .openFileKey(let key):
                 add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }
@@ -606,11 +619,24 @@ final class Nearby {
         }
     }
 
+    /// Loads what was saved. When many people arrive at once, what they all changed is loaded together.
+    private func reload() {
+        guard !isLoading else { return loadsAgain = true }
+        isLoading = true
+        Task {
+            repeat {
+                loadsAgain = false
+                await changed()
+            } while loadsAgain
+            isLoading = false
+        }
+    }
+
     private func note(_ connection: NearbyConnection, isConflict: Bool = false) {
         Task {
             do {
                 if isConflict { try await storage.noteConflict(on: connection) } else { try await storage.noteContact(on: connection) }
-                await changed()
+                reload()
             } catch {
                 log.error("Not noted", .error(error))
             }

@@ -60,7 +60,7 @@ final class Notices: NSObject {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
             }
             // If the owner chose Save, they know. They always do for a person's file.
-            if file.status == .delivered, known[file.id]?.status != .delivered, deviceInbox.savesAutomatically, file.person == nil { show(.saved, id, title: "Received from \(name(file))", body: file.name) }
+            if file.status == .delivered, known[file.id]?.status != .delivered, deviceInbox.savesAutomatically, file.person == nil, !file.isForAny { show(.saved, id, title: "Received from \(name(file))", body: file.name) }
         }
     }
 

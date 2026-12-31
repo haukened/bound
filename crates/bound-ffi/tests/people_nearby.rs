@@ -1,6 +1,8 @@
 //! People who find each other nearby and send files, called the way an app calls it.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "people_nearby/any.rs"]
+mod any;
 // Some of it is only for the owner's own devices.
 #[path = "people_nearby/changes.rs"]
 mod changes;
@@ -15,7 +17,7 @@ mod peer;
 #[path = "people_nearby/privacy.rs"]
 mod privacy;
 
-/// What `v0.2/program.rs` has for v0.2.
+/// What `v0.2/v02.rs` and `v0.2/v03.rs` have for those.
 mod version {
     use super::*;
 
@@ -25,9 +27,29 @@ mod version {
     pub fn header(request: &RelayRequest) -> &str {
         &request.header
     }
+    pub fn show_digits(party: &PairingParty) -> Arc<Pairing> {
+        Pairing::show_digits(party, vec![], vec![]).unwrap()
+    }
+    pub fn typed(party: &PairingParty, digits: &str) -> Arc<Pairing> {
+        Pairing::typed(party, digits, None).unwrap()
+    }
+    pub fn send_to_any(
+        transfers: &Transfers,
+        identity: &Identity,
+        file: FileToSend,
+        now: u64,
+        signer: Arc<dyn DeviceSigner>,
+        progress: Arc<dyn SealingProgress>,
+    ) {
+        transfers.send_to_any(identity, file, now, signer, progress).unwrap();
+    }
 }
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use bound_client::{Direction, Keeper, OwnPeople, PeopleStore, PrekeyStore, Transfer, TransferStore, decode_person_offer, whole_log};
 use bound_domain::{CHUNK_BYTES, DeviceId, EntryHash, IdentityLog, NearbyKey, OwnerSecret, PublicKey, Signature, TransferId, TransferState};
@@ -46,6 +68,8 @@ struct Device {
     app: App,
     transfers: Arc<Transfers>,
     folder: PathBuf,
+    /// What the keychain has for the owner's other devices.
+    prekeys: Mutex<Vec<NewPrekeySecrets>>,
 }
 impl Device {
     fn new(app: App, test: &str) -> Self {
@@ -53,7 +77,7 @@ impl Device {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("Inbox")).unwrap();
         let transfers = Transfers::new(app.store.clone(), folder.to_str().unwrap()).unwrap();
-        Self { app, transfers, folder }
+        Self { app, transfers, folder, prekeys: Mutex::default() }
     }
     fn signer(&self) -> Arc<TestSigner> {
         signer(&self.app)
@@ -73,16 +97,22 @@ impl Device {
     fn finds(&self, (name, tags): &(String, Vec<Vec<u8>>), now: u64) -> Option<FoundPerson> {
         self.near().recognize(name, tags.clone(), now)
     }
-    fn send(&self, to: &Device, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
+    fn original(&self, name: &str, content: &[u8]) -> FileToSend {
         let path = self.folder.join("original");
         std::fs::write(&path, content).unwrap();
-        let file = FileToSend {
+        FileToSend {
             path: path.to_str().unwrap().into(),
             name: name.into(),
             media_type: "image/heic".into(),
             thumbnail: Some(b"small".to_vec()),
             expires_at: now() + 1000,
-        };
+        }
+    }
+    fn send(&self, to: &Device, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
+        self.send_as("image/heic", to, name, content)
+    }
+    fn send_as(&self, media_type: &str, to: &Device, name: &str, content: &[u8]) -> Result<TransferInfo, BoundError> {
+        let file = FileToSend { media_type: media_type.into(), ..self.original(name, content) };
         self.transfers.send_to_person(&self.app.identity(), to.id(), file, now(), self.signer(), Arc::new(Patient))
     }
     fn list(&self) -> Vec<TransferInfo> {
@@ -109,6 +139,32 @@ impl Device {
     fn one_time(&self, person: &Device) -> usize {
         let made = self.data().person_prekeys(hash(&person.id())).unwrap();
         made.iter().filter(|prekey| prekey.sender.is_some()).count()
+    }
+    /// Opens a file's key, whoever it's from.
+    fn open(&self, key: &SealedFileKey) -> Option<OpenedFileKey> {
+        if key.is_from_person {
+            return Some(OpenedFileKey { inner: open_inner(self.app.first_key, key), prekey: vec![] });
+        }
+        open_file_key(self.app.first_key, &self.prekeys.lock().unwrap(), key)
+    }
+    /// The same as `carry_out`, for a connection between the owner's devices.
+    fn carry_out_at_home(&self, connection: &NearbyConnection, step: NearbyStep) -> Vec<NearbyStep> {
+        match step {
+            NearbyStep::Ready { .. } => [connection.say_prekeys_left(&self.app.store).unwrap(), connection.update_transfers().unwrap()].concat(),
+            NearbyStep::SavePrekeys { secrets } => {
+                self.prekeys.lock().unwrap().extend(secrets);
+                connection.send_prekeys()
+            }
+            NearbyStep::KeepPrekeys => {
+                connection.keep_prekeys(&self.app.store).unwrap();
+                vec![]
+            }
+            // Whoever removes a device gives the others the new secret.
+            NearbyStep::Save { .. } => connection.save(&self.app.store).unwrap(),
+            NearbyStep::OpenFileKey { key } => connection.file_key_opened(key.transfer.clone(), self.open(&key), true).unwrap(),
+            NearbyStep::AskOwnRelay | NearbyStep::OtherIsCurrent | NearbyStep::ThisRemoved | NearbyStep::OtherRemoved => vec![],
+            step => self.carry_out(connection, step),
+        }
     }
     fn carry_out(&self, connection: &NearbyConnection, step: NearbyStep) -> Vec<NearbyStep> {
         match step {
@@ -151,8 +207,9 @@ fn hash(id: &[u8]) -> EntryHash {
     EntryHash(id.try_into().unwrap())
 }
 
-/// A connection between two people's devices.
+/// A connection between two people's devices, or between two of one owner.
 struct Link {
+    is_at_home: bool,
     sides: [Arc<NearbyConnection>; 2],
     waiting: [Vec<NearbyStep>; 2],
     /// What each side was told, except for bytes to send.
@@ -167,8 +224,18 @@ impl Link {
         assert_eq!(found.person, two.id());
         let from = NearbyConnection::to_person(&one.app.identity(), one.signer(), one.near(), found, one.transfers.clone()).unwrap();
         let to = NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone(), Some(two.near())).unwrap();
-        let waiting = [from.opened(), to.opened()];
-        Self { sides: [from, to], waiting, told: [vec![], vec![]], size: usize::MAX }
+        Self::between([from, to], false)
+    }
+    /// The same between two of the owner's devices.
+    fn at_home(one: &Device, two: &Device) -> Self {
+        let secret = one.app.identity().recognize(&two.advertised(now()).0, now()).unwrap();
+        let from = NearbyConnection::connecting(&one.app.identity(), one.signer(), secret, one.transfers.clone()).unwrap();
+        let to = NearbyConnection::accepting(&two.app.identity(), two.signer(), two.transfers.clone(), None).unwrap();
+        Self::between([from, to], true)
+    }
+    fn between(sides: [Arc<NearbyConnection>; 2], is_at_home: bool) -> Self {
+        let waiting = sides.each_ref().map(|side| side.opened());
+        Self { is_at_home, sides, waiting, told: [vec![], vec![]], size: usize::MAX }
     }
     /// Goes on until both are quiet, or until this many messages were sent. Returns whether both are quiet.
     fn run_for(&mut self, devices: [&Device; 2], mut messages: usize) -> bool {
@@ -198,7 +265,10 @@ impl Link {
             return;
         }
         self.told[from].push(step.clone());
-        let more = devices[from].carry_out(&self.sides[from], step);
+        let more = match self.is_at_home {
+            true => devices[from].carry_out_at_home(&self.sides[from], step),
+            false => devices[from].carry_out(&self.sides[from], step),
+        };
         // What a step asks for comes before what was waiting.
         self.waiting[from].splice(0..0, more);
     }
@@ -290,7 +360,7 @@ fn people_find_each_other_and_nobody_else_can_tell() {
     let from = NearbyConnection::to_person(&sam.app.identity(), sam.signer(), sam.near(), found, sam.transfers.clone()).unwrap();
     let to = NearbyConnection::accepting(&ana.app.identity(), ana.signer(), ana.transfers.clone(), None).unwrap();
     let waiting = [from.opened(), to.opened()];
-    let mut link = Link { sides: [from, to], waiting, told: [vec![], vec![]], size: usize::MAX };
+    let mut link = Link { is_at_home: false, sides: [from, to], waiting, told: [vec![], vec![]], size: usize::MAX };
     link.run([&sam, &ana]);
     assert_eq!(link.told[1], [NearbyStep::Close]);
     assert_eq!(link.is_ready(), [false, false]);
@@ -330,6 +400,21 @@ fn a_file_from_a_person_waits_for_the_owner_and_arrives_whole() {
     assert_eq!((ana.statuses()[0], sam.statuses()[0]), (TransferStatus::Declined, TransferStatus::Declined));
     assert_eq!(ana.one_time(&sam), 19);
     assert!(ana.inbox().is_empty());
+}
+
+/// Whatever a person calls it, it's never unpacked.
+#[test]
+fn a_folder_from_a_person_is_a_file() {
+    let [ana, sam] = friends("folder");
+    let sent = ana.send_as("application/vnd.bound.folder+zip", &sam, "Holiday.zip", b"packed").unwrap();
+    assert_eq!((sent.name.as_str(), sent.is_folder), ("Holiday.zip", false));
+    let mut link = Link::new(&ana, &sam);
+    link.run([&ana, &sam]);
+    let [info] = sam.list().try_into().unwrap();
+    assert_eq!((info.name.as_str(), info.is_folder, info.status), ("Holiday.zip", false, TransferStatus::Waiting));
+    sam.accept();
+    link.update([&ana, &sam]);
+    assert_eq!(sam.inbox(), [("Holiday.zip".into(), b"packed".to_vec())]);
 }
 
 /// The connection drops after every possible number of messages, one more each time.
@@ -387,7 +472,7 @@ fn somebody_who_was_removed_is_neither_seen_nor_heard() {
     let from = NearbyConnection::to_person(&sam.app.identity(), sam.signer(), sams_people, sams, sam.transfers.clone()).unwrap();
     let to = accepting(ana.near()).unwrap();
     let waiting = [from.opened(), to.opened()];
-    let mut link = Link { sides: [from, to], waiting, told: [vec![], vec![]], size: usize::MAX };
+    let mut link = Link { is_at_home: false, sides: [from, to], waiting, told: [vec![], vec![]], size: usize::MAX };
     link.run([&sam, &ana]);
     assert_eq!(link.told[1], [NearbyStep::Close]);
     assert!(ana.list().is_empty());

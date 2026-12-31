@@ -55,6 +55,7 @@ struct PairingView: View {
                 if ending != .unfinished || isPerson { startAgain }
                 close
             }
+            .onAppear { AccessibilityNotification.ScreenChanged().post() }
         case .problem(let problem, let opensSettings):
             Screen(problem.title) {
                 if let detail = problem.detail { Text(detail) }
@@ -151,8 +152,9 @@ struct PairingView: View {
         case .yourself: "Not added, that's you"
         case .tooManyPeople: "Not added, 500 people at most"
         case .twoHistories: "Not added, their devices changed twice"
-        // The last two are warnings.
-        case .cancelled, .failed, .wrongCode, .codeUsedTwice: "Not added"
+        case .anotherAnswered: "Not added, another device answered"
+        // The last three are warnings.
+        case .cancelled, .failed, .wrongCode, .wrongCodeOthersNear, .codeUsedTwice: "Not added"
         }
     }
 
@@ -162,6 +164,12 @@ struct PairingView: View {
         case .unfinished: "Remove \(pairing.name ?? "the device"), then add it again."
         case .tooManyPeople: "Remove somebody first."
         case .twoHistories: "They have to settle it in Bound."
+        // A Mac has no camera to scan with, but it can show a code to scan.
+        #if os(iOS)
+        case .anotherAnswered: "Show a new code, or scan it instead."
+        #else
+        case .anotherAnswered: "Show a new code, or a QR code on this Mac."
+        #endif
         default: nil
         }
     }
@@ -220,6 +228,7 @@ struct WarningView: View {
         case .codeForDevice: ("This code adds a device", "It's only for your own devices. Nothing was added.")
         case .codeForPerson: ("This code adds a person", "Nothing was added.")
         case .wrongCode: ("Wrong code", "Check that you're both adding the same thing. Nothing was added.")
+        case .wrongCodeOthersNear: ("Wrong code", "Another device nearby answered. Type the code again.")
         }
     }
 }

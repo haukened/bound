@@ -91,18 +91,7 @@ final class ReceivingTests: AppTestCase {
         open(lease, "Received")
         XCTAssertTrue(app.buttons["Share"].waitForExistence(timeout: 30))
         capture("74-in-files")
-        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
-        let shown = files.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Lease \(tag)")).firstMatch
-        app.buttons["Open in Files"].tap()
-        XCTAssertTrue(files.wait(for: .runningForeground, timeout: 30))
-        // When Files takes seconds to start, it sometimes forgets what to show, and the owner has to tap again.
-        if !shown.waitForExistence(timeout: 15) {
-            app.activate()
-            app.buttons["Open in Files"].tap()
-        }
-        XCTAssertTrue(shown.waitForExistence(timeout: 30))
-        capture("75-files-app")
-        files.terminate()
+        openInFiles("Lease \(tag)", as: "75-files-app")
     }
 
     func testWithoutAccessToPhotos() throws {
@@ -147,6 +136,35 @@ final class ReceivingTests: AppTestCase {
         XCTAssertEqual(try namesInPhotos(photo.lastPathComponent), 1)
         XCTAssertEqual(try inFiles(lease.lastPathComponent), try Data(contentsOf: lease))
         XCTAssertNil(try inFiles("Once \(tag) (2).pdf"))
+    }
+
+    /// It's saved whole in Files, whatever is in it, and only once if Bound is stopped at the worst moment.
+    func testAFolder() throws {
+        app.launchEnvironment["BOUND_TEST_STOP"] = "1"
+        mac = try pairWithMac()
+        let holiday = folder.appending(path: "Holiday \(tag)")
+        try FileManager.default.createDirectory(at: holiday.appending(path: "Beach"), withIntermediateDirectories: true)
+        let photo = try writePhoto("Sand \(tag).jpg")
+        try FileManager.default.moveItem(at: photo, to: holiday.appending(path: "Beach/Sand \(tag).jpg"))
+        try FileManager.default.createSymbolicLink(atPath: holiday.appending(path: "latest").path, withDestinationPath: "Beach")
+        _ = try mac.send(folder: holiday)
+        XCTAssertTrue(save(holiday).waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Holiday \(tag), My Mac, folder, ")).firstMatch.exists)
+        capture("77-folder-waiting")
+        save(holiday).tap()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30))
+        XCTAssertNotEqual(mac.files[0].status, .delivered)
+        app.launchEnvironment["BOUND_TEST_STOP"] = nil
+        app.launch()
+        wait(for: "delivery") { self.mac.files[0].status == .delivered }
+        XCTAssertEqual(try inFiles("Holiday \(tag)/Beach/Sand \(tag).jpg"), try Data(contentsOf: holiday.appending(path: "Beach/Sand \(tag).jpg")))
+        XCTAssertEqual(try inFiles("Holiday \(tag)/latest/Sand \(tag).jpg")?.isEmpty, false)
+        XCTAssertNil(try inFiles("Holiday \(tag) (2)/Beach/Sand \(tag).jpg"))
+        XCTAssertEqual(try namesInPhotos("Sand \(tag).jpg"), 0)
+        open(holiday, "Received")
+        XCTAssertTrue(app.staticTexts["Saved in Files"].waitForExistence(timeout: 30))
+        capture("77-folder-saved")
+        openInFiles("Holiday \(tag)", as: "77-folder-in-files")
     }
 
     func testAFileFromARemovedDevice() throws {
@@ -392,6 +410,26 @@ final class ReceivingTests: AppTestCase {
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         row.tap()
         XCTAssertTrue(app.staticTexts[status].waitForExistence(timeout: 30))
+    }
+
+    private func openInFiles(_ name: String, as picture: String) {
+        let files = XCUIApplication(bundleIdentifier: "com.apple.DocumentsApp")
+        let shown = files.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        // When Files takes seconds to start, it sometimes forgets what to show, and the owner has to tap again.
+        var isShown = false
+        for _ in 0..<3 where !isShown {
+            if files.state == .runningForeground {
+                app.activate()
+                // While Bound still moves in, a tap would hit something else.
+                Thread.sleep(forTimeInterval: 2)
+            }
+            app.buttons["Open in Files"].tap()
+            XCTAssertTrue(files.wait(for: .runningForeground, timeout: 30))
+            isShown = shown.waitForExistence(timeout: 15)
+        }
+        capture(picture)
+        XCTAssertTrue(isShown)
+        files.terminate()
     }
 
     private func goBack() { app.navigationBars.buttons.firstMatch.tap() }

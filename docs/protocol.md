@@ -101,6 +101,8 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 2. Both run CPace, a password-authenticated key exchange (PAKE), with the six digits. Someone listening can't work them out. An attacker who gets in between has one guess in a million against each device.
 3. **One wrong code ends the session.** The next attempt gets a new code. The session also ends if a second device tries before the first has proved it knows the code.
 
+**Digits that nobody nearby uses.** Before it shows a code, a device looks around for up to a second, for services of others that show one ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)). Its first two digits are any that it hasn't seen, or any at all if it has seen all 100 or can't look. The other six are chosen first and don't depend on it. Two devices can still begin with the same digits, for example if neither could see the other.
+
 **The exchange.** CPace is used as in [draft-irtf-cfrg-cpace-21](https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/21/), suite `CPACE-P256_XMD:SHA-256_SSWU_NU_-SHA256`, with roles and key confirmation.
 
 | Step | From | Contents |
@@ -114,6 +116,18 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 - The proofs are the draft's HMAC tags. Each side checks the other's before it trusts anything else. A message that merely decrypts isn't enough, because one AES-GCM ciphertext can be made to decrypt under many keys, which would allow many guesses at once.
 - The channel's keys come from HKDF-SHA256 with an empty salt, the CPace key as input, and the labels under [Messages](#then-either-way).
 - After a dropped connection, the same device sends the same share and proof again, and gets the same answer.
+
+**Finding the right device.** Others nearby can show a code that begins the same, so the typing device connects to every one that may be the right one. They take turns, and it sends its share only to the one whose turn it is.
+
+- A turn lasts 5 seconds, or 10 over Bluetooth. It ends early if the connection closes, or if anything comes that doesn't belong there, such as `pairing_over`. The next is the device that had the fewest turns. The session ID tells devices apart, so one on both Wi-Fi and Bluetooth counts once.
+- Silence isn't an answer. A device that was passed over gets another turn later, with the same share for the same session ID. For that device it's the same try. If it answers when it isn't its turn, the answer waits until it is.
+- **At most one answer is checked each time the code is typed,** because each check is a guess at the code. If it's wrong, the attempt ends, whoever else is there. If it's right, the typing device closes all other connections, and from then on only accepts the same device again.
+- If the same code is typed again, devices whose answer wasn't checked come first, with the same share as before. Others wait for them for up to 10 seconds.
+- A connection that names no session within a turn's time, or stays silent for two turns, is closed. The device can come back on a new one.
+- After a wrong answer, the typing device waits 10 seconds before it tries the next typed code. The user can type it meanwhile. QR codes don't wait, and there's no limit on how many codes can be tried. Even somebody who typed codes without a break would let an attacker nearby guess no more than 360 times an hour, each with one chance in a million.
+- If no answer could be checked before the session expires, the user learns whether any device was there at all.
+
+The messages are the same as in v0.1, and the showing device does nothing differently.
 
 ### Then, either way
 
@@ -238,6 +252,105 @@ Through a relay, a device publishes new batches when its inbox says that another
 
 If a transfer still can't be opened, the receiver returns a `failed` receipt so the sender knows to resend.
 
+## Folders
+
+From v0.4, between an owner's own devices only. A folder is sent as one file, a ZIP with the media type `application/vnd.bound.folder+zip`. The name in the manifest is the folder's own name with `.zip` after it, so that a device with an older version saves a ZIP that any program opens. From a person, the media type means nothing, and the file stays a ZIP.
+
+**There is one form.** The same folder always gives the same bytes, and they don't say when or by whom it was packed. A reader works out what Bound would have written for what it finds, and refuses the whole ZIP if a byte differs.
+
+### Names, links and limits
+
+A path is the top folder's own name, then the names down to the item, with `/` between them. The sender and the recipient judge with the same code:
+
+- The first item is the top folder. Every other item is in a folder that's an item too, also an empty one. Nothing is in a file or a link.
+- A name is UTF-8, 1 to 255 bytes, isn't `.` or `..`, and has no `/` and no zero byte. It's kept exactly, also if it can mislead. It can't lead anywhere else, because everything is judged before anything is written, and [unpacked](#unpacking) without a link in the way.
+- At most 100,000 items, 64 names in a path, and 800 bytes for a path. The top folder counts in all three.
+- Items are in order of their paths, compared byte by byte as if `/` came before every other byte. So a folder comes right before what's in it, and no path comes twice.
+- An item is a folder, a file, a program (a file that its owner may run) or a link. Nothing else about it is kept.
+
+**A link leads inside** if its path, followed name by name from the folder that the link is in, ends at an item without ever leaving the top folder:
+
+- An empty name, as in `a//b` or `a/`, and `.` stay where they are. `..` goes to the folder above, and from the top folder it leads out. Before each of these and each name there must be a folder.
+- A link on the way is followed first. At most 32 links are followed in all, counting the first, because macOS stops there too. A circle therefore never ends well.
+- An empty path, an absolute one, one with a zero byte and one over 800 bytes lead nowhere. So does a path that leaves the folder and comes back, as in `../Holiday/a`, because the folder can get another name.
+- A name must be spelled as the item's is. A disk that takes `A` for `a` makes no difference here.
+- A link can end at a folder that it's in, or at the top folder. Whoever goes through the items must not follow links.
+
+The sender leaves out links that don't lead inside, and says how many. The recipient refuses the whole folder because of one.
+
+### The ZIP
+
+Nothing is compressed, encrypted or split, and there are no comments. Numbers are little-endian. For each item, in order:
+
+| Bytes | Field | Value |
+|---|---|---|
+| 4 | Signature | `0x04034b50` |
+| 2 | Version needed | 45 if this header has an extra field, otherwise 20 |
+| 2 | Flags | `0x0808` for files and programs: UTF-8 names, checksum after the content. `0x0800` for folders and links |
+| 2 | Method | 0 |
+| 2, 2 | Time, date | 0, `0x0021`, which is 1 January 1980 |
+| 4 | CRC-32 | Of a link's path. 0 for all others |
+| 4, 4 | Compressed and real size | The size, twice. `0xffffffff` if it's that or more |
+| 2, 2 | Length of the name and of the extra field | |
+| | Name | The path. A folder's has a `/` at the end |
+| | Extra field | Only if the size is `0xffffffff` or more: `0x0001`, 16, and the size twice with 8 bytes each |
+| | Content | Of a file, or the path in a link |
+
+After the content of a file or program, also of an empty one: `0x08074b50`, the CRC-32 of the content, and the size twice. The sizes have 8 bytes each if there's an extra field, otherwise 4.
+
+Then the directory, with the items in the same order:
+
+| Bytes | Field | Value |
+|---|---|---|
+| 4 | Signature | `0x02014b50` |
+| 2 | Made by | `0x032d`: Unix, version 4.5 |
+| 2 | Version needed | 45 if this entry has an extra field, otherwise 20 |
+| 2, 2, 2, 2 | Flags, method, time, date | As above |
+| 4 | CRC-32 | Of the content or the link's path. 0 for a folder |
+| 4, 4, 2, 2 | Sizes and lengths | As above |
+| 2, 2, 2 | Comment, disk, internal attributes | 0 |
+| 4 | External attributes | Folder `0x41ed0010`, file `0x81a40000`, program `0x81ed0000`, link `0xa1ff0000` |
+| 4 | Where the item starts | `0xffffffff` if it's that or more |
+| | Name | As above |
+| | Extra field | `0x0001`, its length, the size twice if it's `0xffffffff` or more, and where the item starts if that is. 8 bytes each. Left out if it would be empty |
+
+At the end come the usual 22 bytes, with all disks 0 and no comment. If there are 65,535 items or more, or the directory is `0xffffffff` bytes or more or starts there or later, a Zip64 record of 56 bytes (length field 44, made by `0x032d`, version 45) and its locator of 20 bytes come before that. The old fields that are too small then have all bits set, and the others keep their values.
+
+**Packing** reads each file once, while it's encrypted, so no other copy is made. All lengths are known from looking at the folder, so the length of the ZIP is known before anything is encrypted. No link is followed. The folder is looked at again at the end. If anything came, went or changed meanwhile, nothing is sent.
+
+**Reading** starts once the whole file has arrived and its signature and hash were checked:
+
+1. Read the end and the directory, then all that's before and after each item's content, and the paths in links. Compare each byte, and judge names, limits and links. Nothing is written before that.
+2. Compare the name of the top folder with the one in the manifest, without its `.zip`, both cleaned like any file's name. If they differ, refuse the whole folder.
+3. Copy the files' contents, and compare each with its CRC-32. If one differs, refuse the whole folder.
+
+A folder that's refused is deleted, and the sender gets a `failed` receipt that says "damaged".
+
+### Unpacking
+
+1. Make a private folder on the disk where the folder is going, which only the owner's account can open: on a Mac a hidden one in the inbox folder, on an iPhone in Bound's own storage. If it's there already, nothing is unpacked.
+2. Make the folders, then the files. Each has to be new, so nothing is replaced. On a Mac, each gets the quarantine mark here.
+3. Make the links last. Until then there's none that a path could follow, and after that nothing is written.
+4. Read the names, sizes and links back. If the disk refused a name or a link, or keeps one in another form, delete all of it and put the ZIP in the private folder instead, with its `.zip`.
+5. Write to the disk for good. Then choose a free name, note it in the private folder, and move the folder there in one step. If the name was taken meanwhile, the next one is tried. Only an empty folder could be replaced.
+6. Note where it is, delete the private folder and the packed one, and send the receipt.
+
+If Bound is stopped, it looks at the private folder at the next start. If the folder had left it, the noted name says where it is, and step 6 follows. Otherwise all of it is deleted, without following links, and the work begins again.
+
+### What other programs do with it
+
+Tried on macOS 26 with folders in folders, umlauts in both Unicode forms, emoji, hidden and empty items, programs, links through links, and a file full of ZIP signatures:
+
+| Program | Result |
+|---|---|
+| `ditto`, which uses the same system library as the Finder's Archive Utility | Every byte, name, link and program as packed. 70,000 items too. It goes through the ZIP from the start, and began unpacking a file over 4 GB, but wasn't left to finish |
+| `unzip` | The same. It also checked 70,000 items and a file of 4.4 GB with a program and a link after it |
+| `bsdtar` | The same, but it writes `ü` as `u` with two dots, which the Mac's disk takes for the same name. Reading from a pipe, it can't know what's a program or a link, as that's only at the end |
+| Python's `zipfile` | Reads all of it, also 70,000 items and over 4 GB |
+
+- **The sizes are in front of each file although the checksum comes after it.** The ZIP specification wants zeros there. With zeros, `bsdtar` lost every file's content when it read from a pipe. With the sizes, all of the programs above are right. Java's `ZipInputStream` is known to refuse uncompressed files with the checksum after them.
+- **Not tried yet:** unpacking over 4 GB with the Finder, and the iPhone's Files.
+
 ## LAN
 
 **Discovery.** Devices advertise `_bound._tcp`. The instance name is 48 hexadecimal digits: 8 random bytes, then the first 16 bytes of a tag. There is no TXT record. A device takes a new name every 15 minutes, and whenever its log changes. It waits up to 2 minutes more, at random, so that not all devices do it at the same moment.
@@ -271,7 +384,7 @@ record = length of the ciphertext in 2 bytes || AES-256-GCM(key, nonce = number 
 - TLS inside still does its own work: it shows which device is on the other side, and keeps old connections secret if the discovery key leaks later.
 - **Versions before 0.3** send 32 random bytes as `nonce` and have no envelope. If the other side's nonce doesn't end with `envelope`, an own device goes on with bare TLS, as before. Nobody in between can bring that about for two newer devices, because the proofs cover both nonces. With an older device, somebody in between can still learn both signing keys and the newest entry's hash, but no file.
 
-**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, and both sides must name it. There is no resumption, so every connection proves both keys again.
+**Connection.** TLS 1.3 with mutual authentication, inside the shared core ([0004](decisions/0004-tls-in-the-core.md)). Each side shows its signing key as a raw public key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), with no certificates. Key exchange prefers X25519 with ML-KEM-768. The application protocol is `bound/1`, or a [later one](#files-for-any-of-the-owners-devices) that both know, and both sides must name it. There is no resumption, so every connection proves both keys again.
 
 TLS only shows that the other side holds its key. Comparing logs shows whether that key belongs to the owner. Until then, only log entries are exchanged.
 
@@ -724,6 +837,55 @@ Nothing here is a new algorithm, and no new library is needed. All of it is in t
   A later step notes when this device learned of each removal, for the [90 days](#lan) that an old secret still counts.
 - **In the relay's database,** a new step adds tables for lists, drops and notes. Waiting transfers stay as they are.
 
+## Files for any of the owner's devices
+
+From v0.4. The owner sends a file without choosing a device. All the others ask, and the first on which the owner taps **Save** gets it. That's the same as for [files for a person](#files-for-a-person), but among own devices. No device saves such a file by itself, whatever its settings say.
+
+The [transfer file](#transfer-file) is the same, except for the version:
+
+```text
+preamble = [3, suite, transfer ID, sender device ID, recipient identity ID, expires_at,
+            payload length, manifest length, part size]
+```
+
+- The recipient is the owner's own identity. The version alone says that every device has to ask. The number of wrapped keys doesn't, because only one device may be left that can open the file.
+- The file key is wrapped for each of the owner's other active devices that may receive and has left prekeys. If there's none, nothing is sent. A device that's added later can't open the file, so it isn't offered it.
+- The manifest is as in version 1. Its signature covers `bound/v3/transfer/manifest`, the header hash and the manifest. The labels of the keys for the file and the manifest don't change.
+- Each version is refused where another belongs: 1 is for one own device, 2 for a person, and 3 for any own device.
+- Once the file is over, each device destroys its prekey for it as soon as it hears that.
+
+**Nearby.** v0.4 also offers the application protocol `bound/3`, and prefers it. It has no new messages:
+
+- An `offer` with version 3 is sent only with `bound/3`. A device with an older one isn't offered such files, and hears nothing of them. After its update it's offered those that still wait, if it had left prekeys when they were sent.
+- `taken` is also used between own devices, for these files only.
+- `settled` also covers these files, and the sending device says what it knows about its own: who is getting one, or saved or declined it. With `bound/2`, they're left out.
+- The sending device decides who gets the file, as in [Claims](#files-for-a-person): the first `accept` counts, and if that connection is lost, the file is free again after 60 seconds. If the relay has the whole file too, the sending device asks for its status there first. If the file is claimed, nothing is given away directly. If there's no answer in 5 seconds, it is, so without internet two devices can end up with the file ([decision 0011](decisions/0011-one-device-takes-a-persons-file.md)).
+- A `declined` ends the file on all devices, unless another one is getting it. A device that no longer has the key or whose disk is full sends its `failed` receipt as always, but that doesn't end a file that others can open too.
+
+**At the relay.** An app says with `any=1` that it knows these files:
+
+| Request | With `any=1` |
+|---|---|
+| `GET /v1/inbox?after=&wait=60&people=1&any=1` | Adds a seventh field: `[[transfer IDs], [[transfer ID, device ID, state], ...]]`. The first are the files for any device that wait for the caller, and aren't in the second field of the inbox. The others say what the owner's devices did with some, as in the [sixth field](#relay-api-for-people) |
+| `PUT /v1/devices/{id}/push?any=1` | This device also gets pushes for these files. A token that was saved without it doesn't, so the app saves it again once the relay answers with the seventh field |
+| `GET /v1/transfers/{id}/offer?any=1`, `POST /v1/transfers/{id}/claim?any=1` | Without it, the relay answers `404` for such a file, as if it weren't there |
+
+- Without `any=1`, every answer is as in v0.3. So an older device isn't told about these files, gets no push for them, and can't take one, even if it could guess the ID.
+- **An older relay** ignores `any=1` and answers the inbox without the seventh field. It would refuse a file with version 3, so the app uploads none, says "Not sent, update your relay", and sends the file directly once another device is near. Once the relay has been updated, the file goes there.
+- Part 0 may name devices that were removed or may not receive. The relay leaves those out, as for a person's file, and refuses the file only if none is left.
+- A `declined` or `failed` gets `409` while another device has the claim. A `delivered` replaces a `declined`. A device that has no key for a file that others can open too says nothing to the relay.
+- Uploads, downloads, background downloads and receipts are the same as for one device. The file counts once toward the owner's share.
+
+**Old and new versions together:**
+
+| Together | What works |
+|---|---|
+| v0.4 app and own devices with v0.2 or v0.3 | Those show nothing of files for any device until they're updated. The others work |
+| v0.4 app and a v0.2 or v0.3 relay | A file for any device only goes directly |
+| v0.2 or v0.3 app and a v0.4 relay | Everything they have now. No answer they get has changed |
+
+**In the databases,** the app's says of a transfer whether it's for any device. The relay's says so too, and of a push token whether its device knows these files. Files that wait during the upgrade stay as they are.
+
 ## Compatibility
 
-`test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, receipts and invalid cases. Every implementation must pass all of them.
+`test-vectors/` holds fixed inputs and outputs for logs, enrollment channels, wrapping, transfer files, folders, receipts and invalid cases. Every implementation must pass all of them.

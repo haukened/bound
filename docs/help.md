@@ -16,6 +16,30 @@ The file is on your relay, waiting for the other device. Your phone may show **D
 
 If the other device doesn't connect before the file expires, normally after 7 days, the relay deletes it and you see **Not delivered, expired**.
 
+## Sending a folder
+
+From v0.4, folders go to your own devices and arrive as they were: every file, also hidden ones, every name, and which files are programs. An app is a folder too. Links to something in the same folder stay links.
+
+- **Left out** are links to anywhere else and things that aren't files. **Send to** says how many.
+- **Not kept** are dates, tags, comments and permissions, as with single files.
+- **Saved as a ZIP** means that the device can't hold the folder exactly, for example because two names differ only in capital letters. All of it is in the ZIP.
+- **On a device with v0.3 or older** it arrives as a ZIP, which Finder and Files open.
+- **To a person** you can send a ZIP. In Finder, choose **Compress**. It stays a ZIP on their side.
+
+Bound never opens what's in a folder. On a Mac, everything in it is marked as downloaded, so macOS checks an app before it opens it the first time. If Terminal refuses a tool that you trust, `xattr -d com.apple.quarantine` and its path remove the mark.
+
+## Any of my devices
+
+From v0.4, with at least two other devices, **Any of my devices** sends a file to all of them. Each one asks, and the one where you choose **Save** gets it. The others then say where it is. **Decline** ends it on all of them.
+
+It's never saved by itself, also with **Save automatically** on. For that, send it to one particular device.
+
+Update your relay first, and then your devices. With an older relay, such files only go to a device nearby, and a device with an older version doesn't show them. They appear once it's updated, if they still wait.
+
+## Not added, another device answered
+
+It means that somebody else nearby is adding a device too, and none of the devices that answered had your code. Show a new code, or scan it.
+
 ## Someone else used this code
 
 Two devices used the same QR code, so someone else may have seen or photographed it. Nothing was added. Start again somewhere others can't see your screen.
@@ -26,7 +50,7 @@ Only approve a new device while it says it's waiting for you.
 
 A code works for one thing only. **Add a device** in **You** is for your own iPhones and Macs, which then share everything. **Add a person** in **People** is for somebody else. The two of you can send each other files, but neither sees the other's devices or files.
 
-If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**.
+If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**. After a wrong code, the next one takes a few seconds longer, so that nobody nearby can guess quickly.
 
 ## Sending to people is experimental
 

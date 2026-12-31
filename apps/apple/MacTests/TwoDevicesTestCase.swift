@@ -81,6 +81,37 @@ class TwoDevicesTestCase: XCTestCase {
         return file
     }
 
+    /// Makes a folder of a few kinds of things.
+    @discardableResult
+    func writeFolder(_ name: String = "Holiday") throws -> URL {
+        let (files, top) = (FileManager.default, folder.appending(path: name))
+        try files.createDirectory(at: top.appending(path: "Größe 🏖️"), withIntermediateDirectories: true)
+        try files.createDirectory(at: top.appending(path: "empty"), withIntermediateDirectories: true)
+        try Data("sand".utf8).write(to: top.appending(path: "Größe 🏖️/beach.txt"))
+        try Data().write(to: top.appending(path: ".hidden"))
+        try Data(count: 3_000_000).write(to: top.appending(path: "large"))
+        try Data("#!/bin/sh".utf8).write(to: top.appending(path: "tool"))
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: top.appending(path: "tool").path)
+        try files.createSymbolicLink(atPath: top.appending(path: "latest").path, withDestinationPath: "Größe 🏖️")
+        return top
+    }
+
+    /// Everything in a folder by its path, without following links.
+    func contents(of top: URL) throws -> [String: String] {
+        let files = FileManager.default
+        var all: [String: String] = [:]
+        for path in try files.subpathsOfDirectory(atPath: top.path) {
+            let place = top.appending(path: path).path
+            let about = try files.attributesOfItem(atPath: place)
+            all[path] = switch about[.type] as? FileAttributeType {
+            case .typeDirectory?: "folder"
+            case .typeSymbolicLink?: "link to \(try files.destinationOfSymbolicLink(atPath: place))"
+            default: "\((about[.posixPermissions] as? Int ?? 0) & 0o100 != 0 ? "program" : "file") \(try Data(contentsOf: URL(filePath: place)).hashValue)"
+            }
+        }
+        return all
+    }
+
     func saved(_ name: String) -> URL { FolderInbox.usual.appending(path: name) }
     func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: saved(name).path) }
 

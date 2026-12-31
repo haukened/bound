@@ -122,6 +122,27 @@ async fn apple_hears_about_a_complete_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_hears_of_a_file_for_any_device_once_its_app_knows_them() {
+    let folder = Folder::new("push-any");
+    let apple = FakeApple::new(&[]).await;
+    let (server, log) = start_push(&folder, apple.port, &apple.roots).await.and_token(&folder).await;
+    let send = async |n| {
+        let mut file = File::new(&log, n, 1000);
+        file.upload = Upload::with(Preamble { sender: Sender::ForAny(common::id(1)), ..file.upload.preamble }, 2);
+        server.put(&file, 0, file.body(0)).await.is(202, "");
+        server.put(&file, 1, file.body(1)).await.is(201, "");
+        write_header(&file.upload.id().0)
+    };
+    send(7).await;
+    assert_eq!(count(&folder, "push"), 0, "the app is from before");
+    server.signed(&log, 2, "PUT", &format!("{}?any=1", push_path(2)), &encode_push_token(&TOKEN)).await.is(204, "");
+    let id = send(8).await;
+    apple.soon_has(1).await;
+    // It looks like any other.
+    assert_eq!(apple.got.lock().unwrap()[0].body, json!({"aps": {"alert": "A file is waiting", "mutable-content": 1}, "t": id}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_push_for_a_file_from_a_person_says_nothing_about_them() {
     let folder = Folder::new("push-person");
     let apple = FakeApple::new(&[]).await;

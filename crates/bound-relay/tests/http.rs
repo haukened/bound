@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 // The signing helpers are the same as for the relay's rules.
+#[path = "http/any_device.rs"]
+mod any_device;
 #[cfg(debug_assertions)]
 #[path = "http/apple.rs"]
 mod apple;
@@ -557,7 +559,7 @@ async fn a_database_of_the_first_version_keeps_everything() {
     // What later versions added. A test in `store.rs` watches that the first stays as it was.
     let path = folder.0.join("relay.sqlite");
     let records = rusqlite::Connection::open(&path).unwrap();
-    let undo = "DROP INDEX answered_from_person; ALTER TABLE transfer DROP COLUMN person_to; DROP TABLE note; DROP TABLE drop_box; DROP TABLE people;
+    let undo = "DROP INDEX answered_for_any; ALTER TABLE transfer DROP COLUMN any_to; DROP INDEX answered_from_person; ALTER TABLE transfer DROP COLUMN person_to; DROP TABLE note; DROP TABLE drop_box; DROP TABLE people;
         DROP TABLE push; DROP TABLE push_token; PRAGMA user_version = 1;";
     records.execute_batch(undo).unwrap();
     let rows = |records: &rusqlite::Connection| {

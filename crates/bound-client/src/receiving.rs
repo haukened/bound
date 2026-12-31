@@ -44,7 +44,7 @@ pub enum OnOffer {
 
 /// Decides about an offer, given what's known of the same transfer from the same device.
 pub fn on_offer(log: &IdentityLog, me: DeviceId, from: DeviceId, offer: &Offer, known: Option<TransferState>, now: u64) -> OnOffer {
-    let is_theirs = offer.preamble.sender == from.into();
+    let is_theirs = offer.preamble.sender.device() == Some(from);
     decide(log, me, offer, is_theirs, || may_transfer(log, from, me).is_some(), known, now)
 }
 

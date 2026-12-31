@@ -6,8 +6,9 @@ import UniformTypeIdentifiers
 extension TransferInfo {
     /// "3.2 MB"
     var shownSize: String { Int64(clamping: size).formatted(.byteCount(style: .file)) }
-    /// "Photo", "Video" or the kind of document
+    /// "Folder", "Photo", "Video" or the kind of document
     var kind: String {
+        if isFolder { return "Folder" }
         let type = UTType(mimeType: mediaType)
         if type?.conforms(to: .image) == true { return "Photo" }
         if type?.conforms(to: .movie) == true { return "Video" }
@@ -17,7 +18,7 @@ extension TransferInfo {
     var shownDetails: String { "\(name), \(kind.lowercasedUnlessShort), \(shownSize)" }
     /// It waits for the owner's answer, and can still be had.
     var asksOwner: Bool { !isSending && status == .waiting && relayCopy != .over && !isTaken && elsewhere?.state != .saving }
-    /// What another of the owner's devices does or did with a person's file. `device` is what that one is called.
+    /// What another of the owner's devices does or did with a file that both could take. `device` is what that one is called.
     func shownElsewhere(on device: String?) -> String? {
         let place = device ?? "another device"
         return switch (status, elsewhere?.state) {

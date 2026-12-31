@@ -58,6 +58,10 @@ final class RelayLink: RelayCarrier {
     private(set) var hasPush: Bool?
     /// Files that the relay doesn't take.
     private(set) var notTaken: [Data: RelayRefusal] = [:]
+    /// Whether the relay takes files for any of the owner's devices. `nil` until it has said so.
+    var takesFilesForAny: Bool? { connection?.takesFilesForAny() }
+    /// A file was already saved when the owner cancelled it.
+    @ObservationIgnored var tooLate: () -> Void = {}
     private(set) var people = People.welcome
 
     /// Something was saved, so load it again.
@@ -251,9 +255,10 @@ final class RelayLink: RelayCarrier {
     private func sayHowToNotify() {
         guard let connection, let address, let pushToken else { return }
         if let token = pushToken {
-            if PushRecord.isFresh(token, at: address) { return hasPush = true }
+            // Without hearing it again, a relay that was updated wouldn't push about files for any device.
+            if PushRecord.isFresh(token, at: address, takesAny: takesFilesForAny == true) { return hasPush = true }
             // Before it goes, as the relay can have it even if its answer never comes.
-            PushRecord.note(token, at: address, isSaved: false)
+            PushRecord.note(token, at: address, isSaved: false, takesAny: false)
             run(connection) { (try? connection.savePushToken(token: token)) ?? [] }
         } else if PushRecord.isThere {
             run(connection) { connection.deletePushToken() }
@@ -276,7 +281,7 @@ final class RelayLink: RelayCarrier {
             // The owner may have turned notifications off meanwhile.
             guard let token = pushToken ?? nil, let address else { return sayHowToNotify() }
             hasPush = true
-            PushRecord.note(token, at: address, isSaved: true)
+            PushRecord.note(token, at: address, isSaved: true, takesAny: takesFilesForAny == true)
         case .noPush:
             hasPush = pushToken ?? nil == nil ? nil : false
             PushRecord.forget()
@@ -351,6 +356,8 @@ final class RelayLink: RelayCarrier {
         if SystemUploads.shared.takeBackDelayed(from: mark) { return connect() }
         #endif
         (status, failures, notTaken, onlineSince) = (.online, 0, [:], .now)
+        // It may have been updated, and take what it didn't before.
+        moved(nil)
         #if os(iOS)
         sayHowToNotify()
         #endif
@@ -399,11 +406,15 @@ final class RelayLink: RelayCarrier {
         case .notTaken(let transfer, let refusal):
             log.notice("Not taken", .file(transfer), .state(refusal))
             notTaken[transfer] = refusal
+            // The list says so of files for any device.
+            moved(nil)
             askUsage()
         case .savePrekeys(let secrets): Task { await publish(secrets, on: connection) }
         case .ended(let problem): ended(problem)
-        // Only other people's relays say these.
-        case .tooLate, .done: break
+        // A device had it before the owner cancelled.
+        case .tooLate: tooLate()
+        // Only other people's relays say this.
+        case .done: break
         case .ask, .upload, .download, .handOver, .takeBack, .stop, .progress, .transfersChanged, .openNoteKey: super.carryOut(step, for: connection)
         }
     }

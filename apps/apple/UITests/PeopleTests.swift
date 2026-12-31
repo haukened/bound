@@ -183,6 +183,64 @@ final class PeopleTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
     }
 
+    func testGoesOnToTheDeviceWhoseCodeWasTyped() throws {
+        createIdentity()
+        app.buttons["Later"].tap()
+        let sam = try OtherDevice(person: "Sam"), eve = try OtherDevice(person: "Eve")
+        defer { sam.stop(); eve.stop() }
+        openPeople()
+
+        // Another one nearby shows a code that begins the same, and says nothing.
+        eve.isSilent = true
+        let digits = try sam.showDigitsToPerson()
+        let others = try eve.showDigitsToPerson(beginning: String(digits.prefix(2)))
+        // Whoever shows a code next sees both.
+        let looked = expectation(description: "a look around")
+        Task {
+            // The network takes a moment to accept a new name.
+            try await Task.sleep(for: .seconds(3))
+            let link = PairingLink { _ in }, start = ContinuousClock.now
+            let names = await link.lookAround().names
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+            XCTAssertGreaterThanOrEqual(names.filter { $0.hasPrefix(others.prefix(2) + "-") }.count, 2, "\(names)")
+            looked.fulfill()
+        }
+        wait(for: [looked], timeout: 30)
+        type(digits)
+        XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
+        XCTAssertNil(eve.ending)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
+        eve.stop()
+
+        // The only one is so slow that its connection is given up. Bound comes back.
+        sam.isSilent = true
+        app.buttons["Add a person"].tap()
+        try type(sam.showDigitsToPerson())
+        wait(for: "a connection") { sam.connections > 0 }
+        let started = expectation(description: "the first ones")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { started.fulfill() }
+        wait(for: [started], timeout: 30)
+        let first = sam.connections
+        wait(for: "another connection", atMost: 60) { sam.connections > first }
+        sam.isSilent = false
+        XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 60))
+        app.buttons["Cancel"].tap()
+
+        // After a wrong one, the next waits for a moment, also if Bound's sheet was closed.
+        XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
+        app.buttons["Add a person"].tap()
+        let wrong = try sam.showDigitsToPerson()
+        type(wrong.dropLast() + (wrong.last == "0" ? "1" : "0"))
+        XCTAssertTrue(app.staticTexts["Wrong code"].waitForExistence(timeout: 30))
+        app.buttons["Start again"].tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["No people"].waitForExistence(timeout: 30))
+        app.buttons["Add a person"].tap()
+        try type(sam.showDigitsToPerson())
+        XCTAssertTrue(app.staticTexts["Add Sam?"].waitForExistence(timeout: 30))
+    }
+
     func testCodesForDevicesAndPeopleAreNeverMixed() throws {
         let sam = try OtherDevice(person: "Sam")
         defer { sam.stop() }

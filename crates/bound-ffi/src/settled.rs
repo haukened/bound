@@ -1,5 +1,6 @@
-//! What the owner's other devices did with files from people.
-use std::{collections::BTreeMap, sync::atomic::Ordering};
+//! What the owner's devices did with files that several of them could take: those from people, and those
+//! for any device.
+use std::{collections::BTreeMap, sync::atomic::Ordering, time::Instant};
 
 use bound_client::{Direction, Fate, MAX_SETTLED, Settled, Transfer, TransferStore};
 use bound_domain::{DeviceId, TransferId, TransferState};
@@ -10,7 +11,7 @@ use crate::{BoundError, Transfers};
 /// relay. That counts only until they say something else.
 pub(crate) const RELAY: u64 = 0;
 
-/// What another of the owner's devices did with a person's file.
+/// What one of the owner's devices did with a file that several could take.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Elsewhere {
     /// The device. Show its name: "Being saved on My Mac".
@@ -19,7 +20,7 @@ pub struct Elsewhere {
     pub state: ElsewhereState,
 }
 
-/// What a device did with a person's file.
+/// What a device did with a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ElsewhereState {
     /// It's getting it.
@@ -41,8 +42,9 @@ impl From<Settled> for Elsewhere {
     }
 }
 
-fn is_from_person(transfer: &Transfer) -> bool {
-    transfer.direction == Direction::Receiving && transfer.other.person().is_some()
+/// Whether others of the owner's devices could take a file that this one receives.
+fn is_shared(transfer: &Transfer) -> bool {
+    transfer.direction == Direction::Receiving && transfer.other.has_several()
 }
 
 impl Transfers {
@@ -63,7 +65,7 @@ impl Transfers {
         let before = self.elsewhere()?;
         let (mut claims, mut has_changed) = (BTreeMap::new(), false);
         for one in all.iter().filter(|one| one.device != me) {
-            let Some(transfer) = known.iter().find(|transfer| transfer.id == one.transfer && is_from_person(transfer)) else { continue };
+            let Some(transfer) = known.iter().find(|transfer| transfer.id == one.transfer && is_shared(transfer)) else { continue };
             if one.fate == Fate::Claimed {
                 claims.insert(one.transfer, one.device);
                 continue;
@@ -100,11 +102,31 @@ impl Transfers {
         }
     }
 
-    /// What this device did with files from people, and what it knows of others, the newest first.
-    pub(crate) fn settled(&self, me: DeviceId) -> Result<Vec<Settled>, BoundError> {
-        let all = self.store.lock().transfers()?;
+    /// Which device took a file that this one sends to any of them, as far as it knows.
+    pub(crate) fn taken_by(&self, transfer: &Transfer) -> Option<Settled> {
+        if transfer.direction != Direction::Sending || !transfer.other.is_any() {
+            return None;
+        }
+        let answered = || bound_client::receipt_device(&self.store.lock().receipt(Direction::Sending, transfer.id).ok()??);
+        let (device, fate) = match transfer.state {
+            TransferState::Waiting => (self.given().holder(transfer.id, Instant::now())?, Fate::Claimed),
+            TransferState::Delivered => (answered()?, Fate::Delivered),
+            TransferState::Declined => (answered()?, Fate::Declined),
+            _ => return None,
+        };
+        Some(Settled { transfer: transfer.id, device, fate })
+    }
+
+    /// What this device did with files that others could take too, and what it knows of others, the newest
+    /// first. Those for any device only if `with_any` is set.
+    pub(crate) fn settled(&self, me: DeviceId, with_any: bool) -> Result<Vec<Settled>, BoundError> {
+        let mut all = self.store.lock().transfers()?;
+        all.retain(|transfer| with_any || !transfer.other.is_any());
         let others = self.store.lock().settled()?;
-        let settled = all.iter().filter(|transfer| is_from_person(transfer)).filter_map(|transfer| {
+        let settled = all.iter().filter_map(|transfer| {
+            if !is_shared(transfer) {
+                return self.taken_by(transfer);
+            }
             let id = transfer.id;
             let fate = match transfer.state {
                 TransferState::Delivered => Fate::Delivered,

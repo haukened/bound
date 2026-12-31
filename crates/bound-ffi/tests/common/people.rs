@@ -37,13 +37,16 @@ pub fn party(app: &App) -> Arc<PairingParty> {
 
 /// The first scans the second's code, or types their digits.
 pub fn add(one: &mut App, two: &mut App, with_digits: bool) {
-    let (scanned, shown) = if with_digits {
-        let shown = Pairing::show_digits(&party(two)).unwrap();
-        (Pairing::typed(&party(one), &shown.digits().unwrap()).unwrap(), shown)
-    } else {
-        let shown = Pairing::show_code(&party(two)).unwrap();
-        (Pairing::scanned(&party(one), &shown.code_text(vec![]).unwrap()).unwrap(), shown)
-    };
+    if with_digits {
+        let shown = Pairing::show_digits(&party(two), vec![], vec![]).unwrap();
+        let typed = Pairing::typed(&party(one), &shown.digits().unwrap(), None).unwrap();
+        return add_with(one, two, typed, shown);
+    }
+    let shown = Pairing::show_code(&party(two)).unwrap();
+    let scanned = Pairing::scanned(&party(one), &shown.code_text(vec![]).unwrap()).unwrap();
+    add_with(one, two, scanned, shown);
+}
+fn add_with(one: &mut App, two: &mut App, scanned: Arc<Pairing>, shown: Arc<Pairing>) {
     (one.pairing, two.pairing) = (Some(scanned), Some(shown));
     (one.finished, two.finished) = (false, false);
     assert_eq!(one.pairing().added_person(), None);
