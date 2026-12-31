@@ -18,7 +18,9 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes", "allo
 bip39 = { version = "3", default-features = false }
 hkdf = { version = "0.13", default-features = false }
 hmac = { version = "0.13", default-features = false }
-hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "nistp"] }
+hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "mlkem", "nistp"] }
+# The same that hpke uses, to join the two secrets that the hardware gives.
+sha3 = { version = "0.11", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "group-digest"] }
 rand_core = { version = "0.10", default-features = false }
 sha2 = { version = "0.11", default-features = false }

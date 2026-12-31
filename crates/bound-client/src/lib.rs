@@ -13,6 +13,7 @@ mod discovery;
 mod enrollment;
 mod envelope;
 mod file_names;
+pub mod hybrid;
 mod identity;
 mod looking;
 mod notes;
