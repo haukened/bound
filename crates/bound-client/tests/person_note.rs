@@ -191,6 +191,26 @@ fn numbers_make_room_after_a_removal() {
 }
 
 #[test]
+fn a_change_of_relay_makes_room_for_nearby_keys() {
+    let mut log = ana();
+    let next = |previous: Option<Number>, log: &IdentityLog| Number::next_nearby(previous, log).unwrap().get();
+    let move_away = |log: &mut IdentityLog| append(log, Change::SetRelay { sealed_relay: None }, &[ANA]);
+    assert_eq!((next(None, &log), next(Some(number(1)), &log)), (1, 2));
+    move_away(&mut log);
+    assert_eq!(Number::first_since_relay(&log).get(), 1 << 16 | 1);
+    assert_eq!((next(None, &log), next(Some(number(2)), &log)), (1 << 16 | 1, 1 << 16 | 1));
+    assert_eq!(next(Some(number(1 << 16 | 1)), &log), 1 << 16 | 2);
+    // A stolen device took a very high one. After its removal, a change of relay still needs a higher number.
+    let highest = number(u64::from(u32::MAX));
+    remove(&mut log, ANA, ANAS_MAC);
+    assert_eq!(next(Some(number(1 << 16 | 5)), &log), 1 << 32 | 1 << 16 | 6);
+    let after = Number::next_nearby(Some(highest), &log).unwrap();
+    assert!(after > highest && after.fits(&log));
+    move_away(&mut log);
+    assert!(after < Number::first_since_relay(&log));
+}
+
+#[test]
 fn a_drops_key_signs_and_names_it() {
     let key = DropKey::new(&DROP).unwrap();
     assert_eq!(key.id(), Ok(DropId::of(&key.public().unwrap())));

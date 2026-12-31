@@ -328,6 +328,29 @@ fn people_read_the_new_address_at_the_old_relay() {
     assert_eq!(sam.inbox().len(), 2);
 }
 
+/// Ana only knows the first relay, and Sam has left two by the time she looks there.
+#[test]
+fn people_who_missed_a_change_read_the_last_address() {
+    let [first, second, third] = ["first", "second", "third"].map(|name| TestRelay::named(&format!("far-missed-{name}"), name));
+    let [ana, sam] = friends_at("missed", None, Some(&first));
+    sync(&sam, &first);
+    for (relay, left) in [(&second, vec![&first]), (&third, vec![&second, &first])] {
+        move_to(&sam.app, Some(relay));
+        sync(&sam, relay);
+        for old in left {
+            assert!(say_farewell(&sam, old, None) == RelayStep::Connected);
+        }
+    }
+    assert_eq!(relay_of(&ana).as_deref(), Some("first.example"));
+    assert!(could_find(&ana, &sam) && could_find(&sam, &ana));
+    visit(&ana, &first);
+    assert_eq!(relay_of(&ana).as_deref(), Some("third.example"));
+    ana.send(&sam, "One.txt", b"one").unwrap();
+    visit(&ana, &third);
+    sync(&sam, &third);
+    assert_eq!(sam.statuses(), [TransferStatus::Waiting]);
+}
+
 #[test]
 fn a_farewell_that_fails_is_said_again() {
     let old = TestRelay::named("far-fails", "old");

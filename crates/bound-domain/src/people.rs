@@ -4,7 +4,7 @@ use core::fmt;
 
 use sha2::{Digest, Sha256};
 
-use crate::{DeviceId, EntryHash, IdentityLog, PublicKey, Signature};
+use crate::{Change, DeviceId, EntryHash, IdentityLog, PublicKey, Signature};
 
 /// Names the place at somebody's relay where one other person can leave files and notes: the hash of
 /// the key that signs them.
@@ -82,6 +82,22 @@ impl Number {
         Some(Self(removals << 32 | u64::from(count)))
     }
 
+    /// The lowest number of a nearby key that was made after the owner's last change of relay. Each change
+    /// leaves room for 2^16 more keys, so that the log alone tells whether one is missing, and no clock.
+    pub fn first_since_relay(log: &IdentityLog) -> Self {
+        let changes = log.entries().iter().filter(|entry| matches!(entry.content().change, Change::SetRelay { .. })).count() as u64;
+        Self((removals(log) << 32) | (changes * KEYS_PER_RELAY) | 1)
+    }
+
+    /// The same as [`Number::next`] for a nearby key.
+    pub fn next_nearby(previous: Option<Self>, log: &IdentityLog) -> Option<Self> {
+        let (first, next) = (Self::first_since_relay(log), Self::next(previous, log)?);
+        // A device that was removed since may have left a count that no change of relay would ever reach.
+        let is_after_removal = previous.is_some_and(|number| number.removals() < next.removals());
+        let is_too_far = is_after_removal && next.0.saturating_sub(first.0) >= KEYS_PER_RELAY;
+        Some(if is_too_far { first } else { next.max(first) })
+    }
+
     /// How many devices the owner had removed by then.
     pub fn removals(self) -> u64 {
         self.0 >> 32
@@ -92,6 +108,9 @@ impl Number {
         self.removals() <= removals(log)
     }
 }
+
+/// How far a change of relay moves the count of nearby keys.
+const KEYS_PER_RELAY: u64 = 1 << 16;
 
 fn removals(log: &IdentityLog) -> u64 {
     log.secret_number(log.entries().len()) as u64

@@ -101,13 +101,17 @@ impl Keeper {
         let time = drops.last().map_or(now, |drop| drop.time.max(now));
         drops.push(MadeDrop { time, seed: new_drop_seed(rng) });
 
-        let old = before.map_or(&[][..], |before| &before.nearby);
-        let number = self.next(old.last().map(|made| made.key.number))?;
+        Ok((drops, self.new_nearby(before.map_or(&[], |before| &before.nearby), now, rng)?))
+    }
+
+    /// A new nearby key after these, which stays with the last one that they surely have.
+    fn new_nearby(&self, old: &[MadeKey], now: u64, rng: &mut impl CryptoRng) -> Result<Vec<MadeKey>, Refused> {
+        let number = Number::next_nearby(old.last().map(|made| made.key.number), &self.log).ok_or(Refused)?;
         let mut nearby: Vec<_> = old.iter().rfind(|made| made.confirmed).or(old.last()).cloned().into_iter().collect();
         // Somebody new either gets the first key, or doesn't have this owner at all.
         let confirmed = nearby.is_empty();
         nearby.push(MadeKey { key: NumberedKey { number, key: NearbyKey(random(rng)) }, time: now, confirmed });
-        Ok((drops, nearby))
+        Ok(nearby)
     }
 }
 
@@ -400,7 +404,9 @@ impl OwnPeople {
 
     /// Signs again whatever a removed or limited device had signed, as far as that takes nobody's
     /// approval, and makes new drops and nearby keys for everybody who has none from after the last
-    /// removal. Also leaves out old ones that are due. Returns whether anything changed.
+    /// removal. Whoever has no nearby key from after the last change of relay gets one, so that its number
+    /// says which address is newer. They keep their drop, because the notes at the old relay are left there.
+    /// Also leaves out old ones that are due. Returns whether anything changed.
     ///
     /// Call it before showing, sending or changing the list. Any of the owner's devices may have done
     /// the removing, also one with a version that knows nothing of people.
@@ -413,6 +419,7 @@ impl OwnPeople {
             Some(part) if counting.own_name().is_none() => Some(self.own_name(part.content().clone())?),
             _ => None,
         };
+        let first_since_relay = Number::first_since_relay(&self.by.log);
         let mut people = Vec::new();
         for (id, Person { standing, details }) in self.kept.iter() {
             match (counting.get(id), details) {
@@ -424,6 +431,9 @@ impl OwnPeople {
                     } else {
                         let mut left = content.clone();
                         leave_out_old_keys(&mut left, now);
+                        if left.nearby.last().is_none_or(|made| made.key.number < first_since_relay) {
+                            left.nearby = self.by.new_nearby(&left.nearby, now, rng)?;
+                        }
                         if left == *content {
                             continue;
                         }
@@ -469,12 +479,14 @@ impl OwnPeople {
 
         self.renew(now, rng)?;
         for (id, both) in if self.by.may_sign() { clashes } else { Vec::new() } {
-            let log = self.kept.get(&id).and_then(|person| Some(person.details.as_ref()?.log.clone())).unwrap_or_default();
-            self.change(id, now, rng, |details, by| {
-                let newest = |details: &Details| details.nearby.last().map(|made| made.key.clone());
-                let other = both.iter().find(|one| newest(one) != newest(details)).ok_or(Refused)?;
-                settle(details, other, log.settled(), by)
-            })?;
+            let Some(known) = self.kept.get(&id).and_then(|person| person.details.clone()) else { continue };
+            let newest = |details: &Details| details.nearby.last().map(|made| made.key.clone());
+            let (kept, number) = (newest(known.details.content()), |details: &Details| newest(details).map(|key| key.number));
+            let other = both.iter().filter(|one| newest(one) != kept).max_by_key(|one| number(one));
+            // With a lower number, it's only an older version.
+            if let Some(other) = other.filter(|other| number(other) >= kept.as_ref().map(|key| key.number)) {
+                self.change(id, now, rng, |details, by| settle(details, other, known.log.settled(), by))?;
+            }
         }
         Ok(self.kept != before)
     }
@@ -782,28 +794,32 @@ pub(crate) fn newest_fallbacks(known: &[SignedFallback], new: &[SignedFallback],
     newest.into_values().collect()
 }
 
-/// The details of both, if two of the owner's devices each made a nearby key with the same number.
+/// The details of both, if their newest nearby keys differ. Two of the owner's devices may each have made
+/// one, and the version that wins doesn't always have the higher number.
 fn clash(one: &Person, other: &Person) -> Option<[Details; 2]> {
     let details = |person: &Person| Some(person.details.as_ref()?.details.content().clone());
     let both = [details(one)?, details(other)?];
     let [ours, theirs] = both.each_ref().map(|details| details.nearby.last().map(|made| &made.key));
-    let is_same_number = ours?.number == theirs?.number && one.standing.number() == other.standing.number();
-    (is_same_number && ours != theirs).then_some(both)
+    (ours != theirs && one.standing.number() == other.standing.number()).then_some(both)
 }
 
-/// Gives the nearby key that's kept the next number, so that the person can tell which is newer, and a
-/// confirmation is never about the other. They may have either now, so the other stays too if there's
-/// room, or if they surely have it. Every device that sees both does the same.
+/// Gives the nearby key that's kept the next number after both, so that the person can tell which is
+/// newer, and a confirmation is never about the other. They may have either now, so the other stays too
+/// if there's room, or if they surely have it. Every device that sees both does the same.
 fn settle(kept: &mut Details, other: &Details, log: Option<&IdentityLog>, by: &Keeper) -> Result<(), Refused> {
     let mut newest = kept.nearby.pop().ok_or(Refused)?;
-    newest.key.number = by.next(Some(newest.key.number))?;
+    let highest = other.nearby.last().map(|made| made.key.number).max(Some(newest.key.number));
+    newest.key.number = Number::next_nearby(highest, &by.log).ok_or(Refused)?;
     newest.confirmed = false;
     let is_used = other.nearby.last().is_some_and(|made| made.confirmed);
     if kept.nearby.is_empty() || is_used {
         kept.nearby = other.nearby.last().cloned().into_iter().collect();
     }
     kept.nearby.push(newest);
-    if (kept.drops.len() == 1 || is_used)
+    // After a change of relay, both have the same drop.
+    let is_other_drop = kept.drops.last().map(|drop| &drop.seed) != other.drops.last().map(|drop| &drop.seed);
+    if is_other_drop
+        && (kept.drops.len() == 1 || is_used)
         && let (Some(before), Some(mut drop)) = (other.drops.last(), kept.drops.pop())
     {
         drop.time = drop.time.max(before.time);
