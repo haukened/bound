@@ -79,10 +79,15 @@ struct Keychain: Sendable {
     func deleteAll(protectedOnly: Bool = false) throws {
         var item = query(nil)
         if protectedOnly { item[kSecAttrLabel] = Self.protected }
-        // Some keychains delete one at a time.
-        var status = errSecSuccess
-        while status == errSecSuccess { status = SecItemDelete(item as CFDictionary) }
-        if status != errSecItemNotFound { try check(status) }
+        // The login keychain deletes one at a time, and says that there are none if somebody else has just
+        // deleted the one it found.
+        for _ in 0..<100 {
+            var status = errSecSuccess
+            while status == errSecSuccess { status = SecItemDelete(item as CFDictionary) }
+            if status != errSecItemNotFound { try check(status) }
+            if try protectedOnly || names().isEmpty { return }
+        }
+        throw Failure.other(errSecDuplicateItem)
     }
 
     func delete(_ name: String) throws {
