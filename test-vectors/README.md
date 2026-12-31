@@ -20,6 +20,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `person-lan.json` | Messages 12 to 15 on a direct connection. `what` is the type, and `bytes` the body |
 | `prekeys.json` | A `signed_batch` as `sender` receives it, and the `keys` in it with their `ids` |
 | `transfer.json` | See below |
+| `folder.json` | See below |
 | `receipt.json` | A `signed_receipt` for the offer called "small file" in `transfer.json` |
 | `relay.json` | See below |
 
@@ -37,6 +38,12 @@ Byte `i` of each file is `i` modulo 251.
 A case called "for a person" is a file from another person, with version 2. It has the same steps, with these differences. `recipient` is the reader's identity, and `drop` is the one that it gave to the person whose log is `sender_log`. The signature is by `sender_device`, which must be active in that log. It's named in the manifest, after that person's identity.
 
 In invalid cases, `chunks` lists which chunks of the valid case `chunks_of` arrive, in this order. `refused_at` is the step that must fail: `offer`, `wrapped key`, `manifest` or `chunks`. A file that ends early fails at `chunks`.
+
+## Folders
+
+- With `items`: pack them in this order, which gives `zip`. Read `zip`, which gives the items. `content` is a file's, in hexadecimal. The large case has `zip_pieces` in place of `zip`: hexadecimal bytes, and a number for so many zeros. Its file has as many `zeros`.
+- With `found`: that's what is on a disk, in any order. `packed` has the paths of those that are packed, in order. The others are links to leave out.
+- Invalid cases have a `zip` to refuse. In "other bytes in a file", only the checksum of the content tells.
 
 ## Notes
 

@@ -8,7 +8,9 @@ extern crate alloc;
 
 mod base45;
 mod cbor;
+mod crc;
 mod enrollment;
+mod folder;
 mod frame;
 mod header;
 mod log;
@@ -28,6 +30,7 @@ mod transfer;
 pub use bound_domain::MAX_LOG_ENTRIES;
 pub use cbor::Malformed;
 pub use enrollment::{EnrollmentMessage, MAX_ENROLLMENT_BYTES, decode_enrollment, encode_enrollment};
+pub use folder::{FOLDER_MEDIA_TYPE, FolderChanged, FolderPacker, PackStep, PackedFile, PackedFolder, read_folder};
 pub use frame::{Frame, FrameReader, TooLong, write_frame};
 pub use header::{read_header, write_header};
 pub use log::{MAX_ENTRY_BYTES, UnsignedEntry, decode_entry, decode_log, encode_entry, encode_log};
