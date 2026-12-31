@@ -2,7 +2,7 @@
 # Runs the iPhone app's tests, split between four simulators. Without arguments it does everything.
 # Usage: ./with-relay.sh ./test-iphone.sh [boot]
 # "boot" only starts the simulators afresh, so that something else can go on while they do.
-# DERIVED_DATA sets where Xcode builds.
+# DERIVED_DATA sets where Xcode builds. If a test fails, its recordings stay in ~/Library/Caches/bound-failed-tests.
 set -euo pipefail
 cd "$(dirname "$0")"
 runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
@@ -78,4 +78,7 @@ for result in "$work"/*.xcresult; do
   ran=$((ran + passed))
 done
 echo "$ran of $written tests passed"
-[ "$status" = 0 ] && [ "$ran" = "$written" ]
+[ "$status" = 0 ] && [ "$ran" = "$written" ] && exit
+kept=$HOME/Library/Caches/bound-failed-tests
+rm -rf "$kept" && mkdir -p "$kept" && cp -R "$work"/*.xcresult "$kept" && echo "The recordings are in $kept."
+exit 1
