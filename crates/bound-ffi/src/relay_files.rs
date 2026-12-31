@@ -132,6 +132,7 @@ impl Files {
     fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, is_ready: bool, now: u64) -> Option<u64> {
         let (other, is_allowed) = match transfer.other {
             Other::Device(other) => (other.0, may_use_relay(log, me, other)),
+            Other::Any { .. } => return None,
             Other::Person { person, .. } => (person.0, is_ready && bound_client::may_send(log, me)),
         };
         let head_start = if self.nearby.as_ref()?.contains(&other) { HEAD_START_SECONDS } else { 0 };
@@ -470,7 +471,7 @@ impl Running {
         let Some(transfer) = self.files.find(id)? else { return Ok(Vec::new()) };
         let is_waiting = transfer.state == TransferState::Waiting;
         let reader = match transfer.other {
-            Other::Device(_) => Some(self.log.clone()),
+            Other::Device(_) | Other::Any { .. } => Some(self.log.clone()),
             Other::Person { person, .. } => {
                 let keeper = self.folk.as_ref().map(|folk| &folk.keeper).ok_or(RelayProblem::Offline)?;
                 let known = self.files.transfers.known(keeper).map_err(stored)?;

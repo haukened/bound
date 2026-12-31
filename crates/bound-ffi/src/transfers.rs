@@ -492,7 +492,7 @@ impl Transfers {
                 continue;
             }
             let Some(offer) = self.offer(&transfer)? else { continue };
-            let Other::Device(sender) = transfer.other else {
+            let Some(sender) = transfer.other.device() else {
                 self.destroy_person_prekey(&transfer)?;
                 continue;
             };
@@ -876,8 +876,8 @@ impl Transfers {
             id: id.0.into(),
             is_sending,
             device: match other {
-                Other::Device(device) | Other::Person { device: Some(device), .. } => device.0.into(),
-                Other::Person { device: None, .. } => Vec::new(),
+                Other::Device(device) | Other::Any { device: Some(device) } | Other::Person { device: Some(device), .. } => device.0.into(),
+                Other::Any { device: None } | Other::Person { device: None, .. } => Vec::new(),
             },
             name: if is_sending { name } else { bound_client::safe_file_name(&name) },
             media_type,

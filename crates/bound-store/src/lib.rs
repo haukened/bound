@@ -141,6 +141,8 @@ const UPGRADES: &[&str] = &[
     ) STRICT;",
     // Whether the owner has to look through the list after a recovery. Those from before were never asked.
     "ALTER TABLE people_list ADD COLUMN to_check INTEGER NOT NULL DEFAULT 0 CHECK (to_check IN (0, 1, 2));",
+    // Whether the file is for any of the owner's devices. `other` is all zeros if this device sends it.
+    "ALTER TABLE transfer ADD COLUMN for_any INTEGER NOT NULL DEFAULT 0 CHECK (for_any IN (0, 1));",
 ];
 
 /// A client's data in a SQLite file.
@@ -537,19 +539,35 @@ impl TransferStore for SqliteStore {
     }
 
     fn add_transfer(&mut self, transfer: &Transfer, offer: &[u8]) -> Result<(), StoreError> {
-        let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state, at_relay, is_taken } = transfer;
+        let Transfer { id, direction, other: other_side, name, media_type, size, created_at, expires_at, state, at_relay, is_taken } = transfer;
         let sql = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer, at_relay,
-            with_person, person_device, is_taken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT DO NOTHING";
+            with_person, person_device, is_taken, for_any) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) ON CONFLICT DO NOTHING";
         let [size, created_at, expires_at] = [size, created_at, expires_at].map(|number| i64::try_from(*number).unwrap_or(i64::MAX));
         let state = number(*state);
         let kept = kept(*at_relay);
-        let (other, with_person, device) = match other {
+        let (other, with_person, device) = match other_side {
             Other::Device(device) => (device.0, false, None),
+            Other::Any { device } => (device.map_or(NOBODY, |device| device.0), false, None),
             Other::Person { person, device } => (person.0, true, device.map(|device| device.0)),
         };
         let direction = is_sending(*direction);
-        let values =
-            params![id.0, direction, other, name, media_type, size, created_at, expires_at, state, offer, kept, with_person, device, is_taken];
+        let values = params![
+            id.0,
+            direction,
+            other,
+            name,
+            media_type,
+            size,
+            created_at,
+            expires_at,
+            state,
+            offer,
+            kept,
+            with_person,
+            device,
+            is_taken,
+            other_side.is_any()
+        ];
         if self.0.execute(sql, values).map_err(failed)? == 1 { Ok(()) } else { Err(StoreError::Changed) }
     }
 
@@ -639,7 +657,10 @@ impl TransferStore for SqliteStore {
 }
 
 const TRANSFER: &str = "id, is_sending, other, name, media_type, size, created_at, expires_at, state, at_relay,
-    with_person, person_device, is_taken";
+    with_person, person_device, is_taken, for_any";
+
+/// Stands where a device's ID would be when a file goes to any of the owner's devices.
+const NOBODY: [u8; 32] = [0; 32];
 
 /// Every fate, in the order of its number in the file. Never change one that has shipped.
 const FATES: &[Fate] = &[Fate::Claimed, Fate::Delivered, Fate::Declined];
@@ -685,6 +706,9 @@ fn read_transfer(row: &rusqlite::Row) -> rusqlite::Result<Transfer> {
         other: if row.get(10)? {
             let device: Option<[u8; 32]> = row.get(11)?;
             Other::Person { person: EntryHash(row.get(2)?), device: device.map(DeviceId) }
+        } else if row.get(13)? {
+            let device: [u8; 32] = row.get(2)?;
+            Other::Any { device: (device != NOBODY).then_some(DeviceId(device)) }
         } else {
             Other::Device(DeviceId(row.get(2)?))
         },
@@ -765,8 +789,9 @@ mod tests {
         drop(old);
 
         let new = SqliteStore::open(&path).unwrap();
-        // No transfer was with a person.
-        before[5][0].extend([rusqlite::types::Value::Integer(0), rusqlite::types::Value::Null, rusqlite::types::Value::Integer(0)]);
+        // No transfer was with a person, or for any device.
+        use rusqlite::types::Value::{Integer, Null};
+        before[5][0].extend([Integer(0), Null, Integer(0), Integer(0)]);
         assert_eq!(rows(&new), before);
         assert_eq!((new.load(), new.contacts()), (Ok(Some(sample(1))), Ok(vec![(device, contact)])));
         assert_eq!((new.people(), new.notes_sent(), new.known_removals()), (Ok(None), Ok(vec![]), Ok(vec![])));
