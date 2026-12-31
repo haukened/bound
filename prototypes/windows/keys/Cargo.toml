@@ -1,0 +1,12 @@
+[package]
+name = "bound-windows-keys"
+description = "Finds out which of Bound's keys a PC's security chip can hold."
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
