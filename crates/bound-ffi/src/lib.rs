@@ -237,6 +237,11 @@ impl Identity {
         self.log.head().0.into_iter().chain((settled as u64).to_be_bytes()).collect()
     }
 
+    /// Whether to offer the choice "Any of my devices": there have to be two others that may receive.
+    pub fn can_send_to_any(&self) -> bool {
+        self.conflicting.is_none() && bound_client::any_receivers(&self.log, self.me).nth(1).is_some()
+    }
+
     /// The devices in it now: this one first, then the others in the order they were added.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let mut devices: Vec<_> = self.log.entries().iter().filter_map(|entry| self.describe(&entry.content().change)).collect();

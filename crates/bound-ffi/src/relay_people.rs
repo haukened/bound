@@ -91,19 +91,12 @@ pub(crate) struct Visit {
     /// Whether their devices can read this one's newest note, so that files can follow.
     pub is_introduced: bool,
     is_done: bool,
-    /// Files that somebody had before they were cancelled, as the app knows.
-    too_late: BTreeSet<TransferId>,
 }
 
 impl Visit {
     pub fn new(place: Place) -> Result<Self, bound_client::Refused> {
         let key = DropKey::new(&place.seed)?;
-        Ok(Self { drop: key.id()?, place, key, status: None, is_introduced: false, is_done: false, too_late: BTreeSet::new() })
-    }
-
-    /// Whether to tell the app that it was too late to cancel this.
-    pub fn is_news(&mut self, id: TransferId) -> bool {
-        self.too_late.insert(id)
+        Ok(Self { drop: key.id()?, place, key, status: None, is_introduced: false, is_done: false })
     }
 }
 
@@ -187,7 +180,8 @@ impl Running {
         self.folk.as_ref().is_some_and(|folk| folk.visit.is_some())
     }
 
-    /// The owner's relay said what it has for a device that knows about people.
+    /// The owner's relay said what it has for a device that knows about people. Its list of what was settled
+    /// covers files for any device too.
     pub fn look_at_people(&mut self, inbox: PeopleInbox) -> Steps {
         let Some(folk) = &mut self.folk else { return Ok(Vec::new()) };
         let claimed = || folk.transfers.claimed_elsewhere().get(&RELAY).cloned().unwrap_or_default();

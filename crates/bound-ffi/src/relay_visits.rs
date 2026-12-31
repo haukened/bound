@@ -1,4 +1,5 @@
-//! Which other people's relays to contact, and when.
+//! Which other people's relays to contact, and when. Also what relays say of files that several devices can
+//! take.
 use std::{
     collections::BTreeMap,
     sync::{MutexGuard, PoisonError},
@@ -37,12 +38,15 @@ pub(crate) struct Place {
     pub seed: DropSeed,
 }
 
-/// What this process knows of other people's relays. Not kept by a connection, as they're short.
+/// What this process knows of other people's relays, and of the owner's for files to any device. Not kept by
+/// a connection, as they're short.
 #[derive(Default)]
 pub(crate) struct Visits {
     /// Files that a device accepted directly, and whether another is getting them from the relay.
     asked: BTreeMap<TransferId, Option<bool>>,
     refusals: BTreeMap<TransferId, RelayRefusal>,
+    /// The owner's relay that answered last, if it takes files for any device.
+    knows_any: Option<String>,
     /// When each drop was tried last, whether the relay refused it, and how often it ever did.
     tried: BTreeMap<DropId, (u64, bool, u32)>,
     /// When a note was last written for a drop at a relay, and what it says.
@@ -84,6 +88,25 @@ impl Visits {
     pub fn note_tried(&mut self, drop: DropId, now: u64, was_refused: bool) {
         let tried = self.tried.entry(drop).or_default();
         *tried = (now, was_refused, tried.2.saturating_add(u32::from(was_refused)));
+    }
+
+    /// Whether this relay takes files for any device, as far as it has said. A connection that opens as the
+    /// app leaves the screen can't wait for its answer.
+    pub fn knows_any(&self, relay: &str) -> Option<bool> {
+        self.knows_any.as_deref().is_some_and(|known| known == relay).then_some(true)
+    }
+
+    /// The owner's relay answered.
+    pub fn note_knows_any(&mut self, relay: &str, knows_any: bool) {
+        self.knows_any = knows_any.then(|| relay.into());
+        if knows_any {
+            self.forget_too_old();
+        }
+    }
+
+    /// The owner's relay was updated, or there's none any more.
+    pub fn forget_too_old(&mut self) {
+        self.refusals.retain(|_, refusal| *refusal != RelayRefusal::TooOld);
     }
 
     /// Whether a file could only go if the relay's rules changed.
@@ -204,12 +227,13 @@ impl Transfers {
         !bound_client::has_expired(file.expires_at, now) && (has_copy(file) || !self.visits().is_too_large(file.id))
     }
 
-    /// Why a file isn't at the person's relay.
+    /// Why a file isn't at the relay, if several devices can take it.
     pub(crate) fn refusal(&self, transfer: &Transfer) -> Option<RelayRefusal> {
-        let is_sent = transfer.direction == Direction::Sending && transfer.other.person().is_some();
+        let is_sent = transfer.direction == Direction::Sending && transfer.other.has_several();
         if !is_sent || transfer.state != TransferState::Waiting {
             return None;
         }
-        if transfer.at_relay == AtRelay::Over { Some(RelayRefusal::Gone) } else { self.visits().refusals.get(&transfer.id).copied() }
+        let is_gone = transfer.at_relay == AtRelay::Over && transfer.other.person().is_some();
+        if is_gone { Some(RelayRefusal::Gone) } else { self.visits().refusals.get(&transfer.id).copied() }
     }
 }

@@ -12,7 +12,8 @@ use std::{
 
 use bound_client::{
     AtRelay, CannotSend, Direction, DropKey, FOLDER_MEDIA_TYPE, Fate, FileInfo, Keeper, Offer, Opened, Other, PREKEY_KEPT, PREKEY_SECONDS,
-    PeopleStore, Prekey, PrekeyStore, Sealing, Settled, Transfer, TransferStore, decode_offer, decode_person_offer, encode_offer,
+    PeopleStore, Prekey, PrekeyStore, Sealing, Settled, Transfer, TransferStore, decode_offer, decode_offer_for_any, decode_person_offer,
+    encode_offer,
 };
 use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Outcome, Problem, Signature, TransferId, TransferState};
 use bound_store::{CannotPack, FileError, FoundFolder, PartialFile, SavedAs, part_of, parts_folder};
@@ -84,7 +85,7 @@ pub struct TransferInfo {
     /// Whether this device sends it.
     pub is_sending: bool,
     /// The device on the other side. For a file from a person, which of their devices sent it, and for one
-    /// to a person, empty. Don't show either.
+    /// to a person, empty. Don't show either. Also empty for one that this device sends to any other.
     pub device: Vec<u8>,
     /// The file's or folder's name, safe to show and to save under.
     pub name: String,
@@ -110,24 +111,28 @@ pub struct TransferInfo {
     /// "Show preview".
     #[uniffi(default = None)]
     pub preview: Option<String>,
-    /// Whether another of the owner's devices accepted a person's file first, while its status here is
-    /// still `Waiting` or `Accepted`. If that device doesn't finish, the file can be offered again, and
+    /// Whether another of the owner's devices accepted a file first that both could take, while its status
+    /// here is still `Waiting` or `Accepted`. If that device doesn't finish, the file can be offered again, and
     /// then this is `false`.
     #[uniffi(default = false)]
     pub is_taken: bool,
-    /// What another of the owner's devices did with a person's file, if this one knows: "Being saved on
-    /// My Mac". Once that one saved or declined it, the status here is `Cancelled`, unless this device
-    /// had dealt with it as well.
+    /// What another of the owner's devices did with a file that both could take, if this one knows: "Being
+    /// saved on My Mac". Once that one saved or declined it, the status here is `Cancelled`, unless this
+    /// device had dealt with it as well. Also for a file that this device sends to any other: "Saved on My
+    /// Mac".
     #[uniffi(default = None)]
     pub elsewhere: Option<Elsewhere>,
-    /// Why the relay of the person that this file is for doesn't have it, while its status is `Waiting`.
-    /// It still goes directly.
+    /// Why the relay doesn't have it, while its status is `Waiting`. It still goes directly. Only for a file
+    /// to a person or to any device.
     #[uniffi(default = None)]
     pub refusal: Option<RelayRefusal>,
     /// Whether it's a folder between the owner's own devices, which `unpack_folder` is for. Its size is
     /// that of the packed one.
     #[uniffi(default = false)]
     pub is_folder: bool,
+    /// Whether it's for any of the owner's devices. Every one of them asks, and one takes it.
+    #[uniffi(default = false)]
+    pub is_for_any: bool,
 }
 
 /// A file to send.
@@ -238,9 +243,10 @@ pub struct Transfers {
     /// When prekeys were last made for a device because the relay asked. Not kept by a connection,
     /// or a relay could have more made by ending it.
     pub(crate) topped_up: Mutex<BTreeMap<DeviceId, u64>>,
-    /// Which devices of people took the files that this one sends.
+    /// Which devices took the files that this one sends, where several could.
     given: Mutex<Given>,
-    /// Goes up when something happens to a file from or to a person, so that connections tell the others.
+    /// Goes up when something happens to a file that several devices could take, so that connections tell the
+    /// others.
     pub(crate) changes: AtomicU64,
     /// How often the owner tried a file again.
     pub(crate) retries: AtomicU64,
@@ -293,7 +299,8 @@ impl Transfers {
         let all = self.store.lock().transfers()?;
         // Nobody can get anything from a relay that the owner has removed, or tell it anything.
         if identity.relay().is_none() {
-            let is_at_own = |transfer: &&Transfer| transfer.direction == Direction::Receiving || transfer.other.device().is_some();
+            self.visits().forget_too_old();
+            let is_at_own = |transfer: &&Transfer| transfer.direction == Direction::Receiving || transfer.other.person().is_none();
             for transfer in all.iter().filter(|transfer| transfer.at_relay != AtRelay::Nothing).filter(is_at_own) {
                 self.store.lock().note_at_relay(transfer.direction, transfer.id, AtRelay::Nothing)?;
             }
@@ -358,19 +365,44 @@ impl Transfers {
         progress: Arc<dyn SealingProgress>,
     ) -> Result<TransferInfo, BoundError> {
         let other = DeviceId(device.try_into().map_err(|_| BoundError::Invalid)?);
-        // The owner may have worked in it since.
-        let found = FoundFolder::look(&folder.path, &folder.name)?;
-        if found.left_out() > folder.found.left_out() {
-            return Err(BoundError::Changed);
-        }
-        let file = FileToSend {
-            path: String::new(),
-            name: format!("{}{ZIP}", folder.name),
-            media_type: FOLDER_MEDIA_TYPE.into(),
-            thumbnail: None,
-            expires_at,
-        };
+        let (found, file) = look_again(&folder, expires_at)?;
         self.seal(Other::Device(other), file, Some(&found), now, signer, progress, |info| self.for_device(identity, other, info, expires_at, now))
+    }
+
+    /// Encrypts a file for all of the owner's other devices, so that any of them can take it, and puts it in
+    /// the outbox. Each asks the owner, whatever it saves by itself, and only one gets it. Devices that may
+    /// not receive or have left no keys here are left out, and so are those that are added later.
+    ///
+    /// Call `update_transfers` on every connection to an own device and to the owner's relay afterwards. If
+    /// the relay is too old for such files, `TransferInfo::refusal` says so.
+    ///
+    /// Fails with `NoPrekeys` if no device has left a key: "Not sent, no device nearby". Fails with
+    /// `NotAllowed` if this device may not send, if no other may receive, or during a conflict.
+    pub fn send_to_any(
+        &self,
+        identity: &Identity,
+        file: FileToSend,
+        now: u64,
+        signer: Arc<dyn DeviceSigner>,
+        progress: Arc<dyn SealingProgress>,
+    ) -> Result<TransferInfo, BoundError> {
+        let expires_at = file.expires_at;
+        self.seal(Other::Any { device: None }, file, None, now, signer, progress, |info| self.for_any(identity, info, expires_at, now))
+    }
+
+    /// Packs and encrypts a folder like `send_folder`, for all of the owner's other devices like
+    /// `send_to_any`.
+    pub fn send_folder_to_any(
+        &self,
+        identity: &Identity,
+        folder: Arc<FolderToSend>,
+        expires_at: u64,
+        now: u64,
+        signer: Arc<dyn DeviceSigner>,
+        progress: Arc<dyn SealingProgress>,
+    ) -> Result<TransferInfo, BoundError> {
+        let (found, file) = look_again(&folder, expires_at)?;
+        self.seal(Other::Any { device: None }, file, Some(&found), now, signer, progress, |info| self.for_any(identity, info, expires_at, now))
     }
 
     /// Encrypts a file for a person, so that any of their devices can take it, and puts it in the outbox.
@@ -406,10 +438,7 @@ impl Transfers {
                 prekeys.extend(one_time.or_else(fallback).map(|prekey| (*device, prekey)));
             }
             let drop = DropKey::new(&to.details.their_drop.seed)?.id()?;
-            Sealing::for_person(&identity.log, identity.me, (drop, log), &prekeys, info, expires_at, &mut rng()).map_err(|error| match error {
-                CannotSend::NoPrekeys => BoundError::NoPrekeys,
-                error => error.into(),
-            })
+            Sealing::for_person(&identity.log, identity.me, (drop, log), &prekeys, info, expires_at, &mut rng()).map_err(no_prekeys)
         };
         let sent = self.seal(Other::Person { person, device: None }, file, None, now, signer, progress, start)?;
         // Their relay only takes it with this drop's key, also once they have another.
@@ -419,8 +448,8 @@ impl Transfers {
         Ok(sent)
     }
 
-    /// Stops sending a file. Fails with `Changed` if it's too late. For one that's at a person's relay,
-    /// only the connection there finds out, and says `TooLate`.
+    /// Stops sending a file. Fails with `Changed` if it's too late. For one that several devices can take and
+    /// that's at a relay, only the connection there finds out, and says `TooLate`.
     pub fn cancel(&self, id: Vec<u8>) -> Result<(), BoundError> {
         self.end(&self.find(Direction::Sending, id)?, TransferState::Cancelled, None)
     }
@@ -433,8 +462,8 @@ impl Transfers {
         Ok(())
     }
 
-    /// The owner wants this file. If another of their devices has a person's file, it only comes here if
-    /// that one doesn't finish.
+    /// The owner wants this file. If another of their devices has it already, it only comes here if that one
+    /// doesn't finish.
     pub fn accept(&self, id: Vec<u8>) -> Result<(), BoundError> {
         let transfer = self.find(Direction::Receiving, id)?;
         Ok(self.store.lock().move_transfer(transfer.direction, transfer.id, transfer.state, TransferState::Accepted, None)?)
@@ -514,6 +543,18 @@ impl Transfers {
     fn for_device(&self, identity: &Identity, other: DeviceId, info: FileInfo, expires_at: u64, now: u64) -> Result<Sealing, BoundError> {
         let prekey = self.store.lock().take_prekey(other, now.saturating_sub(PREKEY_SECONDS))?.ok_or(BoundError::NoPrekeys)?;
         Ok(Sealing::new(&identity.log, identity.me, other, &prekey, info, expires_at, &mut rng())?)
+    }
+
+    fn for_any(&self, identity: &Identity, info: FileInfo, expires_at: u64, now: u64) -> Result<Sealing, BoundError> {
+        if identity.conflicting.is_some() {
+            return Err(BoundError::NotAllowed);
+        }
+        let mut prekeys = BTreeMap::new();
+        for device in bound_client::any_receivers(&identity.log, identity.me) {
+            let prekey = self.store.lock().take_prekey(device, now.saturating_sub(PREKEY_SECONDS))?;
+            prekeys.extend(prekey.map(|prekey| (device, prekey)));
+        }
+        Sealing::for_any(&identity.log, identity.me, &prekeys, info, expires_at, &mut rng()).map_err(no_prekeys)
     }
 
     /// Encrypts a file, or this folder instead, with what `start` makes, and adds it to the list.
@@ -655,7 +696,8 @@ impl Transfers {
     /// Whether an offer is the one that a known transfer began with. The same name for something
     /// else could replace what the owner said yes to.
     pub(crate) fn is_same(&self, known: &Transfer, offer: &Offer) -> Result<bool, BoundError> {
-        let is_theirs = offer.preamble.sender.device() == known.other.device();
+        let sender = &offer.preamble.sender;
+        let is_theirs = sender.device() == known.other.device() && sender.is_for_any() == known.other.is_any();
         Ok(is_theirs && self.offer(known)?.is_none_or(|first| first == *offer))
     }
 
@@ -666,7 +708,11 @@ impl Transfers {
 
     pub(crate) fn offer(&self, transfer: &Transfer) -> Result<Option<Offer>, BoundError> {
         let bytes = self.store.lock().offer(transfer.direction, transfer.id)?;
-        let decode = if transfer.other.person().is_some() { decode_person_offer } else { decode_offer };
+        let decode = match transfer.other {
+            Other::Device(_) => decode_offer,
+            Other::Any { .. } => decode_offer_for_any,
+            Other::Person { .. } => decode_person_offer,
+        };
         bytes.map(|bytes| decode(&bytes).map_err(|_| BoundError::Damaged)).transpose()
     }
 
@@ -674,7 +720,7 @@ impl Transfers {
     /// from people.
     pub(crate) fn at_own_relay(&self) -> Result<Vec<Transfer>, BoundError> {
         let mut all = self.store.lock().transfers()?;
-        all.retain(|transfer| transfer.other.device().is_some() || transfer.direction == Direction::Receiving);
+        all.retain(|transfer| transfer.other.person().is_none() || transfer.direction == Direction::Receiving);
         Ok(all)
     }
 
@@ -771,7 +817,7 @@ impl Transfers {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Changes whenever a connection with a person may have something to say about a file.
+    /// Changes whenever a connection may have something to say about a file that several devices could take.
     pub(crate) fn news(&self) -> (u64, u64) {
         (self.given().changes(Instant::now()), self.changes.load(Ordering::Relaxed))
     }
@@ -864,11 +910,12 @@ impl Transfers {
     fn describe(&self, transfer: Transfer, elsewhere: &BTreeMap<TransferId, Settled>) -> TransferInfo {
         let refusal = self.refusal(&transfer);
         let is_folder = is_folder(&transfer);
+        let taken_by = self.taken_by(&transfer);
         let Transfer { id, direction, other, name, media_type, size, created_at, expires_at, state, at_relay, is_taken } = transfer;
         let is_sending = direction == Direction::Sending;
         let picture = Some(self.thumbnail(direction, id)).filter(|path| path.exists()).map(|path| path.to_string_lossy().into_owned());
         let is_from_person = !is_sending && other.person().is_some();
-        let elsewhere = elsewhere.get(&id).filter(|_| is_from_person).copied();
+        let elsewhere = elsewhere.get(&id).filter(|_| !is_sending && other.has_several()).copied();
         let is_taken = is_taken || elsewhere.is_some_and(|other| other.fate == Fate::Claimed);
         let (preview, thumbnail) = if is_from_person { (picture, None) } else { (None, picture) };
         let name = if is_folder { name.strip_suffix(ZIP).unwrap_or(&name).into() } else { name };
@@ -895,9 +942,10 @@ impl Transfers {
             person: other.person().map(|person| person.0.into()),
             preview,
             is_taken: is_taken && !state.is_over(),
-            elsewhere: elsewhere.map(Into::into),
+            elsewhere: elsewhere.or(taken_by).map(Into::into),
             refusal,
             is_folder,
+            is_for_any: other.is_any(),
         }
     }
 
@@ -907,19 +955,19 @@ impl Transfers {
         if transfer.direction == Direction::Receiving && transfer.state == TransferState::Declined {
             return Err(BoundError::Changed);
         }
-        let is_with_person = transfer.other.person().is_some();
+        let has_several = transfer.other.has_several();
         let mut store = self.store.lock();
         store.move_transfer(transfer.direction, transfer.id, transfer.state, state, receipt)?;
-        // Another of a person's devices can still say that it saved the file, and that takes the offer.
-        let is_final = state == TransferState::Delivered || state == TransferState::Declined && !is_with_person;
+        // Another device can still say that it saved the file, and that takes the offer.
+        let is_final = state == TransferState::Delivered || state == TransferState::Declined && !has_several;
         if transfer.direction == Direction::Sending && is_final {
             store.drop_offer(transfer.direction, transfer.id)?;
         }
         drop(store);
-        if is_with_person {
+        if has_several {
             match transfer.direction {
                 Direction::Sending => self.given().release(transfer.id),
-                Direction::Receiving if !state.needs_file() => self.destroy_person_prekey(transfer)?,
+                Direction::Receiving if !state.needs_file() && transfer.other.person().is_some() => self.destroy_person_prekey(transfer)?,
                 Direction::Receiving => {}
             }
             self.changes.fetch_add(1, Ordering::Relaxed);
@@ -959,6 +1007,16 @@ pub(crate) enum CannotOpen {
 
 /// What a packed folder's name ends with, so that an older version saves something that other programs open.
 const ZIP: &str = ".zip";
+
+/// The folder as it is now, as the owner may have worked in it since.
+fn look_again(folder: &FolderToSend, expires_at: u64) -> Result<(FoundFolder, FileToSend), BoundError> {
+    let found = FoundFolder::look(&folder.path, &folder.name)?;
+    if found.left_out() > folder.found.left_out() {
+        return Err(BoundError::Changed);
+    }
+    let name = format!("{}{ZIP}", folder.name);
+    Ok((found, FileToSend { path: String::new(), name, media_type: FOLDER_MEDIA_TYPE.into(), thumbnail: None, expires_at }))
+}
 
 /// Whether it's a folder, and not just a file. A person's never is, whatever it says.
 pub(crate) fn is_folder(transfer: &Transfer) -> bool {
@@ -1133,6 +1191,11 @@ impl From<TransferState> for TransferStatus {
             TransferState::Failed(problem) => Self::Failed { problem: problem.into() },
         }
     }
+}
+
+/// Where several devices could have left a key, it's worth saying that none has.
+fn no_prekeys(error: CannotSend) -> BoundError {
+    if error == CannotSend::NoPrekeys { BoundError::NoPrekeys } else { error.into() }
 }
 
 impl From<CannotSend> for BoundError {

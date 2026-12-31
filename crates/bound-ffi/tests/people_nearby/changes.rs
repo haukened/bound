@@ -364,6 +364,7 @@ fn a_farewell_that_fails_is_said_again() {
     assert_eq!(sam.data().person_prekeys(hash(&ana.id())).unwrap().len(), made);
     // Another start of the app.
     let sam = Device {
+        prekeys: Mutex::default(),
         transfers: Transfers::new(sam.app.store.clone(), sam.folder.to_str().unwrap()).unwrap(),
         app: App::new(11, sam.app.store.clone(), sam.app.secrets.clone()),
         folder: sam.folder.clone(),

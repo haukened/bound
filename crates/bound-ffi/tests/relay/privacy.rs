@@ -1,7 +1,7 @@
 //! What a relay must not know of files between own devices.
 use bound_client::{FileKey, PrekeySecret, open_manifest, unwrap_key, wrapped_for};
 use bound_domain::{DeviceId, PublicKey, TransferId};
-use bound_wire::{decode_offer, encode_preamble, write_header};
+use bound_wire::{decode_offer, decode_offer_for_any, encode_preamble, write_header};
 
 use super::{common::privacy::*, *};
 
@@ -11,7 +11,8 @@ const MEDIA_TYPE: &str = "video/x-tangerine";
 const PUSH_TOKEN: &[u8] = b"a token that Apple gave the Mac.";
 const THUMBNAIL: &[u8] = b"\xff\xd8 a small tangerine picture \xff\xd9";
 
-fn send(outbox: &Outbox, phone: &App, mac: &App) -> Vec<u8> {
+/// Without a device, the file is for any of them.
+fn send(outbox: &Outbox, phone: &App, mac: Option<&App>) -> Vec<u8> {
     let path = outbox.folder.join(NAME);
     std::fs::write(&path, CONTENT.repeat(4000)).unwrap();
     let file = FileToSend {
@@ -21,15 +22,22 @@ fn send(outbox: &Outbox, phone: &App, mac: &App) -> Vec<u8> {
         thumbnail: Some(THUMBNAIL.into()),
         expires_at: http::now() + 3600,
     };
-    let device = mac.identity().devices().remove(0).id;
-    outbox.transfers.send(&phone.identity(), device, file, http::now(), Arc::new(TestSigner(1)), Arc::new(Quiet)).unwrap().id
+    let (identity, signer, quiet) = (phone.identity(), Arc::new(TestSigner(1)), Arc::new(Quiet));
+    let sent = match mac.map(|mac| mac.identity().devices().remove(0).id) {
+        Some(device) => outbox.transfers.send(&identity, device, file, http::now(), signer, quiet),
+        None => outbox.transfers.send_to_any(&identity, file, http::now(), signer, quiet),
+    };
+    sent.unwrap().id
 }
 
 /// Opens a waiting transfer as the Mac would, from what the relay has. Returns the keys that this
 /// takes, and the hash of the file.
 fn keys_of(relay: &TestRelay, mac: &Mac, transfer: &[u8]) -> Vec<(String, Vec<u8>)> {
     let id = TransferId(transfer.try_into().unwrap());
-    let offers = files(&relay.folder.join("transfers")).into_iter().filter_map(|path| decode_offer(&std::fs::read(path).unwrap()).ok());
+    let offers = files(&relay.folder.join("transfers")).into_iter().filter_map(|path| {
+        let bytes = std::fs::read(path).unwrap();
+        decode_offer(&bytes).or_else(|_| decode_offer_for_any(&bytes)).ok()
+    });
     let offer = offers.into_iter().find(|offer| offer.preamble.transfer == id).unwrap();
     let me = PublicKey::from_uncompressed(&keys(4).signing.try_into().unwrap()).unwrap();
     let (prekey, sealed) = wrapped_for(&offer, DeviceId::of(&me)).unwrap();
@@ -51,7 +59,7 @@ fn keys_of(relay: &TestRelay, mac: &Mac, transfer: &[u8]) -> Vec<(String, Vec<u8
     vec![("file key".into(), file_key.into()), ("prekey".into(), opened.prekey), ("file's hash".into(), manifest.hash.into())]
 }
 
-/// Runs in the other process: one file that's delivered, and one that's declined.
+/// Runs in the other process: one file that's delivered, and one for any device that's declined.
 #[test]
 fn transfers_to_search_for() {
     let Some(folder) = folder() else { return };
@@ -75,7 +83,7 @@ fn transfers_to_search_for() {
     let [RelayStep::Ask { request }] = steps.as_slice() else { panic!() };
     assert_eq!(relay.ask(request).0, 204);
 
-    let delivered = send(&outbox, &phone, &mac.app);
+    let delivered = send(&outbox, &phone, Some(&mac.app));
     visit();
     relay.copy_pushes(1, &folder);
     secrets.extend(keys_of(&relay, &mac, &delivered));
@@ -84,7 +92,7 @@ fn transfers_to_search_for() {
     visit();
 
     mac.saves_automatically = false;
-    let declined = send(&outbox, &phone, &mac.app);
+    let declined = send(&outbox, &phone, None);
     visit();
     relay.copy_pushes(2, &folder);
     secrets.extend(keys_of(&relay, &mac, &declined));

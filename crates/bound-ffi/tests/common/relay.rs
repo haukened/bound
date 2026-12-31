@@ -13,7 +13,7 @@ use axum::{
 use bound_ffi::*;
 use bound_relay::{apns::Apple, config::Config, http, parts::DiskParts, store::SqliteStore};
 use bound_relay_core::{RelayStore as _, hash_invite};
-use bound_wire::{Invite, decode_people_inbox, encode_inbox, write_relay_code};
+use bound_wire::{Invite, decode_any_inbox, encode_inbox, encode_people_inbox, write_relay_code};
 use tokio::runtime::Runtime;
 use tower::ServiceExt as _;
 
@@ -30,6 +30,8 @@ pub struct TestRelay {
     pub address: String,
     /// It's from before there were people.
     pub is_old: bool,
+    /// It's from before there were files for any of the owner's devices.
+    pub is_before_any: bool,
     pub folder: PathBuf,
     /// Whom it was asked by, for what, and the status, in that order.
     pub asked: RefCell<Vec<(String, u16)>>,
@@ -84,7 +86,7 @@ impl TestRelay {
             runtime.spawn(app.clone().send_pushes(apple.unwrap()));
         }
         let (inside, router) = (http::internal(app.clone()), http::public(app));
-        Self { router, inside, runtime, folder, address, is_old: false, asked: RefCell::default(), other: None, apple }
+        Self { router, inside, runtime, folder, address, is_old: false, is_before_any: false, asked: RefCell::default(), other: None, apple }
     }
     /// The relay of another version, with its data in this folder.
     pub fn of_another_version(folder: PathBuf, address: &str, other: Other) -> Self {
@@ -96,6 +98,7 @@ impl TestRelay {
             folder,
             address: address.into(),
             is_old: false,
+            is_before_any: false,
             asked: RefCell::default(),
             other: Some(other),
             apple: None,
@@ -159,9 +162,13 @@ impl TestRelay {
         if self.is_old {
             if path.starts_with("/v1/people") || path.starts_with("/v1/drops") {
                 (status, body) = (404, vec![]);
-            } else if let Ok((inbox, _)) = decode_people_inbox(&body) {
+            } else if let Ok((inbox, ..)) = decode_any_inbox(&body) {
                 body = encode_inbox(&inbox);
             }
+        } else if self.is_before_any
+            && let Ok((inbox, people, _)) = decode_any_inbox(&body)
+        {
+            body = encode_people_inbox(&inbox, &people);
         }
         self.asked.borrow_mut().push((format!("{} {} {path}", request.header, request.method), status));
         (status, body)

@@ -134,6 +134,9 @@ pub enum NearbyStep {
         /// The person's ID.
         person: Vec<u8>,
     },
+    /// The same for a file to any of the owner's devices, with the owner's relay: call `update_transfers` on
+    /// the connection there, or make one. Go on calling `tick`.
+    AskOwnRelay,
     /// Once the network has taken everything before this, call `send_more`.
     SendMore,
     /// More of a file has gone or arrived.
@@ -346,6 +349,14 @@ impl NearbyConnection {
         running.session.is_ready() && !running.session.is_with_person() && !running.session.shares_people()
     }
 
+    /// Whether the other device is the owner's and its version of Bound doesn't know files for any device. It's
+    /// known from `Ready` on: "Update Bound on My Mac to get files for any of your devices". It gets them
+    /// after its update, if they still wait.
+    pub fn is_other_too_old_for_any(&self) -> bool {
+        let running = self.lock();
+        running.session.is_ready() && !running.session.is_with_person() && !running.session.knows_any()
+    }
+
     /// Says and asks for whatever is new in the list of transfers. Call on `Ready`, and after the
     /// owner did something. A connection that isn't ready does nothing.
     pub fn update_transfers(&self) -> Result<Vec<NearbyStep>, BoundError> {
@@ -369,7 +380,7 @@ impl NearbyConnection {
     /// The answer to `OpenFileKey`: what the agreement key found inside, and the 32 bytes of the
     /// prekey. If there's no such prekey, or the agreement key refused, `opened` is `None`, and the
     /// sender learns that the file can't be opened. With `save_automatically`, a new file is
-    /// accepted without asking, unless it's from a person.
+    /// accepted without asking, unless it's from a person or for any device.
     pub fn file_key_opened(&self, transfer: Vec<u8>, opened: Option<OpenedFileKey>, save_automatically: bool) -> Result<Vec<NearbyStep>, BoundError> {
         let id = TransferId(transfer.try_into().map_err(|_| BoundError::Invalid)?);
         let running = &mut *self.lock();

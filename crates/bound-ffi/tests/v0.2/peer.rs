@@ -41,6 +41,7 @@ pub struct Owned {
     pub transfers: Arc<Transfers>,
     folder: PathBuf,
     prekeys: Vec<NewPrekeySecrets>,
+    saves_automatically: bool,
 }
 #[derive(Default)]
 pub struct Peer {
@@ -68,7 +69,7 @@ impl Peer {
                 let _ = std::fs::create_dir_all(PathBuf::from(folder).join("Inbox"));
                 let transfers = Transfers::new(store.clone(), folder).unwrap();
                 let app = App::new(first_key.parse().unwrap(), store, secrets.iter().map(|secret| unhex(secret)).collect());
-                self.owned = Some(Owned { app, transfers, folder: folder.into(), prekeys: vec![] });
+                self.owned = Some(Owned { app, transfers, folder: folder.into(), prekeys: vec![], saves_automatically: false });
             }
             ["start"] => {
                 let app = &mut self.owned().app;
@@ -142,13 +143,14 @@ impl Peer {
                 let steps = match what {
                     ["opened"] => near.opened(),
                     ["update"] => near.update_transfers().unwrap(),
+                    ["tick"] => near.tick(),
                     [bytes] => near.received(&unhex(bytes)),
                     _ => panic!("{line}"),
                 };
                 return self.go_on_near(&near, steps);
             }
 
-            ["send", name, bytes] => {
+            ["send", name, bytes] | ["any", name, bytes] => {
                 let owned = self.owned();
                 let identity = owned.app.identity();
                 let to = identity.devices().into_iter().find(|device| !device.is_this_device).unwrap().id;
@@ -162,8 +164,14 @@ impl Peer {
                     expires_at: http::now() + 1000,
                 };
                 let signer = Arc::new(TestSigner(owned.app.first_key));
-                owned.transfers.send(&identity, to, file, http::now(), signer, Arc::new(Patient)).unwrap();
+                if words[0] == "any" {
+                    version::send_to_any(&owned.transfers, &identity, file, http::now(), signer, Arc::new(Patient));
+                } else {
+                    owned.transfers.send(&identity, to, file, http::now(), signer, Arc::new(Patient)).unwrap();
+                }
             }
+            // From now on it saves by itself.
+            ["automatic"] => self.owned().saves_automatically = true,
             ["take"] => {
                 for file in self.list().into_iter().filter(|file| !file.is_sending && file.status == TransferStatus::Waiting) {
                     self.owned().transfers.accept(file.id).unwrap();
@@ -272,7 +280,7 @@ impl Peer {
     fn go_on_near(&mut self, near: &NearbyConnection, steps: Vec<NearbyStep>) -> Vec<String> {
         let (mut steps, mut lines) = (VecDeque::from(steps), vec![]);
         while let Some(step) = steps.pop_front() {
-            let Owned { app, folder, prekeys, .. } = self.owned();
+            let Owned { app, folder, prekeys, saves_automatically, .. } = self.owned();
             steps.extend(match step {
                 NearbyStep::Send { bytes } => {
                     lines.push(format!("send {}", hex(&bytes)));
@@ -296,7 +304,7 @@ impl Peer {
                     vec![]
                 }
                 NearbyStep::OpenFileKey { key } => {
-                    near.file_key_opened(key.transfer.clone(), open_file_key(app.first_key, prekeys, &key), false).unwrap()
+                    near.file_key_opened(key.transfer.clone(), open_file_key(app.first_key, prekeys, &key), *saves_automatically).unwrap()
                 }
                 NearbyStep::SendMore => near.send_more(),
                 NearbyStep::PlaceFile { path, name, .. } => {
@@ -315,7 +323,7 @@ impl Peer {
     fn go_on_visiting(&mut self, connection: &RelayConnection, steps: Vec<RelayStep>) -> Vec<String> {
         let (mut steps, mut lines) = (VecDeque::from(steps), vec![]);
         while let Some(step) = steps.pop_front() {
-            let Owned { app, folder, prekeys, .. } = self.owned();
+            let Owned { app, folder, prekeys, saves_automatically, .. } = self.owned();
             steps.extend(match step {
                 RelayStep::Ask { request } => {
                     if request.waits == 0 {
@@ -349,7 +357,7 @@ impl Peer {
                 }
                 RelayStep::OpenFileKey { key } => {
                     let opened = open_file_key(app.first_key, prekeys, &key);
-                    connection.file_key_opened(key.transfer, opened, false).unwrap()
+                    connection.file_key_opened(key.transfer, opened, *saves_automatically).unwrap()
                 }
                 RelayStep::PlaceFile { path, name, .. } => {
                     place_file(&path, folder.join("Inbox").to_str().unwrap(), &name).unwrap();

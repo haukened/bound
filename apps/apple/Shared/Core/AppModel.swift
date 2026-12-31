@@ -107,6 +107,7 @@ final class AppModel {
             model?.peopleRelays.updateTransfers()
         }
         nearby.askTheirRelay = { model?.peopleRelays.hurry($0) }
+        nearby.askOwnRelay = { model?.relay.updateTransfers() }
         peopleRelays.tooLate = { files.problem = Problem(title: "Not cancelled, already received", detail: nil) }
         #if os(iOS)
         SystemUploads.shared.moved = { files.noteLeft($2, of: $0, isSending: $1) }
@@ -138,6 +139,8 @@ final class AppModel {
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
         // Only other people's relays say so.
         case (.gone, _): return .gone
+        // Only for a file to any device, which nothing here sends yet.
+        case (.tooOld, _): return away
         case (nil, .online), (nil, .connecting):
             #if os(iOS)
             if relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
@@ -158,7 +161,7 @@ final class AppModel {
         case .full: return .relayFull
         case .tooLarge: return .tooLarge(limit: nil)
         case .gone: return .gone
-        case nil: break
+        case .tooOld, nil: break
         }
         // Some of it may be at the relay that they used before, and stays there.
         let isSomewhere = file.isSending && file.relayCopy == .something

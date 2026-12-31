@@ -1,4 +1,4 @@
-//! Which device of a person gets a file that all of them were offered.
+//! Which device gets a file that several were offered: those of a person, or the owner's.
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -46,8 +46,14 @@ impl Given {
         self.holders.contains_key(&id)
     }
 
-    /// The person's relay says that one of their devices is getting the file there. Whoever that is, it
-    /// isn't given to anybody for a while.
+    /// Which device has the file, if it's known.
+    pub fn holder(&mut self, id: TransferId, now: Instant) -> Option<DeviceId> {
+        self.let_go(now);
+        self.holders.get(&id).filter(|holder| holder.connection != u64::MAX).map(|holder| holder.device)
+    }
+
+    /// The relay says that a device is getting the file there. Whoever that is, it isn't given to anybody
+    /// for a while.
     pub fn hold(&mut self, id: TransferId, now: Instant) {
         self.holders.insert(id, Holder { device: DeviceId([0; 32]), connection: u64::MAX, lost: Some(now) });
         self.changes += 1;
@@ -90,6 +96,7 @@ mod tests {
         let mut given = Given::default();
         assert!(given.give(id, phone, 1, at(0)));
         assert!(!given.give(id, mac, 2, at(500)), "however long it takes");
+        assert_eq!(given.holder(id, at(500)), Some(phone));
         assert!(given.give(id, phone, 3, at(500)), "over another connection");
 
         given.lost(1, at(500));
@@ -104,6 +111,7 @@ mod tests {
         given.release(id);
         assert!(!given.is_given(id, at(571)));
         given.hold(id, at(571));
+        assert_eq!(given.holder(id, at(571)), None, "nobody said who");
         assert!(!given.give(id, phone, 4, at(630)));
         assert!(given.give(id, phone, 4, at(631)));
     }

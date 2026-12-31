@@ -1,5 +1,4 @@
-//! This version and a released one, together. `v0.2/run.sh` builds that and runs these: all of them with v0.2,
-//! and with v0.3 those about typed codes.
+//! This version and the released v0.2 and v0.3, together. `v0.2/run.sh` builds those and runs these.
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -161,6 +160,10 @@ fn ask(relay: &mut Side, line: &str) -> (String, String) {
 }
 /// Returns what the app was told.
 fn visit_relay(device: &mut Side, relay: &mut Side) -> Vec<String> {
+    visit_and_note(device, relay, &mut vec![])
+}
+/// The same, and notes every request with the status of its answer.
+fn visit_and_note(device: &mut Side, relay: &mut Side, asked: &mut Vec<(String, u16)>) -> Vec<String> {
     let (mut lines, mut told) = (device.act("visit"), vec![]);
     while !lines.is_empty() {
         let line = lines.remove(0);
@@ -169,6 +172,7 @@ fn visit_relay(device: &mut Side, relay: &mut Side) -> Vec<String> {
             continue;
         }
         let (number, answer) = ask(relay, &line);
+        asked.push((line.split(' ').take(4).collect::<Vec<_>>().join(" "), answer.split(' ').next().unwrap().parse().unwrap()));
         let what = if line.starts_with("get") { "arrived" } else { "answer" };
         lines.extend(device.act(&format!("{what} {number} {answer}")));
     }
@@ -224,7 +228,9 @@ fn own_devices_of_both_versions_work_together() {
         assert_eq!(phone.say("version"), mac.say("version"));
         for side in [&phone, &mac] {
             let Side::New(new) = side else { continue };
-            assert!(new.near.as_ref().unwrap().is_other_too_old_for_people());
+            let near = new.near.as_ref().unwrap();
+            assert_eq!(near.is_other_too_old_for_people(), std::env::var_os("BOUND_OLD_KNOWS_PEOPLE").is_none());
+            assert!(near.is_other_too_old_for_any());
         }
 
         let mut relay = Side::relay(at_relay, &folder.0.join("relay"));
@@ -249,7 +255,7 @@ fn own_devices_of_both_versions_work_together() {
 /// A folder is a ZIP there, near and through both relays.
 #[test]
 #[ignore = "needs v0.2: run tests/v0.2/run.sh"]
-fn v02_gets_a_folder_as_a_zip() {
+fn own_folders_reach_an_older_one_as_a_zip() {
     for at_relay in [New, Old] {
         let folder = Folder::new(&format!("folder-{at_relay:?}"));
         let (mut phone, mut mac) = (Side::device(New, &folder.0, 1, &[]), Side::device(Old, &folder.0, 4, &[]));
@@ -430,7 +436,7 @@ fn files_from_people_skip_an_own_device_with_v02() {
 /// Everything waits somewhere when the owner updates: at the relay, on the device it's for, and where it's from.
 #[test]
 #[ignore = "needs v0.2: run tests/v0.2/run.sh"]
-fn the_data_of_v02_is_all_there_after_the_update() {
+fn own_files_are_all_there_after_the_update() {
     let folder = Folder::new("update");
     let place = folder.0.join("relay");
     let (mut phone, mut mac) = (Side::device(Old, &folder.0, 1, &[]), Side::device(Old, &folder.0, 4, &[]));
@@ -636,4 +642,79 @@ fn typed_again_the_code_tries_the_other_device_first() {
     typing.assert_added();
     assert_eq!(typing.shares[0][0], typing.shares[0][1]);
     assert_eq!(typing.shares[1].len(), 1);
+}
+
+/// The phone and the tablet are new, and the Mac isn't. All save by themselves what's for them alone.
+#[test]
+#[ignore = "needs v0.2: run tests/v0.2/run.sh"]
+fn own_files_for_any_device_skip_an_older_one() {
+    for at_relay in [New, Old] {
+        let folder = Folder::new(&format!("any-{at_relay:?}"));
+        let device = |version, first_key| Side::device(version, &folder.0, first_key, &[]);
+        let (mut phone, mut mac, mut tablet) = (device(New, 1), device(Old, 4), device(New, 7));
+        phone.act("start");
+        for other in [&mut mac, &mut tablet] {
+            pair(&mut phone, other);
+            other.act("automatic");
+        }
+        let mut relay = Side::relay(at_relay, &folder.0.join("relay"));
+        start_using(&mut relay, &mut phone);
+        visit_relay(&mut phone, &mut relay);
+        for other in [&mut mac, &mut tablet] {
+            // Changes come first, then prekeys.
+            for _ in 0..2 {
+                let name = other.say("advertise");
+                phone.act(&format!("connect {name}"));
+                other.act("accept");
+                Near([&mut phone, other]).go_on("opened");
+            }
+            assert_eq!(visit_relay(other, &mut relay), ["told Connected"]);
+        }
+
+        phone.act("any One 5");
+        let mut asked = vec![];
+        assert_eq!(visit_and_note(&mut phone, &mut relay, &mut asked), ["told Connected"]);
+        assert!(asked.iter().all(|(_, status)| *status < 300), "nothing is refused: {asked:?}");
+        let is_there = at_relay == New;
+        assert_eq!(asked.iter().any(|(what, _)| what.contains("/v1/transfers")), is_there, "{asked:?}");
+        assert_eq!(phone.act("files"), [format!("One Waiting {}", if is_there { "Everything" } else { "Nothing" })]);
+
+        // The Mac hears nothing of it, wherever it asks, and all else goes on.
+        assert_eq!(visit_relay(&mut mac, &mut relay), ["told Connected"]);
+        let mut near = Near::new(&mut phone, &mut mac);
+        near.go_on("update");
+        phone.act("renew");
+        Near::new(&mut phone, &mut mac);
+        assert_eq!(phone.say("version"), mac.say("version"));
+        assert_eq!((mac.act("files"), mac.act("inbox")), (vec![], vec![]));
+
+        // The tablet asks.
+        if is_there {
+            visit_relay(&mut tablet, &mut relay);
+        } else {
+            Near::new(&mut phone, &mut tablet);
+            Near::new(&mut phone, &mut tablet);
+        }
+        assert_eq!((tablet.status("One"), tablet.act("inbox")), ("Waiting".into(), vec![]));
+
+        // So does the Mac after its update.
+        let (secrets, prekeys) = (mac.act("secrets"), mac.act("prekeys"));
+        drop(mac);
+        let mut mac = Side::device(New, &folder.0, 4, &secrets);
+        for prekey in prekeys {
+            mac.act(&format!("prekeys {prekey}"));
+        }
+        mac.act("automatic");
+        let mut near = Near::new(&mut phone, &mut mac);
+        assert_eq!((near.0[1].status("One"), near.0[1].act("inbox")), ("Waiting".into(), vec![]));
+        near.0[1].act("take");
+        near.go_on("update");
+        if is_there {
+            // The relay is asked first.
+            visit_relay(near.0[0], &mut relay);
+            near.go_on("tick");
+        }
+        assert_eq!(near.0[1].act("inbox"), ["One 5"]);
+        assert_eq!(phone.status("One"), "Delivered");
+    }
 }

@@ -62,6 +62,10 @@ pub(crate) struct Files {
     over: Option<u64>,
     /// Prekeys to publish once they're saved.
     new_prekeys: Vec<NewPrekeys>,
+    /// Whether the owner's relay takes files for any device. `None` until it has answered this process.
+    pub knows_any: Option<bool>,
+    /// Files that somebody had before they were cancelled, as the app knows.
+    too_late: BTreeSet<TransferId>,
 }
 
 impl Files {
@@ -88,6 +92,8 @@ impl Files {
             given_up: BTreeSet::new(),
             over: None,
             new_prekeys: Vec::new(),
+            knows_any: None,
+            too_late: BTreeSet::new(),
         }
     }
 
@@ -102,15 +108,15 @@ impl Files {
         self.given_up.clear();
     }
 
-    /// Doesn't try a file for a person any more until something changes. Tells the app once.
+    /// Doesn't try a file that several devices can take any more until something changes. Tells the app once.
     pub fn refuse(&mut self, id: TransferId, refusal: RelayRefusal) -> Option<RelayStep> {
         self.transfers.visits().note_refusal(id, Some(refusal));
         self.given_up.insert(id).then(|| RelayStep::NotTaken { transfer: id.0.into(), refusal })
     }
 
     /// Doesn't try a file any more until something changes.
-    fn give_up(&mut self, id: TransferId, refusal: Option<RelayRefusal>, is_for_person: bool) -> Vec<RelayStep> {
-        if let Some(refusal) = refusal.filter(|_| is_for_person) {
+    fn give_up(&mut self, id: TransferId, refusal: Option<RelayRefusal>, has_several: bool) -> Vec<RelayStep> {
+        if let Some(refusal) = refusal.filter(|_| has_several) {
             return self.refuse(id, refusal).into_iter().collect();
         }
         self.given_up.insert(id);
@@ -121,21 +127,28 @@ impl Files {
         self.transfers.store.lock().note_at_relay(Direction::Sending, id, at_relay).map_err(stored)
     }
 
-    /// Whether a file still waits, and isn't going directly to one of a person's devices.
+    /// Whether a file still waits, and isn't going directly to one of several devices.
     fn is_waiting(&self, transfer: &Transfer) -> bool {
-        let is_given = || transfer.other.person().is_some() && self.transfers.given().is_given(transfer.id, Instant::now());
+        let is_given = || transfer.other.has_several() && self.transfers.given().is_given(transfer.id, Instant::now());
         transfer.direction == Direction::Sending && transfer.state == TransferState::Waiting && !is_given()
     }
 
     /// From when on the relay should have more of this file, as far as the owner's rules go. `is_ready` is
     /// whether another person's relay may get files.
     fn wants_relay(&self, transfer: &Transfer, log: &IdentityLog, me: DeviceId, is_ready: bool, now: u64) -> Option<u64> {
-        let (other, is_allowed) = match transfer.other {
-            Other::Device(other) => (other.0, may_use_relay(log, me, other)),
-            Other::Any { .. } => return None,
-            Other::Person { person, .. } => (person.0, is_ready && bound_client::may_send(log, me)),
+        let nearby = self.nearby.as_ref()?;
+        let (is_near, is_allowed) = match transfer.other {
+            Other::Device(other) => (nearby.contains(&other.0), may_use_relay(log, me, other)),
+            // An older relay would refuse it.
+            Other::Any { .. } => {
+                let mut others = bound_client::any_receivers(log, me);
+                let is_near = others.any(|other| nearby.contains(&other.0));
+                let has_use = bound_client::any_receivers(log, me).any(|other| may_use_relay(log, me, other));
+                (is_near, self.knows_any == Some(true) && has_use)
+            }
+            Other::Person { person, .. } => (nearby.contains(&person.0), is_ready && bound_client::may_send(log, me)),
         };
-        let head_start = if self.nearby.as_ref()?.contains(&other) { HEAD_START_SECONDS } else { 0 };
+        let head_start = if is_near { HEAD_START_SECONDS } else { 0 };
         let may_go = is_allowed && self.is_waiting(transfer) && !bound_client::has_expired(transfer.expires_at, now);
         may_go.then(|| transfer.created_at.saturating_add(head_start))
     }
@@ -214,6 +227,13 @@ impl Running {
         if !self.is_connected {
             return Ok(steps);
         }
+        if self.files.knows_any == Some(false) {
+            for transfer in all.iter().filter(|transfer| transfer.other.is_any() && transfer.at_relay == AtRelay::Nothing) {
+                if self.files.is_waiting(transfer) && !self.files.given_up.contains(&transfer.id) {
+                    steps.extend(self.files.refuse(transfer.id, RelayRefusal::TooOld));
+                }
+            }
+        }
         if let Some((number, id, _)) = self.files.uploading
             && !all.iter().any(|transfer| transfer.id == id && self.files.is_waiting(transfer))
         {
@@ -230,7 +250,7 @@ impl Running {
                 continue;
             }
             // Somebody waits to get it directly.
-            if self.files.transfers.visits().is_asked(id) && self.is_visiting() {
+            if self.files.transfers.visits().is_asked(id) {
                 self.files.asked_about.remove(&id);
             }
             match transfer.state {
@@ -305,8 +325,8 @@ impl Running {
             let to = DropAt { relay: Some(visit.place.relay.clone()), seed: visit.place.seed.clone() };
             let sent_to = keeper.seal_sent_to(transfer.id, &to, &mut rng()).map_err(stored)?;
             self.files.transfers.store.lock().note_sent_to(transfer.id, &sent_to).map_err(stored)?;
-            self.files.transfers.visits().note_refusal(transfer.id, None);
         }
+        self.files.transfers.visits().note_refusal(transfer.id, None);
         self.files.note(transfer.id, AtRelay::Something)
     }
 
@@ -416,9 +436,8 @@ impl Running {
                 }
                 // The other device is getting it, or has it.
                 409 => {
-                    let visit = self.folk.as_mut().and_then(|folk| folk.visit.as_mut());
-                    let is_late =
-                        visit.is_some_and(|visit| visit.is_news(id)) && self.files.find(id)?.is_some_and(|t| t.state == TransferState::Cancelled);
+                    let is_shared = |transfer: Transfer| transfer.other.has_several() && transfer.state == TransferState::Cancelled;
+                    let is_late = self.files.find(id)?.is_some_and(is_shared) && self.files.too_late.insert(id);
                     let late = is_late.then(|| RelayStep::TooLate { transfer: id.0.into() });
                     return Ok(late.into_iter().chain([self.ask_status(id)]).collect());
                 }
@@ -436,6 +455,7 @@ impl Running {
     fn uploaded(&mut self, id: TransferId, part: u64, status: u16, body: &[u8]) -> Result<Vec<RelayStep>, RelayProblem> {
         self.files.uploading = None;
         let is_visiting = self.is_visiting();
+        let has_several = self.files.find(id)?.is_some_and(|transfer| transfer.other.has_several());
         match (status, body) {
             (201, _) => {
                 self.files.missing.remove(&id);
@@ -449,14 +469,14 @@ impl Running {
                     return Ok(Vec::new());
                 }
             }
-            (413, _) => return Ok(self.files.give_up(id, Some(RelayRefusal::TooLarge), is_visiting)),
-            (507, _) => return Ok(self.files.give_up(id, Some(RelayRefusal::Full), is_visiting)),
-            (403, _) => return Ok(self.files.give_up(id, is_visiting.then_some(RelayRefusal::Gone), is_visiting)),
+            (413, _) => return Ok(self.files.give_up(id, Some(RelayRefusal::TooLarge), has_several)),
+            (507, _) => return Ok(self.files.give_up(id, Some(RelayRefusal::Full), has_several)),
+            (403, _) => return Ok(self.files.give_up(id, is_visiting.then_some(RelayRefusal::Gone), has_several)),
             (400 | 409 | 410, _) => {
                 let tries = self.files.tries.entry(id).or_default();
                 *tries += 1;
                 if *tries >= MAX_TRIES {
-                    return Ok(self.files.give_up(id, None, is_visiting));
+                    return Ok(self.files.give_up(id, None, has_several));
                 }
             }
             _ => return Err(problem(status, body)),

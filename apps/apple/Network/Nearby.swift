@@ -82,6 +82,8 @@ final class Nearby {
     /// Somebody wants a file directly that may also be at their relay. It has 5 seconds to say whether
     /// another of their devices is getting it.
     @ObservationIgnored var askTheirRelay: (_ person: Data) -> Void = { _ in }
+    /// The same for a file for any of the owner's devices, and the owner's own relay.
+    @ObservationIgnored var askOwnRelay: () -> Void = {}
     /// The IDs of own devices with a version of Bound that doesn't know about people, as they were last met
     /// since the app started.
     private(set) var tooOldForPeople: Set<Data> = []
@@ -560,6 +562,7 @@ final class Nearby {
                 knows(.person(person), on: number)
                 add(on: number) { try session.connection.updateTransfers() }
             case .askTheirRelay(let person): askTheirRelay(person)
+            case .askOwnRelay: askOwnRelay()
             case .transfersChanged: moved(nil)
             case .openFileKey(let key):
                 add(on: number) { [storage] in try await storage.openFileKey(key, on: session.connection) }
