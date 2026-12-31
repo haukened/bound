@@ -7,14 +7,15 @@ use minicbor::Decoder;
 
 use crate::cbor::{Malformed, encode, exact, expect_array};
 
+const VERSION: u8 = 2;
+/// HPKE with MLKEM768-P256, HKDF-SHA256 and AES-256-GCM, then AES-256-GCM chunks.
+const SUITE: u8 = 2;
 /// Between devices of one owner.
-const VERSION: u8 = 1;
+const FOR_DEVICE: u8 = 0;
 /// From one person to another.
-const PERSON_VERSION: u8 = 2;
+const FOR_PERSON: u8 = 1;
 /// For any of the owner's devices.
-const ANY_VERSION: u8 = 3;
-/// HPKE with P-256, HKDF-SHA256 and AES-256-GCM, then AES-256-GCM chunks.
-const SUITE: u8 = 1;
+const FOR_ANY: u8 = 2;
 /// The recipient is one device. 1 is reserved for a key that all of a person's devices share.
 const TO_DEVICE: u8 = 0;
 
@@ -30,13 +31,13 @@ const PADDING: usize = 1024;
 
 /// Encodes what comes first in a transfer.
 pub fn encode_preamble(preamble: &Preamble) -> Vec<u8> {
-    let (version, sender) = match &preamble.sender {
-        Sender::Device(device) => (VERSION, &device.0),
-        Sender::Drop(drop) => (PERSON_VERSION, &drop.0),
-        Sender::ForAny(device) => (ANY_VERSION, &device.0),
+    let (kind, sender) = match &preamble.sender {
+        Sender::Device(device) => (FOR_DEVICE, &device.0),
+        Sender::Drop(drop) => (FOR_PERSON, &drop.0),
+        Sender::ForAny(device) => (FOR_ANY, &device.0),
     };
     encode(|e| {
-        e.array(9)?.u8(version)?.u8(SUITE)?.bytes(&preamble.transfer.0)?.bytes(sender)?;
+        e.array(10)?.u8(VERSION)?.u8(SUITE)?.u8(kind)?.bytes(&preamble.transfer.0)?.bytes(sender)?;
         e.bytes(&preamble.recipient.0)?.u64(preamble.expires_at)?.u64(preamble.payload_bytes)?;
         e.u32(preamble.manifest_bytes)?.u64(preamble.part_bytes.get())?.ok()
     })
@@ -44,26 +45,26 @@ pub fn encode_preamble(preamble: &Preamble) -> Vec<u8> {
 
 /// Decodes the preamble of a transfer from one of an owner's devices to another.
 pub fn decode_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
-    read_preamble(bytes, VERSION, |sender| Sender::Device(DeviceId(sender)))
+    read_preamble(bytes, FOR_DEVICE, |sender| Sender::Device(DeviceId(sender)))
 }
 
 /// Decodes the preamble of a transfer from another person.
 pub fn decode_person_preamble(bytes: &[u8]) -> Result<Preamble, Malformed> {
-    read_preamble(bytes, PERSON_VERSION, |sender| Sender::Drop(DropId(sender)))
+    read_preamble(bytes, FOR_PERSON, |sender| Sender::Drop(DropId(sender)))
 }
 
 /// Decodes the preamble of a transfer for any of the owner's devices.
 pub fn decode_preamble_for_any(bytes: &[u8]) -> Result<Preamble, Malformed> {
-    read_preamble(bytes, ANY_VERSION, |sender| Sender::ForAny(DeviceId(sender)))
+    read_preamble(bytes, FOR_ANY, |sender| Sender::ForAny(DeviceId(sender)))
 }
 
-fn read_preamble(bytes: &[u8], version: u8, sender: fn([u8; 32]) -> Sender) -> Result<Preamble, Malformed> {
+fn read_preamble(bytes: &[u8], kind: u8, sender: fn([u8; 32]) -> Sender) -> Result<Preamble, Malformed> {
     let d = &mut Decoder::new(bytes);
     let length = d.array()?;
-    if (d.u8()?, d.u8()?) != (version, SUITE) {
+    if (d.u8()?, d.u8()?) != (VERSION, SUITE) {
         return Err(Malformed::UnknownVersion);
     }
-    if length != Some(9) {
+    if length != Some(10) || d.u8()? != kind {
         return Err(Malformed::Invalid);
     }
     let preamble = Preamble {
@@ -168,13 +169,13 @@ fn read_manifest(d: &mut Decoder) -> Result<Manifest, Malformed> {
 /// How long a manifest is once it's signed and padded, given its encoded length.
 pub fn signed_manifest_bytes(encoded: usize) -> usize {
     // The length, the signature, the manifest.
-    (4 + 64 + encoded).next_multiple_of(PADDING)
+    (4 + Signature::BYTES + encoded).next_multiple_of(PADDING)
 }
 
 /// Joins an encoded manifest with its signature, and pads it.
 pub fn write_signed_manifest(encoded: &[u8], signature: &Signature) -> Result<Vec<u8>, Malformed> {
     let length = u32::try_from(encoded.len()).map_err(|_| Malformed::TooLarge)?;
-    let mut bytes = [length.to_be_bytes().as_slice(), &signature.0, encoded].concat();
+    let mut bytes = [length.to_be_bytes().as_slice(), signature.as_bytes(), encoded].concat();
     bytes.extend(vec![0; signed_manifest_bytes(encoded.len()) - bytes.len()]);
     Ok(bytes)
 }
@@ -182,11 +183,11 @@ pub fn write_signed_manifest(encoded: &[u8], signature: &Signature) -> Result<Ve
 /// Splits what [`write_signed_manifest`] made. The signature isn't checked yet.
 pub fn read_signed_manifest(bytes: &[u8]) -> Result<(&[u8], Signature), Malformed> {
     let (length, rest) = bytes.split_first_chunk::<4>().ok_or(Malformed::Invalid)?;
-    let (signature, rest) = rest.split_first_chunk::<64>().ok_or(Malformed::Invalid)?;
+    let (signature, rest) = rest.split_at_checked(Signature::BYTES).ok_or(Malformed::Invalid)?;
     let length = usize::try_from(u32::from_be_bytes(*length)).map_err(|_| Malformed::TooLarge)?;
     let (encoded, padding) = rest.split_at_checked(length).ok_or(Malformed::Invalid)?;
     if bytes.len() != signed_manifest_bytes(length) || padding.iter().any(|byte| *byte != 0) {
         return Err(Malformed::NotCanonical);
     }
-    Ok((encoded, Signature(*signature)))
+    Ok((encoded, Signature::new(signature).map_err(|_| Malformed::Invalid)?))
 }

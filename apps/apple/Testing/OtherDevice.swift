@@ -1,5 +1,5 @@
-import CryptoKit
 import Foundation
+import LocalAuthentication
 #if os(macOS)
 @testable import Bound
 #endif
@@ -22,8 +22,7 @@ final class OtherDevice {
     /// How many connections for adding there were.
     private(set) var connections = 0
 
-    private let keys: [P256.Signing.PrivateKey]
-    private let agreement = P256.KeyAgreement.PrivateKey()
+    private let keys: OwnKeys
     private let store: BoundStore
     private var identity: Identity? { didSet { storage.identity = identity } }
     private var secrets: [NewSecret] = []
@@ -32,7 +31,7 @@ final class OtherDevice {
     private var nearby: Nearby?
     private var relay: RelayLink?
     private var peopleRelays: PeopleRelays?
-    private lazy var storage = Storage(store: store, folder: folder, agreement: agreement)
+    private lazy var storage = Storage(store: store, folder: folder, keys: keys)
     private let folder: URL
     private var pairing: Pairing?
     private var link: (any PairingCarrier)?
@@ -42,12 +41,12 @@ final class OtherDevice {
     /// Not set up yet, unless `named` says what it's called on an identity of its own.
     init(setUpAs name: String? = nil, makePairingLink: @escaping PairingLink.Make = { PairingLink(handle: $0) }) throws {
         self.makePairingLink = makePairingLink
-        keys = [P256.Signing.PrivateKey(), P256.Signing.PrivateKey()]
+        keys = try OwnKeys.inSoftware()
         folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        store = try BoundStore.open(path: folder.appending(path: "bound.sqlite").path)
+        store = try BoundStore.open(path: folder.appending(path: "bound-2.sqlite").path)
         if let name {
-            let new = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000), change = new.change
+            let new = try newIdentity(keys: publicKeys, name: name, now: 1_800_000_000, signer: OwnSigner(keys)), change = new.change
             words = new.words.joined(separator: " ")
             secrets = [change.newSecret()!]
             identity = try change.finish(store: store, signature: sign(change.toSign()))
@@ -57,7 +56,7 @@ final class OtherDevice {
 
     /// Starts showing a typed code, and returns it.
     func showDigits(name: String = "My Mac") throws -> String {
-        let party = try identity.map { try PairingParty.existing(identity: $0) } ?? PairingParty.newDevice(keys: publicKeys, name: name)
+        let party = try identity.map { try PairingParty.existing(identity: $0) } ?? newDevice(named: name)
         let pairing = try Pairing.showDigits(party: party)
         try listen(for: pairing)
         return pairing.digits()!
@@ -69,7 +68,7 @@ final class OtherDevice {
         try call(themselves: name)
     }
 
-    func call(themselves name: String) throws { try identity!.setOwnName(store: store, signer: Signer(key: keys[0]), name: name) }
+    func call(themselves name: String) throws { try identity!.setOwnName(store: store, signer: OwnSigner(keys), name: name) }
 
     /// Shows a typed code for adding a person, and returns it. With `beginning`, the code begins with that.
     func showDigitsToPerson(beginning: String = "") throws -> String {
@@ -97,20 +96,20 @@ final class OtherDevice {
     func agree() { run(pairing!.accept(now: UInt64(Date.now.timeIntervalSince1970))) }
 
     /// What this device knows about people.
-    var people: People? { try? identity?.people(store: store, signer: Signer(key: keys[0])) }
+    var people: People? { try? identity?.people(store: store, signer: OwnSigner(keys)) }
     /// Renames somebody, or removes them.
     func rename(_ person: Data, to name: String) throws {
-        try identity!.renamePerson(store: store, signer: Signer(key: keys[0]), person: person, name: name)
+        try identity!.renamePerson(store: store, signer: OwnSigner(keys), person: person, name: name)
         tellOthers()
     }
     func remove(_ person: Data) throws {
-        try identity!.removePerson(store: store, signer: Signer(key: keys[0]), person: person)
+        try identity!.removePerson(store: store, signer: OwnSigner(keys), person: person)
         tellOthers()
     }
 
     private func tellOthers() {
         guard let identity else { return }
-        let signer = Signer(key: keys[0]), people = people
+        let signer = OwnSigner(keys), people = people
         nearby?.use(identity, signer: signer, transfers: storage.kept, people: isShown ? nearbyPeople : nil)
         relay?.use(identity, signer: signer)
         peopleRelays?.use(identity, signer: signer, people: Set(people?.people.map(\.id) ?? []))
@@ -129,14 +128,14 @@ final class OtherDevice {
 
     /// Whether people nearby can see this device.
     var isShown = true { didSet { tellOthers() } }
-    private var nearbyPeople: NearbyPeople? { try? identity?.nearbyPeople(store: store, signer: Signer(key: keys[0])) }
+    private var nearbyPeople: NearbyPeople? { try? identity?.nearbyPeople(store: store, signer: OwnSigner(keys)) }
     /// The IDs of people who can be reached directly now.
     var peopleNearby: Set<Data> { nearby?.people ?? [] }
     /// The ID of the owner, as people know them.
     var ownerID: Data { identity!.id() }
 
     /// Each attempt needs a new one.
-    private func person() throws -> PairingParty { try .person(identity: identity!, store: store, signer: Signer(key: keys[0])) }
+    private func person() throws -> PairingParty { try .person(identity: identity!, store: store, signer: OwnSigner(keys)) }
 
     private func listen(for pairing: Pairing) throws {
         let link = start(pairing)
@@ -164,7 +163,7 @@ final class OtherDevice {
 
     /// Adds another device of the same owner, without a network in between.
     func addDevice(_ other: OtherDevice, named name: String) async throws {
-        try await add(other.publicKeys, named: name, sign: other.sign) { pairing, new in
+        try await addDevice(other.newDevice(named: name), sign: other.sign) { pairing, new in
             other.secrets += new
             return try pairing.save(store: other.store)
         }
@@ -183,9 +182,9 @@ final class OtherDevice {
     }
 
     /// Adds a new device without a network in between. `sign` and `save` do that device's part.
-    func add(_ keys: DeviceKeys, named name: String, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
+    func addDevice(_ other: PairingParty, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
         let mine = try Pairing.showDigits(party: PairingParty.existing(identity: identity!))
-        try await connect(mine, with: Pairing.typed(party: PairingParty.newDevice(keys: keys, name: name), digits: mine.digits()!, before: nil), sign: sign, save: save)
+        try await connect(mine, with: Pairing.typed(party: other, digits: mine.digits()!, before: nil), sign: sign, save: save)
     }
 
     private func connect(_ mine: Pairing, with theirs: Pairing, sign: (Data) async throws -> Data, save: (Pairing, [NewSecret]) async throws -> [PairingStep]) async throws {
@@ -214,7 +213,7 @@ final class OtherDevice {
         let now = UInt64(Date.now.timeIntervalSince1970)
         let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: nil, expiresAt: now + 3600)
         let sent = try storage.kept.send(
-            identity: identity!, device: other.id, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
+            identity: identity!, device: other.id, file: toSend, now: now, signer: OwnSigner(keys), progress: Patient()
         )
         updateTransfers()
         return sent
@@ -224,7 +223,7 @@ final class OtherDevice {
     func sendToAny(_ file: URL, mediaType: String) throws -> TransferInfo {
         let now = UInt64(Date.now.timeIntervalSince1970)
         let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: nil, expiresAt: now + 3600)
-        let sent = try storage.kept.sendToAny(identity: identity!, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient())
+        let sent = try storage.kept.sendToAny(identity: identity!, file: toSend, now: now, signer: OwnSigner(keys), progress: Patient())
         updateTransfers()
         return sent
     }
@@ -234,7 +233,7 @@ final class OtherDevice {
         let now = UInt64(Date.now.timeIntervalSince1970)
         let sent = try storage.kept.sendFolder(
             identity: identity!, device: other.id, folder: .find(path: folder.path), expiresAt: now + 3600, now: now,
-            signer: Signer(key: keys[0]), progress: Patient()
+            signer: OwnSigner(keys), progress: Patient()
         )
         updateTransfers()
         return sent
@@ -245,7 +244,7 @@ final class OtherDevice {
         let now = UInt64(Date.now.timeIntervalSince1970)
         let toSend = FileToSend(path: file.path, name: file.lastPathComponent, mediaType: mediaType, thumbnail: thumbnail, expiresAt: now + 3600)
         let sent = try storage.kept.sendToPerson(
-            identity: identity!, person: person, file: toSend, now: now, signer: Signer(key: keys[0]), progress: Patient()
+            identity: identity!, person: person, file: toSend, now: now, signer: OwnSigner(keys), progress: Patient()
         )
         updateTransfers()
         return sent
@@ -274,7 +273,7 @@ final class OtherDevice {
     /// Has the owner's devices use a relay, from its code.
     func useRelay(_ text: String) async throws {
         let code = try RelayCode.read(text: text)
-        let answer = try await RelayWeb.shared.send(code.registration(identity: identity!, signer: Signer(key: keys[0])))
+        let answer = try await RelayWeb.shared.send(code.registration(identity: identity!, signer: OwnSigner(keys)))
         precondition(registrationProblem(status: answer.status, body: answer.body) == nil)
         let change = try code.useRelay(identity: identity!, now: UInt64(Date.now.timeIntervalSince1970))
         _ = try change.finish(store: store, signature: sign(change.toSign()))
@@ -296,7 +295,7 @@ final class OtherDevice {
         while true {
             let answer = try await RelayWeb.shared.send(recovery.request(now: UInt64(Date.now.timeIntervalSince1970)))
             guard let found = try recovery.answered(status: answer.status, body: answer.body) else { continue }
-            let new = try found.join(keys: publicKeys, name: name, now: UInt64(Date.now.timeIntervalSince1970))
+            let new = try found.join(keys: publicKeys, name: name, now: UInt64(Date.now.timeIntervalSince1970), signer: OwnSigner(keys))
             secrets += new.secrets
             _ = try new.change.finish(store: store, signature: sign(new.change.toSign()))
             return try load()
@@ -335,7 +334,7 @@ final class OtherDevice {
 
     /// Has the owner's relays delete the identity, and nothing else.
     func deleteAtRelays() async throws {
-        for deletion in identity!.deletions(signer: Signer(key: keys[0])) {
+        for deletion in identity!.deletions(signer: OwnSigner(keys)) {
             var step = deletion.start()
             while step != .gone {
                 switch step {
@@ -371,7 +370,7 @@ final class OtherDevice {
         updateTransfers()
     }
     func decline(_ file: TransferInfo) throws {
-        try storage.kept.decline(identity: identity!, signer: Signer(key: keys[0]), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
+        try storage.kept.decline(identity: identity!, signer: OwnSigner(keys), id: file.id, now: UInt64(Date.now.timeIntervalSince1970))
         updateTransfers()
     }
     func retry(_ file: TransferInfo) throws {
@@ -473,22 +472,13 @@ final class OtherDevice {
         return []
     }
 
-    private var publicKeys: DeviceKeys {
-        DeviceKeys(
-            signing: keys[0].publicKey.x963Representation,
-            agreement: agreement.publicKey.x963Representation,
-            admin: keys[1].publicKey.x963Representation,
-            inHardware: false
-        )
+    private func newDevice(named name: String) throws -> PairingParty {
+        try .newDevice(keys: publicKeys, name: name, signer: OwnSigner(keys))
     }
 
-    private func sign(_ bytes: Data) throws -> Data { try keys[1].signature(for: bytes).rawRepresentation }
-}
+    private var publicKeys: DeviceKeys { try! keys.publicKeys() }
 
-private final class Signer: DeviceSigner {
-    let key: P256.Signing.PrivateKey
-    init(key: P256.Signing.PrivateKey) { self.key = key }
-    func sign(message: Data) -> Data? { try? key.signature(for: message).rawRepresentation }
+    private func sign(_ bytes: Data) throws -> Data { try keys.signChange(bytes, confirmed: LAContext()) }
 }
 
 private final class Patient: SealingProgress {
@@ -504,13 +494,13 @@ private final class Storage: NearbyStorage, RelayStorage {
     let kept: Transfers
     let inbox: URL
     var savesAutomatically = false
-    private let agreement: P256.KeyAgreement.PrivateKey
+    private let keys: OwnKeys
     private var prekeys: [Data] = []
     /// Those that came when others were removed.
     private(set) var secrets: [NewSecret] = []
 
-    init(store: BoundStore, folder: URL, agreement: P256.KeyAgreement.PrivateKey) {
-        (self.store, self.agreement) = (store, agreement)
+    init(store: BoundStore, folder: URL, keys: OwnKeys) {
+        (self.store, self.keys) = (store, keys)
         kept = try! Transfers(store: store, folder: folder.path)
         inbox = folder.appending(path: "Inbox")
         try! FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
@@ -523,10 +513,7 @@ private final class Storage: NearbyStorage, RelayStorage {
         try connection.fileKeyOpened(transfer: key.transfer, opened: open(key), saveAutomatically: savesAutomatically)
     }
     private func open(_ key: SealedFileKey) throws -> OpenedFileKey {
-        var recipient = try HPKE.Recipient(
-            privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/transfer/device".utf8), encapsulatedKey: key.encapsulatedKey
-        )
-        let inner = try recipient.open(key.ciphertext, authenticating: key.context)
+        let inner = try keys.open(key)
         // The core has the prekeys for people.
         if key.isFromPerson { return OpenedFileKey(inner: inner, prekey: Data()) }
         let found = prekeys.lazy.compactMap { batch in findPrekey(keys: batch, prekey: key.prekey).map { (batch, Int($0) * 32) } }.first
@@ -534,21 +521,10 @@ private final class Storage: NearbyStorage, RelayStorage {
         return OpenedFileKey(inner: inner, prekey: Data(batch[start..<start + 32]))
     }
     func openNoteKey(_ keys: [SealedNoteKey], context: Data, on connection: RelayConnection) -> [RelayStep] {
-        let opened = keys.lazy.compactMap { [agreement] key -> Data? in
-            var recipient = try? HPKE.Recipient(
-                privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/person/note".utf8), encapsulatedKey: key.encapsulatedKey
-            )
-            return try? recipient?.open(key.ciphertext, authenticating: context)
-        }.first
-        return connection.noteKeyOpened(key: opened)
+        connection.noteKeyOpened(key: try? self.keys.open(keys, context: context))
     }
     func open(_ sealed: [SealedOwnerSecret]) throws {
-        for secret in sealed {
-            var recipient = try HPKE.Recipient(
-                privateKey: agreement, ciphersuite: .P256_SHA256_AES_GCM_256, info: Data("bound/v1/owner-secrets".utf8), encapsulatedKey: secret.encapsulatedKey
-            )
-            secrets.append(NewSecret(number: secret.number, bytes: try recipient.open(secret.ciphertext)))
-        }
+        secrets += try sealed.compactMap { try keys.open($0) }
     }
     func place(_ file: ArrivedFile, on connection: NearbyConnection) throws -> [NearbyStep] {
         try connection.placed(result: place(file))

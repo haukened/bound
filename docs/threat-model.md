@@ -39,14 +39,15 @@ Status: draft, not independently reviewed
 | Somebody else deletes the identity at a relay | Only the admin key can sign it, for one relay and once, and only on a device without limits | E14-08 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
 | Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys; keys from before a removal count for 90 days | E3-01 |
-| Somebody between two devices on a local network | From v0.3, everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
+| Somebody between two devices on a local network | Everything after the proof is encrypted with a key from the same secret, so passing the proof on gives nothing | E15-01 |
+| Recording today, and breaking P-256 later | File keys, owner secrets, notes and direct connections need ML-KEM-768 broken too. Codes agree on a second secret with ML-KEM before anything is said | |
+| Pushing a device back to weaker keys | There's one set of algorithms for each version, and nothing of version 1 is read | |
 | Restricted device lifting its own limits | Restricted devices can't sign device or policy changes | E8-02 |
 | Replay or duplicate delivery | Transfer IDs remembered by the receiver | E4-06 |
 | Harmful filename or content | Safe names without invisible characters, verification, quarantine mark, never auto-open | E5-04, E5-05 |
 | Folder that writes outside its place, or fills the device | Only one form is read, and everything is checked before anything is written: names, levels, the number of items and where each link leads. It's unpacked in a private folder that nothing else uses, links last, and moved in one step. A refused one leaves nothing | E22-01, E22-04 |
 | Programs in a folder | They're kept as they are, with the quarantine mark on a Mac. Bound never runs one | E22-05 |
 | Folder from a person | It's an ordinary file and never unpacked | E22-04 |
-| Older device saves a file for any device unasked | It isn't offered such a file, isn't told of it by the relay and couldn't read it | E23-02, E23-03, E23-04 |
 | Policy bypass by changing route | Policy checked on both ends and before each route | E8-03 |
 | Plaintext left on the phone | Immediate encryption, prompt deletion, no backup | E2-04 |
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
@@ -61,7 +62,7 @@ Status: draft, not independently reviewed
 
 ### People (v0.3)
 
-> **Experimental.** Nobody outside the project has checked the cryptography for sending to other people, so a mistake in it could break any control below. The project's [own check](checks/v0.3-cryptography.md) isn't an independent review. This part changes nothing for v0.1 and v0.2.
+> **Experimental.** Nobody outside the project has checked the cryptography for sending to other people, so a mistake in it could break any control below. The project's own checks of [v0.3](checks/v0.3-cryptography.md) and [v0.5](checks/v0.5-cryptography.md) aren't an independent review. This part changes nothing for v0.1 and v0.2.
 
 | Threat | Control | Stories |
 |---|---|---|
@@ -101,7 +102,6 @@ What stays possible, and joins the known limits if this is approved:
 - That thief can also delete the identity at the relay, and the recovery key doesn't bring it back there. The owner's other devices keep theirs, and can use the relay again with a new code. An owner with no other device has lost it.
 - A relay can say that it deleted an identity and keep it. It never had anything that opens files.
 - If the recovery key was replaced in one version of a conflict, a relay that has the other version can't be brought to the owner's choice. Its operator has to remove the identity, and the owner adds the relay again.
-- If one of two own devices has a version before 0.3, somebody between them on a local network can learn their public keys, but no files.
 - Expiry removes the relay's copy. It cannot erase a file already saved.
 - A compromised operating system on either end defeats the protections there.
 - Names inside a folder aren't changed, or programs in it could stop working. One of the owner's own devices could send misleading ones. They can't lead out of the folder.
@@ -112,7 +112,9 @@ What stays possible, and joins the known limits if this is approved:
 - If iOS shows a push without letting Bound change it first, the words in it are the relay's. It has no **Save** or **Decline**, and tapping it only opens the file in Bound.
 - Whoever controls the place where Mac updates are published can hold them back, but not change them.
 - Whoever has the key that signs Mac updates, and that place, can replace Bound on every Mac that updates itself.
-- Bound's encryption isn't resistant to future quantum computers. The format reserves a hybrid option.
+- Signatures depend on ML-DSA alone, and its Rust library hasn't been audited. A mistake in it could let a false signature through until an update, but not open files.
+- Mac updates are signed with Ed25519, next to Apple's own signature. Whoever can break that, and controls the place where updates are published, could replace the app.
+- Somebody who records the HTTPS connection to a relay and later breaks the relay's key exchange sees what the relay sees. Bound doesn't choose that exchange, the relay's web server does.
 
 ## Before a public release
 

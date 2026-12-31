@@ -10,11 +10,11 @@ final class ReceivingTests: TwoDevicesTestCase {
         XCTAssertFalse(exists("Photo.heic"), "Saved without asking")
         try await capture("50-waiting")
         await model.files.accept(model.files.waiting[0])
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
         XCTAssertEqual(try Data(contentsOf: saved("Photo.heic")), try Data(contentsOf: photo))
         let mark = try saved("Photo.heic").resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
         XCTAssertNotNil(mark, "Not marked as coming from elsewhere")
-        try await wait(for: "the list") { self.model.files.all[0].status == .delivered }
+        try await wait(for: "the list") { self.model.files.all.first?.status == .delivered }
         XCTAssertEqual(FolderInbox.place(of: model.files.all[0])?.lastPathComponent, "Photo.heic")
 
         _ = try phone.send(photo, mediaType: "image/heic")
@@ -42,7 +42,7 @@ final class ReceivingTests: TwoDevicesTestCase {
 
         FolderInbox.settings.removeObject(forKey: FolderInbox.Setting.folder)
         model.nearby.updateTransfers()
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
         XCTAssertTrue(exists("Lease.pdf"))
     }
 
@@ -53,7 +53,7 @@ final class ReceivingTests: TwoDevicesTestCase {
         network.breaksNext = true
         await model.files.accept(model.files.waiting[0])
         try await wait(for: "the break") { self.network.connections == 1 }
-        try await wait(for: "delivery at once", seconds: 3) { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery at once", seconds: 3) { self.phone.files.first?.status == .delivered }
         XCTAssertTrue(exists("Lease.pdf"))
     }
 
@@ -65,7 +65,7 @@ final class ReceivingTests: TwoDevicesTestCase {
         network.breakAll()
         XCTAssertEqual(network.connections, 0)
         XCTAssertEqual(phone.files[0].status, .waiting)
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
         XCTAssertTrue(exists("Lease.pdf"))
     }
 
@@ -87,7 +87,7 @@ final class ReceivingTests: TwoDevicesTestCase {
         XCTAssertEqual(opened, 1)
         XCTAssertEqual(model.files.waiting.count, 1)
         await notices.choose("save", for: id)
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
         // An old notification can't undo it.
         await notices.choose("decline", for: id)
         XCTAssertEqual(phone.files[0].status, .delivered)
@@ -116,23 +116,23 @@ final class ReceivingTests: TwoDevicesTestCase {
         let video = try write(70_000_000, as: "Holiday.mov")
         try phone.useOnlyRelay()
         _ = try phone.send(video, mediaType: "video/quicktime")
-        try await wait(for: "the relay to have it") { self.phone.files[0].relayCopy == .everything }
+        try await wait(for: "the relay to have it") { self.phone.files.first?.relayCopy == .everything }
         phone.stop()
 
         await model.load()
         try await wait(for: "the question") { self.model.files.waiting.count == 1 }
         XCTAssertEqual(model.reach(of: model.files.waiting[0]), .relay)
         await model.files.accept(model.files.waiting[0])
-        try await wait(for: "the file") { self.model.files.all[0].status == .delivered }
+        try await wait(for: "the file") { self.model.files.all.first?.status == .delivered }
         XCTAssertEqual(try Data(contentsOf: saved("Holiday.mov")), try Data(contentsOf: video))
         XCTAssertEqual(phone.files[0].status, .waiting)
 
         // The iPhone learns of it later, and without the Mac.
-        try await wait(for: "the receipt to go") { self.model.files.all[0].relayCopy == .over }
+        try await wait(for: "the receipt to go") { self.model.files.all.first?.relayCopy == .over }
         try await Task.sleep(for: .seconds(1))
         model.relay.stop()
         try phone.useOnlyRelay()
-        try await wait(for: "the receipt") { self.phone.files[0].status == .delivered }
+        try await wait(for: "the receipt") { self.phone.files.first?.status == .delivered }
 
         let entries = try log()
         let file = model.files.all[0]

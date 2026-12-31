@@ -5,39 +5,21 @@ use std::{sync::Arc, time::Duration};
 
 use bound_client::NewIdentity;
 use bound_domain::*;
-use bound_lan::{Me, Role, Session, SigningKey, Step};
-use p256::ecdsa::{SigningKey as Key, signature::Signer as _};
-use rand_core::UnwrapErr;
+use bound_lan::{Me, Role, Session, SigningKey as _, Step};
+
+mod common;
+use common::{device, id, key, rng};
 
 const ANA: u8 = 1;
 const SAM: u8 = 4;
 const START: Duration = Duration::from_secs(100);
 const SHARED: NearbyKey = NearbyKey([7; 32]);
 
-struct TestKey(Key);
-impl SigningKey for TestKey {
-    fn public(&self) -> PublicKey {
-        PublicKey::from_compressed(self.0.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
-    }
-    fn sign(&self, message: &[u8]) -> Option<Signature> {
-        let signature: p256::ecdsa::Signature = self.0.sign(message);
-        Some(Signature(signature.to_bytes().into()))
-    }
-}
-fn key(n: u8) -> TestKey {
-    TestKey(Key::from_slice(&[n; 32]).unwrap())
-}
-fn id(n: u8) -> DeviceId {
-    DeviceId::of(&key(n).public())
-}
-fn rng() -> UnwrapErr<getrandom::SysRng> {
-    UnwrapErr(getrandom::SysRng)
-}
 /// The only device of its owner, whose secret is made of this number.
 fn me(first: u8, secret: u8, people: &[NearbyKey]) -> Me {
-    let [signing_key, agreement_key, admin_key] = [0, 1, 2].map(|n| key(first + n).public());
-    let device = NewDevice { signing_key, agreement_key, admin_key, protection: KeyProtection::Hardware };
-    let new = NewIdentity::new(&device, &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+    let mut new = NewIdentity::new(&device(first), &DeviceName::new("Phone").unwrap(), 100, &mut rng()).unwrap();
+    let proof = key(first).sign(&new.pending.to_prove().unwrap()).unwrap();
+    new.pending.prove(proof);
     let signature = key(first + 2).sign(new.pending.to_sign()).unwrap();
     let log = new.pending.finish(signature).unwrap();
     Me { id: id(first), log, secrets: vec![OwnerSecret([secret; 32])], people: people.to_vec(), key: Arc::new(key(first)) }
@@ -104,8 +86,8 @@ fn two_people_meet_and_only_talk_about_files_once_both_are_sure() {
 #[test]
 fn a_stranger_sees_no_key() {
     let is_in = |wire: &[u8], n| {
-        let public = key(n).0.verifying_key().to_sec1_point(false);
-        wire.windows(32).any(|part| part == &public.as_bytes()[1..33])
+        let public = key(n).public();
+        wire.windows(32).any(|part| part == &public.as_bytes()[..32])
     };
     for (role, theirs, mine) in [
         (Role::ToPerson(0), vec![NearbyKey([9; 32])], vec![SHARED]),
@@ -136,7 +118,7 @@ fn a_person_and_an_owners_device_never_hear_what_is_for_the_other() {
 
     let mut sides = met();
     assert_eq!(sides[0].trust(), []);
-    assert!(!sides[0].shares_people() && sides[0].send_people(&[1]).is_empty());
+    assert!(sides[0].send_people(&[1]).is_empty());
     assert_eq!(sides[0].say_prekeys_left(bound_client::PrekeysLeft { one_time: 0, fallback: None }), []);
     // Another log after the note was accepted.
     let sent = sides[1].introduce(&[vec![1]], None);

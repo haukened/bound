@@ -249,17 +249,16 @@ impl PairingSession {
         if party.purpose(false) != Purpose::AddDevice(code.role) {
             return Err(SameRole(code.role));
         }
-        let mut session = Self::new(Code::Scanned { session: code.invitation.session, first: Vec::new() }, party, false, now);
         // The key in the code was checked when it was read, so this can't fail for its sake.
-        let (channel, first) = join_device(code, &session.hello(), rng).map_err(|_| SameRole(code.role))?;
+        let (channel, first) = join_device(code, rng).map_err(|_| SameRole(code.role))?;
+        let mut session = Self::new(Code::Scanned { session: code.invitation.session, first }, party, false, now);
         session.channel = Some(channel);
-        session.code = Code::Scanned { session: code.invitation.session, first };
         Ok(session)
     }
 
     /// Uses a scanned QR code that adds a person.
     pub fn scanned_person(adding: Adding, code: &PersonCode, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
-        let (channel, first) = join_person(code, &adding.hello(), rng)?;
+        let (channel, first) = join_person(code, rng)?;
         let mut session = Self::new(Code::Scanned { session: code.invitation.session, first }, Party::Person(Box::new(adding)), false, now);
         session.channel = Some(channel);
         Ok(session)
@@ -438,9 +437,6 @@ impl PairingSession {
                 // If it's gone, it hears the rest once it's back.
                 self.live = is_open.then_some(id);
                 steps.extend(self.close_others(id));
-                let hello = self.hello();
-                let sent = self.seal(&hello);
-                steps.extend(self.or_fail(sent));
                 steps
             }
             Checked::Wrong { others_near, .. } => {
@@ -474,15 +470,20 @@ impl PairingSession {
         self.or_fail(steps)
     }
 
-    /// The bytes from [`Step::Sign`] are signed.
-    pub fn signed(&mut self, signature: Signature, rng: &mut impl CryptoRng) -> Vec<Step> {
+    /// What to sign with the signing key too when [`Step::Sign`] was the last step, if this is a new device.
+    pub fn to_prove(&self) -> Option<Vec<u8>> {
+        if let Enrollment::New { joining, .. } = &self.enrollment { joining.to_prove() } else { None }
+    }
+
+    /// The bytes from [`Step::Sign`] are signed, and those from [`PairingSession::to_prove`] if there are any.
+    pub fn signed(&mut self, signature: Signature, proof: Option<Signature>, rng: &mut impl CryptoRng) -> Vec<Step> {
         let message = match &mut self.enrollment {
             Enrollment::Person(adding) => {
                 let steps = adding.signed(signature, rng);
                 return self.add_person(steps);
             }
             Enrollment::Existing { approval, log, .. } => approval.signed(log, signature),
-            Enrollment::New { joining, .. } => joining.signed(signature),
+            Enrollment::New { joining, .. } => proof.ok_or(Failed).and_then(|proof| joining.signed(signature, proof)),
         };
         let steps = message.and_then(|message| self.seal(&message));
         self.or_fail(steps)
@@ -532,18 +533,19 @@ impl PairingSession {
         let is_live = self.live == Some(id);
         match (&mut self.code, frame.kind) {
             (_, kind::SEALED) if is_live => {
-                let Some(message) = self.channel.as_mut().ok_or(Refused)?.open(&frame.body)? else { return Ok(Vec::new()) };
-                Ok(self.enroll(&message, rng))
+                let channel = self.channel.as_mut().ok_or(Refused)?;
+                let was_ready = channel.is_ready();
+                match channel.open(&frame.body)? {
+                    Some(message) => Ok(self.enroll(&message, rng)),
+                    // Nothing that names this device goes out any sooner.
+                    None if !was_ready => Ok(self.say_hello()),
+                    None => Ok(Vec::new()),
+                }
             }
             // Whoever has finished doesn't need the other any more.
             (_, kind::OVER) if is_live => Ok(if self.is_final() { Vec::new() } else { self.end(Ending::Failed) }),
-            (Code::Shown(shown), kind::FIRST) => match shown.receive_first(&frame.body, now)? {
-                Connected::Joined { channel, hello } => {
-                    self.channel = Some(channel);
-                    let mut steps = self.start(id);
-                    steps.extend(self.enroll(&hello, rng));
-                    Ok(steps)
-                }
+            (Code::Shown(shown), kind::FIRST) => match shown.receive_first(&frame.body, rng, now)? {
+                Connected::Joined(channel) => Ok(self.start(id, channel)),
                 Connected::Again => Ok(self.take(id, Vec::new())),
                 Connected::CodeUsedTwice(mut second) => {
                     // Either could be the owner's, so both hear it. It's encrypted, so nobody else can cause the warning.
@@ -552,7 +554,9 @@ impl PairingSession {
                         _ => encode_enrollment(&EnrollmentMessage::CodeUsedTwice),
                     };
                     let mut steps = self.seal(&warning).unwrap_or_default();
-                    steps.extend(second.seal(&warning).map(|frame| send(id, kind::SEALED, &frame)));
+                    if second.seal(&warning).is_ok() {
+                        steps.extend(second.sent().iter().map(|frame| send(id, kind::SEALED, frame)));
+                    }
                     steps.extend(self.end(Ending::CodeUsedTwice));
                     Ok(steps)
                 }
@@ -565,11 +569,8 @@ impl PairingSession {
                 AfterShare::Ended => Ok(self.end(Ending::WrongCode)),
             },
             // Only whoever made the guess can spend it.
-            (Code::ShownDigits { shown, guesser }, kind::PROOF) if *guesser == Some(id) => match shown.receive_proof(&frame.body, now)? {
-                AfterProof::Joined(channel) => {
-                    self.channel = Some(channel);
-                    Ok(self.start(id))
-                }
+            (Code::ShownDigits { shown, guesser }, kind::PROOF) if *guesser == Some(id) => match shown.receive_proof(&frame.body, rng, now)? {
+                AfterProof::Joined(channel) => Ok(self.start(id, channel)),
                 AfterProof::Again => Ok(self.take(id, Vec::new())),
                 AfterProof::WrongCode => Ok(self.end(Ending::WrongCode)),
             },
@@ -613,13 +614,17 @@ impl PairingSession {
     }
 
     /// A device proved that it saw the code on this screen.
-    fn start(&mut self, id: ConnectionId) -> Vec<Step> {
-        self.live = Some(id);
+    fn start(&mut self, id: ConnectionId, channel: Channel) -> Vec<Step> {
+        self.channel = Some(channel);
+        let mut steps = self.take(id, vec![Step::HideCode]);
+        steps.extend(self.say_hello());
+        steps
+    }
+
+    fn say_hello(&mut self) -> Vec<Step> {
         let hello = self.hello();
         let sent = self.seal(&hello);
-        let mut steps = vec![Step::HideCode];
-        steps.extend(self.or_fail(sent));
-        steps
+        self.or_fail(sent)
     }
 
     /// Uses this connection from now on, and repeats everything already said.
@@ -766,7 +771,7 @@ fn digits_prefix(public: &[u8]) -> String {
 }
 
 fn service_for_digits(public: &[u8]) -> [u8; 16] {
-    let hash = Sha256::new().chain_update(b"bound/v1/pairing/bluetooth").chain_update(public).finalize();
+    let hash = Sha256::new().chain_update(b"bound/v2/pairing/bluetooth").chain_update(public).finalize();
     core::array::from_fn(|n| hash.get(n).copied().unwrap_or_default())
 }
 
@@ -781,7 +786,7 @@ mod tests {
     /// Computed with another program, because both devices must agree on it.
     #[test]
     fn digits_always_give_the_same_bluetooth_service() {
-        assert_eq!(hex(&service_for_digits(b"42")), "9c20e1ee8c944303a1e38d0d7cb252ea");
+        assert_eq!(hex(&service_for_digits(b"42")), "87352ea844005c1f0c46b0c22622903d");
         assert_ne!(service_for_digits(b"42"), service_for_digits(b"24"));
     }
 }

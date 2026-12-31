@@ -5,12 +5,11 @@ mod common;
 
 use bound_client::{store_tests::*, *};
 use bound_domain::{DeviceId, IdentityLog};
-use common::{add_device, device, id, log_of, name, rng, sign};
+use common::{add_device, device, id, log_of, name, rng};
 
 fn identity() -> IdentityLog {
     let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut rng()).unwrap();
-    let signature = sign(3, new.pending.to_sign());
-    new.pending.finish(signature).unwrap()
+    common::finished(new.pending, 1)
 }
 
 #[test]
@@ -22,7 +21,7 @@ fn the_memory_store_keeps_the_rules() {
     check_transfers(&mut MemoryStore::default());
     let secrets = NewPrekeys::one_time(DeviceId([1; 32]), DeviceId([2; 32]), 1, &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap().secrets;
     let prekeys: Vec<_> = secrets.iter().take(5).map(|secret| secret.public().unwrap()).collect();
-    check_people(&mut MemoryStore::default(), prekeys[0]);
+    check_people(&mut MemoryStore::default(), prekeys[0].clone());
     check_prekeys(&mut MemoryStore::default(), prekeys.as_slice().try_into().unwrap());
 }
 
@@ -38,8 +37,7 @@ fn an_identity_survives_saving() {
 /// Removes the device whose first key this is. The first device signs.
 fn without(log: &IdentityLog, gone: u8, claimed_time: u64) -> IdentityLog {
     let (pending, _) = remove_device(log, id(1), id(gone), claimed_time, &mut rng()).unwrap();
-    let signature = sign(3, pending.to_sign());
-    pending.finish(signature).unwrap()
+    common::finished(pending, 1)
 }
 
 #[test]

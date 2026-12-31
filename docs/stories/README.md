@@ -82,6 +82,18 @@ The code for the stories of [v0.4.0](../plan.md#v040) is written, and tested aut
 | Two pairs of devices with codes that begin the same, over Wi-Fi and over Bluetooth ([P21](../plan.md#v040-prototypes)) | E24-01, E24-02 |
 | Folders and any of my devices with VoiceOver | E25-03 |
 
+## Where v0.5.0 stands
+
+The code for [v0.5.0](../plan.md#v050) is written. Still to check on real devices:
+
+| Check | Prototype |
+|---|---|
+| How long the keys in the Secure Enclave take on an iPhone, also in the share sheet and while it's locked. The debug log says it | [P23](../plan.md#v050) |
+| Setting up, removing a device and recovering ask for Face ID once each | [P23](../plan.md#v050) |
+| An update from v0.3 or v0.4 asks to set up again, and saved files are still there | |
+| Adding a device over Bluetooth alone, as its messages are larger | [P26](../plan.md#v050) |
+| A notification on a locked iPhone opens what it says | |
+
 ## M1 (12 stories)
 
 | ID | Story | Size | Depends on |

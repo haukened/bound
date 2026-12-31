@@ -4,16 +4,15 @@
 //! what was sent with it.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, Preamble, PrekeyId, PublicKey, Signature, WrappedKey, is_signed_by};
+use bound_domain::{DeviceId, Preamble, PrekeyId, SealingKey, Signature, VerifyingKey, WrappedKey, is_signed_by};
 use bound_wire::{PrekeysLeft, SignedPrekeys, UnsignedPrekeys, decode_prekeys, encode_preamble, encode_prekeys, prekeys_to_sign};
-use hpke::{Deserializable, Kem as _, Serializable, kem::DhP256HkdfSha256};
 use rand_core::CryptoRng;
 use sha2::{Digest, Sha256};
 
 use crate::{
     channel::Refused,
+    hybrid::{open_with, public_of, seal_to},
     pairing::random,
-    secrets::{open_with, seal_to},
     transfer::FileKey,
 };
 
@@ -34,16 +33,14 @@ pub const BATCH_PREKEYS: usize = 100;
 /// How many one-time prekeys each device of another person gets with a note.
 pub const BATCH_PREKEYS_FOR_PERSON: usize = 20;
 /// The HPKE `info` for the inner seal.
-pub const PREKEY_INFO: &[u8] = b"bound/v1/transfer/prekey";
+pub const PREKEY_INFO: &[u8] = b"bound/v2/transfer/prekey";
 /// The HPKE `info` for the outer seal, which the device's hardware key opens. The associated data
 /// is the encoded preamble.
-pub const WRAPPING_INFO: &[u8] = b"bound/v1/transfer/device";
-
-type PrivateKey = <DhP256HkdfSha256 as hpke::Kem>::PrivateKey;
+pub const WRAPPING_INFO: &[u8] = b"bound/v2/transfer/device";
 
 /// The public half of a prekey.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Prekey(pub PublicKey);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prekey(pub SealingKey);
 
 impl Prekey {
     /// Its name.
@@ -55,24 +52,19 @@ impl Prekey {
     }
 }
 
-/// The private half. Destroy it when its transfer is over. Never printed.
+/// The private half, a seed. Destroy it when its transfer is over. Never printed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PrekeySecret(pub [u8; 32]);
 
 impl PrekeySecret {
     /// Makes one.
     pub fn new(rng: &mut impl CryptoRng) -> Self {
-        Self(DhP256HkdfSha256::derive_keypair(&random::<32>(rng)).0.to_bytes().into())
+        Self(random(rng))
     }
 
     /// The public half.
     pub fn public(&self) -> Result<Prekey, Refused> {
-        let key = DhP256HkdfSha256::sk_to_pk(&self.key()?);
-        PublicKey::from_uncompressed(&key.to_bytes().into()).map(Prekey).map_err(|_| Refused)
-    }
-
-    fn key(&self) -> Result<PrivateKey, Refused> {
-        PrivateKey::from_bytes(&self.0).map_err(|_| Refused)
+        public_of(&self.0).map(Prekey)
     }
 }
 
@@ -163,7 +155,7 @@ pub struct PrekeyBatch {
 
 impl PrekeyBatch {
     /// Reads a batch that the device with this signing key made for `me`.
-    pub fn read(bytes: &[u8], signature: &Signature, signing_key: &PublicKey, me: DeviceId) -> Result<Self, Refused> {
+    pub fn read(bytes: &[u8], signature: &Signature, signing_key: &VerifyingKey, me: DeviceId) -> Result<Self, Refused> {
         let batch = decode_prekeys(bytes).map_err(|_| Refused)?;
         if batch.device != DeviceId::of(signing_key) || batch.sender != me || !is_signed_by(signing_key, &prekeys_to_sign(bytes), signature) {
             return Err(Refused);
@@ -177,7 +169,7 @@ pub fn wrap_key(
     file_key: &FileKey,
     preamble: &Preamble,
     device: DeviceId,
-    agreement_key: &PublicKey,
+    agreement_key: &SealingKey,
     prekey: &Prekey,
     rng: &mut impl CryptoRng,
 ) -> Result<WrappedKey, Refused> {
@@ -188,6 +180,6 @@ pub fn wrap_key(
 
 /// Opens what's left once the device's hardware key has opened the outer seal.
 pub fn unwrap_key(inner: &[u8], preamble: &Preamble, prekey: &PrekeySecret) -> Result<FileKey, Refused> {
-    let plain = open_with(&prekey.key()?, PREKEY_INFO, &encode_preamble(preamble), inner)?;
+    let plain = open_with(&prekey.0, PREKEY_INFO, &encode_preamble(preamble), inner)?;
     plain.try_into().map(FileKey).map_err(|_| Refused)
 }

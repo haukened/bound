@@ -6,7 +6,7 @@ use bound_domain::{DeviceId, DeviceName, Entry, EntryHash, Signature};
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, encode, exact, read_name},
+    cbor::{Malformed, encode, exact, read_name, read_signature},
     decode_log, encode_log,
     enrollment::MAX_ENROLLMENT_BYTES,
 };
@@ -49,9 +49,9 @@ pub fn encode_person_message(message: &PersonMessage) -> Vec<u8> {
         match message {
             PersonMessage::Hello(name) => e.array(2)?.u8(0)?.str(name.as_str())?,
             PersonMessage::Identity { log, device } => e.array(3)?.u8(1)?.bytes(&encode_log(log))?.bytes(&device.0)?,
-            PersonMessage::Proof(signature) => e.array(2)?.u8(2)?.bytes(&signature.0)?,
+            PersonMessage::Proof(signature) => e.array(2)?.u8(2)?.bytes(signature.as_bytes())?,
             PersonMessage::Agreed => e.array(1)?.u8(3)?,
-            PersonMessage::Note { contents, signature } => e.array(3)?.u8(4)?.bytes(contents)?.bytes(&signature.0)?,
+            PersonMessage::Note { contents, signature } => e.array(3)?.u8(4)?.bytes(contents)?.bytes(signature.as_bytes())?,
             PersonMessage::Done => e.array(1)?.u8(5)?,
             PersonMessage::Declined => e.array(1)?.u8(6)?,
             PersonMessage::CodeUsedTwice => e.array(1)?.u8(7)?,
@@ -70,9 +70,9 @@ pub fn decode_person_message(bytes: &[u8]) -> Result<PersonMessage, Malformed> {
     let message = match (d.u8()?, fields) {
         (0, 2) => PersonMessage::Hello(read_name(d)?),
         (1, 3) => PersonMessage::Identity { log: decode_log(d.bytes()?)?, device: DeviceId(exact(d.bytes()?)?) },
-        (2, 2) => PersonMessage::Proof(Signature(exact(d.bytes()?)?)),
+        (2, 2) => PersonMessage::Proof(read_signature(d)?),
         (3, 1) => PersonMessage::Agreed,
-        (4, 3) => PersonMessage::Note { contents: d.bytes()?.into(), signature: Signature(exact(d.bytes()?)?) },
+        (4, 3) => PersonMessage::Note { contents: d.bytes()?.into(), signature: read_signature(d)? },
         (5, 1) => PersonMessage::Done,
         (6, 1) => PersonMessage::Declined,
         (7, 1) => PersonMessage::CodeUsedTwice,
@@ -103,5 +103,5 @@ pub fn person_proof_to_sign(proof: &PersonProof) -> Vec<u8> {
         e.array(5)?.bytes(&proof.binding)?.u8(u8::from(!proof.by_showing))?;
         e.bytes(&proof.showing.0)?.bytes(&proof.joining.0)?.bytes(&proof.device.0)?.ok()
     });
-    [b"bound/v1/person/proof".as_slice(), &fields].concat()
+    [b"bound/v2/person/proof".as_slice(), &fields].concat()
 }

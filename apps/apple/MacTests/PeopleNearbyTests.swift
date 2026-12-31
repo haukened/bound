@@ -278,9 +278,9 @@ final class PeopleNearbyTests: TwoDevicesTestCase {
         try await capture("102", [("menu", AnyView(MenuView(model: model)), CGSize(width: 360, height: 300))])
 
         await model.files.accept(file)
-        try await wait(for: "delivery") { self.sam.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.sam.files.first?.status == .delivered }
         XCTAssertEqual(try Data(contentsOf: saved("Photo.heic")), try Data(contentsOf: photo))
-        try await wait(for: "the list") { self.model.files.all[0].status == .delivered }
+        try await wait(for: "the list") { self.model.files.all.first?.status == .delivered }
         XCTAssertEqual(posted.map(\.content.title), ["From Sam"], "The owner knows, as they chose it")
 
         // What isn't a picture has no preview to ask for.

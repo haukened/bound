@@ -18,7 +18,7 @@ fn with_token() -> (Tested, Disk, Session, Session) {
     (relay, disk, one, two)
 }
 fn save(relay: &mut Tested, session: &Session, token: &[u8], now: u64) {
-    relay.save_push_token(session, session.device, &encode_push_token(token), false, now).unwrap();
+    relay.save_push_token(session, session.device, &encode_push_token(token), now).unwrap();
 }
 fn send(relay: &mut Tested, disk: &Disk, n: u8, now: u64) -> TransferId {
     let mut preamble = Upload::new(&two_devices(), n, MIB).preamble;
@@ -66,23 +66,23 @@ fn a_complete_file_causes_one_push() {
 fn only_a_device_itself_saves_or_deletes_its_token() {
     let (mut relay, disk, one, two) = with_token();
     let body = encode_push_token(b"other");
-    assert_eq!(relay.save_push_token(&one, two.device, &body, false, NOW), Err(Refusal::Forbidden), "another device of the owner");
+    assert_eq!(relay.save_push_token(&one, two.device, &body, NOW), Err(Refusal::Forbidden), "another device of the owner");
     assert_eq!(relay.remove_push_token(&one, two.device), Err(Refusal::Forbidden));
 
     let stranger = Session { identity: enroll_other().id(), device: id(3) };
-    assert_eq!(relay.save_push_token(&stranger, id(3), &body, false, NOW), Err(Refusal::Unauthorized), "unknown here");
+    assert_eq!(relay.save_push_token(&stranger, id(3), &body, NOW), Err(Refusal::Unauthorized), "unknown here");
     // Another owner who says that they have the same device.
     relay.invite(&[2; 16], NOW).unwrap();
     let other = enroll_other();
     let three = register(&mut relay, &other, 3, [2; 16], 9).unwrap();
-    assert_eq!(relay.save_push_token(&three, two.device, &body, false, NOW), Err(Refusal::Forbidden));
+    assert_eq!(relay.save_push_token(&three, two.device, &body, NOW), Err(Refusal::Forbidden));
     assert_eq!(relay.remove_push_token(&three, two.device), Err(Refusal::Forbidden));
     let two_there = Session { device: two.device, ..three };
     save(&mut relay, &two_there, b"theirs", NOW);
     relay.remove_push_token(&two_there, two.device).unwrap();
 
     for bad in [&b""[..], b"token", &encode_push_token(b""), &encode_push_token(&[1; 201]), &[&body[..], b"x"].concat()] {
-        assert_eq!(relay.save_push_token(&two, two.device, bad, false, NOW), Err(Refusal::Malformed));
+        assert_eq!(relay.save_push_token(&two, two.device, bad, NOW), Err(Refusal::Malformed));
     }
     send(&mut relay, &disk, 7, NOW);
     assert_eq!(next(&mut relay, NOW).token, b"token", "nothing of that changed it");
@@ -102,7 +102,7 @@ fn a_removed_device_loses_its_token() {
     send(&mut relay, &disk, 7, NOW);
     let longer = revoke(&two_devices(), 2, Some(1));
     relay.add_entries(two.identity, &entries(&longer, 2)).unwrap();
-    assert_eq!(relay.save_push_token(&two, two.device, &encode_push_token(b"new"), false, NOW), Err(Refusal::Removed));
+    assert_eq!(relay.save_push_token(&two, two.device, &encode_push_token(b"new"), NOW), Err(Refusal::Removed));
     assert_eq!(relay.remove_push_token(&two, two.device), Err(Refusal::Removed));
     assert!(relay.store().push_token(two.identity, two.device).unwrap().is_none());
     assert_eq!(waits(&mut relay, NOW), None);
@@ -289,7 +289,7 @@ fn receipt(n: u8) -> Vec<u8> {
 #[test]
 fn without_push_nothing_is_kept_or_sent() {
     let (mut relay, disk, _, two) = with_identity(&two_devices(), limits());
-    assert_eq!(relay.save_push_token(&two, two.device, &encode_push_token(b"token"), false, NOW), Err(Refusal::NotFound));
+    assert_eq!(relay.save_push_token(&two, two.device, &encode_push_token(b"token"), NOW), Err(Refusal::NotFound));
     assert_eq!(relay.remove_push_token(&two, two.device), Err(Refusal::NotFound));
     send(&mut relay, &disk, 7, NOW);
     assert_eq!(waits(&mut relay, NOW), None);

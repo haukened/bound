@@ -18,6 +18,16 @@ enum DeletionMark: String {
     }
 }
 
+/// Whether this device was set up with keys that Bound no longer uses, and has to be set up again. The first
+/// screen says so until it is.
+enum FreshStart {
+    static let key = "freshStart" + (profile.map { "-\($0)" } ?? "")
+    static var isNeeded: Bool {
+        get { Lifetime.settings?.bool(forKey: key) ?? false }
+        set { if newValue { Lifetime.settings?.set(true, forKey: key) } else { Lifetime.settings?.removeObject(forKey: key) } }
+    }
+}
+
 /// Everything Bound keeps on this device: keys and secrets in the keychain, the rest in SQLite.
 actor Vault: NearbyStorage, RelayStorage {
     struct Opened: Sendable {
@@ -54,10 +64,24 @@ actor Vault: NearbyStorage, RelayStorage {
             guard inbox.looksAfterKeys else { return nil }
             try erase()
         }
+        // Nothing made with the keys from before 0.5.0 works with any device now. Saved files stay.
+        if inbox.looksAfterKeys, try keychain.has(Item.oldKeys) {
+            if try keychain.has(Item.keys) {
+                // An older Bound was opened again meanwhile. What's set up now stays, and opens even if this fails.
+                // Then the next time does it.
+                try? keychain.delete(Item.oldKeys)
+            } else {
+                log.notice("Has to be set up again")
+                FreshStart.isNeeded = true
+                DeletionMark.now = nil
+                try clear()
+            }
+        }
         // Without keys, any data came from another device and is of no use to this one.
         guard let keys = try savedKeys() else { return nil }
         let secrets = try keychain.names().filter { $0.hasPrefix(Item.secret) }.sorted().compactMap { try keychain.read($0) }
         guard let identity = try openStore().identity(keys: keys.publicKeys(), secrets: secrets) else { return nil }
+        if FreshStart.isNeeded { FreshStart.isNeeded = false }
         return try Opened(identity: identity, recoveryKeySaved: !keychain.has(Item.words(identity.recoveryKeyId())))
     }
 
@@ -65,7 +89,9 @@ actor Vault: NearbyStorage, RelayStorage {
     func create(named name: String, confirmed context: LAContext) throws -> (Opened, words: [String]) {
         try startOver()
         let keys = try OwnKeys.make()
-        let new = try newIdentity(keys: keys.publicKeys(), name: name, now: UInt64(Date.now.timeIntervalSince1970))
+        let new = try newIdentity(
+            keys: keys.publicKeys(), name: name, now: UInt64(Date.now.timeIntervalSince1970), signer: OwnSigner(keys)
+        )
         let signature = try keys.signChange(new.change.toSign(), confirmed: context)
 
         // The log comes last. If anything before it fails, this device isn't set up.
@@ -102,7 +128,9 @@ actor Vault: NearbyStorage, RelayStorage {
     func rejoin(_ found: FoundIdentity, named name: String, removing lost: [Data], confirmed context: LAContext) throws -> (Opened, hasFailed: Bool) {
         try startOver()
         let keys = try OwnKeys.make()
-        let new = try found.join(keys: keys.publicKeys(), name: name, now: UInt64(Date.now.timeIntervalSince1970))
+        let new = try found.join(
+            keys: keys.publicKeys(), name: name, now: UInt64(Date.now.timeIntervalSince1970), signer: OwnSigner(keys)
+        )
         let signature = try keys.signChange(new.change.toSign(), confirmed: context)
 
         // As with a new identity, the log comes last.
@@ -122,11 +150,11 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     /// Makes keys for a device that's about to join an identity.
-    func prepareToJoin() throws -> DeviceKeys {
+    func prepareToJoin(named name: String) throws -> PairingParty {
         try startOver()
         let keys = try OwnKeys.make()
         joiningKeys = keys
-        return try keys.publicKeys()
+        return try PairingParty.newDevice(keys: keys.publicKeys(), name: name, signer: OwnSigner(keys))
     }
 
     func signChange(_ bytes: Data, confirmed context: LAContext) throws -> Data {
@@ -518,7 +546,7 @@ actor Vault: NearbyStorage, RelayStorage {
         guard try savedKeys() != nil else { throw BoundError.Unavailable }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try excludeFromBackup(folder)
-        let opened = try BoundStore.open(path: folder.appending(path: "bound.sqlite").path)
+        let opened = try BoundStore.open(path: folder.appending(path: "bound-2.sqlite").path)
         store = opened
         return opened
     }
@@ -531,7 +559,9 @@ actor Vault: NearbyStorage, RelayStorage {
     }
 
     private enum Item {
-        static let keys = "device-keys"
+        static let keys = "device-keys-2"
+        /// P-256 only, before 0.5.0.
+        static let oldKeys = "device-keys"
         static let words = "recovery-words-"
         /// Words from a change that never finished have another ID, so they're never shown.
         static func words(_ keyID: String) -> String { words + keyID }

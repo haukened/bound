@@ -11,39 +11,39 @@ use bound_client::{
     PeopleCheck, PeopleStore, PersonChange, Prekey, PrekeyBatch, PrekeyStore, PrekeysLeft, RemovalStore, Removals, SavedLog, SavedPeople,
     SealedPrekey, SentTo, Settled, StoreError, Transfer, TransferStore,
 };
-use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, PublicKey, TransferId, TransferState};
+use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, SealingKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use files::{FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file};
 pub use folders::{CannotPack, FoundFolder, SavedAs, leave_private, seal_folder, settle_private, unpack_folder};
 
-/// Tells Bound's files from other SQLite files: "Bnd1".
-const APPLICATION_ID: i32 = 0x426e_6431;
+/// Tells Bound's files from other SQLite files: "Bnd2". Those from before v0.5 have another number.
+const APPLICATION_ID: i32 = 0x426e_6432;
 
 /// Each step brings the file from the version before it. Never change one that has shipped.
-const UPGRADES: &[&str] = &[
-    "CREATE TABLE identity (
+const UPGRADES: &[&str] = &["
+    CREATE TABLE identity (
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
         head BLOB NOT NULL CHECK (length(head) = 32),
         log BLOB NOT NULL
-    ) STRICT;",
-    "CREATE TABLE contact (
+    ) STRICT;
+    CREATE TABLE contact (
         device BLOB PRIMARY KEY CHECK (length(device) = 32),
         time INTEGER NOT NULL,
         head BLOB CHECK (length(head) = 32)
-    ) STRICT;",
-    "CREATE TABLE conflict (
+    ) STRICT;
+    CREATE TABLE conflict (
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
         log BLOB NOT NULL
-    ) STRICT;",
-    "CREATE TABLE prekey (
+    ) STRICT;
+    CREATE TABLE prekey (
         device BLOB NOT NULL CHECK (length(device) = 32),
-        key BLOB NOT NULL CHECK (length(key) = 33),
+        key BLOB NOT NULL CHECK (length(key) = 1249),
         time INTEGER NOT NULL,
         is_fallback INTEGER NOT NULL,
         UNIQUE (device, key)
-    ) STRICT;",
-    "CREATE TABLE transfer (
+    ) STRICT;
+    CREATE TABLE transfer (
         id BLOB NOT NULL CHECK (length(id) = 16),
         is_sending INTEGER NOT NULL,
         other BLOB NOT NULL CHECK (length(other) = 32),
@@ -55,20 +55,27 @@ const UPGRADES: &[&str] = &[
         state INTEGER NOT NULL,
         offer BLOB,
         receipt BLOB,
+        at_relay INTEGER NOT NULL,
+        -- If it's set, `other` is a person's identity.
+        with_person INTEGER NOT NULL CHECK (with_person IN (0, 1)),
+        person_device BLOB CHECK (length(person_device) = 32),
+        is_taken INTEGER NOT NULL CHECK (is_taken IN (0, 1)),
+        -- Whether the file is for any of the owner's devices. `other` is all zeros if this device sends it.
+        for_any INTEGER NOT NULL CHECK (for_any IN (0, 1)),
         PRIMARY KEY (id, is_sending)
-    ) STRICT;",
-    "ALTER TABLE transfer ADD COLUMN at_relay INTEGER NOT NULL DEFAULT 0;
+    ) STRICT;
     CREATE TABLE prekey_batch (
         device BLOB NOT NULL CHECK (length(device) = 32),
-        first_key BLOB NOT NULL CHECK (length(first_key) = 33),
+        first_key BLOB NOT NULL CHECK (length(first_key) = 1249),
         PRIMARY KEY (device, first_key)
-    ) STRICT;",
-    "ALTER TABLE transfer ADD COLUMN with_person INTEGER NOT NULL DEFAULT 0 CHECK (with_person IN (0, 1));
+    ) STRICT;
     CREATE TABLE people_list (
         only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
         version INTEGER NOT NULL,
         secret INTEGER NOT NULL,
-        sealed BLOB NOT NULL
+        sealed BLOB NOT NULL,
+        -- Whether the owner has to look through the list after a recovery.
+        to_check INTEGER NOT NULL CHECK (to_check IN (0, 1, 2))
     ) STRICT;
     CREATE TABLE person (
         id BLOB PRIMARY KEY CHECK (length(id) = 32),
@@ -101,11 +108,8 @@ const UPGRADES: &[&str] = &[
         number INTEGER NOT NULL,
         PRIMARY KEY (device, person)
     ) STRICT;
-    CREATE TABLE knows_people (device BLOB PRIMARY KEY CHECK (length(device) = 32)) STRICT;",
-    // `other` is a person's identity if `with_person` is set.
-    "ALTER TABLE transfer ADD COLUMN person_device BLOB CHECK (length(person_device) = 32);
-    ALTER TABLE transfer ADD COLUMN is_taken INTEGER NOT NULL DEFAULT 0 CHECK (is_taken IN (0, 1));",
-    "CREATE TABLE drop_at_relay (
+    CREATE TABLE knows_people (device BLOB PRIMARY KEY CHECK (length(device) = 32)) STRICT;
+    CREATE TABLE drop_at_relay (
         id BLOB PRIMARY KEY CHECK (length(id) = 32),
         person BLOB NOT NULL CHECK (length(person) = 32),
         is_own INTEGER NOT NULL CHECK (is_own IN (0, 1)),
@@ -134,16 +138,12 @@ const UPGRADES: &[&str] = &[
         transfer BLOB PRIMARY KEY CHECK (length(transfer) = 16),
         device BLOB NOT NULL CHECK (length(device) = 32),
         fate INTEGER NOT NULL
-    ) STRICT;",
-    "CREATE TABLE removal_learned (
+    ) STRICT;
+    CREATE TABLE removal_learned (
         entry BLOB PRIMARY KEY CHECK (length(entry) = 32),
         time INTEGER NOT NULL
-    ) STRICT;",
-    // Whether the owner has to look through the list after a recovery. Those from before were never asked.
-    "ALTER TABLE people_list ADD COLUMN to_check INTEGER NOT NULL DEFAULT 0 CHECK (to_check IN (0, 1, 2));",
-    // Whether the file is for any of the owner's devices. `other` is all zeros if this device sends it.
-    "ALTER TABLE transfer ADD COLUMN for_any INTEGER NOT NULL DEFAULT 0 CHECK (for_any IN (0, 1));",
-];
+    ) STRICT;
+"];
 
 /// A client's data in a SQLite file.
 pub struct SqliteStore(Connection);
@@ -273,7 +273,7 @@ impl PrekeyStore for SqliteStore {
     fn take_prekey(&mut self, device: DeviceId, oldest: u64) -> Result<Option<Prekey>, StoreError> {
         let oldest = i64::try_from(oldest).unwrap_or(i64::MAX);
         self.0.execute("DELETE FROM prekey WHERE device = ?1 AND NOT is_fallback AND time < ?2", params![device.0, oldest]).map_err(failed)?;
-        let read = |row: &rusqlite::Row| row.get::<_, [u8; 33]>(0);
+        let read = |row: &rusqlite::Row| row.get::<_, Vec<u8>>(0);
         // One statement, so that two processes can't take the same one.
         let one_time = "DELETE FROM prekey WHERE rowid = (SELECT min(rowid) FROM prekey WHERE device = ?1 AND NOT is_fallback) RETURNING key";
         let mut key = self.0.query_row(one_time, params![device.0], read).optional().map_err(failed)?;
@@ -281,7 +281,7 @@ impl PrekeyStore for SqliteStore {
             let fallback = "SELECT key FROM prekey WHERE device = ?1 AND is_fallback";
             key = self.0.query_row(fallback, params![device.0], read).optional().map_err(failed)?;
         }
-        key.map(|key| PublicKey::from_compressed(key).map(Prekey).map_err(|_| StoreError::Damaged)).transpose()
+        key.map(|key| SealingKey::new(&key).map(Prekey).map_err(|_| StoreError::Damaged)).transpose()
     }
 }
 
@@ -747,81 +747,34 @@ fn failed(error: rusqlite::Error) -> StoreError {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use bound_client::store_tests::sample;
 
     use super::*;
 
-    /// How many steps v0.2 has.
-    const V0_2: usize = 6;
-
     #[test]
-    fn data_from_v0_2_stays_and_v0_2_refuses_the_new_file() {
-        let path = std::env::temp_dir().join(format!("bound-store-upgrade-{}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let mut db = Connection::open(&path).unwrap();
-        upgrade(&mut db, &UPGRADES[..V0_2]).unwrap();
-        let mut old = SqliteStore(db);
-        let (device, contact) = (DeviceId([1; 32]), Contact { time: 7, head: Some(EntryHash([2; 32])) });
-        old.save(None, sample(1)).unwrap();
-        old.note_contact(device, contact).unwrap();
-        old.note_conflicting(vec![3; 9]).unwrap();
-        old.0
-            .execute_batch(
-                "INSERT INTO prekey VALUES (zeroblob(32), zeroblob(33), 5, 0);
-                INSERT INTO prekey_batch VALUES (zeroblob(32), zeroblob(33));
-                INSERT INTO transfer VALUES (zeroblob(16), 1, zeroblob(32), 'Photo.heic', 'image/heic', 9, 10, 11, 1, x'01', NULL, 0);",
-            )
-            .unwrap();
-        let rows = |store: &SqliteStore| {
-            let read = |table: &str| {
-                let sql = format!("SELECT * FROM {table}");
-                let mut query = store.0.prepare(&sql).unwrap();
-                let columns = query.column_count();
-                let read = |row: &rusqlite::Row| (0..columns).map(|n| row.get::<_, rusqlite::types::Value>(n)).collect::<Result<Vec<_>, _>>();
-                query.query_map([], read).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
-            };
-            ["identity", "contact", "conflict", "prekey", "prekey_batch", "transfer"].map(read)
+    fn files_of_other_versions_are_left_alone() {
+        let path = std::env::temp_dir().join(format!("bound-store-versions-{}.sqlite", std::process::id()));
+        let clean = || {
+            for ending in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+            }
         };
-        let mut before = rows(&old);
-        assert!(before.iter().all(|rows| rows.len() == 1));
-        drop(old);
-
-        let new = SqliteStore::open(&path).unwrap();
-        // No transfer was with a person, or for any device.
-        use rusqlite::types::Value::{Integer, Null};
-        before[5][0].extend([Integer(0), Null, Integer(0), Integer(0)]);
-        assert_eq!(rows(&new), before);
-        assert_eq!((new.load(), new.contacts()), (Ok(Some(sample(1))), Ok(vec![(device, contact)])));
-        assert_eq!((new.people(), new.notes_sent(), new.known_removals()), (Ok(None), Ok(vec![]), Ok(vec![])));
-        assert_eq!((new.drops_at_relays(), new.list_at_relay(), new.settled()), (Ok(vec![]), Ok(None), Ok(vec![])));
-        drop(new);
-
-        assert_eq!(upgrade(&mut Connection::open(&path).unwrap(), &UPGRADES[..V0_2]), Err(StoreError::Damaged));
-        assert!(SqliteStore::open(&path).unwrap().load().unwrap().is_some(), "and leaves it alone");
-        for ending in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+        clean();
+        SqliteStore::open(&path).unwrap().save(None, sample(1)).unwrap();
+        let change = |sql: &str| Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        // What Bound wrote before v0.5, and what a newer one will write.
+        let newer = format!("PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {};", UPGRADES.len() + 1);
+        for (other, back) in [
+            ("PRAGMA application_id = 0x426e6431;", format!("PRAGMA application_id = {APPLICATION_ID};")),
+            (newer.as_str(), format!("PRAGMA user_version = {};", UPGRADES.len())),
+        ] {
+            change(other);
+            assert_eq!(SqliteStore::open(&path).err(), Some(StoreError::Damaged));
+            change(&back);
+            assert_eq!(SqliteStore::open(&path).unwrap().load(), Ok(Some(sample(1))));
         }
-    }
-
-    /// How many steps the first builds of v0.3 have.
-    const V0_3: usize = 9;
-
-    #[test]
-    fn data_from_v0_3_stays() {
-        let mut db = Connection::open_in_memory().unwrap();
-        upgrade(&mut db, &UPGRADES[..V0_3]).unwrap();
-        let mut old = SqliteStore(db);
-        old.save(None, sample(1)).unwrap();
-        old.note_people_read(7).unwrap();
-        old.0.execute_batch("INSERT INTO people_list VALUES (1, 3, 0, x'05')").unwrap();
-        let mut new = old;
-        upgrade(&mut new.0, UPGRADES).unwrap();
-        assert_eq!((new.load(), new.people_read_at(), new.removals_learned()), (Ok(Some(sample(1))), Ok(Some(7)), Ok(vec![])));
-        let people = SavedPeople { secret: 0, sealed: vec![5], check: PeopleCheck::Done };
-        assert_eq!(new.people(), Ok(Some((3, people))), "nobody is asked about a list from before");
-        new.note_removals_learned(&[(EntryHash([1; 32]), 5)]).unwrap();
-        assert_eq!(new.removals_learned(), Ok(vec![(EntryHash([1; 32]), 5)]));
+        clean();
     }
 }

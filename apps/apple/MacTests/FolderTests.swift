@@ -23,7 +23,7 @@ final class FolderTests: TwoDevicesTestCase {
         XCTAssertEqual(inInbox(), [])
         try await capture("55-folder-waiting")
         await model.files.accept(waiting)
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
 
         XCTAssertEqual(try contents(of: saved("Holiday")), try contents(of: original))
         XCTAssertEqual(inInbox(), ["Holiday"])
@@ -31,7 +31,7 @@ final class FolderTests: TwoDevicesTestCase {
             let mark = try saved("Holiday").appending(path: place).resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties
             XCTAssertNotNil(mark, "\(place) isn't marked as coming from elsewhere")
         }
-        try await wait(for: "the list") { self.model.files.all[0].status == .delivered }
+        try await wait(for: "the list") { self.model.files.all.first?.status == .delivered }
         XCTAssertEqual(FolderInbox.place(of: model.files.all[0])?.lastPathComponent, "Holiday")
         XCTAssertFalse(deviceInbox.isSavedAsZip(model.files.all[0]))
 
@@ -49,8 +49,8 @@ final class FolderTests: TwoDevicesTestCase {
         let zip = folder.appending(path: "Holiday.zip")
         try twoCases.write(to: zip)
         _ = try phone.send(zip, mediaType: packedType)
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
-        try await wait(for: "the list") { self.model.files.all[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
+        try await wait(for: "the list") { self.model.files.all.first?.status == .delivered }
         XCTAssertEqual(inInbox(), ["Holiday.zip"])
         XCTAssertEqual(try Data(contentsOf: saved("Holiday.zip")), twoCases)
         XCTAssertNotNil(try saved("Holiday.zip").resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
@@ -64,9 +64,9 @@ final class FolderTests: TwoDevicesTestCase {
         let zip = folder.appending(path: "Holiday.zip")
         try twoCases.write(to: zip)
         _ = try phone.send(zip, mediaType: "application/zip")
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
         XCTAssertEqual(inInbox(), ["Holiday.zip"])
-        try await wait(for: "the list") { self.model.files.all[0].status == .delivered }
+        try await wait(for: "the list") { self.model.files.all.first?.status == .delivered }
         XCTAssertFalse(deviceInbox.isSavedAsZip(model.files.all[0]))
 
         try (twoCases + Data([0])).write(to: zip)
@@ -80,15 +80,15 @@ final class FolderTests: TwoDevicesTestCase {
         FolderInbox.settings.set(true, forKey: FolderInbox.Setting.savesAutomatically)
         setenv("BOUND_TEST_FREE", "3000000", 1)
         let sent = try phone.send(folder: writeFolder())
-        try await wait(for: "the news") { self.phone.files[0].status == .failed(problem: .noSpace) }
-        try await wait(for: "the list") { self.model.files.all[0].status == .failed(problem: .noSpace) }
+        try await wait(for: "the news") { self.phone.files.first?.status == .failed(problem: .noSpace) }
+        try await wait(for: "the list") { self.model.files.all.first?.status == .failed(problem: .noSpace) }
         // Packed and unpacked, with a little more than usual besides, but for what's free.
         XCTAssertEqual(model.status(of: model.files.all[0]), "Not saved, 71.2 MB needed")
         XCTAssertEqual(inInbox(), [])
 
         unsetenv("BOUND_TEST_FREE")
         try phone.retry(sent)
-        try await wait(for: "delivery") { self.phone.files[0].status == .delivered }
+        try await wait(for: "delivery") { self.phone.files.first?.status == .delivered }
         XCTAssertEqual(inInbox(), ["Holiday"])
     }
 

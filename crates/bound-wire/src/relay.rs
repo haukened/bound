@@ -5,15 +5,15 @@ use bound_domain::{DeviceId, EntryHash, Preamble, Signature, TransferId};
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, Writer, Written, encode, exact, expect_array},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_signature},
     prekeys::{PrekeysLeft, decode_prekeys_left, encode_prekeys_left},
     sync::{LogHead, decode_log_head, encode_log_head},
     transfer::{decode_person_preamble, decode_preamble, decode_preamble_for_any, encode_preamble},
 };
 
-const VERSION: u8 = 1;
-const MAX_PROOF_BYTES: usize = 1024;
-const MAX_BATCHES_BYTES: usize = 128 * 1024;
+const VERSION: u8 = 2;
+const MAX_PROOF_BYTES: usize = 4096;
+const MAX_BATCHES_BYTES: usize = 256 * 1024;
 /// The longest address of a relay.
 pub const MAX_RELAY_ADDRESS_BYTES: usize = 255;
 /// The first part holds everything except the encrypted file, and is at most this long.
@@ -51,7 +51,7 @@ pub fn request_to_sign(request: &Request, caller: &Caller) -> Vec<u8> {
         e.array(8)?.str(request.relay)?.str(request.method)?.str(request.path)?.bytes(&request.body)?;
         e.bytes(&caller.identity.0)?.bytes(&caller.device.0)?.u64(caller.time)?.bytes(&caller.nonce)?.ok()
     });
-    [b"bound/v1/relay/request".as_slice(), &fields].concat()
+    [b"bound/v2/relay/request".as_slice(), &fields].concat()
 }
 
 /// What a device's admin key signs to have a relay delete its whole identity. The header is the same as for
@@ -61,14 +61,14 @@ pub fn deletion_to_sign(relay: &str, caller: &Caller) -> Vec<u8> {
         e.array(5)?.str(relay)?.bytes(&caller.identity.0)?.bytes(&caller.device.0)?;
         e.u64(caller.time)?.bytes(&caller.nonce)?.ok()
     });
-    [b"bound/v1/relay/delete".as_slice(), &fields].concat()
+    [b"bound/v2/relay/delete".as_slice(), &fields].concat()
 }
 
 /// Encodes who makes a request, for its header.
 pub fn encode_caller(caller: &Caller, signature: &Signature) -> Vec<u8> {
     encode(|e| {
         e.array(6)?.u8(VERSION)?.bytes(&caller.identity.0)?.bytes(&caller.device.0)?;
-        e.u64(caller.time)?.bytes(&caller.nonce)?.bytes(&signature.0)?.ok()
+        e.u64(caller.time)?.bytes(&caller.nonce)?.bytes(signature.as_bytes())?.ok()
     })
 }
 
@@ -76,7 +76,7 @@ pub fn encode_caller(caller: &Caller, signature: &Signature) -> Vec<u8> {
 pub fn decode_caller(bytes: &[u8]) -> Result<(Caller, Signature), Malformed> {
     let d = &mut start(bytes, MAX_PROOF_BYTES, 6)?;
     let caller = Caller { identity: EntryHash(exact(d.bytes()?)?), device: DeviceId(exact(d.bytes()?)?), time: d.u64()?, nonce: exact(d.bytes()?)? };
-    let signature = Signature(exact(d.bytes()?)?);
+    let signature = read_signature(d)?;
     if encode_caller(&caller, &signature) == bytes { Ok((caller, signature)) } else { Err(Malformed::NotCanonical) }
 }
 
@@ -84,18 +84,18 @@ pub fn decode_caller(bytes: &[u8]) -> Result<(Caller, Signature), Malformed> {
 /// wanted and the time.
 pub fn recovery_to_sign(relay: &str, recovery: &[u8; 32], from: u64, time: u64) -> Vec<u8> {
     let fields = encode(|e| e.array(4)?.str(relay)?.bytes(recovery)?.u64(from)?.u64(time)?.ok());
-    [b"bound/v1/relay/recovery".as_slice(), &fields].concat()
+    [b"bound/v2/relay/recovery".as_slice(), &fields].concat()
 }
 
 /// Encodes the proof that someone has the recovery key, for the request's header.
 pub fn encode_recovery(time: u64, signature: &Signature) -> Vec<u8> {
-    encode(|e| e.array(3)?.u8(VERSION)?.u64(time)?.bytes(&signature.0)?.ok())
+    encode(|e| e.array(3)?.u8(VERSION)?.u64(time)?.bytes(signature.as_bytes())?.ok())
 }
 
 /// Decodes that proof. The signature is checked elsewhere.
 pub fn decode_recovery(bytes: &[u8]) -> Result<(u64, Signature), Malformed> {
     let d = &mut start(bytes, MAX_PROOF_BYTES, 3)?;
-    let (time, signature) = (d.u64()?, Signature(exact(d.bytes()?)?));
+    let (time, signature) = (d.u64()?, read_signature(d)?);
     if encode_recovery(time, &signature) == bytes { Ok((time, signature)) } else { Err(Malformed::NotCanonical) }
 }
 
@@ -132,7 +132,7 @@ impl UploadPart {
 /// What the sending device signs for each part.
 pub fn part_to_sign(part: &UploadPart) -> Vec<u8> {
     [
-        b"bound/v1/relay/part".as_slice(),
+        b"bound/v2/relay/part".as_slice(),
         &encode(|e| e.array(4)?.bytes(&encode_preamble(&part.preamble))?.u64(part.number)?.u64(part.bytes)?.bytes(&part.hash)?.ok()),
     ]
     .concat()
@@ -142,7 +142,7 @@ pub fn part_to_sign(part: &UploadPart) -> Vec<u8> {
 pub fn encode_upload_part(part: &UploadPart, signature: &Signature) -> Vec<u8> {
     encode(|e| {
         e.array(6)?.u8(VERSION)?.bytes(&encode_preamble(&part.preamble))?;
-        e.u64(part.number)?.u64(part.bytes)?.bytes(&part.hash)?.bytes(&signature.0)?.ok()
+        e.u64(part.number)?.u64(part.bytes)?.bytes(&part.hash)?.bytes(signature.as_bytes())?.ok()
     })
 }
 
@@ -167,7 +167,7 @@ pub fn decode_part_for_any(bytes: &[u8]) -> Result<(UploadPart, Signature), Malf
 fn read_upload_part(bytes: &[u8], decode_preamble: fn(&[u8]) -> Result<Preamble, Malformed>) -> Result<(UploadPart, Signature), Malformed> {
     let d = &mut start(bytes, MAX_PROOF_BYTES, 6)?;
     let part = UploadPart { preamble: decode_preamble(d.bytes()?)?, number: d.u64()?, bytes: d.u64()?, hash: exact(d.bytes()?)? };
-    let signature = Signature(exact(d.bytes()?)?);
+    let signature = read_signature(d)?;
     if !part.fits() {
         return Err(Malformed::Invalid);
     }
@@ -197,14 +197,14 @@ pub fn fetch_to_sign(relay: &str, fetch: &Fetch) -> Vec<u8> {
         e.array(6)?.str(relay)?.bytes(&fetch.identity.0)?.bytes(&fetch.device.0)?;
         e.bytes(&fetch.transfer.0)?.u64(fetch.part)?.u64(fetch.until)?.ok()
     });
-    [b"bound/v1/relay/fetch".as_slice(), &fields].concat()
+    [b"bound/v2/relay/fetch".as_slice(), &fields].concat()
 }
 
 /// Encodes the permission to download a part, for its header.
 pub fn encode_fetch(fetch: &Fetch, signature: &Signature) -> Vec<u8> {
     encode(|e| {
         e.array(7)?.u8(VERSION)?.bytes(&fetch.identity.0)?.bytes(&fetch.device.0)?;
-        e.bytes(&fetch.transfer.0)?.u64(fetch.part)?.u64(fetch.until)?.bytes(&signature.0)?.ok()
+        e.bytes(&fetch.transfer.0)?.u64(fetch.part)?.u64(fetch.until)?.bytes(signature.as_bytes())?.ok()
     })
 }
 
@@ -218,7 +218,7 @@ pub fn decode_fetch(bytes: &[u8]) -> Result<(Fetch, Signature), Malformed> {
         part: d.u64()?,
         until: d.u64()?,
     };
-    let signature = Signature(exact(d.bytes()?)?);
+    let signature = read_signature(d)?;
     if fetch.part == 0 {
         return Err(Malformed::Invalid);
     }
@@ -341,14 +341,6 @@ pub struct Inbox {
     pub over: u64,
 }
 
-/// Encodes what a relay has for a device.
-pub fn encode_inbox(inbox: &Inbox) -> Vec<u8> {
-    encode(|e| {
-        e.array(5)?;
-        write_inbox(e, inbox)
-    })
-}
-
 pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
     e.u64(inbox.newest)?;
     write_transfers(e, &inbox.waiting)?;
@@ -360,14 +352,6 @@ pub(crate) fn write_inbox(e: &mut Writer, inbox: &Inbox) -> Written {
 pub(crate) fn write_transfers(e: &mut Writer, transfers: &[TransferId]) -> Written {
     e.array(transfers.len() as u64)?;
     transfers.iter().try_for_each(|id| e.bytes(&id.0)?.ok())
-}
-
-/// Decodes what a relay has for a device.
-pub fn decode_inbox(bytes: &[u8]) -> Result<Inbox, Malformed> {
-    let d = &mut Decoder::new(bytes);
-    expect_array(d, 5)?;
-    let inbox = read_inbox(d)?;
-    if encode_inbox(&inbox) == bytes { Ok(inbox) } else { Err(Malformed::NotCanonical) }
 }
 
 pub(crate) fn read_inbox(d: &mut Decoder) -> Result<Inbox, Malformed> {

@@ -16,29 +16,31 @@ use axum::{
     Router,
     body::{Body, BodyDataStream, Bytes, HttpBody as _},
     extract::{ConnectInfo, MatchedPath, Path, Query, Request, State},
-    http::{HeaderMap, HeaderName, Method, StatusCode, header},
+    http::{HeaderMap, HeaderName, Method, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{any, delete, get, post, put},
 };
-use bound_domain::{DeviceId, DropId, EntryHash, Outcome, PART_BYTES, Sender, TransferId};
-use bound_relay_core::{Arrival, MAX_LOG_BYTES, Part, PartTicket, ROOM_SECONDS, Refusal, Relay, Saved, Session, Side};
+use bound_domain::{DeviceId, DropId, Entry, EntryHash, IdentityLog, Outcome, PART_BYTES, Sender, TransferId};
+use bound_relay_core::{
+    Arrival, Part, PartTicket, ROOM_SECONDS, Refusal, Registration, Relay, Saved, Session, Side, are_vouched_for, check_entries, merge_entries,
+};
 use bound_wire::{
-    MAX_FIRST_PART_BYTES, encode_any_inbox, encode_batches, encode_inbox, encode_people_inbox, encode_relay_status, encode_relay_use, read_header,
+    MAX_FIRST_PART_BYTES, MAX_LOG_BYTES, decode_caller, encode_batches, encode_inbox, encode_relay_status, encode_relay_use, read_header,
 };
 use futures_util::{StreamExt as _, stream};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncSeekExt as _},
-    sync::{Notify, Semaphore, watch},
+    sync::{Notify, Semaphore, SemaphorePermit, watch},
 };
 
 use crate::{
-    bodies::{Bodies, NotRead, SMALL_BODY, Source},
+    bodies::{Arrived, Bodies, NotRead, SMALL_BODY, SMALL_LOG, Source},
     client_ip::{client_ip, looks_like_unlisted_proxy, shorten},
     config::Config,
-    gate::{Crowd, Gate, client},
+    gate::{Checks, Crowd, Gate, Payer, client},
     hex, log,
     metrics::Counters,
     parts::{DiskParts, NotSaved},
@@ -78,6 +80,11 @@ const LONGEST_REFUSED: Duration = Duration::from_secs(1);
 /// How many bodies to read at once only to be polite, from all clients and from one.
 const MAX_RESTS: usize = 16;
 const MAX_RESTS_EACH: usize = 4;
+/// How many logs to check at once. Each can keep a processor busy for a while.
+const MAX_LOG_CHECKS: usize = 2;
+/// How often to check and merge entries when somebody else changed the log meanwhile. It rarely changes even
+/// once.
+const MAX_TRIES: usize = 3;
 /// How often a download checks that the device still has the transfer.
 const CHECK_CLAIM: Duration = Duration::from_secs(30);
 /// The longest that a request for the inbox waits.
@@ -104,6 +111,9 @@ pub struct App {
     rests: Semaphore,
     rests_each: Crowd<String>,
     gate: Gate,
+    /// Turns for checking logs, first come, first served. The relay goes on meanwhile.
+    log_turns: Semaphore,
+    checks: Checks,
     pub(crate) counters: Counters,
     /// Changes whenever a device could find something new.
     news: watch::Sender<u64>,
@@ -154,6 +164,8 @@ impl App {
             relay: Mutex::new(relay),
             parts,
             gate: Gate::default(),
+            log_turns: Semaphore::new(MAX_LOG_CHECKS),
+            checks: Checks::default(),
             counters: Counters::default(),
             news: watch::Sender::new(0),
             told: Mutex::default(),
@@ -217,29 +229,37 @@ pub(crate) type Answer = Result<Response, Response>;
 /// What devices can reach.
 pub fn public(app: Arc<App>) -> Router {
     Router::new()
-        .route("/v1/identities", post(register))
-        .route("/v1/identities/{id}", delete(delete_identity))
-        .route("/v1/identities/{id}/log", get(read_log).post(add_entries))
-        .route("/v1/recovery/{hash}", get(recover))
-        .route("/v1/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
-        .route("/v1/devices/{id}/push", put(save_push_token).delete(remove_push_token))
-        .route("/v1/usage", get(usage))
-        .route("/v1/inbox", get(inbox))
-        .route("/v1/transfers/{id}/parts/{number}", put(upload).get(fetch))
-        .route("/v1/transfers/{id}/offer", get(offer))
-        .route("/v1/transfers/{id}/payload", get(payload))
-        .route("/v1/transfers/{id}/claim", post(claim).delete(release))
-        .route("/v1/transfers/{id}/receipt", post(answer))
-        .route("/v1/transfers/{id}/status", get(status))
-        .route("/v1/transfers/{id}", delete(cancel))
-        .route("/v1/people", get(read_people).put(replace_people))
-        .route("/v1/drops/{id}", get(drop_status).put(make_drop).delete(delete_drop))
-        .route("/v1/drops/{id}/notes/{slot}", get(read_note).put(leave_note))
+        .route("/v2/identities", post(register))
+        .route("/v2/identities/{id}", delete(delete_identity))
+        .route("/v2/identities/{id}/log", get(read_log).post(add_entries))
+        .route("/v2/recovery/{hash}", get(recover))
+        .route("/v2/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
+        .route("/v2/devices/{id}/push", put(save_push_token).delete(remove_push_token))
+        .route("/v2/usage", get(usage))
+        .route("/v2/inbox", get(inbox))
+        .route("/v2/transfers/{id}/parts/{number}", put(upload).get(fetch))
+        .route("/v2/transfers/{id}/offer", get(offer))
+        .route("/v2/transfers/{id}/payload", get(payload))
+        .route("/v2/transfers/{id}/claim", post(claim).delete(release))
+        .route("/v2/transfers/{id}/receipt", post(answer))
+        .route("/v2/transfers/{id}/status", get(status))
+        .route("/v2/transfers/{id}", delete(cancel))
+        .route("/v2/people", get(read_people).put(replace_people))
+        .route("/v2/drops/{id}", get(drop_status).put(make_drop).delete(delete_drop))
+        .route("/v2/drops/{id}/notes/{slot}", get(read_note).put(leave_note))
         // Addresses that keep failing get to the checks above only with a name that's known here.
         .route_layer(middleware::from_fn_with_state(app.clone(), hold_back))
+        .route("/v1/{*rest}", any(old_app))
         .route("/healthz", get(|| async { "ok" }))
         .layer(middleware::from_fn_with_state(app.clone(), record))
         .with_state(app)
+}
+
+/// Apps before v0.5 can't do anything here. They take this for a refusal, and not for news about their
+/// owner, a device or a file.
+async fn old_app(request: Request) -> Response {
+    read_little(request.into_body().into_data_stream()).await;
+    (StatusCode::NOT_FOUND, "old_app").into_response()
 }
 
 /// Goes along with a response, for the log.
@@ -298,7 +318,7 @@ fn security_event(refusal: Refusal, route: &str) -> Option<(&'static str, &'stat
         Refusal::Removed => Some(("device_removed", "removed")),
         Refusal::BadInvite => Some(("invite_failed", "unknown_or_used")),
         Refusal::Malformed => Some(("request_malformed", "malformed")),
-        Refusal::NotFound if route.starts_with("/v1/recovery/") => Some(("recovery_lookup_failed", "unknown")),
+        Refusal::NotFound if route.starts_with("/v2/recovery/") => Some(("recovery_lookup_failed", "unknown")),
         _ => None,
     }
 }
@@ -361,10 +381,11 @@ pub(crate) fn ip_from(request: &Request) -> IpAddr {
 async fn hold_back(State(app): Shared, mut request: Request, next: Next) -> Response {
     let (ip, route) = (ip_from(&request), route_of(&request));
     // Anyone may use these. The others need a signature, whatever the headers say.
-    let is_open = route == "/v1/recovery/{hash}" || route == "/v1/identities/{id}/log" && request.method() == Method::POST;
+    let brings_log = route == "/v2/identities/{id}/log" && request.method() == Method::POST;
+    let is_open = route == "/v2/recovery/{hash}" || brings_log;
     if app.gate.is_closed(ip) || is_open && !app.gate.may_ask(ip) {
         // Others can share the address, such as everybody on the same Wi-Fi.
-        if !app.names_somebody(request.headers()) {
+        if !app.names_somebody(request.headers(), brings_log) {
             app.security("rate_limited", "too many requests", ip, &route, 429, "");
             read_little(request.into_body().into_data_stream()).await;
             return refuse(Refusal::TooMany);
@@ -380,10 +401,15 @@ async fn hold_back(State(app): Shared, mut request: Request, next: Next) -> Resp
 
 impl App {
     /// Whether a request says that it's from somebody who's known here. If that isn't true, the signature
-    /// is wrong, and nothing else happens.
-    fn names_somebody(&self, headers: &HeaderMap) -> bool {
+    /// is wrong, and nothing else happens. A device that brings a log can be so new that only its identity is
+    /// known.
+    fn names_somebody(&self, headers: &HeaderMap, brings_log: bool) -> bool {
         let read = |name| proof(headers, name).ok();
+        let identity = read(REQUEST).filter(|_| brings_log).and_then(|proof| decode_caller(&proof).ok()).map(|(caller, _)| caller.identity);
         self.relay(|relay| {
+            if identity.is_some_and(|identity| relay.has_identity(identity).is_ok()) {
+                return true;
+            }
             read(REQUEST).is_some_and(|proof| matches!(relay.may_call(&proof, now()), Ok(Some(_))))
                 || read(DROP).is_some_and(|proof| matches!(relay.may_visit(&proof, now()), Ok(Some(_))))
                 || [PART, FETCH].into_iter().filter_map(read).any(|proof| relay.may_move_parts(&proof) == Ok(true))
@@ -413,16 +439,16 @@ pub(crate) fn proof(headers: &HeaderMap, name: HeaderName) -> Result<Vec<u8>, Re
 
 /// Reads the body of a request that isn't a part. `find` says whom it seems to be from, or refuses it
 /// right away.
-pub(crate) async fn read_body(
-    app: &App,
+pub(crate) async fn read_body<'a>(
+    app: &'a App,
     ip: IpAddr,
     body: Body,
     most: usize,
     find: impl FnOnce(&Relay<SqliteStore, DiskParts>) -> Result<Source, Refusal>,
-) -> Result<Bytes, Response> {
+) -> Result<Arrived<'a>, Response> {
     // Most requests have none, and they must work even if others keep the relay busy.
     if body.is_end_stream() {
-        return Ok(Bytes::new());
+        return Ok(Arrived::default());
     }
     if most == 0 {
         return Err(refuse(Refusal::Malformed));
@@ -497,8 +523,75 @@ async fn register(State(app): Shared, request: Request) -> Answer {
     };
     let body = read_body(&app, ip, body, MAX_LOG_BODY, find).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
-    let session = app.relay(|relay| relay.register(&proof, path, &body, now())).map_err(refuse)?;
+    let hash = tokio::task::block_in_place(|| Sha256::digest(&*body).into());
+    let session = match app.relay(|relay| relay.start_registration(&proof, path, &body, hash, now())).map_err(refuse)? {
+        Registration::Known(session) => session,
+        Registration::New(new) => {
+            if !app.checks.pay(&[Payer::Invited(new.invite())], Checks::cost(body.len())) {
+                return Err(refuse(app.too_many_logs(ip, "/v2/identities")));
+            }
+            let _turn = app.log_turn().await?;
+            let log = tokio::task::block_in_place(|| new.check()).map_err(refuse)?;
+            app.relay(|relay| relay.finish_registration(&new, &log, path, now())).map_err(refuse)?
+        }
+    };
     Ok(by(&session, StatusCode::CREATED))
+}
+
+impl App {
+    /// Waits for a turn to check a log. The relay answers others meanwhile. Keep it until the log is saved or
+    /// gone, as long ones take a lot of memory.
+    async fn log_turn(&self) -> Result<SemaphorePermit<'_>, Response> {
+        self.log_turns.acquire().await.map_err(|_| stopping())
+    }
+
+    fn too_many_logs(&self, ip: IpAddr, route: &str) -> Refusal {
+        self.security("rate_limited", "too many useless logs", ip, route, 429, "");
+        Refusal::TooMany
+    }
+
+    /// Whether log entries are worth reading: if either the address or the device that seems to have signed
+    /// the request can still pay for checking them.
+    fn may_bring_log(&self, identity: EntryHash, head: &Parts, ip: IpAddr) -> bool {
+        let device = || proof(&head.headers, REQUEST).ok().and_then(|proof| decode_caller(&proof).ok());
+        !is_held(head) && self.checks.may_pay(&anyone(identity, ip))
+            || device().is_some_and(|(caller, _)| self.checks.may_pay(&[Payer::Device(caller.identity, caller.device)]))
+    }
+
+    /// Whom a request with log entries counts for. That's its address, and the identity for all addresses,
+    /// unless one of them has to wait. Then it's the device that signed the request, whatever others did. It's
+    /// nobody if [the entries are welcome from anyone](are_vouched_for) and few.
+    fn payers_of_log(&self, ours: &IdentityLog, head: &Parts, body: &[u8], ip: IpAddr) -> Result<Vec<Payer>, Response> {
+        let anyone = anyone(ours.id(), ip);
+        if !is_held(head) && self.checks.may_pay(&anyone) {
+            return Ok(anyone.into());
+        }
+        let path = head.uri.path_and_query().map_or("", |path| path.as_str());
+        let hash = tokio::task::block_in_place(|| Sha256::digest(body).into());
+        let proof = proof(&head.headers, REQUEST);
+        let is_signed = proof.is_ok();
+        let session = proof.and_then(|proof| self.relay(|relay| relay.check_hashed(&proof, "POST", path, hash, now())).map_err(refuse));
+        match session {
+            Ok(session) => Ok(vec![Payer::Device(session.identity, session.device)]),
+            Err(_) if body.len() <= SMALL_LOG && are_vouched_for(ours, body) => Ok(Vec::new()),
+            Err(response) if is_held(head) => Err(response),
+            // A device that's only in the log that it brings hears that it should try again.
+            Err(response) => {
+                if is_signed && matches!(response.extensions().get(), Some(Refused(Refusal::Unauthorized))) {
+                    self.gate.failed(ip);
+                }
+                Err(refuse(self.too_many_logs(ip, "/v2/identities/{id}/log")))
+            }
+        }
+    }
+}
+
+fn anyone(identity: EntryHash, ip: IpAddr) -> [Payer; 2] {
+    [Payer::Client(client(ip)), Payer::Identity(identity)]
+}
+
+fn is_held(head: &Parts) -> bool {
+    head.extensions.get::<Held>().is_some()
 }
 
 /// The response names no device, so that the log says as little as it can about one that's gone.
@@ -523,21 +616,46 @@ async fn read_log(State(app): Shared, Path(identity): Path<String>, Query(Start 
     Ok(by(&session, log))
 }
 
-/// Needs no signature, as the entries have their own. Only an address that has to wait needs one.
+/// Needs no signature, as the entries have their own. Only an address that has to wait needs one. The same
+/// goes for one that brought too much that was wrong or known.
 async fn add_entries(State(app): Shared, Path(identity): Path<String>, request: Request) -> Answer {
     let identity = EntryHash(id(&identity)?);
-    let (ip, is_held) = (ip_from(&request), request.extensions().get::<Held>().is_some());
+    let ip = ip_from(&request);
     let (head, body) = request.into_parts();
-    let find = |relay: &Relay<_, _>| relay.has_identity(identity).map(|()| Source::Log(identity));
+    let find = |relay: &Relay<_, _>| {
+        relay.has_identity(identity)?;
+        if app.may_bring_log(identity, &head, ip) { Ok(Source::Log(identity)) } else { Err(app.too_many_logs(ip, "/v2/identities/{id}/log")) }
+    };
     let body = read_body(&app, ip, body, MAX_LOG_BODY, find).await?;
-    if is_held {
-        let (proof, path) = (proof(&head.headers, REQUEST)?, head.uri.path_and_query().map_or("", |path| path.as_str()));
-        app.relay(|relay| relay.check(&proof, "POST", path, &body, now())).map_err(refuse)?;
+    let ours = app.relay(|relay| relay.known_log(identity)).map_err(refuse)?;
+    let payers = app.payers_of_log(&ours, &head, &body, ip)?;
+    // What branches off can take as long as the log that's here.
+    let cost = Checks::cost(body.len() + ours.entries().iter().map(Entry::size).sum::<usize>());
+    drop(ours);
+    if !app.checks.pay(&payers, cost) {
+        return Err(refuse(app.too_many_logs(ip, "/v2/identities/{id}/log")));
     }
-    if app.relay(|relay| relay.add_entries(identity, &body)).map_err(refuse)? {
-        app.tell();
+    let done = || StatusCode::NO_CONTENT.into_response();
+    let _turn = app.log_turn().await?;
+    for _ in 0..MAX_TRIES {
+        let ours = app.relay(|relay| relay.known_log(identity)).map_err(refuse)?;
+        let theirs = match tokio::task::block_in_place(|| check_entries(&ours, &body)) {
+            Ok(Some(theirs)) => theirs,
+            // Seeing that takes little time.
+            found @ (Ok(None) | Err(Refusal::Conflict)) => {
+                app.checks.give_back(&payers, cost.saturating_sub(Checks::cost_of_known(body.len())));
+                return found.map(|_| done()).map_err(refuse);
+            }
+            Err(refusal) => return Err(refuse(refusal)),
+        };
+        let Some(merged) = tokio::task::block_in_place(|| merge_entries(&ours, &theirs)).map_err(refuse)? else { return Ok(done()) };
+        if app.relay(|relay| relay.replace_log(&ours, &merged)).map_err(refuse)? {
+            app.checks.give_back(&payers, cost);
+            app.tell();
+            return Ok(done());
+        }
     }
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Err(refuse(Refusal::Conflict))
 }
 
 async fn recover(State(app): Shared, Path(hash): Path<String>, Query(Start { from }): Query<Start>, request: Request) -> Answer {
@@ -556,9 +674,9 @@ async fn publish_prekeys(State(app): Shared, Path(device): Path<String>, request
 }
 
 /// Without push, both say that there's no such thing, and the app takes that for an answer.
-async fn save_push_token(State(app): Shared, Path(device): Path<String>, Query(knows): Query<Knows>, request: Request) -> Answer {
+async fn save_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
     let device = DeviceId(id(&device)?);
-    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, knows.any(), now());
+    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, now());
     let (session, ()) = signed(&app, request, MAX_BODY, save).await?;
     Ok(by(&session, StatusCode::NO_CONTENT))
 }
@@ -588,20 +706,6 @@ pub(crate) struct Waiting {
     pub(crate) after: u64,
     #[serde(default)]
     pub(crate) wait: u64,
-    people: Option<String>,
-    any: Option<String>,
-}
-
-/// Whether the app knows files for any of its owner's devices. Older ones say nothing.
-#[derive(serde::Deserialize)]
-struct Knows {
-    any: Option<String>,
-}
-
-impl Knows {
-    fn any(&self) -> bool {
-        self.any.as_deref() == Some("1")
-    }
 }
 
 /// Hears of changes. Make one before the first look, so that nothing is missed.
@@ -639,26 +743,15 @@ impl Changes {
     }
 }
 
-async fn inbox(State(app): Shared, Query(Waiting { after, wait, people, any }): Query<Waiting>, request: Request) -> Answer {
-    // Older apps take five fields, or six, and nothing else.
-    let [with_people, with_any] = [people, any].map(|knows| knows.as_deref() == Some("1"));
-    let look = |relay: &Relay<_, _>, session: &Session| match (with_people, with_any) {
-        (true, true) => relay.inbox_with_any(session, after, now()).map(|(inbox, people, any)| (inbox, Some((people, Some(any))))),
-        (true, false) => relay.inbox_with_people(session, after, now()).map(|(inbox, people)| (inbox, Some((people, None)))),
-        (false, _) => relay.inbox(session, after, now()).map(|inbox| (inbox, None)),
-    };
+async fn inbox(State(app): Shared, Query(Waiting { after, wait }): Query<Waiting>, request: Request) -> Answer {
     let changes = Changes::new(&app);
-    let (session, mut found) = signed(&app, request, 0, |relay, session, _| look(relay, session)).await?;
-    let encode = |(inbox, more): &(_, Option<_>)| match more {
-        Some((people, Some(any))) => encode_any_inbox(inbox, people, any),
-        Some((people, None)) => encode_people_inbox(inbox, people),
-        None => encode_inbox(inbox),
-    };
+    let (session, mut found) = signed(&app, request, 0, |relay, session, _| relay.inbox(session, after, now())).await?;
+    let encode = |(inbox, people, any): &(_, _, _)| encode_inbox(inbox, people, any);
     // Something may have ended since the last answer, which doesn't make `newest` go up.
     let told = app.told.lock().unwrap_or_else(PoisonError::into_inner).get(&session.device).copied();
     if found.0.newest <= after && told.is_none_or(|told| told == hash(&encode(&found))) {
         let _listening = Listening::new(&app, session);
-        found = changes.wait(wait, found, || app.relay(|relay| look(relay, &session))).await?;
+        found = changes.wait(wait, found, || app.relay(|relay| relay.inbox(&session, after, now()))).await?;
     }
     let answer = encode(&found);
     app.told.lock().unwrap_or_else(PoisonError::into_inner).insert(session.device, hash(&answer));
@@ -796,12 +889,9 @@ async fn receive(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> R
     Ok(first)
 }
 
-async fn offer(State(app): Shared, Path(transfer): Path<String>, Query(knows): Query<Knows>, request: Request) -> Answer {
+async fn offer(State(app): Shared, Path(transfer): Path<String>, request: Request) -> Answer {
     let transfer = TransferId(id(&transfer)?);
-    let read = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| {
-        relay.may_ask(transfer, knows.any())?;
-        relay.offer(session, transfer, now())
-    };
+    let read = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| relay.offer(session, transfer, now());
     let (session, part) = signed(&app, request, 0, read).await?;
     let bytes = tokio::fs::read(app.parts.path(transfer, &part)).await.map_err(|_| missing())?;
     app.counters.sent(bytes.len());
@@ -910,8 +1000,6 @@ impl Reading {
 #[derive(serde::Deserialize)]
 struct Claiming {
     r#for: Option<String>,
-    #[serde(flatten)]
-    knows: Knows,
 }
 
 /// Answers with how many seconds the claim lasts, as clocks can differ.
@@ -923,10 +1011,7 @@ async fn claim(State(app): Shared, Path(transfer): Path<String>, Query(claiming)
         Some(_) => return Err(refuse(Refusal::Malformed)),
     };
     let start = now();
-    let claim = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| {
-        relay.may_ask(transfer, claiming.knows.any())?;
-        relay.claim(session, transfer, in_background, start)
-    };
+    let claim = |relay: &mut Relay<_, _>, session: &Session, _: &[u8]| relay.claim(session, transfer, in_background, start);
     let (session, until) = signed(&app, request, 0, claim).await?;
     // The owner's other devices say who's getting it.
     app.tell();
@@ -970,4 +1055,61 @@ async fn cancel(State(app): Shared, Path(transfer): Path<String>, request: Reque
         app.tell();
     }
     Ok(by(side, StatusCode::NO_CONTENT))
+}
+
+#[cfg(test)]
+#[allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing)]
+#[path = "../../bound-relay-core/tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use bound_domain::Policy;
+    use bound_relay_core::{RelayStore as _, hash_invite};
+    use bound_wire::{encode_log, encode_registration};
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_log_keeps_its_turn_until_it_is_saved() {
+        let log = common::two_devices();
+        let folder = std::env::temp_dir().join(format!("bound-relay-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = |name: &str| match name {
+            "BOUND_PUBLIC_URL" => Some(common::ADDRESS.into()),
+            "BOUND_TRUSTED_PROXIES" => Some("192.0.2.1".into()),
+            _ => None,
+        };
+        let path = folder.join("relay.sqlite");
+        let mut store = SqliteStore::open(&path).unwrap();
+        store.add_invite(hash_invite(&[1; 16]), now() + 60).unwrap();
+        let app = App::new(Config::load(settings).unwrap(), store, DiskParts::open(&folder.join("transfers")).unwrap()).unwrap();
+        let body = encode_registration(&[1; 16], &encode_log(log.entries()));
+        let proof = common::long_proof(log.id(), 1, now(), [1; 16], ("POST", "/v2/identities", &body));
+        app.relay(|relay| relay.register(&proof, "/v2/identities", &body, now())).unwrap();
+
+        // While something else writes to the file, the relay can't save the log.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let longer = common::enroll(&log, 3, Policy::UNRESTRICTED);
+        let request = Request::new(Body::from(common::entries(&longer, 2)));
+        let adding = tokio::spawn(add_entries(State(app.clone()), Path(hex(&log.id().0)), request));
+        let mut saving = 0;
+        for _ in 0..200 {
+            let has_turn = app.log_turns.available_permits() == MAX_LOG_CHECKS - 1;
+            // Nothing else keeps the relay for so long.
+            saving = if has_turn && app.relay.try_lock().is_err() { saving + 1 } else { 0 };
+            if saving == 20 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(saving, 20);
+        other.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(adding.await.unwrap().unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(app.log_turns.available_permits(), MAX_LOG_CHECKS);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

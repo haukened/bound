@@ -2,14 +2,12 @@ use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use bip39::{Error, Language, Mnemonic};
-use bound_domain::{OwnerSecret, PublicKey, RecoveryKeys, Signature};
+use bound_domain::{OwnerSecret, RecoveryKeys, Signature};
 use hkdf::Hkdf;
-use hpke::{Kem as _, Serializable, kem::DhP256HkdfSha256};
-use p256::ecdsa::{SigningKey, signature::Signer};
 use rand_core::CryptoRng;
 use sha2::Sha256;
 
-use crate::{channel::Refused, pairing::random, secrets::open_secrets};
+use crate::{channel::Refused, hybrid::public_of, pairing::random, secrets::open_secrets, software_key::SoftwareKey};
 
 /// The recovery key: 256 random bits, written down as 24 words. Never printed.
 #[derive(Clone, PartialEq, Eq)]
@@ -25,8 +23,6 @@ pub enum WrongWords {
     /// Every word is on the list, but one is wrong or two are swapped.
     Mistyped,
 }
-
-type PrivateKey = <DhP256HkdfSha256 as hpke::Kem>::PrivateKey;
 
 impl RecoveryKey {
     /// Makes a new one.
@@ -55,33 +51,31 @@ impl RecoveryKey {
 
     /// The public half, for the log.
     pub fn public(&self) -> Result<RecoveryKeys, Refused> {
-        let public = |label| {
-            let (_, key) = self.pair(label)?;
-            PublicKey::from_uncompressed(&key.to_bytes().into()).map_err(|_| Refused)
-        };
-        Ok(RecoveryKeys { signing_key: public(SIGNING)?, agreement_key: public(AGREEMENT)? })
+        Ok(RecoveryKeys { signing_key: self.signing()?.public()?, agreement_key: public_of(&self.seed(AGREEMENT)?)? })
     }
 
     pub(crate) fn sign(&self, bytes: &[u8]) -> Result<Signature, Refused> {
-        let key = SigningKey::from_slice(&self.pair(SIGNING)?.0.to_bytes()).map_err(|_| Refused)?;
-        let signature: p256::ecdsa::Signature = key.try_sign(bytes).map_err(|_| Refused)?;
-        Ok(Signature(signature.to_bytes().into()))
+        self.signing()?.sign(bytes)
     }
 
     pub(crate) fn open(&self, sealed: &[u8]) -> Result<Vec<OwnerSecret>, Refused> {
-        open_secrets(&self.pair(AGREEMENT)?.0, sealed)
+        open_secrets(&self.seed(AGREEMENT)?, sealed)
     }
 
-    /// HPKE's own way of making a key pair from a seed, with a different seed for each use.
-    fn pair(&self, label: &[u8]) -> Result<(PrivateKey, <DhP256HkdfSha256 as hpke::Kem>::PublicKey), Refused> {
+    fn signing(&self) -> Result<SoftwareKey, Refused> {
+        Ok(SoftwareKey::new(&self.seed(SIGNING)?))
+    }
+
+    /// The seed of a key pair, a different one for each use.
+    fn seed(&self, label: &[u8]) -> Result<[u8; 32], Refused> {
         let mut seed = [0; 32];
         Hkdf::<Sha256>::new(None, &self.0).expand(label, &mut seed).map_err(|_| Refused)?;
-        Ok(DhP256HkdfSha256::derive_keypair(&seed))
+        Ok(seed)
     }
 }
 
-const SIGNING: &[u8] = b"bound/v1/recovery/signing";
-const AGREEMENT: &[u8] = b"bound/v1/recovery/agreement";
+const SIGNING: &[u8] = b"bound/v2/recovery/signing";
+const AGREEMENT: &[u8] = b"bound/v2/recovery/agreement";
 
 impl fmt::Debug for RecoveryKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

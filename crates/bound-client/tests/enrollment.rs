@@ -13,14 +13,15 @@ use common::{Counting, at, check_vectors, device, hex, name, public, rng, sign};
 /// The phone has keys 1 to 3, and the Mac 4 to 6.
 const PHONE_ADMIN: u8 = 3;
 const MAC_ADMIN: u8 = 6;
+const PHONE_SIGNING: u8 = 1;
+const MAC_SIGNING: u8 = 4;
 
 fn phone_id() -> DeviceId {
     DeviceId::of(&public(1))
 }
 fn phones_log() -> IdentityLog {
     let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut Counting(0)).unwrap();
-    let signature = sign(PHONE_ADMIN, new.pending.to_sign());
-    new.pending.finish(signature).unwrap()
+    common::finished(new.pending, 1)
 }
 fn secrets() -> Vec<OwnerSecret> {
     vec![OwnerSecret([7; 32]), OwnerSecret([8; 32])]
@@ -49,7 +50,8 @@ impl Pair {
     /// The Mac signs the offer.
     fn accept(&mut self, offer: &[u8]) -> Vec<u8> {
         let JoiningStep::Sign(to_sign) = self.mac.receive(offer).unwrap() else { panic!("nothing to sign") };
-        self.mac.signed(sign(MAC_ADMIN, &to_sign)).unwrap()
+        let proof = sign(MAC_SIGNING, &self.mac.to_prove().unwrap());
+        self.mac.signed(sign(MAC_ADMIN, &to_sign), proof).unwrap()
     }
 }
 
@@ -75,7 +77,8 @@ fn a_device_that_showed_the_code_signs_only_after_its_user_agrees() {
     let mut pair = Pair::new(true);
     let offer = pair.offer();
     assert_eq!(pair.mac.receive(&offer), Ok(JoiningStep::AwaitingUser));
-    assert!(pair.mac.signed(sign(MAC_ADMIN, b"")).is_err());
+    assert_eq!(pair.mac.to_prove(), None);
+    assert!(pair.mac.signed(sign(MAC_ADMIN, b""), sign(MAC_SIGNING, b"")).is_err());
     let mut pair = Pair::new(true);
     let offer = pair.offer();
     pair.mac.receive(&offer).unwrap();
@@ -96,7 +99,7 @@ fn nothing_is_added_without_approval() {
     assert!(pair.phone.signed(&pair.log, sign(PHONE_ADMIN, b"")).is_err(), "nothing approved");
     assert!(pair.phone.welcome(secrets()).is_err());
     // The new device can't push ahead.
-    let accepted = encode_enrollment(&Message::Accepted(sign(MAC_ADMIN, b"")));
+    let accepted = encode_enrollment(&Message::Accepted { admin: sign(MAC_ADMIN, b""), proof: sign(MAC_SIGNING, b"") });
     assert_eq!(pair.phone.receive(&accepted, &pair.log), Err(Failed));
     assert!(pair.phone.approve(&pair.log, Policy::UNRESTRICTED, &secrets()[1], 0, &mut rng()).is_err(), "over after that");
 }
@@ -170,19 +173,30 @@ fn an_offer_alone_is_worth_nothing() {
 
 #[test]
 fn the_existing_device_checks_the_answer() {
-    let mut pair = Pair::new(false);
-    pair.offer();
-    let wrong = encode_enrollment(&Message::Accepted(sign(MAC_ADMIN, b"something else")));
-    assert_eq!(pair.phone.receive(&wrong, &pair.log), Err(Failed));
+    // The new device needs both its keys, and signs something else with each.
+    for (is_right, admin, signing, proves) in [
+        (true, MAC_ADMIN, MAC_SIGNING, true),
+        (false, MAC_SIGNING, MAC_SIGNING, true),
+        (false, MAC_ADMIN, MAC_ADMIN, true),
+        (false, MAC_ADMIN, MAC_SIGNING, false),
+    ] {
+        let mut pair = Pair::new(false);
+        let Message::Offer { entry, .. } = decode_enrollment(&pair.offer()).unwrap() else { panic!("no offer") };
+        let bytes = entry.signed_bytes();
+        let proof = sign(signing, &if proves { new_device_to_sign(bytes) } else { bytes.to_vec() });
+        let accepted = encode_enrollment(&Message::Accepted { admin: sign(admin, bytes), proof });
+        assert_eq!(pair.phone.receive(&accepted, &pair.log).is_ok(), is_right, "{admin} {signing} {proves}");
+    }
 
     // Its own keys, from a device that's already in the log.
     let mut phone = Approval::new(phone_id());
-    let copy = Joining::new(device(1), false);
-    phone.receive(&copy.hello(name("Copy")), &pair.log).unwrap();
-    let to_sign = phone.approve(&pair.log, Policy::UNRESTRICTED, &secrets()[1], 0, &mut rng()).unwrap();
-    phone.signed(&pair.log, sign(PHONE_ADMIN, &to_sign)).unwrap();
-    let accepted = encode_enrollment(&Message::Accepted(sign(PHONE_ADMIN, &to_sign)));
-    assert_eq!(phone.receive(&accepted, &pair.log), Err(Failed));
+    let (log, copy) = (phones_log(), Joining::new(device(1), false));
+    phone.receive(&copy.hello(name("Copy")), &log).unwrap();
+    let to_sign = phone.approve(&log, Policy::UNRESTRICTED, &secrets()[1], 0, &mut rng()).unwrap();
+    phone.signed(&log, sign(PHONE_ADMIN, &to_sign)).unwrap();
+    let accepted =
+        encode_enrollment(&Message::Accepted { admin: sign(PHONE_ADMIN, &to_sign), proof: sign(PHONE_SIGNING, &new_device_to_sign(&to_sign)) });
+    assert_eq!(phone.receive(&accepted, &log), Err(Failed));
 }
 
 #[test]
@@ -207,7 +221,7 @@ fn every_message() -> Vec<(&'static str, Message)> {
         ("existing device's hello", Message::ExistingHello(name("Zoë’s iPhone"))),
         ("new device's hello", Message::NewHello(name("My Mac"), device(4))),
         ("offer", decode_enrollment(&pair.offer()).unwrap()),
-        ("accepted", Message::Accepted(sign(MAC_ADMIN, b"entry"))),
+        ("accepted", Message::Accepted { admin: sign(MAC_ADMIN, b"entry"), proof: sign(MAC_SIGNING, b"entry") }),
         ("welcome", Message::Welcome(sign(PHONE_ADMIN, b"entry"), secrets())),
         ("done", Message::Done),
         ("declined", Message::Declined),
@@ -251,10 +265,12 @@ fn a_scan_ends_with_both_devices_in_the_log() {
     assert_eq!(code.role, Role::New);
 
     let mut phone = Approval::new(phone_id());
-    let (mut phones_end, first) = join_device(&code, &Approval::hello(name("My iPhone")), &mut rng()).unwrap();
-    let Ok(Connected::Joined { channel: mut macs_end, hello }) = shown.receive_first(&first, at(1)) else { panic!() };
+    let (mut phones_end, first) = join_device(&code, &mut rng()).unwrap();
+    let Ok(Connected::Joined(mut macs_end)) = shown.receive_first(&first, &mut rng(), at(1)) else { panic!() };
+    assert_eq!(phones_end.open(&macs_end.sent()[0]), Ok(None));
 
     let mut mac = Joining::new(device(4), true);
+    let hello = send(&mut phones_end, &mut macs_end, &Approval::hello(name("My iPhone")));
     assert_eq!(mac.receive(&hello), Ok(JoiningStep::Ask(name("My iPhone"))));
     let macs_hello = send(&mut macs_end, &mut phones_end, &mac.hello(name("My Mac")));
     phone.receive(&macs_hello, &log).unwrap();
@@ -263,7 +279,8 @@ fn a_scan_ends_with_both_devices_in_the_log() {
     let to_sign = phone.approve(&log, Policy::UNRESTRICTED, &secrets()[1], 200, &mut Counting(0)).unwrap();
     let offer = phone.signed(&log, sign(PHONE_ADMIN, &to_sign)).unwrap();
     let Ok(JoiningStep::Sign(to_sign)) = mac.receive(&send(&mut phones_end, &mut macs_end, &offer)) else { panic!() };
-    let accepted = send(&mut macs_end, &mut phones_end, &mac.signed(sign(MAC_ADMIN, &to_sign)).unwrap());
+    let proof = sign(MAC_SIGNING, &mac.to_prove().unwrap());
+    let accepted = send(&mut macs_end, &mut phones_end, &mac.signed(sign(MAC_ADMIN, &to_sign), proof).unwrap());
     let Ok(ApprovalStep::Save(phones_copy)) = phone.receive(&accepted, &log) else { panic!() };
     let welcome = send(&mut phones_end, &mut macs_end, &phone.welcome(secrets()).unwrap());
     let Ok(JoiningStep::Save { log: macs_copy, .. }) = mac.receive(&welcome) else { panic!() };

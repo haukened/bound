@@ -13,6 +13,7 @@ mod discovery;
 mod enrollment;
 mod envelope;
 mod file_names;
+mod hybrid;
 mod identity;
 mod looking;
 mod notes;
@@ -27,6 +28,7 @@ mod relay;
 mod secrets;
 mod sending;
 mod session;
+mod software_key;
 mod store;
 #[cfg(feature = "store-tests")]
 pub mod store_tests;
@@ -38,12 +40,11 @@ pub use adding::{Adding, AddingStep, CannotAdd, NewPerson, check_person, prove_t
 pub use bound_wire::{
     AnyInbox, DropStatus, FOLDER_MEDIA_TYPE, Fate, FolderChanged, FolderPacker, Inbox, Invite, LogHead, MAX_PUSH_TOKEN_BYTES, MAX_SETTLED,
     NoteContents, NoteSlot, Offer, PackStep, PackedFolder, PeopleInbox, PeopleRun, PeopleUpdate, PrekeysLeft, RelayStatus, RelayUse, SealedNote,
-    Settled, SignedPrekeys, UnreadableCode, UnsignedPart, decode_any_inbox, decode_batches, decode_drop_status, decode_inbox, decode_offer,
-    decode_offer_for_any, decode_people_answer, decode_people_inbox, decode_people_run, decode_person_offer, decode_relay_status, decode_relay_use,
-    decode_sealed_note, decode_settled, decode_signed_prekeys, decode_taken, details_part, encode_new_drop, encode_note_contents, encode_offer,
-    encode_people_run, encode_people_update, encode_push_token, encode_settled, encode_signed_note, encode_signed_prekeys, encode_signed_receipt,
-    encode_taken, is_relay_address, log_for_note, note_to_sign, own_name_part, read_device_code, read_folder, read_person_code, read_relay_code,
-    standing_part,
+    Settled, SignedPrekeys, UnreadableCode, UnsignedPart, decode_batches, decode_drop_status, decode_inbox, decode_offer, decode_offer_for_any,
+    decode_people_answer, decode_people_run, decode_person_offer, decode_relay_status, decode_relay_use, decode_sealed_note, decode_settled,
+    decode_signed_prekeys, decode_taken, details_part, encode_new_drop, encode_note_contents, encode_offer, encode_people_run, encode_people_update,
+    encode_push_token, encode_settled, encode_signed_note, encode_signed_prekeys, encode_signed_receipt, encode_taken, is_relay_address,
+    log_for_note, note_to_sign, own_name_part, read_device_code, read_folder, read_person_code, read_relay_code, standing_part,
 };
 pub use channel::{Channel, Refused};
 pub use conflict::{can_keep, settle};
@@ -51,6 +52,7 @@ pub use discovery::{Advertisement, Greeting, MAX_RECORDS, MAX_TAG_ENTRIES, PERIO
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use envelope::Envelope;
 pub use file_names::{numbered_file_name, safe_file_name};
+pub use hybrid::{Halves, ML_KEM_SHARE_BYTES, P256_SHARE_BYTES, SHARE_BYTES, Sealed, open_with_halves, seal_to, shares};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};
 pub use pairing::{Connected, Purpose, ShownCode, join_device, join_person};
@@ -70,7 +72,7 @@ pub use relay::{
     Deletion, LogAtRelay, LogFromRelay, MergedLog, PartToFetch, PartToUpload, RelayRequest, compare_with_relay, log_path, may_use_relay,
     prekeys_path, push_path, read_relay_address, recovery_request, relay_address, transfer_path, whole_log,
 };
-pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
+pub use secrets::{SECRETS_INFO, discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use sending::{CannotSend, FileInfo, Sealing, any_receivers};
 pub use session::{Carrier, ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{

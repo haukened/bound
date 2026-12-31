@@ -19,10 +19,12 @@ const SAM: u8 = 11;
 fn channel(start: u8) -> (Channel, Channel) {
     let mut shown = ShownCode::new(Purpose::AddPerson, &mut Counting(start), at(0)).unwrap();
     let code = read_person_code(&shown.text(vec![], at(0)).unwrap().unwrap()).unwrap();
-    let hello = encode_person_message(&Message::Hello(name("Sam")));
-    let (sams, first) = join_person(&code, &hello, &mut Counting(start + 100)).unwrap();
-    let Ok(Connected::Joined { channel: anas, hello }) = shown.receive_first(&first, at(1)) else { panic!("not joined") };
-    assert_eq!(decode_person_message(&hello), Ok(Message::Hello(name("Sam"))));
+    connect(&mut shown, &code, start)
+}
+fn connect(shown: &mut ShownCode, code: &PersonCode, start: u8) -> (Channel, Channel) {
+    let (mut sams, first) = join_person(code, &mut Counting(start + 100)).unwrap();
+    let Ok(Connected::Joined(anas)) = shown.receive_first(&first, &mut Counting(start + 50), at(0)) else { panic!("not joined") };
+    assert_eq!(sams.open(&anas.sent()[0]), Ok(None));
     (anas, sams)
 }
 
@@ -135,8 +137,7 @@ fn shared_vectors_match() {
     let (ana, sam) = (log_of(&[ANA], 0), log_of(&[SAM], 50));
     let mut shown = ShownCode::new(Purpose::AddPerson, &mut Counting(0), at(0)).unwrap();
     let code = read_person_code(&shown.text(vec![], at(0)).unwrap().unwrap()).unwrap();
-    let (sams, first) = join_person(&code, b"hello", &mut Counting(100)).unwrap();
-    let Ok(Connected::Joined { channel: anas, .. }) = shown.receive_first(&first, at(0)) else { panic!("not joined") };
+    let (anas, sams) = connect(&mut shown, &code, 0);
     let good = PersonProof { binding: *anas.binding(), by_showing: true, showing: ana.id(), joining: sam.id(), device: id(ANA) };
     let other = PersonProof { by_showing: false, device: id(SAM), ..good };
     for (name, proof, signed, by) in [
@@ -164,7 +165,7 @@ fn shared_vectors_match() {
             ("joining_identity", quoted(&proof.joining.0)),
             ("device_signing_key", quoted(key.as_bytes())),
             ("signed", quoted(&person_proof_to_sign(&proof))),
-            ("signature", quoted(&signature.0)),
+            ("signature", quoted(signature.as_bytes())),
         ];
         cases.push(case(name, (!is_valid).then(|| "BadSignature".into()), &fields));
     }

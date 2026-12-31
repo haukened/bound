@@ -294,6 +294,8 @@ final class ReceivingTests: AppTestCase {
         capture("78-receiving")
         wait(for: "some of the last part") { relay.passed(2) > 5_000_000 }
         app.terminate()
+        // iOS can start Bound as soon as the last byte is there, and then Bound would tell the Mac.
+        relay.refuseConnections()
         wait(for: "the rest of it", atMost: 60) { relay.passed(2) > 130_000_000 - 64 << 20 }
         // What has passed also arrives.
         Thread.sleep(forTimeInterval: 0.5)

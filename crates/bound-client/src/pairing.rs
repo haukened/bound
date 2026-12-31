@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use bound_domain::{Address, DeviceCode, Invitation, PersonCode, PublicKey, Role, Secret, SessionId, ShownSecrets, TooManyAddresses};
+use bound_domain::{Address, CodeKey, DeviceCode, Invitation, PersonCode, Role, Secret, SessionId, ShownSecrets, TooManyAddresses};
 use bound_wire::{write_device_code, write_person_code};
 use hpke::{
     Deserializable, Kem as _, OpModeR, OpModeS, PskBundle, Serializable, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver,
@@ -10,15 +10,15 @@ use hpke::{
 };
 use rand_core::CryptoRng;
 
-use crate::channel::{Channel, End, Refused};
+use crate::channel::{Channel, First, InsideKey, Refused};
 
 type Kem = DhP256HkdfSha256;
 type PrivateKey = <Kem as hpke::Kem>::PrivateKey;
 
-/// The length of the joining device's one-time public key, which starts its first message.
+/// The length of the joining device's one-time P-256 key, which starts its first message.
 const ENCAPPED: usize = 65;
 /// Names the kind of secret, as HPKE requires.
-const SECRET_ID: &[u8] = b"bound/v1/pairing/qr";
+const SECRET_ID: &[u8] = b"bound/v2/pairing/qr";
 
 /// How long a session lasts, whichever kind of code opened it.
 pub(crate) const SESSION_LASTS: Duration = Duration::from_secs(5 * 60);
@@ -36,9 +36,9 @@ impl Purpose {
     /// Mixed into every channel, so a code for one purpose can't open another.
     pub(crate) fn label(self) -> &'static [u8] {
         match self {
-            Self::AddDevice(Role::Existing) => b"bound/v1/pairing/device/existing",
-            Self::AddDevice(Role::New) => b"bound/v1/pairing/device/new",
-            Self::AddPerson => b"bound/v1/pairing/person",
+            Self::AddDevice(Role::Existing) => b"bound/v2/pairing/device/existing",
+            Self::AddDevice(Role::New) => b"bound/v2/pairing/device/new",
+            Self::AddPerson => b"bound/v2/pairing/person",
         }
     }
 
@@ -52,7 +52,7 @@ impl Purpose {
 pub struct ShownCode {
     purpose: Purpose,
     private_key: PrivateKey,
-    key: PublicKey,
+    key: CodeKey,
     session: SessionId,
     secrets: ShownSecrets,
     ends: Duration,
@@ -69,12 +69,7 @@ enum State {
 /// What a first message turned out to be.
 pub enum Connected {
     /// The first device to prove it saw the code. The session is now its own.
-    Joined {
-        /// The channel to it.
-        channel: Channel,
-        /// What it said in its first message.
-        hello: Vec<u8>,
-    },
+    Joined(Channel),
     /// The same device again, after a dropped connection.
     Again,
     /// A different device also saw the code. The session is over: add nothing, and warn both.
@@ -88,7 +83,7 @@ impl ShownCode {
     /// Makes a code with a new key, session and secret.
     pub fn new(purpose: Purpose, rng: &mut impl CryptoRng, now: Duration) -> Result<Self, Refused> {
         let (private_key, public_key) = Kem::gen_keypair_with_rng(rng);
-        let key = PublicKey::from_uncompressed(&public_key.to_bytes().into()).map_err(|_| Refused)?;
+        let key = CodeKey::from_uncompressed(&public_key.to_bytes().into()).map_err(|_| Refused)?;
         Ok(Self {
             purpose,
             private_key,
@@ -130,20 +125,22 @@ impl ShownCode {
     }
 
     /// Handles the first message on a new connection. A refused one changes nothing.
-    pub fn receive_first(&mut self, message: &[u8], now: Duration) -> Result<Connected, Refused> {
+    pub fn receive_first(&mut self, message: &[u8], rng: &mut impl CryptoRng, now: Duration) -> Result<Connected, Refused> {
         if now >= self.ends {
             self.state = State::Over;
         }
         match &self.state {
             State::Waiting => {
-                let (channel, hello) = self.secrets.accepted(now).find_map(|s| self.open(message, s)).ok_or(Refused)?;
+                let (first, key) = self.secrets.accepted(now).find_map(|s| self.open(message, s)).ok_or(Refused)?;
+                let channel = first.answer(&key, rng)?;
                 self.state = State::Taken(message.into());
-                Ok(Connected::Joined { channel, hello })
+                Ok(Connected::Joined(channel))
             }
             State::Taken(first) if first == message => Ok(Connected::Again),
             // Expired secrets count here too: an old photo can't connect, but it means someone else saw the code.
             State::Taken(_) => {
-                let (channel, _) = self.secrets.last_two().find_map(|s| self.open(message, s)).ok_or(Refused)?;
+                let (first, key) = self.secrets.last_two().find_map(|s| self.open(message, s)).ok_or(Refused)?;
+                let channel = first.answer(&key, rng)?;
                 self.state = State::Over;
                 Ok(Connected::CodeUsedTwice(channel))
             }
@@ -151,37 +148,38 @@ impl ShownCode {
         }
     }
 
-    fn open(&self, message: &[u8], secret: &Secret) -> Option<(Channel, Vec<u8>)> {
+    /// The first channel, and the other device's key for the second.
+    fn open(&self, message: &[u8], secret: &Secret) -> Option<(First, Vec<u8>)> {
         let (encapped, sealed) = message.split_at_checked(ENCAPPED)?;
         let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).ok()?;
         let mode = OpModeR::Psk(PskBundle::new(&secret.0, SECRET_ID).ok()?);
         let info = self.purpose.info(self.session);
         let mut context = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&mode, &self.private_key, &encapped, &info).ok()?;
-        let hello = context.open(sealed, &[]).ok()?;
-        let channel = Channel::new(End::Showing, |label, out| context.export(label, out).map_err(|_| Refused)).ok()?;
-        Some((channel, hello))
+        let key = context.open(sealed, &[]).ok()?;
+        Some((First::new(|label, out| context.export(label, out).map_err(|_| Refused)).ok()?, key))
     }
 }
 
-/// Uses a scanned code to add a device. Returns the channel and the first message to send, which
-/// carries `hello`. To reconnect, send that message again unchanged.
-pub fn join_device(code: &DeviceCode, hello: &[u8], rng: &mut impl CryptoRng) -> Result<(Channel, Vec<u8>), Refused> {
-    join(Purpose::AddDevice(code.role), &code.invitation, hello, rng)
+/// Uses a scanned code to add a device. Returns the channel and the first message to send. To reconnect,
+/// send that message again unchanged.
+pub fn join_device(code: &DeviceCode, rng: &mut impl CryptoRng) -> Result<(Channel, Vec<u8>), Refused> {
+    join(Purpose::AddDevice(code.role), &code.invitation, rng)
 }
 
 /// Uses a scanned code to add a person. Works like [`join_device`].
-pub fn join_person(code: &PersonCode, hello: &[u8], rng: &mut impl CryptoRng) -> Result<(Channel, Vec<u8>), Refused> {
-    join(Purpose::AddPerson, &code.invitation, hello, rng)
+pub fn join_person(code: &PersonCode, rng: &mut impl CryptoRng) -> Result<(Channel, Vec<u8>), Refused> {
+    join(Purpose::AddPerson, &code.invitation, rng)
 }
 
-fn join(purpose: Purpose, to: &Invitation, hello: &[u8], rng: &mut impl CryptoRng) -> Result<(Channel, Vec<u8>), Refused> {
+fn join(purpose: Purpose, to: &Invitation, rng: &mut impl CryptoRng) -> Result<(Channel, Vec<u8>), Refused> {
     let key = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.key.to_uncompressed()).map_err(|_| Refused)?;
     let mode = OpModeS::Psk(PskBundle::new(&to.secret.0, SECRET_ID).map_err(|_| Refused)?);
     let (encapped, mut context) =
         setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(&mode, &key, &purpose.info(to.session), rng).map_err(|_| Refused)?;
-    let sealed = context.seal(hello, &[]).map_err(|_| Refused)?;
-    let channel = Channel::new(End::Joining, |label, out| context.export(label, out).map_err(|_| Refused))?;
-    Ok((channel, [encapped.to_bytes().as_slice(), &sealed].concat()))
+    let inside = InsideKey::new(rng);
+    let sealed = context.seal(&inside.public(), &[]).map_err(|_| Refused)?;
+    let first = First::new(|label, out| context.export(label, out).map_err(|_| Refused))?;
+    Ok((first.wait(inside), [encapped.to_bytes().as_slice(), &sealed].concat()))
 }
 
 pub(crate) fn random<const N: usize>(rng: &mut impl CryptoRng) -> [u8; N] {

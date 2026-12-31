@@ -5,11 +5,11 @@ use bound_domain::{DeviceId, Outcome, Preamble, Problem, Receipt, Signature, Tra
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, encode, exact, expect_array},
+    cbor::{Malformed, encode, exact, expect_array, read_signature},
     transfer::{decode_person_preamble, decode_preamble, decode_preamble_for_any, decode_wrapped_keys, encode_preamble, encode_wrapped_keys},
 };
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// Everything about a transfer except the file itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,18 +127,18 @@ pub fn decode_receipt(bytes: &[u8]) -> Result<Receipt, Malformed> {
 
 /// What a receiving device signs for an encoded receipt.
 pub fn receipt_to_sign(receipt: &[u8]) -> Vec<u8> {
-    [b"bound/v1/transfer/receipt".as_slice(), receipt].concat()
+    [b"bound/v2/transfer/receipt".as_slice(), receipt].concat()
 }
 
 /// Joins a receipt with its signature.
 pub fn encode_signed_receipt(receipt: &[u8], signature: &Signature) -> Vec<u8> {
-    encode(|e| e.array(2)?.bytes(receipt)?.bytes(&signature.0)?.ok())
+    encode(|e| e.array(2)?.bytes(receipt)?.bytes(signature.as_bytes())?.ok())
 }
 
 /// Splits a receipt from its signature.
 pub fn decode_signed_receipt(bytes: &[u8]) -> Result<(&[u8], Signature), Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 2)?;
-    let (receipt, signature) = (d.bytes()?, Signature(exact(d.bytes()?)?));
+    let (receipt, signature) = (d.bytes()?, read_signature(d)?);
     if encode_signed_receipt(receipt, &signature) == bytes { Ok((receipt, signature)) } else { Err(Malformed::NotCanonical) }
 }

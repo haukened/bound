@@ -12,7 +12,7 @@ use bound_client::{
 use bound_domain::{DropId, EntryHash, Problem, TransferId, TransferState};
 
 use crate::{
-    RelayProblem, RelayRefusal, RelayStep, Transfers,
+    RelayProblem, RelayRefusal, RelayStep, Transfers, hardware,
     nearby::unix_now,
     people::{change, renewed},
     people_nearby::{exchange, version},
@@ -35,9 +35,9 @@ const NOTE_AGAIN: u64 = 60 * 60;
 /// A note's key, sealed for one device. It doesn't say for which.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SealedNoteKey {
-    /// The HPKE key share, 65 bytes.
+    /// The HPKE key share, 1,153 bytes.
     pub encapsulated_key: Vec<u8>,
-    /// The HPKE ciphertext. Its `info` is `bound/v1/person/note`.
+    /// The HPKE ciphertext.
     pub ciphertext: Vec<u8>,
 }
 
@@ -76,7 +76,6 @@ pub(crate) struct Folk {
     /// Drops that the relay refuses something for. The next connection tries again.
     skipped: BTreeSet<DropId>,
     is_off: bool,
-    is_too_old: bool,
     noted_at: u64,
     /// Offers from people, until all notes are read.
     pub offers: BTreeMap<TransferId, bound_client::Offer>,
@@ -95,7 +94,7 @@ pub(crate) struct Visit {
 
 impl Visit {
     pub fn new(place: Place) -> Result<Self, bound_client::Refused> {
-        let key = DropKey::new(&place.seed)?;
+        let key = DropKey::new(&place.seed);
         Ok(Self { drop: key.id()?, place, key, status: None, is_introduced: false, is_done: false })
     }
 }
@@ -117,7 +116,6 @@ impl Folk {
             left: BTreeMap::new(),
             skipped: BTreeSet::new(),
             is_off: false,
-            is_too_old: false,
             noted_at: 0,
             offers: BTreeMap::new(),
         }
@@ -180,8 +178,8 @@ impl Running {
         self.folk.as_ref().is_some_and(|folk| folk.visit.is_some())
     }
 
-    /// The owner's relay said what it has for a device that knows about people. Its list of what was settled
-    /// covers files for any device too.
+    /// The owner's relay said what it has for this device. Its list of what was settled covers files for any
+    /// device too.
     pub fn look_at_people(&mut self, inbox: PeopleInbox) -> Steps {
         let Some(folk) = &mut self.folk else { return Ok(Vec::new()) };
         let claimed = || folk.transfers.claimed_elsewhere().get(&RELAY).cloned().unwrap_or_default();
@@ -192,12 +190,6 @@ impl Running {
         self.incoming.try_again(before.into_keys().filter(|id| !now.contains_key(id)));
         folk.inbox = Some(inbox);
         Ok(if has_changed { vec![RelayStep::TransfersChanged] } else { Vec::new() })
-    }
-
-    /// The owner's relay knows nothing of people.
-    pub fn is_too_old(&mut self) -> Option<RelayStep> {
-        let folk = self.folk.as_mut()?;
-        (!core::mem::replace(&mut folk.is_too_old, true)).then_some(RelayStep::RelayTooOld)
     }
 
     /// Does whatever is next about people.
@@ -322,7 +314,7 @@ impl Running {
             if drops.iter().any(is_made) || folk.skipped.contains(id) {
                 continue;
             }
-            let key = DropKey::new(seed).and_then(|key| key.public()).map_err(stored)?;
+            let key = DropKey::new(seed).public().map_err(stored)?;
             return Ok(self.ask_people(PeoplePurpose::MakeDrop(*id), ("PUT", drop_path(*id), encode_new_drop(&key))));
         }
         Ok(None)
@@ -563,8 +555,8 @@ impl Running {
             PeoplePurpose::Wait if is_good => steps = self.look_at_drop(body)?,
             PeoplePurpose::ReadNote(drop, number) if is_good => match decode_sealed_note(body) {
                 Ok(sealed) => {
-                    let keys = sealed.keys.iter().filter_map(|key| key.split_at_checked(65));
-                    let keys = keys.map(|(share, rest)| SealedNoteKey { encapsulated_key: share.into(), ciphertext: rest.into() }).collect();
+                    let keys = sealed.keys.iter().filter_map(|key| hardware::split(key));
+                    let keys = keys.map(|(encapsulated_key, ciphertext)| SealedNoteKey { encapsulated_key, ciphertext }).collect();
                     folk.opening = Some((drop, number, sealed));
                     return Ok(vec![RelayStep::OpenNoteKey { keys, context: drop.0.into() }]);
                 }

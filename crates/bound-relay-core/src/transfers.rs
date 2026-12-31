@@ -121,7 +121,7 @@ impl Transfer {
 }
 
 impl<S: RelayStore, P: PartStore> Relay<S, P> {
-    /// `PUT /v1/transfers/{id}/parts/{n}`, before the body is read. Takes the decoded `Bound-Part`
+    /// `PUT /v2/transfers/{id}/parts/{n}`, before the body is read. Takes the decoded `Bound-Part`
     /// header.
     pub fn part_arrives(&mut self, id: TransferId, number: u64, header: &[u8], now: u64) -> Result<Arrival, Refusal> {
         let (part, signature) = read_part_header(header).map_err(|_| Refusal::Malformed)?;
@@ -343,21 +343,14 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(if transfer.stored.is_some() { Saved::Stored } else { Saved::Partly })
     }
 
-    /// `GET /v1/inbox?after=&wait=`. The caller waits, and asks again, while there's nothing newer
-    /// than `after`.
-    pub fn inbox(&self, session: &Session, after: u64, now: u64) -> Result<Inbox, Refusal> {
-        // Whoever doesn't ask about people or files for any device is too old to read them.
-        Ok(self.inbox_of(session, after, Knows::default(), now)?.0)
-    }
-
-    /// Also returns the files for any of the owner's devices, apart from the others.
-    pub(crate) fn inbox_of(&self, session: &Session, after: u64, knows: Knows, now: u64) -> Result<(Inbox, Vec<TransferId>), Refusal> {
+    /// What waits for a device. The files for any of the owner's devices are apart from the others.
+    pub(crate) fn waiting(&self, session: &Session, after: u64, now: u64) -> Result<(Inbox, Vec<TransferId>), Refusal> {
         let log = self.log_of(session)?;
         let mut waiting: Vec<_> = match may_receive(&log, &session.device) {
             true => self.store.open_transfers()?.into_iter().filter(|t| is_for(t, session) && !is_over(t, now)).collect(),
             false => vec![],
         };
-        waiting.retain(|t| t.stored.is_some() && knows.sort_of(t));
+        waiting.retain(|t| t.stored.is_some());
         waiting.sort_unstable_by_key(|t| t.stored);
         let newest = waiting.last().and_then(|t| t.stored).unwrap_or(0).max(after);
         let (for_any, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(is_for_any);
@@ -366,21 +359,14 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok((Inbox { newest, waiting, log: head(&log), prekeys: self.published(session, &log)?, over }, for_any))
     }
 
-    /// `GET /v1/usage`. What the caller's identity uses.
+    /// `GET /v2/usage`. What the caller's identity uses.
     pub fn usage(&self, session: &Session) -> Result<RelayUse, Refusal> {
         self.log_of(session)?;
         let used = self.taken(&self.store.open_transfers()?, session.identity, session.device.into(), true)?.identity;
         Ok(RelayUse { used, allowed: self.limits.identity_bytes, largest_file: self.limits.file_bytes })
     }
 
-    /// Whether a device may ask for this offer or claim it, given whether its request says that it knows
-    /// files for any device. One that doesn't hears nothing of them, and couldn't read them.
-    pub fn may_ask(&self, id: TransferId, knows_any: bool) -> Result<(), Refusal> {
-        let is_unknown = !knows_any && self.store.transfer(id)?.is_some_and(|transfer| is_for_any(&transfer));
-        if is_unknown { Err(Refusal::NotFound) } else { Ok(()) }
-    }
-
-    /// `GET /v1/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.
+    /// `GET /v2/transfers/{id}/offer`. Part 0, which a device may read before its owner has decided.
     pub fn offer(&mut self, session: &Session, id: TransferId, now: u64) -> Result<Part, Refusal> {
         let transfer = self.waiting_for(session, id)?;
         if is_over(&transfer, now) {
@@ -393,7 +379,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         transfer.part(0).copied().ok_or(Refusal::Broken)
     }
 
-    /// `POST /v1/transfers/{id}/claim`, with `?for=background` if the device gets the parts while its
+    /// `POST /v2/transfers/{id}/claim`, with `?for=background` if the device gets the parts while its
     /// app is closed. Returns when the claim lapses. Ask again before that to keep it, unless the
     /// transfer's time is up.
     pub fn claim(&mut self, session: &Session, id: TransferId, in_background: bool, now: u64) -> Result<u64, Refusal> {
@@ -415,7 +401,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(until)
     }
 
-    /// `DELETE /v1/transfers/{id}/claim`.
+    /// `DELETE /v2/transfers/{id}/claim`.
     pub fn release(&mut self, session: &Session, id: TransferId) -> Result<(), Refusal> {
         let mut transfer = self.waiting_for(session, id)?;
         if transfer.claim.is_some_and(|claim| claim.device == session.device) {
@@ -425,7 +411,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(())
     }
 
-    /// `GET /v1/transfers/{id}/payload`. The parts of the encrypted file, for whoever has claimed
+    /// `GET /v2/transfers/{id}/payload`. The parts of the encrypted file, for whoever has claimed
     /// it. Ask again before each part, as the claim can lapse.
     pub fn payload(&self, session: &Session, id: TransferId, now: u64) -> Result<Vec<Part>, Refusal> {
         let transfer = self.waiting_for(session, id)?;
@@ -436,7 +422,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         }
     }
 
-    /// `GET /v1/transfers/{id}/parts/{n}`. Takes the decoded `Bound-Fetch` header, which was signed
+    /// `GET /v2/transfers/{id}/parts/{n}`. Takes the decoded `Bound-Fetch` header, which was signed
     /// ahead and may come more than once. Everything but the signature is checked as of now.
     pub fn fetch(&self, id: TransferId, number: u64, header: &[u8], now: u64) -> Result<(Session, Part), Refusal> {
         let (fetch, signature) = decode_fetch(header).map_err(|_| Refusal::Malformed)?;
@@ -458,7 +444,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok((session, part))
     }
 
-    /// `POST /v1/transfers/{id}/receipt`. Returns the outcome if this ended the transfer, and
+    /// `POST /v2/transfers/{id}/receipt`. Returns the outcome if this ended the transfer, and
     /// nothing if it was over already.
     pub fn answer(&mut self, session: &Session, id: TransferId, body: &[u8], now: u64) -> Result<Option<Outcome>, Refusal> {
         let log = self.log_of(session)?;
@@ -496,7 +482,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         Ok(is_first.then_some(receipt.outcome))
     }
 
-    /// `GET /v1/transfers/{id}/status`, for the sender.
+    /// `GET /v2/transfers/{id}/status`, for the sender.
     pub fn status(&self, by: impl Into<Side>, id: TransferId, now: u64) -> Result<RelayStatus, Refusal> {
         let transfer = self.sent_by(by.into(), id)?;
         Ok(match &transfer.end {
@@ -510,7 +496,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         })
     }
 
-    /// `DELETE /v1/transfers/{id}`, for the sender. Returns whether this ended it.
+    /// `DELETE /v2/transfers/{id}`, for the sender. Returns whether this ended it.
     pub fn cancel(&mut self, by: impl Into<Side>, id: TransferId, now: u64) -> Result<bool, Refusal> {
         let mut transfer = self.sent_by(by.into(), id)?;
         match &transfer.end {
@@ -663,23 +649,6 @@ struct Taken {
     people: u64,
     /// What of that is from the sender in question. Notes from both sides count for a drop.
     sender: u64,
-}
-
-/// What a device that asks for its inbox can read, besides files that are only for it.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Knows {
-    pub(crate) people: bool,
-    pub(crate) any: bool,
-}
-
-impl Knows {
-    fn sort_of(self, transfer: &Transfer) -> bool {
-        match transfer.preamble.sender {
-            Sender::Device(_) => true,
-            Sender::Drop(_) => self.people,
-            Sender::ForAny(_) => self.any,
-        }
-    }
 }
 
 /// Reads a `Bound-Part` header, from whomever and for whomever it is.

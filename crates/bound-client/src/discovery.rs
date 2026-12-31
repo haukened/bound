@@ -89,7 +89,7 @@ pub fn recognize_person(name: &str, entries: &[Vec<u8>], people: &[(EntryHash, N
 }
 
 fn person_tag(key: &NearbyKey, advertiser: EntryHash, period: u64, nonce: &[u8; NONCE]) -> Result<[u8; PERSON_TAG], Refused> {
-    let mac = mac(&key.0, &[b"bound/v1/person/name", &advertiser.0, &period.to_be_bytes(), nonce])?;
+    let mac = mac(&key.0, &[b"bound/v2/person/name", &advertiser.0, &period.to_be_bytes(), nonce])?;
     mac.finalize().into_bytes().first_chunk().copied().ok_or(Refused)
 }
 
@@ -116,17 +116,13 @@ pub fn recognize(name: &str, secrets: &[OwnerSecret], now: u64) -> Option<usize>
 }
 
 fn tag(secret: &OwnerSecret, period: u64, nonce: &[u8; NONCE]) -> Result<Hmac<Sha256>, Refused> {
-    mac(&discovery_key(secret)?, &[b"bound/v1/discovery/name", &period.to_be_bytes(), nonce])
+    mac(&discovery_key(secret)?, &[b"bound/v2/discovery/name", &period.to_be_bytes(), nonce])
 }
 
-const OWN: [&[u8]; 2] = [b"bound/v1/lan/connecting", b"bound/v1/lan/listening"];
-const PERSON: [&[u8]; 2] = [b"bound/v1/person/connecting", b"bound/v1/person/listening"];
-const OWN_KEYS: [&[u8]; 2] = [b"bound/v1/lan/connecting/key", b"bound/v1/lan/listening/key"];
-const PERSON_KEYS: [&[u8]; 2] = [b"bound/v1/person/connecting/key", b"bound/v1/person/listening/key"];
-
-/// The end of a nonce from a device that puts TLS in an [`Envelope`]. Versions before 0.3 see only a
-/// random nonce. The proofs cover it, so nobody in between can take it away.
-const MARK: [u8; 8] = *b"envelope";
+const OWN: [&[u8]; 2] = [b"bound/v2/lan/connecting", b"bound/v2/lan/listening"];
+const PERSON: [&[u8]; 2] = [b"bound/v2/person/connecting", b"bound/v2/person/listening"];
+const OWN_KEYS: [&[u8]; 2] = [b"bound/v2/lan/connecting/key", b"bound/v2/lan/listening/key"];
+const PERSON_KEYS: [&[u8]; 2] = [b"bound/v2/person/connecting/key", b"bound/v2/person/listening/key"];
 
 /// One side's part in proving, before TLS shows anyone a permanent key, that both devices know one
 /// of the owner's secrets, or a nearby key that one person made for the other.
@@ -139,14 +135,10 @@ pub struct Greeting {
 impl Greeting {
     /// Starts a greeting, on the side that connects or the one that was connected to.
     pub fn new(connecting: bool, rng: &mut impl CryptoRng) -> Self {
-        let mut ours: [u8; 32] = random(rng);
-        if let Some(end) = ours.last_chunk_mut() {
-            *end = MARK;
-        }
-        Self { connecting, ours, theirs: None }
+        Self { connecting, ours: random(rng), theirs: None }
     }
 
-    /// The first message, which is random apart from its end.
+    /// The first message, which is random.
     pub fn nonce(&self) -> &[u8; 32] {
         &self.ours
     }
@@ -182,19 +174,14 @@ impl Greeting {
         keys.iter().position(|key| self.is_proof(proof, &key.0, PERSON))
     }
 
-    /// What encrypts everything after the proofs. `None` if the other device has a version before 0.3,
-    /// which expects bare TLS. Only ask once its proof was right.
-    pub fn envelope(&self, secret: &OwnerSecret) -> Result<Option<Envelope>, Refused> {
-        if self.has_mark()? { self.keyed(&discovery_key(secret)?, OWN_KEYS).map(Some) } else { Ok(None) }
+    /// What encrypts everything after the proofs.
+    pub fn envelope(&self, secret: &OwnerSecret) -> Result<Envelope, Refused> {
+        self.keyed(&discovery_key(secret)?, OWN_KEYS)
     }
 
-    /// The same between two people, where every version has it.
+    /// The same between two people.
     pub fn person_envelope(&self, key: &NearbyKey) -> Result<Envelope, Refused> {
-        if self.has_mark()? { self.keyed(&key.0, PERSON_KEYS) } else { Err(Refused) }
-    }
-
-    fn has_mark(&self) -> Result<bool, Refused> {
-        Ok(self.theirs.ok_or(Refused)?.ends_with(&MARK))
+        self.keyed(&key.0, PERSON_KEYS)
     }
 
     fn keyed(&self, key: &[u8; 32], labels: [&[u8]; 2]) -> Result<Envelope, Refused> {

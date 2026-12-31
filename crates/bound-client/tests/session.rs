@@ -13,8 +13,7 @@ const MAC: usize = 1;
 
 fn phones_log() -> (IdentityLog, OwnerSecret) {
     let new = NewIdentity::new(&device(1), &name("My iPhone"), 100, &mut rng()).unwrap();
-    let signature = sign(3, new.pending.to_sign());
-    (new.pending.finish(signature).unwrap(), new.secret)
+    (common::finished(new.pending, 1), new.secret)
 }
 fn phone() -> Party {
     let (log, secret) = phones_log();
@@ -74,7 +73,9 @@ impl World {
                     self.carry_out(side, more);
                 }
                 Step::Sign(bytes) => {
-                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes), &mut rng());
+                    let proof = self.devices[side].to_prove().map(|bytes| sign(4, &bytes));
+                    assert_eq!(proof.is_some(), side == MAC);
+                    let more = self.devices[side].signed(sign(if side == PHONE { 3 } else { 6 }, &bytes), proof, &mut rng());
                     self.carry_out(side, more);
                 }
                 Step::SaveLog(log) | Step::SaveIdentity { log, .. } => {
@@ -207,7 +208,9 @@ fn a_second_device_that_saw_the_code_ends_the_session() {
     let mut world = World::new(PairingSession::scanned(phone(), &code, &mut rng(), at(1)).unwrap(), mac);
     world.connect();
     // The first device got as far as asking its user.
-    world.deliver_one(usize::MAX);
+    while world.seen[PHONE].is_empty() {
+        assert!(world.deliver_one(usize::MAX));
+    }
     assert_eq!(world.devices[MAC].opened(99, Carrier::Network, at(1)), []);
     let Step::Send(_, first) = thief.opened(99, Carrier::Network, at(1)).remove(0) else { panic!() };
     let steps = world.devices[MAC].received(99, &first, &mut rng(), at(2));
@@ -275,8 +278,10 @@ fn either_user_can_say_no() {
     for side in [PHONE, MAC] {
         let mut world = World::scan();
         world.connect();
+        // First the keys, both ways.
+        assert!(world.deliver_one(usize::MAX) && world.deliver_one(usize::MAX));
         // The Mac hears from the phone first, then the phone from the Mac.
-        let (from, id, bytes) = world.wire.remove(0);
+        let (from, id, bytes) = world.wire.remove(1);
         assert_eq!(from, PHONE);
         let steps = world.devices[MAC].received(id, &bytes, &mut rng(), at(1));
         for step in steps {

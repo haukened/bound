@@ -138,7 +138,7 @@ final class AppModel {
         // Another one that's near, or that uses the relay, doesn't help.
         let others = identity.receivers.filter { file.openers.contains($0.id) }
         guard !others.isEmpty else { return away }
-        if others.contains(where: { nearby.devices.contains($0.id) && !nearby.tooOldForAny.contains($0.id) }) { return .nearby }
+        if others.contains(where: { nearby.devices.contains($0.id) }) { return .nearby }
         if relay.address != nil, !rules.usesRelay || !others.contains(where: \.rules.usesRelay) { return .onlyNearby }
         return reachThroughRelay(file)
     }
@@ -154,13 +154,13 @@ final class AppModel {
         case (.tooLarge, _): return .tooLarge(limit: relay.usage?.largestFile)
         // Only other people's relays say so.
         case (.gone, _): return .gone
-        case (.tooOld, _): return .relayTooOld
         case (nil, .online), (nil, .connecting):
             #if os(iOS)
             if relay.isCellular, !CellularRule.allows(file.id, size: file.size) { return .needsWiFi }
             #endif
             return .relay
         case (nil, .offline): return .relayOffline
+        case (nil, .tooOld): return .relayTooOld
         case (nil, .refused), (nil, .unknown), (nil, .wrongTime), (nil, .turnedOff): return away
         }
     }
@@ -175,7 +175,7 @@ final class AppModel {
         case .full: return .relayFull
         case .tooLarge: return .tooLarge(limit: nil)
         case .gone: return .gone
-        case .tooOld, nil: break
+        case nil: break
         }
         // Some of it may be at the relay that they used before, and stays there.
         let isSomewhere = file.isSending && file.relayCopy == .something
@@ -185,6 +185,7 @@ final class AppModel {
         switch peopleRelays.problems.first(where: { $0.key.person == person && (isSomewhere || $0.key.relay == known.relay) })?.value {
         case .offline, .damaged: return .relayOffline
         case .wrongTime: return .wrongTime
+        case .tooOld: return .relayTooOld
         case .refused, .codeUsed, .unknown: return .unknown
         case nil: break
         }
@@ -317,9 +318,9 @@ final class AppModel {
         files.isMoving || relay.isBusy || files.isWaitingForRelay && !relay.hasSettled || peopleRelays.isBusy || waitsForTheirRelay || waitsForOwnRelay
     }
 
-    /// Whether the owner's relay has yet to say if it takes files for any device. Until then, iOS doesn't get them.
+    /// Whether the owner's relay has yet to answer while a file for any device waits. Until then, iOS doesn't get it.
     private var waitsForOwnRelay: Bool {
-        guard relay.address != nil, relay.status == .connecting, relay.takesFilesForAny == nil else { return false }
+        guard relay.address != nil, relay.status == .connecting else { return false }
         return files.all.contains { $0.isForAny && $0.isSending && $0.status == .waiting && $0.relayCopy == .nothing }
     }
 
@@ -397,7 +398,7 @@ final class AppModel {
     /// Adds this device to an identity on another one.
     func join(named name: String) async {
         await run("Not added") {
-            let party = try PairingParty.newDevice(keys: await self.vault.prepareToJoin(), name: name)
+            let party = try await self.vault.prepareToJoin(named: name)
             self.startPairing(.thisDevice) { party }
         }
     }
@@ -588,6 +589,7 @@ final class AppModel {
         case .offline: Problem(title: "Not added, relay offline", detail: nil)
         case .codeUsed: Problem(title: "Not added, code expired", detail: "Get a new code from the relay.")
         case .wrongTime: Problem(title: "Not added, clock is wrong", detail: "Check the date and time on this \(deviceKind).")
+        case .tooOld: Problem(title: "Not added, relay too old", detail: "Update your relay, then get a new code from it.")
         case .refused, .damaged, .unknown: Problem(title: "Not added, relay refused", detail: nil)
         }
     }

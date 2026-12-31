@@ -34,6 +34,8 @@ protocol RelayStorage: Sendable {
 final class RelayLink: RelayCarrier {
     enum Status {
         case connecting, online, offline, refused, wrongTime
+        /// It's from before 0.5, and the owner has to update it.
+        case tooOld
         /// It doesn't know the identity any more. The owner deleted it on another device, or the operator did.
         case unknown
         /// The owner keeps this device away from the relay.
@@ -45,7 +47,7 @@ final class RelayLink: RelayCarrier {
     }
 
     /// Whether files from people can get here through it.
-    enum People { case welcome, relayTooOld, turnedOff }
+    enum People { case welcome, turnedOff }
 
     /// The relay in use, without `https://`.
     private(set) var address: String?
@@ -58,8 +60,6 @@ final class RelayLink: RelayCarrier {
     private(set) var hasPush: Bool?
     /// Files that the relay doesn't take.
     private(set) var notTaken: [Data: RelayRefusal] = [:]
-    /// Whether the relay takes files for any of the owner's devices. `nil` until it has said so.
-    var takesFilesForAny: Bool? { connection?.takesFilesForAny() }
     /// A file was already saved when the owner cancelled it.
     @ObservationIgnored var tooLate: () -> Void = {}
     private(set) var people = People.welcome
@@ -255,10 +255,9 @@ final class RelayLink: RelayCarrier {
     private func sayHowToNotify() {
         guard let connection, let address, let pushToken else { return }
         if let token = pushToken {
-            // Without hearing it again, a relay that was updated wouldn't push about files for any device.
-            if PushRecord.isFresh(token, at: address, takesAny: takesFilesForAny == true) { return hasPush = true }
+            if PushRecord.isFresh(token, at: address) { return hasPush = true }
             // Before it goes, as the relay can have it even if its answer never comes.
-            PushRecord.note(token, at: address, isSaved: false, takesAny: false)
+            PushRecord.note(token, at: address, isSaved: false)
             run(connection) { (try? connection.savePushToken(token: token)) ?? [] }
         } else if PushRecord.isThere {
             run(connection) { connection.deletePushToken() }
@@ -281,7 +280,7 @@ final class RelayLink: RelayCarrier {
             // The owner may have turned notifications off meanwhile.
             guard let token = pushToken ?? nil, let address else { return sayHowToNotify() }
             hasPush = true
-            PushRecord.note(token, at: address, isSaved: true, takesAny: takesFilesForAny == true)
+            PushRecord.note(token, at: address, isSaved: true)
         case .noPush:
             hasPush = pushToken ?? nil == nil ? nil : false
             PushRecord.forget()
@@ -397,7 +396,6 @@ final class RelayLink: RelayCarrier {
             break
             #endif
         case .peopleChanged: Task { await changed() }
-        case .relayTooOld: (people, hasRefusedPeople) = (.relayTooOld, true)
         case .peopleOff: (people, hasRefusedPeople) = (.turnedOff, true)
         case .openFileKey(let key): whileBusy { [weak self] in await self?.open(key, on: connection) }
         case .placeFile(let transfer, let path, let name):
@@ -500,6 +498,9 @@ final class RelayLink: RelayCarrier {
             // It has to be told again if the owner is let in once more.
             PushRecord.forget()
             #endif
+            connectAgain(in: 600)
+        case .tooOld:
+            status = .tooOld
             connectAgain(in: 600)
         case .damaged:
             status = .offline

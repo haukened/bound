@@ -35,9 +35,9 @@ const DROP_LASTS: u64 = 30 * 24 * 60 * 60;
 /// How long the last confirmed nearby key stays while the new one isn't confirmed.
 const NEARBY_KEY_LASTS: u64 = 90 * 24 * 60 * 60;
 /// The label of the key for the private halves of prekeys for people.
-const PREKEYS: &[u8] = b"bound/v1/person/prekeys";
+const PREKEYS: &[u8] = b"bound/v2/person/prekeys";
 /// The label of the key for the drop that a file is for.
-const SENT_TO: &[u8] = b"bound/v1/person/sent-to";
+const SENT_TO: &[u8] = b"bound/v2/person/sent-to";
 
 /// Signs with this device's signing key, which needs nobody's presence. `None` if the key can't be
 /// used now.
@@ -87,7 +87,7 @@ impl Keeper {
 
     /// Adds the admin key's signature.
     pub(crate) fn added(&self, part: UnsignedPart<Standing>, signature: Signature) -> Result<SignedPart<Standing>, Refused> {
-        let key = self.log.active(&self.me).ok_or(Refused)?.device.admin_key;
+        let key = self.log.active(&self.me).ok_or(Refused)?.device.admin_key.clone();
         if is_signed_by(&key, part.signed_bytes(), &signature) { Ok(part.with_signature(signature)) } else { Err(Refused) }
     }
 
@@ -218,7 +218,7 @@ pub struct Reachable {
 impl Reachable {
     /// The drops that only this person was given.
     pub fn drops(&self) -> Vec<DropId> {
-        self.details.drops.iter().filter_map(|drop| DropKey::new(&drop.seed).ok()?.id().ok()).collect()
+        self.details.drops.iter().filter_map(|drop| DropKey::new(&drop.seed).id().ok()).collect()
     }
 }
 
@@ -434,7 +434,7 @@ impl OwnPeople {
         }
         let mut people = Vec::new();
         for ((id, part), signature) in parts.into_iter().zip(signatures) {
-            let standing = self.by.added(part, *signature)?;
+            let standing = self.by.added(part, signature.clone())?;
             let known = self.kept.get(&id).and_then(|person| person.details.as_ref()).ok_or(Refused)?;
             let details = self.renewed(id, known, now, rng)?;
             people.push((id, Person { standing, details: Some(KnownPerson { details, log: known.log.clone() }) }));
@@ -846,7 +846,7 @@ pub(crate) fn newest_fallbacks(known: &[SignedFallback], new: &[SignedFallback],
     let mut newest: BTreeMap<DeviceId, SignedFallback> = BTreeMap::new();
     for one in known.iter().chain(new).filter(|one| log.active(&one.fallback.device).is_some()) {
         if newest.get(&one.fallback.device).is_none_or(|other| other.fallback.time <= one.fallback.time) {
-            newest.insert(one.fallback.device, *one);
+            newest.insert(one.fallback.device, one.clone());
         }
     }
     newest.into_values().collect()

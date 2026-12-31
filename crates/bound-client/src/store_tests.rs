@@ -102,17 +102,17 @@ impl ConflictStore for MemoryStore {
 impl PrekeyStore for MemoryStore {
     fn prekeys_left(&self, device: DeviceId) -> Result<PrekeysLeft, StoreError> {
         let kept = self.3.get(&device);
-        Ok(PrekeysLeft { one_time: kept.map_or(0, |kept| kept.0.len() as u64), fallback: kept.and_then(|kept| kept.1).map(|(time, _)| time) })
+        Ok(PrekeysLeft { one_time: kept.map_or(0, |kept| kept.0.len() as u64), fallback: kept.and_then(|kept| kept.1.clone()).map(|(time, _)| time) })
     }
 
     fn keep_prekeys(&mut self, device: DeviceId, batch: &PrekeyBatch) -> Result<(), StoreError> {
         let kept = self.3.entry(device).or_default();
         let Some(first) = batch.prekeys.first().filter(|first| !kept.2.contains(first)) else { return Ok(()) };
-        kept.2.push(*first);
+        kept.2.push(first.clone());
         if batch.is_fallback {
-            kept.1 = batch.prekeys.first().map(|prekey| (batch.time, *prekey));
+            kept.1 = batch.prekeys.first().map(|prekey| (batch.time, prekey.clone()));
         } else {
-            kept.0.extend(batch.prekeys.iter().map(|prekey| (batch.time, *prekey)));
+            kept.0.extend(batch.prekeys.iter().map(|prekey| (batch.time, prekey.clone())));
         }
         Ok(())
     }
@@ -120,7 +120,7 @@ impl PrekeyStore for MemoryStore {
     fn take_prekey(&mut self, device: DeviceId, oldest: u64) -> Result<Option<Prekey>, StoreError> {
         let Some((one_time, fallback, _)) = self.3.get_mut(&device) else { return Ok(None) };
         one_time.retain(|(time, _)| *time >= oldest);
-        Ok(if one_time.is_empty() { fallback.map(|(_, prekey)| prekey) } else { Some(one_time.remove(0).1) })
+        Ok(if one_time.is_empty() { fallback.clone().map(|(_, prekey)| prekey) } else { Some(one_time.remove(0).1) })
     }
 }
 
@@ -259,7 +259,7 @@ pub fn check_people(store: &mut (impl PeopleStore + PrekeyStore), prekey: Prekey
     let own = |n: u8, sender| SealedPrekey { id: PrekeyId([n; 16]), sender, time: 300, secret: 1, sealed: vec![n; 60] };
     let change = |person, note, sent, own_prekeys| PersonChange {
         person,
-        heard: Some((note, Some(PrekeyBatch { time: 100, is_fallback: false, prekeys: vec![prekey] }))),
+        heard: Some((note, Some(PrekeyBatch { time: 100, is_fallback: false, prekeys: vec![prekey.clone()] }))),
         sent,
         own_prekeys,
     };
@@ -352,22 +352,22 @@ pub fn sample(n: u8) -> SavedLog {
 /// Runs every check on prekeys, on an empty store. Needs five different prekeys.
 pub fn check_prekeys(store: &mut impl PrekeyStore, prekeys: &[Prekey; 5]) {
     let (device, other) = (DeviceId([1; 32]), DeviceId([2; 32]));
-    let [one, two, three, old, new] = *prekeys;
+    let [one, two, three, old, new] = prekeys.clone();
     let batch = |time, is_fallback, prekeys| PrekeyBatch { time, is_fallback, prekeys };
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: None }));
     assert_eq!(store.take_prekey(device, 0), Ok(None));
-    store.keep_prekeys(device, &batch(10, false, vec![one, two])).unwrap();
-    store.keep_prekeys(device, &batch(10, true, vec![old])).unwrap();
-    store.keep_prekeys(other, &batch(10, false, vec![three])).unwrap();
+    store.keep_prekeys(device, &batch(10, false, vec![one.clone(), two.clone()])).unwrap();
+    store.keep_prekeys(device, &batch(10, true, vec![old.clone()])).unwrap();
+    store.keep_prekeys(other, &batch(10, false, vec![three.clone()])).unwrap();
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 2, fallback: Some(10) }));
     let mut taken = [store.take_prekey(device, 0).unwrap().unwrap(), store.take_prekey(device, 0).unwrap().unwrap()];
     taken.sort_by_key(|prekey| *prekey != one);
-    assert_eq!(taken, [one, two], "each once");
-    assert_eq!((store.take_prekey(device, 0), store.take_prekey(device, 0)), (Ok(Some(old)), Ok(Some(old))));
-    store.keep_prekeys(device, &batch(20, true, vec![new])).unwrap();
+    assert_eq!(taken, [one.clone(), two.clone()], "each once");
+    assert_eq!((store.take_prekey(device, 0), store.take_prekey(device, 0)), (Ok(Some(old.clone())), Ok(Some(old.clone()))));
+    store.keep_prekeys(device, &batch(20, true, vec![new.clone()])).unwrap();
     assert_eq!(store.prekeys_left(device), Ok(PrekeysLeft { one_time: 0, fallback: Some(20) }));
-    assert_eq!(store.take_prekey(device, 0), Ok(Some(new)));
-    assert_eq!((store.take_prekey(other, 0), store.take_prekey(other, 0)), (Ok(Some(three)), Ok(None)));
+    assert_eq!(store.take_prekey(device, 0), Ok(Some(new.clone())));
+    assert_eq!((store.take_prekey(other, 0), store.take_prekey(other, 0)), (Ok(Some(three.clone())), Ok(None)));
 
     // Used once is used, even if the batch comes again.
     store.keep_prekeys(device, &batch(10, false, vec![one, two])).unwrap();

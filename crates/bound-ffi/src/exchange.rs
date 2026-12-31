@@ -33,9 +33,9 @@ pub struct SealedFileKey {
     pub sender: Vec<u8>,
     /// The ID of the prekey that's needed too, for `find_prekey`. Not if it's from a person.
     pub prekey: Vec<u8>,
-    /// The HPKE key share, 65 bytes.
+    /// The HPKE key share, 1,153 bytes.
     pub encapsulated_key: Vec<u8>,
-    /// The HPKE ciphertext. Its `info` is `bound/v1/transfer/device`.
+    /// The HPKE ciphertext.
     pub ciphertext: Vec<u8>,
     /// The HPKE associated data.
     pub context: Vec<u8>,
@@ -169,7 +169,7 @@ impl Exchange {
     /// The same with another of the owner's devices. A file for any of them can be free again.
     fn pass_on_own(&mut self, session: &mut Session, now: u64) -> Result<Vec<NearbyStep>, BoundError> {
         let mut steps = self.say_settled(session)?;
-        let Some(other) = session.other().filter(|_| session.knows_any()) else { return Ok(steps) };
+        let Some(other) = session.other().filter(|_| session.is_ready_with_own()) else { return Ok(steps) };
         if self.is_in_conflict(session)? {
             return Ok(steps);
         }
@@ -183,7 +183,7 @@ impl Exchange {
     /// Tells another of the owner's devices what became of files that several could take.
     fn say_settled(&mut self, session: &mut Session) -> Result<Vec<NearbyStep>, BoundError> {
         self.heard = Some(self.transfers.news());
-        let settled = self.transfers.settled(self.me, session.knows_any())?;
+        let settled = self.transfers.settled(self.me)?;
         if settled == self.said {
             return Ok(Vec::new());
         }
@@ -240,7 +240,7 @@ impl Exchange {
         }
         let mut steps = if self.friend.is_none() { self.say_settled(session)? } else { Vec::new() };
         let mut all = self.transfers.store.lock().transfers()?;
-        all.retain(|transfer| self.is_with(transfer, other) && (session.knows_any() || !transfer.other.is_any()));
+        all.retain(|transfer| self.is_with(transfer, other));
         // Oldest first.
         for transfer in all.iter().rev() {
             let id = transfer.id;

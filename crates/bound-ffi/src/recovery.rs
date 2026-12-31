@@ -7,7 +7,10 @@ use std::{
 use bound_client::{LogFromRelay, RecoveryKey};
 use bound_domain::{DeviceId, DeviceName, IdentityLog, OwnerSecret};
 
-use crate::{BoundError, DeviceKeys, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, relay::problem, rng};
+use crate::{
+    BoundError, DeviceKeys, DeviceSigner, NewSecret, PendingChange, RelayProblem, RelayRequest, Rest, conflict::name_in, number, prove,
+    relay::is_too_old, relay::problem, rng,
+};
 
 /// Why recovering stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -18,6 +21,8 @@ pub enum RecoveryError {
     WrongAddress,
     /// The relay has nothing for this recovery key.
     NotFound,
+    /// The relay has a version before v0.5: "Update your relay".
+    TooOld,
     /// The relay can't be reached, or has a problem of its own. Try again later.
     Offline,
     /// This device's clock is wrong, or the relay's.
@@ -70,6 +75,9 @@ impl Recovery {
 
     /// Takes the relay's answer. Returns `None` if there's more to ask for.
     pub fn answered(&self, status: u16, body: &[u8]) -> Result<Option<Arc<FoundIdentity>>, RecoveryError> {
+        if is_too_old(status, body) {
+            return Err(RecoveryError::TooOld);
+        }
         if status != 200 {
             return Err(match (status, problem(status, body)) {
                 (404, _) => RecoveryError::NotFound,
@@ -125,11 +133,13 @@ impl FoundIdentity {
         devices.into_iter().map(|(_, id)| OldDevice { id: id.0.to_vec(), name: name_in(&self.log, &self.secrets, &id) }).collect()
     }
 
-    /// Starts adding this device.
-    pub fn join(&self, keys: DeviceKeys, name: String, now: u64) -> Result<Rejoining, BoundError> {
+    /// Starts adding this device. `signer` has the signing key of `keys`, and proves it. `Unavailable` if it
+    /// can't be used now.
+    pub fn join(&self, keys: DeviceKeys, name: String, now: u64, signer: Arc<dyn DeviceSigner>) -> Result<Rejoining, BoundError> {
         let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
         let device = keys.to_device()?;
-        let (change, secrets) = bound_client::recover(&self.log, &self.key, &device, &name, now, &mut rng())?;
+        let (mut change, secrets) = bound_client::recover(&self.log, &self.key, &device, &name, now, &mut rng())?;
+        prove(&mut change, &*signer)?;
         let to_save = secrets.iter().enumerate().map(|(place, secret)| NewSecret { number: number(place), bytes: secret.0.to_vec() }).collect();
         let change = PendingChange {
             to_sign: change.to_sign().to_vec(),

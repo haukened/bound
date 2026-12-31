@@ -15,7 +15,7 @@ fn setting_up_is_remembered() {
     let (store, path) = store("setup");
     assert!(store.identity(keys(1), vec![]).unwrap().is_none());
 
-    let new = new_identity(keys(1), " My iPhone\n".into(), 100).unwrap();
+    let new = new_identity(keys(1), " My iPhone\n".into(), 100, signs(1)).unwrap();
     assert_eq!(new.words.len(), 24);
     let secret = new.change.new_secret().unwrap();
     let identity = new.change.finish(&store, sign(1, &new.change)).unwrap();
@@ -32,21 +32,69 @@ fn setting_up_is_remembered() {
 #[test]
 fn a_failed_setup_leaves_nothing() {
     let (store, _) = store("failed");
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
-    assert_eq!(new.change.finish(&store, vec![1; 63]).unwrap_err(), BoundError::Invalid);
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
+    assert_eq!(new.change.finish(&store, vec![1; 3308]).unwrap_err(), BoundError::Invalid);
     assert_eq!(new.change.finish(&store, sign(4, &new.change)).unwrap_err(), BoundError::Invalid);
     assert!(store.identity(keys(1), vec![]).unwrap().is_none());
 
-    assert!(new_identity(keys(1), " \n".into(), 100).is_err());
+    assert!(new_identity(keys(1), " \n".into(), 100, signs(1)).is_err());
     assert!(!is_usable_name(" \n".into()) && is_usable_name("a".into()));
-    let bad = DeviceKeys { admin: vec![4; 65], ..keys(1) };
-    assert!(new_identity(bad, "My iPhone".into(), 100).is_err());
+    let bad = DeviceKeys { admin: vec![4; 1951], ..keys(1) };
+    assert!(new_identity(bad, "My iPhone".into(), 100, signs(1)).is_err());
+}
+
+struct NoSigner;
+impl DeviceSigner for NoSigner {
+    fn sign(&self, _: Vec<u8>) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The key may be locked away just then, or not belong to the device at all.
+#[test]
+fn nothing_is_added_without_the_signing_key() {
+    assert_eq!(new_identity(keys(1), "One".into(), 1, Arc::new(NoSigner)).err(), Some(BoundError::Unavailable));
+    let (phones, _) = store("unproved-phone");
+    let new = new_identity(keys(1), "One".into(), 1, signs(4)).unwrap();
+    assert_eq!(new.change.finish(&phones, sign(1, &new.change)).unwrap_err(), BoundError::Invalid);
+    let new = new_identity(keys(1), "One".into(), 1, signs(1)).unwrap();
+    let secrets = vec![new.change.new_secret().unwrap().bytes];
+    let identity = new.change.finish(&phones, sign(1, &new.change)).unwrap();
+
+    for (signer, ends_first) in [(Arc::new(NoSigner) as Arc<dyn DeviceSigner>, 1), (signs(1), 0)] {
+        let shown = Pairing::show_code(&PairingParty::new_device(keys(4), "My Mac".into(), signer).unwrap()).unwrap();
+        let text = shown.code_text(vec![PairingAddress { ip: "192.168.1.5".into(), port: 4000 }]).unwrap();
+        let scanned = Pairing::scanned(&PairingParty::existing(identity.clone()).unwrap(), &text).unwrap();
+        let sides = [(scanned, 1), (shown, 4)];
+        let mut steps = sides.each_ref().map(|(side, _)| std::collections::VecDeque::from(side.opened(1)));
+        let mut ended = vec![];
+        while let Some(at) = steps.iter().position(|steps| !steps.is_empty()) {
+            let (side, first_key) = &sides[at];
+            let more = match steps[at].pop_front().unwrap() {
+                PairingStep::Send { bytes, .. } => {
+                    steps[1 - at].extend(sides[1 - at].0.received(1, &bytes));
+                    continue;
+                }
+                PairingStep::AskToAdd { .. } | PairingStep::AskToJoin { .. } => side.accept(200),
+                PairingStep::Sign { bytes } => side.signed(sign_bytes(*first_key, &bytes)),
+                PairingStep::Save { .. } => panic!("nothing to save"),
+                PairingStep::Ended { ending } => {
+                    ended.push((at, ending));
+                    continue;
+                }
+                _ => continue,
+            };
+            steps[at].extend(more);
+        }
+        assert!(ended.contains(&(ends_first, PairingEnding::Failed)), "{ends_first} {ended:?}");
+    }
+    assert_eq!(phones.identity(keys(1), secrets).unwrap().unwrap().devices().len(), 1);
 }
 
 #[test]
 fn a_second_setup_does_not_replace_the_first() {
     let (store, _) = store("second");
-    let (one, two) = (new_identity(keys(1), "One".into(), 1).unwrap(), new_identity(keys(1), "Two".into(), 2).unwrap());
+    let (one, two) = (new_identity(keys(1), "One".into(), 1, signs(1)).unwrap(), new_identity(keys(1), "Two".into(), 2, signs(1)).unwrap());
     one.change.finish(&store, sign(1, &one.change)).unwrap();
     assert_eq!(two.change.finish(&store, sign(1, &two.change)).unwrap_err(), BoundError::Changed);
 }
@@ -55,15 +103,16 @@ fn a_second_setup_does_not_replace_the_first() {
 fn a_scanned_code_adds_a_device_that_can_then_be_removed() {
     let (phones, _) = store("pair-phone");
     let (macs, _) = store("pair-mac");
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
     let secret = new.change.new_secret().unwrap().bytes;
     let identity = new.change.finish(&phones, sign(1, &new.change)).unwrap();
 
-    let mac = Pairing::show_code(&PairingParty::new_device(keys(4), "My Mac".into()).unwrap()).unwrap();
+    let mac = Pairing::show_code(&PairingParty::new_device(keys(4), "My Mac".into(), signs(4)).unwrap()).unwrap();
     let address = |ip: &str| PairingAddress { ip: ip.into(), port: 4000 };
     let text = mac.code_text(vec![address("127.0.0.1"), address("192.168.1.5"), address("not one")]).unwrap();
     let party = PairingParty::existing(identity).unwrap();
     assert_eq!(Pairing::scanned(&party, "https://example.com").err(), Some(CodeError::NotBound));
+    assert_eq!(Pairing::scanned(&party, "BOUND1D:from v0.4").err(), Some(CodeError::OlderVersion));
     let phone = Pairing::scanned(&party, &text).unwrap();
     assert!(phone.may_be_other(&mac.service_name().unwrap()));
     assert_eq!(phone.bluetooth_service(), mac.bluetooth_service());
@@ -121,7 +170,7 @@ fn a_removed_device_is_a_stranger_after_90_days() {
     let (phones, _) = store("limit-phone");
     let (macs, path) = store("limit-mac");
     let (tablets, _) = store("limit-tablet");
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
     let secret = new.change.new_secret().unwrap().bytes;
     new.change.finish(&phones, sign(1, &new.change)).unwrap();
     let mut phone = App::new(1, phones, vec![secret]);
@@ -142,10 +191,9 @@ fn a_removed_device_is_a_stranger_after_90_days() {
     assert_eq!(known_since_now.recognize(&own, now()), Some(1));
 
     let connect = |to: &Identity| {
-        let signer = |first| Arc::new(TestSigner(first));
         let secret = tablet.identity().recognize(&name(0), now()).unwrap();
-        let from = NearbyConnection::connecting(&tablet.identity(), signer(7), secret, no_transfers(&tablet.store)).unwrap();
-        let to = NearbyConnection::accepting(to, signer(4), no_transfers(&mac.store), None).unwrap();
+        let from = NearbyConnection::connecting(&tablet.identity(), signs(7), secret, no_transfers(&tablet.store)).unwrap();
+        let to = NearbyConnection::accepting(to, signs(4), no_transfers(&mac.store), None).unwrap();
         let sent = |steps: Vec<NearbyStep>| -> Vec<u8> {
             steps.into_iter().flat_map(|step| if let NearbyStep::Send { bytes } = step { bytes } else { vec![] }).collect()
         };
@@ -165,11 +213,11 @@ fn a_removed_device_is_a_stranger_after_90_days() {
 #[test]
 fn the_recovery_key_can_be_replaced_with_its_words() {
     let (store, _) = store("replace");
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
     let secret = new.change.new_secret().unwrap().bytes;
     let identity = new.change.finish(&store, sign(1, &new.change)).unwrap();
     assert_eq!(identity.recovery_key_id(), new.key_id);
-    let other = new_identity(keys(2), "Other".into(), 100).unwrap();
+    let other = new_identity(keys(2), "Other".into(), 100, signs(2)).unwrap();
     for wrong in [other.words.join(" "), "not my words".into(), String::new()] {
         assert_eq!(identity.replace_recovery_key(&wrong, 200).err(), Some(BoundError::WrongWords));
     }
@@ -189,7 +237,7 @@ fn the_recovery_key_can_be_replaced_with_its_words() {
 fn changes_made_apart_are_settled_with_the_words() {
     let (phones, _) = store("conflict-phone");
     let (macs, _) = store("conflict-mac");
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
     let secrets = vec![new.change.new_secret().unwrap().bytes];
     new.change.finish(&phones, sign(1, &new.change)).unwrap();
     let words = new.words.join(" ");
@@ -414,7 +462,7 @@ fn nobody(_: &Peer, _: &Peer) -> bool {
 fn peers(test: &str) -> (Peer, Peer) {
     let (phones, _) = store(&format!("{test}-phone"));
     let (macs, _) = store(&format!("{test}-mac"));
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
     let secret = new.change.new_secret().unwrap().bytes;
     new.change.finish(&phones, sign(1, &new.change)).unwrap();
     let mut phone = App::new(1, phones, vec![secret]);
@@ -669,8 +717,9 @@ fn a_file_that_never_began_goes_on_over_another_connection() {
     assert!(mac.inbox() == [("Film.mov".into(), file)]);
 }
 
-const INSERT: &str = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer)
-    SELECT ?1, 0, other, 'approved.txt', 'text/plain', 8, created_at, expires_at, ?2, offer FROM transfer WHERE id != ?1 LIMIT 1";
+const INSERT: &str = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, offer,
+        at_relay, with_person, is_taken, for_any)
+    SELECT ?1, 0, other, 'approved.txt', 'text/plain', 8, created_at, expires_at, ?2, offer, 0, 0, 0, 0 FROM transfer WHERE id != ?1 LIMIT 1";
 
 #[test]
 fn only_the_offer_that_the_owner_saw_is_saved() {
@@ -699,8 +748,9 @@ fn a_saved_file_never_fails_afterwards() {
     // While the key is looked for, another connection saves the file and destroys the key.
     mac.prekeys.clear();
     mac.meanwhile = Some(|mac, key| {
-        let insert = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state)
-            VALUES (?1, 0, ?2, 'a', 'a/b', 1, ?3, ?3, 2)";
+        let insert = "INSERT INTO transfer (id, is_sending, other, name, media_type, size, created_at, expires_at, state, at_relay, with_person,
+                is_taken, for_any)
+            VALUES (?1, 0, ?2, 'a', 'a/b', 1, ?3, ?3, 2, 0, 0, 0, 0)";
         mac.data().execute(insert, rusqlite::params![key.transfer, key.sender, now() as i64 + 1000]).unwrap();
         assert_eq!(mac.statuses(), [TransferStatus::Delivered]);
     });
@@ -887,4 +937,30 @@ fn files_without_a_record_are_deleted_after_a_while() {
     let mut phone = phone;
     phone.restart();
     assert_eq!(phone.waiting_files(), 1);
+}
+
+#[test]
+fn only_the_right_halves_open_something() {
+    let to = bound_client::PrekeySecret([9; 32]).public().unwrap().0;
+    assert_eq!(to.as_bytes().as_slice(), keys(8).agreement, "the tests' hardware has the same key");
+    for (purpose, info) in [
+        (SealedFor::OwnerSecret, bound_client::SECRETS_INFO),
+        (SealedFor::FileKey, bound_client::WRAPPING_INFO),
+        (SealedFor::NoteKey, bound_client::NOTE_INFO),
+    ] {
+        let sealed = bound_client::seal_to(&to, info, b"context", b"secret", &mut rand_core::UnwrapErr(getrandom::SysRng)).unwrap();
+        let (share, ciphertext) = sealed.split_at(1153);
+        assert_eq!(open(8, purpose, (share, ciphertext), b"context").as_deref(), Some(&b"secret"[..]));
+        assert_eq!(open(8, purpose, (share, ciphertext), b"another"), None);
+        assert_eq!(open(9, purpose, (share, ciphertext), b"context"), None, "another device");
+        for other in [SealedFor::OwnerSecret, SealedFor::FileKey, SealedFor::NoteKey] {
+            assert_eq!(open(8, other, (share, ciphertext), b"context").is_some(), other == purpose);
+        }
+        // Lengths that can't be right.
+        let own_point = keys(8).agreement[1184..].to_vec();
+        for (share, half, point) in [(&share[..1152], 32, 65), (share, 31, 65), (share, 32, 64)] {
+            let (half, point) = (vec![1; half], own_point[..point].to_vec());
+            assert_eq!(open_sealed(purpose, share.into(), ciphertext.into(), b"context".into(), half.clone(), half, point), None);
+        }
+    }
 }

@@ -119,7 +119,7 @@ The two can't be saved in one transaction, so order matters. A part is written a
 
 ### Key agreement across the boundary
 
-CryptoKit accepts Secure Enclave keys directly for HPKE ([`SecureEnclave.P256.KeyAgreement.PrivateKey`](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/keyagreement/privatekey) conforms to `HPKEDiffieHellmanPrivateKey`). The Rust side needs an HPKE library that accepts an external key-agreement operation. If prototype P8 finds none, wrapping and unwrapping move behind `DeviceKeys`, and shared test vectors prove both sides match.
+Secrets are sealed with ML-KEM-768 and P-256 together ([decision 0014](decisions/0014-hybrid-secrets-native-signatures.md)). The Secure Enclave has keys for each, but not for the two joined, and the Rust library can't call out to a key in hardware. So the app does one step with each key and gives the core two results of 32 bytes. The core joins them and opens the secret. A small module of our own does that (`crates/bound-client/src/hybrid.rs`), and is tested against the library and against CryptoKit.
 
 ## Repository
 
@@ -172,17 +172,17 @@ CI fails if these are broken. Checking dependencies isn't enough, because Rust's
 
 ## Device keys
 
-Each device creates three P-256 keys in Secure Enclave:
+Each device creates four keys in Secure Enclave:
 
-| Key | Use | Access |
-|---|---|---|
-| Signing | Transfers, receipts, relay requests, TLS identity | After first unlock |
-| Agreement | Unwrapping file keys | After first unlock |
-| Admin | Log entries: enroll, revoke, policy | Requires user presence each time |
+| Key | Kind | Use | Access |
+|---|---|---|---|
+| Signing | ML-DSA-65 | Transfers, receipts, relay requests, TLS identity, joining an identity | After first unlock |
+| Agreement | ML-KEM-768 and P-256, used together | Unwrapping file keys, owner secrets and notes | After first unlock |
+| Admin | ML-DSA-65 | Log entries: enroll, revoke, policy | Requires user presence each time |
 
 "After first unlock" is [Apple's recommendation](https://developer.apple.com/documentation/security/ksecattraccessibleafterfirstunlockthisdeviceonly) for items used in the background. Consequence: after a restart, a device cannot send or receive until it has been unlocked once.
 
-One-time and fallback prekeys are software keys stored in the keychain with the same access level. From v0.3, those for people are in the app's database instead, encrypted under an owner secret, which is in the keychain.
+One-time and fallback prekeys are software keys stored in the keychain with the same access level. Those for people are in the app's database instead, encrypted under an owner secret, which is in the keychain.
 
 ## iOS behaviour
 

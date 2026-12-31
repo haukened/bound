@@ -8,8 +8,7 @@ use std::collections::VecDeque;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::UnsignedEntry;
-use common::{device, name, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{device, name, open_sealed, rng, sign};
 
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
@@ -20,8 +19,7 @@ fn id(first: u8) -> DeviceId {
     DeviceId::of(&common::public(first))
 }
 fn finish(pending: PendingChange, by: u8) -> IdentityLog {
-    let signature = sign(by + 2, pending.to_sign());
-    pending.finish(signature).unwrap()
+    common::finished(pending, by)
 }
 fn enroll(log: &mut IdentityLog, by: u8, new: u8, secret: &OwnerSecret) {
     let device = device(new).with_sealed_name(seal_name(secret, &id(new), &name("New"), &mut rng()).unwrap());
@@ -29,7 +27,7 @@ fn enroll(log: &mut IdentityLog, by: u8, new: u8, secret: &OwnerSecret) {
     let content = EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time: 200, change };
     let entry = UnsignedEntry::new(content);
     let signed = |n: u8| Signed { by: Signer::Device(id(n)), signature: sign(n + 2, entry.signed_bytes()) };
-    let signatures = vec![signed(by), signed(new)];
+    let signatures = vec![signed(by), signed(new), common::proof(&entry, new)];
     log.append(entry.with_signatures(signatures)).unwrap();
 }
 fn remove(log: &IdentityLog, by: u8, removed: u8) -> (IdentityLog, OwnerSecret) {
@@ -46,11 +44,7 @@ fn start() -> (IdentityLog, OwnerSecret, RecoveryKey) {
 }
 /// What a device's secure hardware would do with a sealed secret.
 fn open_as(first: u8, sealed: &[u8]) -> OwnerSecret {
-    type Kem = DhP256HkdfSha256;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[first + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut context = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, b"bound/v1/owner-secrets").unwrap();
-    OwnerSecret(context.open(&sealed[65..], &[]).unwrap().try_into().unwrap())
+    OwnerSecret(open_sealed(first + 1, SECRETS_INFO, &[], sealed).unwrap().try_into().unwrap())
 }
 
 #[derive(Default)]
@@ -189,11 +183,10 @@ fn another_identity_or_nonsense_is_refused() {
 fn a_long_log_takes_several_messages() {
     let (mut log, secret, _) = start();
     let old = log.clone();
-    let big = vec![9; 512];
-    for _ in 0..450 {
-        log = finish(set_relay(&log, id(PHONE), Some(big.clone()), 300), PHONE);
+    for new in (20..170).step_by(3) {
+        enroll(&mut log, PHONE, new, &secret);
+        log = remove(&log, PHONE, new).0;
     }
-    let _ = secret;
     let (mut phone, _) = LogSync::new(log.clone(), id(PHONE), id(MAC));
     let (_, hello) = LogSync::new(old.clone(), id(MAC), id(PHONE));
     let SyncStep::SendHead(head) = &hello[0] else { panic!() };
@@ -249,4 +242,21 @@ fn a_device_that_may_have_missed_a_removal_is_noticed() {
     assert!(may_miss_a_removal(&new, Some(old.head())));
     assert!(!may_miss_a_removal(&new, Some(removal)));
     assert!(!may_miss_a_removal(&new, Some(new.head())));
+}
+
+#[test]
+fn a_relay_gets_a_long_log_in_small_requests() {
+    let devices: Vec<u8> = (0..14).map(|n| 1 + 3 * n).collect();
+    let mut log = common::log_of(&devices, 0);
+    devices[8..].iter().for_each(|device| common::remove(&mut log, 1, *device));
+    let runs = whole_log(&log, None);
+    assert!(runs.len() > 3 && runs.iter().all(|run| run.len() <= 64 * 1024), "{}", runs.len());
+    let read = runs.iter().map(|run| bound_wire::decode_log_entries(run).unwrap());
+    let mut entries = Vec::new();
+    for run in read {
+        assert_eq!(run.first, entries.len() as u64);
+        assert!(!run.entries.is_empty());
+        entries.extend(run.entries);
+    }
+    assert_eq!(entries, log.entries());
 }

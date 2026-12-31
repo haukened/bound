@@ -13,7 +13,7 @@ bound-wire = { path = "../bound-wire" }
 sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
-p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

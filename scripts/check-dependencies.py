@@ -6,10 +6,10 @@ import sys
 
 # Crates not listed here are refused until they're added on purpose.
 ALLOWED = {
-    "bound-domain": {"p256", "sha2"},
+    "bound-domain": {"ml-dsa", "p256", "sha2"},
     "bound-wire": {"bound-domain", "minicbor"},
-    "bound-client": {"bound-domain", "bound-wire", "aes-gcm", "bip39", "hkdf", "hmac", "hpke", "p256", "rand_core", "sha2"},
-    "bound-lan": {"bound-client", "bound-domain", "bound-wire", "p256", "rand_core", "rustls"},
+    "bound-client": {"bound-domain", "bound-wire", "aes-gcm", "bip39", "hkdf", "hmac", "hpke", "ml-dsa", "p256", "rand_core", "sha2", "sha3"},
+    "bound-lan": {"bound-client", "bound-domain", "bound-wire", "rand_core", "rustls"},
     "bound-store": {"bound-client", "bound-domain", "rusqlite", "sha2"},
     "bound-relay-core": {"bound-domain", "bound-wire", "sha2"},
     "bound-relay": {"axum", "bound-domain", "bound-relay-core", "bound-wire", "futures-util", "getrandom", "h2", "ipnet", "jiff", "qrcode", "ring", "rusqlite", "rustix", "rustls", "serde", "serde_json", "sha2", "tokio", "tokio-rustls", "webpki-roots"},

@@ -41,9 +41,9 @@ pub fn settle(keep: &IdentityLog, other: &IdentityLog, recovery: &RecoveryKey) -
 /// The same entry, with the recovery key as the one who approved it.
 fn signed_instead(entry: &Entry, recovery: &RecoveryKey) -> Result<Entry, Refused> {
     let mut signatures = vec![Signed { by: Signer::Recovery, signature: recovery.sign(entry.signed_bytes())? }];
-    // A new device also signed that it wants to join.
+    // A new device also signed that it wants to join, and that it has its keys.
     if let Change::Enroll { device, .. } = &entry.content().change {
-        signatures.extend(entry.signatures().iter().filter(|signed| signed.by == Signer::Device(device.id())));
+        signatures.extend(entry.signatures().iter().filter(|signed| [Signer::Device(device.id()), Signer::NewDevice].contains(&signed.by)).cloned());
     }
     Ok(UnsignedEntry::new(entry.content().clone()).with_signatures(signatures))
 }

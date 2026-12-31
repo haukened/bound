@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use core::convert::Infallible;
 
-use bound_domain::{DeviceName, PublicKey};
+use bound_domain::{CodeKey, DeviceName, SealingKey, Signature, VerifyingKey};
 use minicbor::{Decoder, Encoder};
 
 /// The bytes aren't a valid value of the expected kind.
@@ -34,8 +34,21 @@ pub(crate) fn encode(write: impl FnOnce(&mut Writer) -> Written) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn read_key(d: &mut Decoder) -> Result<PublicKey, Malformed> {
-    PublicKey::from_compressed(exact(d.bytes()?)?).map_err(|_| Malformed::Invalid)
+pub(crate) fn read_verifying_key(d: &mut Decoder) -> Result<VerifyingKey, Malformed> {
+    VerifyingKey::new(d.bytes()?).map_err(|_| Malformed::Invalid)
+}
+
+pub(crate) fn read_sealing_key(d: &mut Decoder) -> Result<SealingKey, Malformed> {
+    SealingKey::new(d.bytes()?).map_err(|_| Malformed::Invalid)
+}
+
+pub(crate) fn read_code_key(d: &mut Decoder) -> Result<CodeKey, Malformed> {
+    CodeKey::from_compressed(exact(d.bytes()?)?).map_err(|_| Malformed::Invalid)
+}
+
+/// Whether it's right is checked elsewhere.
+pub(crate) fn read_signature(d: &mut Decoder) -> Result<Signature, Malformed> {
+    Signature::new(d.bytes()?).map_err(|_| Malformed::Invalid)
 }
 
 pub(crate) fn read_name(d: &mut Decoder) -> Result<DeviceName, Malformed> {

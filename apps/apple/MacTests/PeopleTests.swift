@@ -33,7 +33,7 @@ final class PeopleTests: TwoDevicesTestCase {
         // A computer shows its code.
         try await wait(for: "the code") { self.pairing.code != nil }
         XCTAssertEqual(pairing.entry, .showCode)
-        XCTAssertTrue(pairing.code!.text.hasPrefix("BOUND1P:"))
+        XCTAssertTrue(pairing.code!.text.hasPrefix("BOUND2P:"))
         try await take("72-code", adding)
         try sam.scan(pairing.code!.text)
         try await wait(for: "the question") { self.pairing.stage == .askToAddPerson(name: "Sam", isKnown: false) }
@@ -92,7 +92,7 @@ final class PeopleTests: TwoDevicesTestCase {
         // Changing what it says it's for doesn't help.
         pairing.start(.scan)
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertTrue(pairing.scanned(forDevice.replacingOccurrences(of: "BOUND1D:", with: "BOUND1P:")))
+        XCTAssertTrue(pairing.scanned(forDevice.replacingOccurrences(of: "BOUND2D:", with: "BOUND2P:")))
         try await Task.sleep(for: .seconds(1))
         XCTAssertNil(sam.askedAbout)
         XCTAssertNil(pairing.name)

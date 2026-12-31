@@ -5,22 +5,21 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{Aead, KeyInit, Payload},
 };
-use bound_domain::{Change, DeviceId, DeviceName, EntryContent, IdentityLog, OwnerSecret, PublicKey, Signer};
+use bound_domain::{Change, DeviceId, DeviceName, EntryContent, IdentityLog, OwnerSecret, SealingKey, Signer};
 use hkdf::Hkdf;
-use hpke::{
-    Deserializable, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver, setup_sender_with_rng,
-};
 use rand_core::CryptoRng;
 use sha2::Sha256;
 
-use crate::{channel::Refused, pairing::random};
+use crate::{
+    channel::Refused,
+    hybrid::{open_with, seal_to},
+    pairing::random,
+};
 
-type Kem = DhP256HkdfSha256;
-
-/// The HPKE `info` for sealed owner secrets.
-const SECRETS: &[u8] = b"bound/v1/owner-secrets";
+/// The HPKE `info` for sealed owner secrets. There's no associated data.
+pub const SECRETS_INFO: &[u8] = b"bound/v2/owner-secrets";
 /// The label of the key for names and relay details in the log.
-const LOG: &[u8] = b"bound/v1/log";
+const LOG: &[u8] = b"bound/v2/log";
 const NONCE: usize = 12;
 
 /// Makes an owner secret.
@@ -30,7 +29,7 @@ pub fn new_secret(rng: &mut impl CryptoRng) -> OwnerSecret {
 
 /// The key that lets the owner's devices recognize each other on a network.
 pub fn discovery_key(secret: &OwnerSecret) -> Result<[u8; 32], Refused> {
-    derive(secret, b"bound/v1/discovery")
+    derive(secret, b"bound/v2/discovery")
 }
 
 /// Encrypts a device's name for the log.
@@ -72,35 +71,18 @@ pub fn sealed_secrets(log: &IdentityLog, device: DeviceId, known: usize) -> Resu
     sealed.filter(|(number, _)| *number > known).map(|(number, sealed)| Ok((number, sealed.ok_or(Refused)?.to_vec()))).collect()
 }
 
-pub(crate) fn seal_secrets(secrets: &[OwnerSecret], to: &PublicKey, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
+pub(crate) fn seal_secrets(secrets: &[OwnerSecret], to: &SealingKey, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
     let plain: Vec<u8> = secrets.iter().flat_map(|s| s.0).collect();
-    seal_to(to, SECRETS, &[], &plain, rng)
+    seal_to(to, SECRETS_INFO, &[], &plain, rng)
 }
 
-pub(crate) fn open_secrets(key: &<Kem as hpke::Kem>::PrivateKey, sealed: &[u8]) -> Result<Vec<OwnerSecret>, Refused> {
-    let plain = open_with(key, SECRETS, &[], sealed)?;
+pub(crate) fn open_secrets(seed: &[u8; 32], sealed: &[u8]) -> Result<Vec<OwnerSecret>, Refused> {
+    let plain = open_with(seed, SECRETS_INFO, &[], sealed)?;
     let (secrets, rest) = plain.as_chunks();
     if secrets.is_empty() || !rest.is_empty() {
         return Err(Refused);
     }
     Ok(secrets.iter().map(|s| OwnerSecret(*s)).collect())
-}
-
-/// Encrypts one message to a public key with HPKE. Returns the 65-byte key share, then the
-/// ciphertext.
-pub(crate) fn seal_to(to: &PublicKey, info: &[u8], context: &[u8], plain: &[u8], rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
-    let key = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.to_uncompressed()).map_err(|_| Refused)?;
-    let (encapped, mut sender) = setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(&OpModeS::Base, &key, info, rng).map_err(|_| Refused)?;
-    let sealed = sender.seal(plain, context).map_err(|_| Refused)?;
-    Ok([encapped.to_bytes().as_slice(), &sealed].concat())
-}
-
-/// Decrypts what [`seal_to`] made.
-pub(crate) fn open_with(key: &<Kem as hpke::Kem>::PrivateKey, info: &[u8], context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
-    let (encapped, sealed) = sealed.split_at_checked(65).ok_or(Refused)?;
-    let encapped = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).map_err(|_| Refused)?;
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, key, &encapped, info).map_err(|_| Refused)?;
-    receiver.open(sealed, context).map_err(|_| Refused)
 }
 
 fn name_context(device: &DeviceId) -> Vec<u8> {

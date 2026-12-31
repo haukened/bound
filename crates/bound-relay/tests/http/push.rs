@@ -31,7 +31,7 @@ async fn start_push(folder: &Folder, port: u16, roots: &RootCertStore) -> Server
 }
 
 fn push_path(n: u8) -> String {
-    format!("/v1/devices/{}/push", hex(&common::id(n).0))
+    format!("/v2/devices/{}/push", hex(&common::id(n).0))
 }
 
 impl Server {
@@ -109,7 +109,7 @@ async fn apple_hears_about_a_complete_file() {
     assert_eq!((header(first, "authorization"), apple.connections.load(Relaxed)), (header(second, "authorization"), 1));
     let token = header(first, "authorization");
     let (signed, signature) = token.strip_prefix("bearer ").unwrap().rsplit_once('.').unwrap();
-    let key = common::key(77).verifying_key().to_sec1_point(false);
+    let key = p256::ecdsa::SigningKey::from_slice(&[77; 32]).unwrap().verifying_key().to_sec1_point(false);
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key.as_bytes()).verify(signed.as_bytes(), &read_header(signature).unwrap()).unwrap();
     let [head, claims] = [0, 1].map(|n| serde_json::from_slice::<Value>(&read_header(signed.split('.').nth(n).unwrap()).unwrap()).unwrap());
     assert_eq!(head, json!({"alg": "ES256", "kid": "ABC123DEFG"}));
@@ -122,23 +122,16 @@ async fn apple_hears_about_a_complete_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_hears_of_a_file_for_any_device_once_its_app_knows_them() {
+async fn a_push_for_a_file_for_any_device_looks_like_any_other() {
     let folder = Folder::new("push-any");
     let apple = FakeApple::new(&[]).await;
     let (server, log) = start_push(&folder, apple.port, &apple.roots).await.and_token(&folder).await;
-    let send = async |n| {
-        let mut file = File::new(&log, n, 1000);
-        file.upload = Upload::with(Preamble { sender: Sender::ForAny(common::id(1)), ..file.upload.preamble }, 2);
-        server.put(&file, 0, file.body(0)).await.is(202, "");
-        server.put(&file, 1, file.body(1)).await.is(201, "");
-        write_header(&file.upload.id().0)
-    };
-    send(7).await;
-    assert_eq!(count(&folder, "push"), 0, "the app is from before");
-    server.signed(&log, 2, "PUT", &format!("{}?any=1", push_path(2)), &encode_push_token(&TOKEN)).await.is(204, "");
-    let id = send(8).await;
+    let mut file = File::new(&log, 7, 1000);
+    file.upload = Upload::with(Preamble { sender: Sender::ForAny(common::id(1)), ..file.upload.preamble }, 2);
+    server.put(&file, 0, file.body(0)).await.is(202, "");
+    server.put(&file, 1, file.body(1)).await.is(201, "");
+    let id = write_header(&file.upload.id().0);
     apple.soon_has(1).await;
-    // It looks like any other.
     assert_eq!(apple.got.lock().unwrap()[0].body, json!({"aps": {"alert": "A file is waiting", "mutable-content": 1}, "t": id}));
 }
 
@@ -147,7 +140,7 @@ async fn a_push_for_a_file_from_a_person_says_nothing_about_them() {
     let folder = Folder::new("push-person");
     let apple = FakeApple::new(&[]).await;
     let (server, log) = start_push(&folder, apple.port, &apple.roots).await.and_token(&folder).await;
-    let (id, name) = (common::drop_id(100), format!("/v1/drops/{}", hex(&common::drop_id(100).0)));
+    let (id, name) = (common::drop_id(100), format!("/v2/drops/{}", hex(&common::drop_id(100).0)));
     server.signed(&log, 1, "PUT", &name, &encode_new_drop(&common::public(100))).await.is(204, "");
     let mut file = File::new(&log, 7, 1000);
     file.upload = Upload::with(Preamble { sender: Sender::Drop(id), ..file.upload.preamble }, 2);
@@ -243,7 +236,7 @@ fn the_log_has_no_secrets() {
     let output = relay.args(["--exact", "push::a_dead_token_is_deleted", "--nocapture"]).output().unwrap();
     let log = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
     assert!(output.status.success(), "{log}");
-    for expected in ["\"event\":\"push_failed\"", "Unregistered", "BadDeviceToken", "/v1/devices/{id}/push"] {
+    for expected in ["\"event\":\"push_failed\"", "Unregistered", "BadDeviceToken", "/v2/devices/{id}/push"] {
         assert!(log.contains(expected), "the relay didn't log {expected}");
     }
     let secrets = [&TOKEN[..], &[7; 16], &[8; 16], &[9; 16], &[77; 32], &common::id(2).0];
@@ -292,7 +285,7 @@ async fn only_a_device_itself_says_where_it_gets_pushes() {
     let other = common::and(&common::started(3), Change::Enroll { device: common::device(2), policy: Policy::UNRESTRICTED }, &[Some(3), Some(2)]);
     invite(&folder.0, [2; 16]);
     let registration = encode_registration(&[2; 16], &encode_log(other.entries()));
-    assert_eq!(server.signed(&other, 3, "POST", "/v1/identities", &registration).await.status, 201);
+    assert_eq!(server.signed(&other, 3, "POST", "/v2/identities", &registration).await.status, 201);
     refused(&other, 3, 403, "forbidden").await;
     // A signature for another token.
     let header = write_header(&long_proof(log.id(), 2, now(), nonce(), ("PUT", &path, &encode_push_token(&TOKEN))));
@@ -305,7 +298,7 @@ async fn only_a_device_itself_says_where_it_gets_pushes() {
 
     let removed = common::revoke(&log, 2, Some(1));
     let entries = common::entries(&removed, 2);
-    ask(server.outside, "POST", &format!("/v1/identities/{}/log", hex(&log.id().0)), &[], &entries).await.is(204, "");
+    ask(server.outside, "POST", &format!("/v2/identities/{}/log", hex(&log.id().0)), &[], &entries).await.is(204, "");
     refused(&log, 2, 401, "removed").await;
     assert_eq!(count(&folder, "push_token"), 0);
 }

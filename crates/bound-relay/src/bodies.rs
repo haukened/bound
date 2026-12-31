@@ -1,8 +1,8 @@
 //! Bodies of requests that aren't parts, while they arrive. Whoever signed one has signed its body too,
 //! so nobody has proved anything before it's here.
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, ops::Deref, time::Duration};
 
-use axum::body::{BodyDataStream, Bytes};
+use axum::body::{BodyDataStream, HttpBody as _};
 use bound_domain::{DropId, EntryHash};
 use futures_util::StreamExt as _;
 use tokio::{
@@ -12,9 +12,13 @@ use tokio::{
 
 use crate::gate::{Crowd, Place, client};
 
-/// Most bodies are smaller than this. More takes one of the few large places, but only once that much
-/// has arrived, so a few who say that they'll send a lot don't keep others out.
-pub const SMALL_BODY: usize = 64 * 1024;
+/// Most bodies are smaller than this, also a batch of 100 prekeys. More takes one of the few large places,
+/// but only once that much has arrived, so a few who say that they'll send a lot don't keep others out.
+pub const SMALL_BODY: usize = 160 * 1024;
+/// The same for logs. Most have a few devices.
+pub const SMALL_LOG: usize = 64 * 1024;
+/// How much more room is made at once for a body that didn't say how long it is.
+const STEP: usize = 1024 * 1024;
 /// How long a body may stand still.
 const IDLE: Duration = Duration::from_secs(20);
 /// How long a body may take, plus what it needs at these speeds, in bytes per second. The second is for
@@ -52,6 +56,8 @@ pub enum NotRead {
 
 /// Places for one sort of source.
 struct Places {
+    /// The most bytes in a small one.
+    small_bytes: usize,
     small: Semaphore,
     most_small: usize,
     large: Semaphore,
@@ -61,19 +67,35 @@ struct Places {
     each_name: Crowd<(bool, [u8; 32])>,
 }
 
+/// A body that arrived. It keeps its places until it's dropped, as it takes up memory until then.
+#[derive(Default)]
+pub struct Arrived<'a> {
+    bytes: Vec<u8>,
+    _small: Option<Taken<'a>>,
+    _large: Option<Taken<'a>>,
+}
+
+impl Deref for Arrived<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// A place that's taken.
 type Taken<'a> = (SemaphorePermit<'a>, Place<'a, (bool, String)>, Option<Place<'a, (bool, [u8; 32])>>);
 
 impl Places {
-    fn new(small: usize, large: usize) -> Self {
+    fn new(small_bytes: usize, small: usize, large: usize) -> Self {
         let (each_client, each_name) = (Crowd::default(), Crowd::default());
-        Self { small: Semaphore::new(small), most_small: small, large: Semaphore::new(large), most_large: large, each_client, each_name }
+        Self { small_bytes, small: Semaphore::new(small), most_small: small, large: Semaphore::new(large), most_large: large, each_client, each_name }
     }
 
     fn enter(&self, is_large: bool, ip: IpAddr, name: Option<[u8; 32]>) -> Option<Taken<'_>> {
         let (all, each, of_name) = match is_large {
             false => (&self.small, MAX_EACH, self.most_small / 4),
-            true => (&self.large, MAX_LARGE_EACH, self.most_large / 2),
+            true => (&self.large, MAX_LARGE_EACH, self.most_large * 3 / 4),
         };
         let place = self.each_client.enter((is_large, client(ip)), each)?;
         let named = match name {
@@ -85,7 +107,7 @@ impl Places {
 }
 
 /// Places for all bodies. Each sort of source has its own, so that none can keep out another. The
-/// large ones need at most about 45 MB of memory together.
+/// large ones need at most about 135 MB of memory together, and the small ones 40 MB.
 pub struct Bodies {
     owners: Places,
     visitors: Places,
@@ -95,35 +117,47 @@ pub struct Bodies {
 
 impl Default for Bodies {
     fn default() -> Self {
-        Self { owners: Places::new(256, 8), visitors: Places::new(128, 4), logs: Places::new(128, 4), others: Places::new(128, 4) }
+        Self {
+            owners: Places::new(SMALL_BODY, 96, 4),
+            visitors: Places::new(SMALL_BODY, 64, 4),
+            logs: Places::new(SMALL_LOG, 96, 4),
+            others: Places::new(SMALL_LOG, 96, 3),
+        }
     }
 }
 
 impl Bodies {
     /// Reads a body of at most this many bytes. What's left of it stays in `body`.
-    pub async fn read(&self, source: Source, ip: IpAddr, body: &mut BodyDataStream, most: usize) -> Result<Bytes, NotRead> {
+    pub async fn read(&self, source: Source, ip: IpAddr, body: &mut BodyDataStream, most: usize) -> Result<Arrived<'_>, NotRead> {
         let (places, name) = match source {
             Source::Owner(identity) => (&self.owners, Some(identity.0)),
             Source::Visitor(drop) => (&self.visitors, Some(drop.0)),
             Source::Log(identity) => (&self.logs, Some(identity.0)),
             Source::Anyone => (&self.others, None),
         };
-        let _small = places.enter(false, ip, name).ok_or(NotRead::Busy)?;
+        let small = Some(places.enter(false, ip, name).ok_or(NotRead::Busy)?);
         let mut large = None;
-        let mut all = Vec::new();
+        // Making exactly the room that's needed, and once, takes the least memory. Room that stays empty
+        // takes none.
+        let length = body.size_hint().exact().and_then(|length| usize::try_from(length).ok()).unwrap_or(0).min(most);
+        let mut all = Vec::with_capacity(length.min(places.small_bytes));
         let mut end = Instant::now() + LONGEST;
         loop {
             let next = timeout_at(end.min(Instant::now() + IDLE), body.next()).await.map_err(|_| NotRead::Stalled)?;
-            let Some(bytes) = next else { return Ok(all.into()) };
+            let Some(bytes) = next else { return Ok(Arrived { bytes: all, _small: small, _large: large }) };
             let bytes = bytes.map_err(|_| NotRead::Stalled)?;
             if all.len() + bytes.len() > most {
                 return Err(NotRead::TooLong);
             }
-            let is_large = all.len() + bytes.len() > SMALL_BODY;
+            let is_large = all.len() + bytes.len() > places.small_bytes;
             if is_large && large.is_none() {
                 large = Some(places.enter(true, ip, name).ok_or(NotRead::Busy)?);
             }
             end += Duration::from_micros(bytes.len() as u64 * 1_000_000 / if is_large { SLOWEST_LARGE } else { SLOWEST_SMALL });
+            if all.capacity() - all.len() < bytes.len() {
+                let step = if is_large { STEP } else { places.small_bytes - all.len() };
+                all.reserve_exact(bytes.len().max(step).max(length.saturating_sub(all.len())));
+            }
             all.extend_from_slice(&bytes);
         }
     }

@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::*;
-use common::{Counting, case, changed, check_vectors, id, list, log_of, public, quoted, rng, sign};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
+use common::{Counting, case, changed, check_vectors, id, list, log_of, open_sealed, public, quoted, rng, sign};
 
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
@@ -42,12 +41,8 @@ fn send(log: &IdentityLog, to: &[u8]) -> (Offer, Vec<u8>) {
 }
 /// Opens the offer with a device's own keys. Its agreement key is the one after its signing key.
 fn open(log: &IdentityLog, offer: &Offer, device: u8) -> Option<Opened> {
-    type Kem = DhP256HkdfSha256;
     let (_, sealed) = wrapped_for(offer, id(device))?;
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[device + 1; 32]).unwrap();
-    let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&sealed[..65]).unwrap();
-    let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, WRAPPING_INFO).unwrap();
-    let inner = receiver.open(&sealed[65..], &wrapping_context(offer)).ok()?;
+    let inner = open_sealed(device + 1, WRAPPING_INFO, &wrapping_context(offer), sealed)?;
     Opened::new(log, offer, &inner, &prekey(device)).ok()
 }
 fn devices(offer: &Offer) -> Vec<DeviceId> {
@@ -118,20 +113,20 @@ fn devices_that_come_or_go_later_do_not_get_it() {
 }
 
 #[test]
-fn the_version_says_so_and_not_the_number_of_keys() {
+fn the_kind_says_so_and_not_the_number_of_keys() {
     let log = owner();
     let offer = send(&log, &[MAC]).0;
     assert_eq!(offer.keys.len(), 1);
     assert_eq!(offer.preamble.sender, Sender::ForAny(id(PHONE)));
     let bytes = encode_offer(&offer);
     assert_eq!(decode_offer_for_any(&bytes), Ok(offer.clone()));
-    assert_eq!(decode_offer(&bytes), Err(Malformed::UnknownVersion));
-    assert_eq!(decode_person_offer(&bytes), Err(Malformed::UnknownVersion));
+    assert_eq!(decode_offer(&bytes), Err(Malformed::Invalid));
+    assert_eq!(decode_person_offer(&bytes), Err(Malformed::Invalid));
 
     // Whoever can open it can lock its key again as if it were for one device, but can't sign that.
     let mut as_own = offer;
     as_own.preamble.sender = id(PHONE).into();
-    assert_eq!(decode_offer_for_any(&encode_offer(&as_own)), Err(Malformed::UnknownVersion));
+    assert_eq!(decode_offer_for_any(&encode_offer(&as_own)), Err(Malformed::Invalid));
     assert!(open(&log, &as_own, MAC).is_none());
 }
 
@@ -166,23 +161,27 @@ fn vectors_match() {
             ("settled", list(settled)),
         ]
     };
-    let good = encode_any_inbox(&inbox, &people, &any);
+    // Two empty lists.
+    let without_the_last = |mut bytes: Vec<u8>| {
+        assert_eq!(bytes.split_off(bytes.len() - 3), [0x82, 0x80, 0x80]);
+        changed(&bytes, 0, 0x87, 0x86)
+    };
+    let good = encode_inbox(&inbox, &people, &any);
     let mut cases = vec![];
     for (name, any) in [("an inbox with files for any device", any), ("an inbox without any yet", AnyInbox::default())] {
-        let bytes = encode_any_inbox(&inbox, &people, &any);
-        assert_eq!(decode_any_inbox(&bytes), Ok((inbox.clone(), people.clone(), any.clone())));
-        assert!((0..bytes.len()).all(|at| decode_any_inbox(&bytes[..at]).is_err()) && decode_any_inbox(&[&bytes[..], &[0]].concat()).is_err());
-        assert!(decode_people_inbox(&bytes).is_err() && decode_inbox(&bytes).is_err(), "older apps never get this");
+        let bytes = encode_inbox(&inbox, &people, &any);
+        assert_eq!(decode_inbox(&bytes), Ok((inbox.clone(), people.clone(), any.clone())));
+        assert!((0..bytes.len()).all(|at| decode_inbox(&bytes[..at]).is_err()) && decode_inbox(&[&bytes[..], &[0]].concat()).is_err());
         cases.push(case(name, None, &fields(&bytes, &any)));
     }
     let many =
         AnyInbox { waiting: vec![], settled: vec![Settled { transfer: TransferId([1; 16]), device: DeviceId([9; 32]), fate: Fate::Claimed }; 101] };
     for (name, bytes) in [
-        ("an inbox without the seventh field", encode_people_inbox(&inbox, &people)),
+        ("an inbox without the last field", without_the_last(encode_inbox(&inbox, &people, &AnyInbox::default()))),
         ("an unknown state", changed(&good, good.len() - 1, 2, 3)),
-        ("101 files that are over", encode_any_inbox(&inbox, &people, &many)),
+        ("101 files that are over", encode_inbox(&inbox, &people, &many)),
     ] {
-        let why = decode_any_inbox(&bytes).unwrap_err();
+        let why = decode_inbox(&bytes).unwrap_err();
         cases.push(case(name, Some(format!("{why:?}")), &[("what", "\"inbox\"".into()), ("bytes", quoted(&bytes))]));
     }
 

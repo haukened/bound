@@ -10,40 +10,8 @@ mod changes;
 mod common;
 #[path = "people_nearby/far.rs"]
 mod far;
-#[path = "people_nearby/old.rs"]
-mod old;
-#[path = "v0.2/peer.rs"]
-mod peer;
 #[path = "people_nearby/privacy.rs"]
 mod privacy;
-
-/// What `v0.2/v02.rs` and `v0.2/v03.rs` have for those.
-mod version {
-    use super::*;
-
-    pub fn accepting(identity: &Identity, signer: Arc<dyn DeviceSigner>, transfers: Arc<Transfers>) -> Arc<NearbyConnection> {
-        NearbyConnection::accepting(identity, signer, transfers, None).unwrap()
-    }
-    pub fn header(request: &RelayRequest) -> &str {
-        &request.header
-    }
-    pub fn show_digits(party: &PairingParty) -> Arc<Pairing> {
-        Pairing::show_digits(party, vec![], vec![]).unwrap()
-    }
-    pub fn typed(party: &PairingParty, digits: &str) -> Arc<Pairing> {
-        Pairing::typed(party, digits, None).unwrap()
-    }
-    pub fn send_to_any(
-        transfers: &Transfers,
-        identity: &Identity,
-        file: FileToSend,
-        now: u64,
-        signer: Arc<dyn DeviceSigner>,
-        progress: Arc<dyn SealingProgress>,
-    ) {
-        transfers.send_to_any(identity, file, now, signer, progress).unwrap();
-    }
-}
 
 use std::{
     path::PathBuf,
@@ -52,12 +20,11 @@ use std::{
 };
 
 use bound_client::{Direction, Keeper, OwnPeople, PeopleStore, PrekeyStore, Transfer, TransferStore, decode_person_offer, whole_log};
-use bound_domain::{CHUNK_BYTES, DeviceId, EntryHash, IdentityLog, NearbyKey, OwnerSecret, PublicKey, Signature, TransferId, TransferState};
+use bound_domain::{CHUNK_BYTES, DeviceId, EntryHash, IdentityLog, NearbyKey, OwnerSecret, Signature, TransferId, TransferState, VerifyingKey};
 use bound_ffi::*;
 use bound_lan::{Me, Role, Session, Step};
 use bound_store::SqliteStore;
 use common::{people::*, *};
-use p256::ecdsa::signature::Signer;
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
@@ -328,8 +295,8 @@ fn remove(phone: &mut Device, device: &Device) {
     phone.app.secrets.push(removal.new_secret().unwrap().bytes);
     removal.finish(&phone.app.store, sign(phone.app.first_key, &removal)).unwrap();
 }
-fn public(n: u8) -> PublicKey {
-    PublicKey::from_compressed(key(n).verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
+fn public(n: u8) -> VerifyingKey {
+    VerifyingKey::new(&signing_key(n)).unwrap()
 }
 
 #[test]
@@ -642,12 +609,11 @@ struct Liar {
 }
 struct LiarsKey(u8);
 impl bound_lan::SigningKey for LiarsKey {
-    fn public(&self) -> PublicKey {
+    fn public(&self) -> VerifyingKey {
         public(self.0)
     }
     fn sign(&self, message: &[u8]) -> Option<Signature> {
-        let signature: p256::ecdsa::Signature = key(self.0).sign(message);
-        Some(Signature(signature.to_bytes().into()))
+        Some(Signature::new(&sign_with(self.0, message)).unwrap())
     }
 }
 fn log(device: &Device) -> IdentityLog {

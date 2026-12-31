@@ -2,6 +2,8 @@
 
 Date: 2026-12-29 · Status: proposed
 
+> From v0.5, the hybrid of X25519 and ML-KEM-768 is required, and the signing keys are ML-DSA-65 ([0014](0014-hybrid-secrets-native-signatures.md)).
+
 ## Context
 
 Direct connections between an owner's devices use mutual TLS 1.3. The first plan was to use each platform's own TLS, with self-signed certificates. Building it showed three problems:
@@ -16,7 +18,8 @@ A new crate, `bound-lan`, runs the greeting and TLS with [rustls](https://github
 
 - Devices show plain public keys ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), not certificates.
 - The signing key stays in secure hardware. The core asks the platform for each signature.
-- Key exchange prefers the hybrid of X25519 and ML-KEM-768, so recorded traffic stays private even if quantum computers break elliptic curves.
+- The only key exchange is the hybrid of X25519 and ML-KEM-768, so recorded traffic stays private even if quantum computers break elliptic curves.
+- Keys and signatures are ML-DSA-65, from v0.5. `rustls` can use such keys without certificates, so no proof of our own is needed.
 
 ## Consequences
 

@@ -20,8 +20,8 @@ class TwoDevicesTestCase: XCTestCase {
 
         phone = try OtherDevice(setUpAs: "My iPhone", makePairingLink: table.makeLink)
         let vault = Vault(inbox: deviceInbox)
-        try await phone.add(
-            vault.prepareToJoin(), named: "My Mac",
+        try await phone.addDevice(
+            vault.prepareToJoin(named: "My Mac"),
             // Under a test profile, the key doesn't ask for anyone.
             sign: { try await vault.signChange($0, confirmed: LAContext()) }, save: { try await vault.finish($0, saving: $1) }
         )
@@ -115,7 +115,7 @@ class TwoDevicesTestCase: XCTestCase {
     func saved(_ name: String) -> URL { FolderInbox.usual.appending(path: name) }
     func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: saved(name).path) }
 
-    private func clear(_ vault: Vault) async throws {
+    func clear(_ vault: Vault) async throws {
         try await vault.leave()
         FolderInbox.settings.removePersistentDomain(forName: "us.hauken.bound.\(profile!)")
         try? FileManager.default.removeItem(at: FolderInbox.usual)
@@ -145,14 +145,17 @@ class TwoDevicesTestCase: XCTestCase {
 
     /// Saves pictures of every screen in both appearances, if asked to.
     func capture(_ name: String, _ more: [(String, AnyView, CGSize)] = []) async throws {
-        guard ProcessInfo.processInfo.environment["SCREENSHOTS"] != nil, case .ready(let identity) = model.stage else { return }
+        guard ProcessInfo.processInfo.environment["SCREENSHOTS"] != nil else { return }
         let size = CGSize(width: 640, height: 560)
-        let screens: [(String, AnyView, CGSize)] = more.isEmpty ? [
-            ("files", AnyView(NavigationStack { FilesView(identity: identity) }), size),
-            ("inbox", AnyView(InboxSetupView()), size),
-            ("settings", AnyView(NavigationStack { SettingsView() }), size),
-            ("menu", AnyView(MenuView(model: model)), CGSize(width: 360, height: 300)),
-        ] : more
+        var screens = more
+        if screens.isEmpty, case .ready(let identity) = model.stage {
+            screens = [
+                ("files", AnyView(NavigationStack { FilesView(identity: identity) }), size),
+                ("inbox", AnyView(InboxSetupView()), size),
+                ("settings", AnyView(NavigationStack { SettingsView() }), size),
+                ("menu", AnyView(MenuView(model: model)), CGSize(width: 360, height: 300)),
+            ]
+        }
         let out = URL.temporaryDirectory.appending(path: "Screenshots")
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         for (screen, view, size) in screens {

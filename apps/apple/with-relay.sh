@@ -32,7 +32,7 @@ for _ in $(seq 50); do "${ours[@]}" healthcheck 2>/dev/null && "${theirs[@]}" he
 # Typing two spaces on an iPhone makes a period.
 invite() {
   local code
-  while code=$("$@" invite | grep '^BOUND1R:') && [[ $code == *'  '* ]]; do :; done
+  while code=$("$@" invite | grep '^BOUND2R:') && [[ $code == *'  '* ]]; do :; done
   echo "$code"
 }
 # Several, with a character between them that no code has.
@@ -67,8 +67,13 @@ while sleep 0.5; do
   done
 done & running+=($!)
 # The Mac app's tests run inside its sandbox, which can't read this folder.
-TEST_RUNNER_TRANSFER_VECTORS=$(cat "$root/test-vectors/transfer.json")
-TEST_RUNNER_SECRET_VECTORS=$(cat "$root/test-vectors/identity-secrets.json")
+# macOS takes at most 1 MB of variables, so they only get what VectorTests reads.
+vectors() {
+  jq -c '{cases: [.cases[] | select(.valid != false)
+    | {valid, agreement_ml_kem_seed, agreement_p256_private_key, preamble, wrapped_key, inner, sealed, secret}] | unique}' "$root/test-vectors/$1"
+}
+TEST_RUNNER_TRANSFER_VECTORS=$(vectors transfer.json)
+TEST_RUNNER_SECRET_VECTORS=$(vectors identity-secrets.json)
 export TEST_RUNNER_TRANSFER_VECTORS TEST_RUNNER_SECRET_VECTORS
 export TEST_RUNNER_BOUND_TEST_RELAY=http://localhost:$port TEST_RUNNER_RELAY_CODE TEST_RUNNER_RECOVERY_RELAY_CODE
 export TEST_RUNNER_SENDING_RELAY_CODE TEST_RUNNER_RECEIVING_RELAY_CODE

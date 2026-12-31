@@ -9,9 +9,9 @@ use bound_client::{
     Adding, Carrier, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code,
     read_relay_code,
 };
-use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
+use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, TypedCode};
 
-use crate::{BoundError, BoundStore, DeviceKeys, DeviceSigner, Identity, NewSecret, nearby::unix_now, number, people::change, rng};
+use crate::{BoundError, BoundStore, DeviceKeys, DeviceSigner, Identity, NewSecret, hardware, nearby::unix_now, number, people::change, rng};
 
 /// Why a scanned code can't be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -20,6 +20,8 @@ pub enum CodeError {
     NotBound,
     /// It needs a newer version of Bound.
     NewerVersion,
+    /// The other device has a version of Bound before v0.5, and has to update.
+    OlderVersion,
     /// It's for adding a person, not a device. Show the full-screen warning.
     ForPerson,
     /// It's for adding a device, not a person. Show the full-screen warning.
@@ -159,7 +161,7 @@ pub struct PairingParty(PartyData);
 #[derive(Clone)]
 enum PartyData {
     Existing { identity: Arc<Identity>, name: DeviceName },
-    New { me: NewDevice, name: DeviceName },
+    New { me: NewDevice, name: DeviceName, signer: Arc<dyn DeviceSigner> },
     Person(Box<Adding>, Keeper),
 }
 
@@ -184,11 +186,12 @@ impl PairingParty {
         Ok(Arc::new(Self(PartyData::Existing { identity, name })))
     }
 
-    /// This device isn't set up yet.
+    /// This device isn't set up yet. `signer` has the signing key of `keys`, which this device proves when
+    /// `signed` is called.
     #[uniffi::constructor]
-    pub fn new_device(keys: DeviceKeys, name: String) -> Result<Arc<Self>, BoundError> {
+    pub fn new_device(keys: DeviceKeys, name: String, signer: Arc<dyn DeviceSigner>) -> Result<Arc<Self>, BoundError> {
         let name = DeviceName::cleaned(&name).ok_or(BoundError::Invalid)?;
-        Ok(Arc::new(Self(PartyData::New { me: keys.to_device()?, name })))
+        Ok(Arc::new(Self(PartyData::New { me: keys.to_device()?, name, signer })))
     }
 
     /// The owner adds a person. Make a new one for every attempt. `NotAllowed` if this device has a
@@ -211,7 +214,7 @@ impl PairingParty {
             PartyData::Existing { identity, name } => {
                 Party::Existing { me: identity.me, name, log: identity.log.clone(), secrets: identity.secrets.clone() }
             }
-            PartyData::New { me, name } => Party::New { me, name },
+            PartyData::New { me, name, .. } => Party::New { me, name },
             PartyData::Person(adding, _) => Party::Person(adding),
         }
     }
@@ -222,7 +225,8 @@ impl PairingParty {
             PartyData::New { .. } => (None, None),
             PartyData::Person(_, keeper) => (None, Some(keeper.clone())),
         };
-        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, keeper, to_save: None, added: None })))
+        let signer = if let PartyData::New { signer, .. } = &self.0 { Some(signer.clone()) } else { None };
+        Arc::new(Pairing(Mutex::new(Running { session, code, started, before, keeper, signer, to_save: None, added: None })))
     }
 }
 
@@ -239,6 +243,8 @@ struct Running {
     before: Option<IdentityLog>,
     /// Only for adding a person.
     keeper: Option<Keeper>,
+    /// Only for a new device.
+    signer: Option<Arc<dyn DeviceSigner>>,
     to_save: Option<ToSave>,
     added: Option<AddedPerson>,
 }
@@ -274,6 +280,7 @@ impl Pairing {
         let unreadable = |error| match error {
             UnreadableCode::NotBound => CodeError::NotBound,
             UnreadableCode::NewerVersion => CodeError::NewerVersion,
+            UnreadableCode::OlderVersion => CodeError::OlderVersion,
             // It adds nobody.
             UnreadableCode::OtherPurpose if read_relay_code(text) != Err(UnreadableCode::OtherPurpose) => CodeError::NotBound,
             UnreadableCode::OtherPurpose if matches!(party.0, PartyData::Person(..)) => CodeError::ForDevice,
@@ -375,11 +382,15 @@ impl Pairing {
         self.with(|session, _| session.accept(now, &mut rng()))
     }
 
-    /// The bytes are signed, using ECDSA and SHA-256. Takes Apple's 64-byte `rawRepresentation`.
+    /// The bytes are signed, using ML-DSA-65 without a context. Takes the 3,309 bytes.
     pub fn signed(&self, signature: Vec<u8>) -> Vec<PairingStep> {
-        self.with(|session, _| match signature.try_into() {
-            Ok(signature) => session.signed(Signature(signature), &mut rng()),
-            Err(_) => session.cancel(),
+        let signer = self.lock().signer.clone();
+        self.with(|session, _| {
+            let proof = signer.zip(session.to_prove()).and_then(|(signer, bytes)| hardware::sign(&*signer, bytes));
+            match hardware::signature(&signature) {
+                Ok(signature) => session.signed(signature, proof, &mut rng()),
+                Err(_) => session.cancel(),
+            }
         })
     }
 

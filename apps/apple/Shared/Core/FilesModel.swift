@@ -339,7 +339,7 @@ extension TransferInfo {
     /// How its device can be reached now, or why it can't.
     enum Reach: Equatable {
         case nearby, relay, relayOffline, relayFull, away
-        /// The owner's relay doesn't know files for any device.
+        /// The relay is from before 0.5.
         case relayTooOld
         /// The owner keeps one of the two away from the relay.
         case onlyNearby
@@ -384,7 +384,7 @@ extension TransferInfo {
             case .tooLarge(let limit?): "Not sent, over \(Int64(clamping: limit).formatted(.byteCount(style: .file)))"
             case .tooLarge(nil): "Not sent, too large"
             case .needsWiFi: "Waiting for Wi-Fi"
-            case .relayTooOld: "Not sent, update your relay"
+            case .relayTooOld: person == nil ? "Not sent, update your relay" : "Not sent, \(name)'s relay is too old"
             case .turnedOff where isForAny: "Not sent, sending is turned off"
             case .turnedOff: "Not sent, turned off for \(name)"
             case .paused: "Not sent, sending paused"

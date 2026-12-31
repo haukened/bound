@@ -7,13 +7,13 @@ use std::{
 use bound_client::{
     Advertisement, Contact, ContactStore, Keeper, NewPrekeys, PeopleStore, PrekeyBatch, PrekeyStore, Synced, removed_people, whole_log,
 };
-use bound_domain::{DeviceId, EntryHash, IdentityLog, NearbyKey, People, PublicKey, Signature, TransferId};
+use bound_domain::{DeviceId, EntryHash, IdentityLog, NearbyKey, People, Signature, TransferId, VerifyingKey};
 use bound_lan::{Me, Role, Session, Step};
 
 use crate::{
     BoundError, BoundStore, Identity, Transfers,
     exchange::{Exchange, Friend, PlaceResult, SealedFileKey},
-    number,
+    hardware, number,
     people::change,
     people_nearby::{FoundPerson, Known, Met, NearbyPeople, exchange, is_current, version},
     rng,
@@ -22,8 +22,8 @@ use crate::{
 /// Signs with this device's signing key, which stays in secure hardware.
 #[uniffi::export(with_foreign)]
 pub trait DeviceSigner: Send + Sync {
-    /// Signs with ECDSA and SHA-256. Returns Apple's 64-byte `rawRepresentation`, or `None` if the
-    /// key can't be used now.
+    /// Signs with ML-DSA-65, without a context. Returns the 3,309 bytes, or `None` if the key can't be used
+    /// now.
     fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>>;
 }
 
@@ -32,9 +32,9 @@ pub trait DeviceSigner: Send + Sync {
 pub struct SealedOwnerSecret {
     /// Its place among the owner's secrets, from 0.
     pub number: u32,
-    /// The HPKE key share, 65 bytes.
+    /// The HPKE key share, 1,153 bytes.
     pub encapsulated_key: Vec<u8>,
-    /// The HPKE ciphertext. Its `info` is `bound/v1/owner-secrets`.
+    /// The HPKE ciphertext.
     pub ciphertext: Vec<u8>,
 }
 
@@ -306,11 +306,10 @@ impl NearbyConnection {
 
     /// Takes in the other device's list of people if it arrived, and sends this one's if the other
     /// device doesn't have it. Call it on `Ready` and `PeopleArrived`, and after any change to the
-    /// people, with the identity as it's saved now. Does nothing if the other device has an older
-    /// version of Bound.
+    /// people, with the identity as it's saved now.
     pub fn exchange_people(&self, store: &BoundStore, identity: &Identity) -> Result<Vec<NearbyStep>, BoundError> {
         let running = &mut *self.lock();
-        let Some(other) = running.session.other().filter(|_| running.session.shares_people()) else { return Ok(Vec::new()) };
+        let Some(other) = running.session.other().filter(|_| running.session.is_ready_with_own()) else { return Ok(Vec::new()) };
         // Another connection brought a change of the devices. The next one starts from there.
         if identity.log.head() != running.session.log().head() {
             return Ok(Vec::new());
@@ -340,21 +339,6 @@ impl NearbyConnection {
             steps.push(NearbyStep::PeopleChanged);
         }
         Ok(steps)
-    }
-
-    /// Whether the other device is the owner's and its version of Bound doesn't know about people. It's
-    /// known from `Ready` on: "Update Bound on My Mac to get files from people".
-    pub fn is_other_too_old_for_people(&self) -> bool {
-        let running = self.lock();
-        running.session.is_ready() && !running.session.is_with_person() && !running.session.shares_people()
-    }
-
-    /// Whether the other device is the owner's and its version of Bound doesn't know files for any device. It's
-    /// known from `Ready` on: "Update Bound on My Mac to get files for any of your devices". It gets them
-    /// after its update, if they still wait.
-    pub fn is_other_too_old_for_any(&self) -> bool {
-        let running = self.lock();
-        running.session.is_ready() && !running.session.is_with_person() && !running.session.knows_any()
     }
 
     /// Says and asks for whatever is new in the list of transfers. Call on `Ready`, and after the
@@ -458,7 +442,7 @@ impl NearbyConnection {
             Role::Connecting(secret) => Role::Connecting(secret.checked_sub(oldest).ok_or(BoundError::Changed)?),
             role => role,
         };
-        let public = identity.log.active(&identity.me).ok_or(BoundError::Invalid)?.device.signing_key;
+        let public = identity.log.active(&identity.me).ok_or(BoundError::Invalid)?.device.signing_key.clone();
         let me = Me {
             id: identity.me,
             log: identity.log.clone(),
@@ -708,22 +692,21 @@ pub(crate) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
 }
 
-/// An HPKE message is the key share, then the ciphertext.
 pub(crate) fn split((place, sealed): (usize, Vec<u8>)) -> Option<SealedOwnerSecret> {
-    let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
-    Some(SealedOwnerSecret { number: number(place), encapsulated_key: encapsulated_key.into(), ciphertext: ciphertext.into() })
+    let (encapsulated_key, ciphertext) = hardware::split(&sealed)?;
+    Some(SealedOwnerSecret { number: number(place), encapsulated_key, ciphertext })
 }
 
 struct ForeignKey {
-    public: PublicKey,
+    public: VerifyingKey,
     signer: Arc<dyn DeviceSigner>,
 }
 
 impl bound_lan::SigningKey for ForeignKey {
-    fn public(&self) -> PublicKey {
-        self.public
+    fn public(&self) -> VerifyingKey {
+        self.public.clone()
     }
     fn sign(&self, message: &[u8]) -> Option<Signature> {
-        Some(Signature(self.signer.sign(message.into())?.try_into().ok()?))
+        hardware::sign(&*self.signer, message.into())
     }
 }

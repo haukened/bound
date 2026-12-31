@@ -147,21 +147,6 @@ final class PeopleChangesTests: TwoDevicesTestCase {
         XCTAssertNil(model.whenAdded(model.people!.people[0]))
     }
 
-    func testAnOwnDeviceWithAnOlderVersion() async throws {
-        let other = identity.devices().first { !$0.isThisDevice }!
-        XCTAssertEqual(model.nearby.tooOldForPeople, [])
-        phone.goAway()
-        try await wait(for: "the phone to leave") { self.model.nearby.devices.isEmpty }
-        // No older version runs here, so this stands for having met one.
-        model.nearby.note(other.id, isTooOldForPeople: true, forAny: true)
-        try await take("141-older", AnyView(NavigationStack { DeviceView(device: other) }))
-        XCTAssertEqual(model.nearby.tooOldForPeople, [other.id])
-        // It has been updated.
-        try phone.meetOthers(makeLink: network.makeLink)
-        try await wait(for: "the phone") { !self.model.nearby.devices.isEmpty }
-        XCTAssertEqual(model.nearby.tooOldForPeople, [])
-    }
-
     // MARK: - What the tests have in common
 
     /// Each of the two changes the list without the other. Ana has only heard of the first by the end.

@@ -13,25 +13,20 @@ use axum::{
 use bound_ffi::*;
 use bound_relay::{apns::Apple, config::Config, http, parts::DiskParts, store::SqliteStore};
 use bound_relay_core::{RelayStore as _, hash_invite};
-use bound_wire::{Invite, decode_any_inbox, encode_inbox, encode_people_inbox, write_relay_code};
+use bound_wire::{Invite, write_relay_code};
 use tokio::runtime::Runtime;
 use tower::ServiceExt as _;
 
 use super::{
     TestSigner,
     apple::{self, FakeApple},
-    privacy::{PUSHES, copy, hex, unhex},
+    privacy::{PUSHES, copy},
 };
-
-/// Answers the lines that `v0.2/peer.rs` knows.
-pub type Other = Box<dyn Fn(&str) -> Vec<String>>;
 
 pub struct TestRelay {
     pub address: String,
-    /// It's from before there were people.
+    /// It's from before v0.5.
     pub is_old: bool,
-    /// It's from before there were files for any of the owner's devices.
-    pub is_before_any: bool,
     pub folder: PathBuf,
     /// Whom it was asked by, for what, and the status, in that order.
     pub asked: RefCell<Vec<(String, u16)>>,
@@ -39,8 +34,6 @@ pub struct TestRelay {
     /// What only its operator reaches.
     inside: Router,
     runtime: Runtime,
-    /// Another version of the relay.
-    other: Option<Other>,
     /// Whom it tells about files, if it does.
     apple: Option<FakeApple>,
 }
@@ -86,32 +79,10 @@ impl TestRelay {
             runtime.spawn(app.clone().send_pushes(apple.unwrap()));
         }
         let (inside, router) = (http::internal(app.clone()), http::public(app));
-        Self { router, inside, runtime, folder, address, is_old: false, is_before_any: false, asked: RefCell::default(), other: None, apple }
-    }
-    /// The relay of another version, with its data in this folder.
-    pub fn of_another_version(folder: PathBuf, address: &str, other: Other) -> Self {
-        let runtime = Runtime::new().unwrap();
-        Self {
-            router: Router::new(),
-            inside: Router::new(),
-            runtime,
-            folder,
-            address: address.into(),
-            is_old: false,
-            is_before_any: false,
-            asked: RefCell::default(),
-            other: Some(other),
-            apple: None,
-        }
+        Self { router, inside, runtime, folder, address, is_old: false, asked: RefCell::default(), apple }
     }
     /// What the relay answers.
     fn send(&self, (method, path): (&str, &str), headers: &[(&str, &str)], body: Vec<u8>) -> (u16, Vec<u8>) {
-        if let Some(other) = &self.other {
-            let headers: String = headers.iter().map(|(name, value)| format!(" {name} {value}")).collect();
-            let [answer] = other(&format!("http {method} {path} x{}{headers}", hex(&body))).try_into().unwrap();
-            let (status, body) = answer.split_once(" x").unwrap();
-            return (status.parse().unwrap(), unhex(body));
-        }
         let mut sent = Request::builder().method(method).uri(path);
         for (name, value) in headers {
             sent = sent.header(*name, *value);
@@ -130,10 +101,6 @@ impl TestRelay {
         Self::at(folder, self.address.clone())
     }
     pub fn invite(&self, code: u8) -> Arc<RelayCode> {
-        if let Some(other) = &self.other {
-            let answer = other(&format!("invite {code} {}", self.address));
-            return RelayCode::read(&String::from_utf8(unhex(&answer[0][1..])).unwrap()).unwrap();
-        }
         let mut store = SqliteStore::open(&self.folder.join("relay.sqlite")).unwrap();
         store.add_invite(hash_invite(&[code; 16]), http::now() + 60).unwrap();
         RelayCode::read(&write_relay_code(&Invite { relay: self.address.clone(), code: [code; 16] })).unwrap()
@@ -155,21 +122,8 @@ impl TestRelay {
     pub fn ask(&self, request: &RelayRequest) -> (u16, Vec<u8>) {
         let path = request.url.strip_prefix(self.address.as_str()).unwrap();
         let headers = [(request.header.as_str(), request.proof.as_str())];
-        if self.is_old && request.method == "DELETE" && path.starts_with("/v1/identities") {
-            return (404, vec![]);
-        }
-        let (mut status, mut body) = self.send((&request.method, path), &headers, request.body.clone());
-        if self.is_old {
-            if path.starts_with("/v1/people") || path.starts_with("/v1/drops") {
-                (status, body) = (404, vec![]);
-            } else if let Ok((inbox, ..)) = decode_any_inbox(&body) {
-                body = encode_inbox(&inbox);
-            }
-        } else if self.is_before_any
-            && let Ok((inbox, people, _)) = decode_any_inbox(&body)
-        {
-            body = encode_people_inbox(&inbox, &people);
-        }
+        // It knows none of these addresses.
+        let (status, body) = if self.is_old { (404, vec![]) } else { self.send((&request.method, path), &headers, request.body.clone()) };
         self.asked.borrow_mut().push((format!("{} {} {path}", request.header, request.method), status));
         (status, body)
     }
@@ -185,7 +139,7 @@ impl TestRelay {
         let path = download.url.strip_prefix(self.address.as_str()).unwrap();
         self.send(("GET", path), &[("bound-fetch", &download.proof)], vec![])
     }
-    /// What it was asked for since this was called last, such as `Bound-Drop PUT /v1/drops`.
+    /// What it was asked for since this was called last, such as `Bound-Drop PUT /v2/drops`.
     pub fn take_asked(&self) -> Vec<(String, u16)> {
         std::mem::take(&mut self.asked.borrow_mut())
     }

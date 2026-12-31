@@ -191,12 +191,12 @@ fn the_order_never_matters() {
             let at = dice.roll(3) as usize;
             let history = &logs[dice.roll(2) as usize];
             let person = history[0].id();
-            let fake = Signature([dice.roll(250) as u8; 64]);
+            let fake = Signature::new(&[dice.roll(250) as u8; Signature::BYTES]).unwrap();
             let by = DeviceId([at as u8; 32]);
             let now = devices[at].get(&person).cloned();
             let next = number(now.as_ref().map_or(0, |now| now.standing.number().get()) + 1);
-            let standing = |added| standing_part(owner, person, next, by, Standing { added, time: NOW }).with_signature(fake);
-            let details = |n, seed| details_part(owner, person, n, by, details("Somebody", seed)).with_signature(fake);
+            let standing = |added| standing_part(owner, person, next, by, Standing { added, time: NOW }).with_signature(fake.clone());
+            let details = |n, seed| details_part(owner, person, n, by, details("Somebody", seed)).with_signature(fake.clone());
             let log = Histories::one(history[dice.roll(history.len() as u64) as usize].clone());
             let change = match (dice.roll(6), now) {
                 (0, _) => {
@@ -252,7 +252,7 @@ fn the_oldest_removed_people_are_forgotten() {
     let gone = |n: u16| {
         let person = EntryHash(core::array::from_fn(|at| n.to_be_bytes()[at % 2]));
         let standing = Standing { added: false, time: u64::from(n) };
-        let standing = standing_part(ana, person, number(1), by, standing).with_signature(Signature([1; 64]));
+        let standing = standing_part(ana, person, number(1), by, standing).with_signature(Signature::new(&[1; Signature::BYTES]).unwrap());
         (person, Person { standing, details: None })
     };
     let lists = [People::new(None, (0..300).map(gone)), People::new(None, (200..450).map(gone)), People::new(None, (450..600).map(gone))];
@@ -284,11 +284,21 @@ fn the_longest_logs_are_left_out_if_it_would_be_too_large() {
     assert!(seal_people(&list, &SECRET, 0, &mut rng()).unwrap().len() <= MAX_PEOPLE_BYTES);
 }
 
-/// As many people as there can be, who use everything the app does, with five devices each.
+/// People who use everything the app does. There's room for 250 with three devices each, and for as many
+/// as there can be with five each if their logs are left out.
 #[test]
 fn everybody_fits_with_all_their_devices() {
+    let (list, logs) = size_of_people(&[41, 44, 47]);
+    assert!((list + logs) * 250 < MAX_PEOPLE_BYTES - 64 * 1024, "{list} and {logs} bytes");
+    let (list, _) = size_of_people(&[41, 44, 47, 50, 53]);
+    assert!(list * MAX_PEOPLE < MAX_PEOPLE_BYTES - 64 * 1024, "{list} bytes");
+}
+
+/// How much each person with these devices takes, without their log, and how long that is.
+fn size_of_people(devices: &[u8]) -> (usize, usize) {
     // Making all of them takes minutes.
     const PEOPLE: usize = 20;
+    let mut logs = 0;
     let list = People::new(
         None,
         (0..PEOPLE as u8).map(|n| {
@@ -296,11 +306,13 @@ fn everybody_fits_with_all_their_devices() {
             all.drops.push(MadeDrop { time: NOW + 1, seed: DropSeed([90; 32]) });
             all.nearby.push(MadeKey { key: NumberedKey { number: number(2), key: NearbyKey([91; 32]) }, time: NOW + 1, confirmed: false });
             all.their_nearby.push(NumberedKey { number: number(2), key: NearbyKey([92; 32]) });
-            added(&log_of(&[41, 44, 47, 50, 53], n), 1, ANA, all)
+            let log = log_of(devices, n);
+            logs += encode_log(log.entries()).len();
+            added(&log, 1, ANA, all)
         }),
     );
     let size = encode_people(&list).unwrap().len();
-    assert!(size * MAX_PEOPLE / PEOPLE < MAX_PEOPLE_BYTES / 2, "{size} bytes");
+    ((size - logs) / PEOPLE, logs / PEOPLE)
 }
 
 #[test]
@@ -391,7 +403,7 @@ fn shared_vectors_match() {
     for (title, bytes, reason) in [
         ("cut short", good[..good.len() - 1].to_vec(), Malformed::Invalid),
         ("one byte more", [good.as_slice(), &[0]].concat(), Malformed::NotCanonical),
-        ("another version", changed(&good, 1, 1, 2), Malformed::UnknownVersion),
+        ("another version", changed(&good, 1, 2, 3), Malformed::UnknownVersion),
         ("the same person twice", twice, Malformed::Invalid),
         ("the owner", owner_in_it, Malformed::Invalid),
         ("a number with a count of 0", changed(&good, kims_number, 2, 0), Malformed::Invalid),

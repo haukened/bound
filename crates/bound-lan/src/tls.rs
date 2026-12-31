@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use bound_domain::{PublicKey, Signature};
+use bound_domain::{Signature, VerifyingKey};
 use rustls::{
     CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, DistinguishedName, Error, ServerConfig, ServerConnection,
     SignatureAlgorithm, SignatureScheme,
@@ -12,7 +12,11 @@ use rustls::{
         AlwaysResolvesClientRawPublicKeys, Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::{aws_lc_rs, verify_tls13_signature_with_raw_key},
+    crypto::{
+        CryptoProvider,
+        aws_lc_rs::{self, kx_group::X25519MLKEM768},
+        verify_tls13_signature_with_raw_key,
+    },
     pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
     server::{
         AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage,
@@ -24,35 +28,43 @@ use rustls::{
 
 use crate::Broken;
 
-const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
-/// Both sides must name Bound's protocol, so its connections can't be confused with another's.
-/// The best comes first. Each version has messages that the ones before it would refuse.
-pub(crate) const PROTOCOLS: &[&[u8]] = &[b"bound/3", b"bound/2", b"bound/1"];
-/// Between devices of two people, so that such a connection is never taken for one of the owner's.
-pub(crate) const PERSON_PROTOCOLS: &[&[u8]] = &[b"bound-person/1"];
-/// What comes before a P-256 public key in its standard encoding (SubjectPublicKeyInfo).
-const KEY_PREFIX: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
-    0x42, 0x00,
-];
+const SCHEME: SignatureScheme = SignatureScheme::ML_DSA_65;
+/// What comes before an ML-DSA-65 public key in its standard encoding (SubjectPublicKeyInfo).
+const KEY_PREFIX: [u8; 22] =
+    [0x30, 0x82, 0x07, 0xB2, 0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, 0x03, 0x82, 0x07, 0xA1, 0x00];
 
 /// This device's signing key, which stays in secure hardware.
 pub trait SigningKey: Send + Sync {
     /// The public half.
-    fn public(&self) -> PublicKey;
-    /// Signs with ECDSA and SHA-256. `None` if the key can't be used now.
+    fn public(&self) -> VerifyingKey;
+    /// Signs with ML-DSA-65, without a context. `None` if the key can't be used now.
     fn sign(&self, message: &[u8]) -> Option<Signature>;
 }
 
-pub(crate) fn connect(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(rustls::Connection, Peer), Broken> {
-    let (peer, provider) = (Peer::default(), Arc::new(aws_lc_rs::default_provider()));
+/// Both sides must name Bound's protocol, so its connections can't be confused with another's. The one
+/// between devices of two people is never taken for one between an owner's.
+pub(crate) fn protocol(is_person: bool) -> &'static [u8] {
+    if is_person { b"bound-person/2" } else { b"bound/4" }
+}
+
+/// There's only one key exchange, so nobody can talk two devices into a weaker one.
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(CryptoProvider { kx_groups: vec![X25519MLKEM768], ..aws_lc_rs::default_provider() })
+}
+
+pub(crate) fn connect(key: Arc<dyn SigningKey>, is_person: bool) -> Result<(rustls::Connection, Peer), Broken> {
+    connect_with(provider(), key, is_person)
+}
+
+fn connect_with(provider: Arc<CryptoProvider>, key: Arc<dyn SigningKey>, is_person: bool) -> Result<(rustls::Connection, Peer), Broken> {
+    let peer = Peer::default();
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])
         .map_err(|_| Broken)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(peer.clone()))
         .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(certified(key))));
-    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+    config.alpn_protocols = vec![protocol(is_person).to_vec()];
     // Every connection proves both keys again.
     config.resumption = Resumption::disabled();
     config.enable_sni = false;
@@ -61,49 +73,37 @@ pub(crate) fn connect(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(
     Ok((connection.into(), peer))
 }
 
-pub(crate) fn listen(key: Arc<dyn SigningKey>, protocols: &[&[u8]]) -> Result<(rustls::Connection, Peer), Broken> {
-    let (peer, provider) = (Peer::default(), Arc::new(aws_lc_rs::default_provider()));
+pub(crate) fn listen(key: Arc<dyn SigningKey>, is_person: bool) -> Result<(rustls::Connection, Peer), Broken> {
+    let (peer, provider) = (Peer::default(), provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])
         .map_err(|_| Broken)?
         .with_client_cert_verifier(Arc::new(peer.clone()))
         .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(certified(key))));
-    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+    config.alpn_protocols = vec![protocol(is_person).to_vec()];
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
     let connection = ServerConnection::new(Arc::new(config)).map_err(|_| Broken)?;
     Ok((connection.into(), peer))
 }
 
-/// The version of Bound's protocol that both sides agreed on, if any: the one for two people or the
-/// one for an owner's devices.
-pub(crate) fn version(tls: &rustls::Connection, is_person: bool) -> Option<u8> {
-    match (tls.alpn_protocol()?, is_person) {
-        (b"bound/3", false) => Some(3),
-        (b"bound/2", false) => Some(2),
-        (b"bound/1", false) | (b"bound-person/1", true) => Some(1),
-        _ => None,
-    }
-}
-
 fn certified(key: Arc<dyn SigningKey>) -> Arc<CertifiedKey> {
-    let encoded = [KEY_PREFIX.as_slice(), &key.public().to_uncompressed()].concat();
+    let encoded = [KEY_PREFIX.as_slice(), key.public().as_bytes()].concat();
     Arc::new(CertifiedKey::new(vec![CertificateDer::from(encoded)], Arc::new(HardwareKey(key))))
 }
 
 /// Notes the other side's key, once it has proved that it holds it. Whether that key belongs to a
 /// device of the owner is for the log to say, not for TLS.
 #[derive(Clone, Default)]
-pub(crate) struct Peer(Arc<Mutex<Option<PublicKey>>>);
+pub(crate) struct Peer(Arc<Mutex<Option<VerifyingKey>>>);
 
 impl Peer {
-    pub(crate) fn key(&self) -> Option<PublicKey> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn key(&self) -> Option<VerifyingKey> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn read(encoded: &CertificateDer) -> Result<PublicKey, Error> {
-        let key = encoded.strip_prefix(&KEY_PREFIX).and_then(|key| key.try_into().ok());
-        let key = key.and_then(|key| PublicKey::from_uncompressed(key).ok());
+    fn read(encoded: &CertificateDer) -> Result<VerifyingKey, Error> {
+        let key = encoded.strip_prefix(&KEY_PREFIX).and_then(|key| VerifyingKey::new(key).ok());
         key.ok_or(Error::InvalidCertificate(CertificateError::BadEncoding))
     }
 
@@ -199,18 +199,54 @@ impl rustls::sign::SigningKey for HardwareKey {
         offered.contains(&SCHEME).then(|| Box::new(self.clone()) as _)
     }
     fn algorithm(&self) -> SignatureAlgorithm {
-        SignatureAlgorithm::ECDSA
+        // TLS 1.3 has no number for it, only for the scheme.
+        SignatureAlgorithm::Unknown(0)
     }
 }
 
 impl Signer for HardwareKey {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
         let signature = self.0.sign(message).ok_or_else(|| Error::General("the signing key can't be used now".into()))?;
-        // TLS wants the DER form.
-        let signature = p256::ecdsa::Signature::from_slice(&signature.0).map_err(|_| Error::General("bad signature".into()))?;
-        Ok(signature.to_der().as_bytes().to_vec())
+        Ok(signature.as_bytes().to_vec())
     }
     fn scheme(&self) -> SignatureScheme {
         SCHEME
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use rustls::{NamedGroup, crypto::SupportedKxGroup};
+
+    use super::*;
+    use crate::common::key;
+
+    /// Passes bytes on until both are quiet. Returns whether both sides finished, and with which key exchange.
+    fn finish(groups: &[&'static dyn SupportedKxGroup]) -> Option<NamedGroup> {
+        let provider = Arc::new(CryptoProvider { kx_groups: groups.to_vec(), ..aws_lc_rs::default_provider() });
+        let mut sides = [connect_with(provider, Arc::new(key(1)), false).unwrap().0, listen(Arc::new(key(2)), false).unwrap().0];
+        while let Some(from) = sides.iter().position(|side| side.wants_write()) {
+            let mut bytes = Vec::new();
+            let [client, server] = &mut sides;
+            let (from, to) = if from == 0 { (client, server) } else { (server, client) };
+            from.write_tls(&mut bytes).unwrap();
+            let mut bytes = bytes.as_slice();
+            while !bytes.is_empty() {
+                to.read_tls(&mut bytes).unwrap();
+                to.process_new_packets().ok()?;
+            }
+        }
+        let [client, server] = &sides;
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+        client.negotiated_key_exchange_group().map(|group| group.name())
+    }
+
+    #[test]
+    fn a_side_without_ml_kem_cannot_connect() {
+        use aws_lc_rs::kx_group::{SECP256R1, X25519};
+        assert_eq!(finish(&[X25519MLKEM768]), Some(NamedGroup::X25519MLKEM768));
+        assert_eq!(finish(&[X25519, X25519MLKEM768]), Some(NamedGroup::X25519MLKEM768));
+        assert_eq!(finish(&[X25519, SECP256R1]), None);
     }
 }

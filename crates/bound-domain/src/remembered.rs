@@ -9,16 +9,16 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{PublicKey, Signature};
+use crate::{Signature, VerifyingKey};
 
 /// Enough for 500 people with several devices each. Takes about 2 MB.
 const MOST: usize = 28_000;
 
 static RIGHT: Mutex<Option<HashSet<[u8; 32]>>> = Mutex::new(None);
 
-pub(crate) fn verifies(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
+pub(crate) fn verifies(key: &VerifyingKey, message: &[u8], signature: &Signature) -> bool {
     // The first two always have the same length, so no two checks look the same.
-    let check = Sha256::new().chain_update(key.as_bytes()).chain_update(signature.0).chain_update(message).finalize().into();
+    let check = Sha256::new().chain_update(key.as_bytes()).chain_update(signature.as_bytes()).chain_update(message).finalize().into();
     if RIGHT.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|right| right.contains(&check)) {
         return true;
     }

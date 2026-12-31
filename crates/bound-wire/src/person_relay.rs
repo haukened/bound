@@ -1,18 +1,18 @@
 //! What devices say to a relay about people, and what somebody who was given a drop says there.
 use alloc::vec::Vec;
 
-use bound_domain::{DeviceId, DropId, PublicKey, Signature, TransferId};
+use bound_domain::{DeviceId, DropId, Signature, TransferId, VerifyingKey};
 use minicbor::Decoder;
 
 use crate::{
-    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_key},
+    cbor::{Malformed, Writer, Written, encode, exact, expect_array, read_signature, read_verifying_key},
     note::{read_optional, read_up_to},
     people_list::MAX_PEOPLE_BYTES,
     relay::{Inbox, Request, read_inbox, read_transfers, start, write_inbox, write_transfers},
 };
 
-const VERSION: u8 = 1;
-const MAX_SMALL_BYTES: usize = 2048;
+const VERSION: u8 = 2;
+const MAX_SMALL_BYTES: usize = 4096;
 /// The most drops that an identity can have at its relay.
 pub const MAX_DROPS: usize = 1250;
 /// The most notes that each side can leave at a drop.
@@ -37,19 +37,19 @@ pub fn drop_request_to_sign(request: &Request, caller: &DropCaller) -> Vec<u8> {
         e.array(7)?.str(request.relay)?.str(request.method)?.str(request.path)?.bytes(&request.body)?;
         e.bytes(&caller.drop.0)?.u64(caller.time)?.bytes(&caller.nonce)?.ok()
     });
-    [b"bound/v1/relay/drop".as_slice(), &fields].concat()
+    [b"bound/v2/relay/drop".as_slice(), &fields].concat()
 }
 
 /// Encodes who makes a request with a drop's key, for its header.
 pub fn encode_drop_caller(caller: &DropCaller, signature: &Signature) -> Vec<u8> {
-    encode(|e| e.array(5)?.u8(VERSION)?.bytes(&caller.drop.0)?.u64(caller.time)?.bytes(&caller.nonce)?.bytes(&signature.0)?.ok())
+    encode(|e| e.array(5)?.u8(VERSION)?.bytes(&caller.drop.0)?.u64(caller.time)?.bytes(&caller.nonce)?.bytes(signature.as_bytes())?.ok())
 }
 
 /// Decodes who makes a request with a drop's key. The signature is checked elsewhere.
 pub fn decode_drop_caller(bytes: &[u8]) -> Result<(DropCaller, Signature), Malformed> {
     let d = &mut start(bytes, MAX_SMALL_BYTES, 5)?;
     let caller = DropCaller { drop: DropId(exact(d.bytes()?)?), time: d.u64()?, nonce: exact(d.bytes()?)? };
-    let signature = Signature(exact(d.bytes()?)?);
+    let signature = read_signature(d)?;
     if encode_drop_caller(&caller, &signature) == bytes { Ok((caller, signature)) } else { Err(Malformed::NotCanonical) }
 }
 
@@ -108,13 +108,13 @@ fn read_list(d: &mut Decoder) -> Result<Vec<u8>, Malformed> {
 }
 
 /// Encodes the key of a new drop. The path has its ID.
-pub fn encode_new_drop(key: &PublicKey) -> Vec<u8> {
+pub fn encode_new_drop(key: &VerifyingKey) -> Vec<u8> {
     encode(|e| e.array(2)?.u8(VERSION)?.bytes(key.as_bytes())?.ok())
 }
 
 /// Decodes the key of a new drop.
-pub fn decode_new_drop(bytes: &[u8]) -> Result<PublicKey, Malformed> {
-    let key = read_key(&mut start(bytes, MAX_SMALL_BYTES, 2)?)?;
+pub fn decode_new_drop(bytes: &[u8]) -> Result<VerifyingKey, Malformed> {
+    let key = read_verifying_key(&mut start(bytes, MAX_SMALL_BYTES, 2)?)?;
     if encode_new_drop(&key) == bytes { Ok(key) } else { Err(Malformed::NotCanonical) }
 }
 
@@ -203,7 +203,7 @@ pub struct Settled {
     pub fate: Fate,
 }
 
-/// What a relay has from people, or for the list of them. Only for a device that asks for it.
+/// What a relay has from people, or for the list of them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PeopleInbox {
     /// The SHA-256 of the encrypted list, if there's one.
@@ -213,15 +213,6 @@ pub struct PeopleInbox {
     pub notes: Vec<(DropId, u64)>,
     /// What this owner's devices did with files from people lately.
     pub settled: Vec<Settled>,
-}
-
-/// Encodes what a relay has for a device that knows about people.
-pub fn encode_people_inbox(inbox: &Inbox, people: &PeopleInbox) -> Vec<u8> {
-    encode(|e| {
-        e.array(6)?;
-        write_inbox(e, inbox)?;
-        write_people(e, people)
-    })
 }
 
 fn write_people(e: &mut Writer, people: &PeopleInbox) -> Written {
@@ -238,14 +229,6 @@ fn write_people(e: &mut Writer, people: &PeopleInbox) -> Written {
 fn write_settled(e: &mut Writer, settled: &[Settled]) -> Written {
     e.array(settled.len() as u64)?;
     settled.iter().try_for_each(|one| e.array(3)?.bytes(&one.transfer.0)?.bytes(&one.device.0)?.u8(one.fate.number())?.ok())
-}
-
-/// Decodes what a relay has for a device that knows about people.
-pub fn decode_people_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox), Malformed> {
-    let d = &mut Decoder::new(bytes);
-    expect_array(d, 6)?;
-    let (inbox, people) = (read_inbox(d)?, read_people(d)?);
-    if encode_people_inbox(&inbox, &people) == bytes { Ok((inbox, people)) } else { Err(Malformed::NotCanonical) }
 }
 
 fn read_people(d: &mut Decoder) -> Result<PeopleInbox, Malformed> {
@@ -268,8 +251,7 @@ fn read_settled(d: &mut Decoder) -> Result<Vec<Settled>, Malformed> {
     })
 }
 
-/// What a relay has of files for any of the owner's devices. Only for a device that asks for it. That
-/// it's there tells the device that the relay takes such files.
+/// What a relay has of files for any of the owner's devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnyInbox {
     /// Those that wait for the device, oldest first. They aren't in [`Inbox::waiting`].
@@ -278,8 +260,8 @@ pub struct AnyInbox {
     pub settled: Vec<Settled>,
 }
 
-/// Encodes what a relay has for a device that knows about people and about files for any device.
-pub fn encode_any_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> Vec<u8> {
+/// Encodes what a relay has for a device.
+pub fn encode_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> Vec<u8> {
     encode(|e| {
         e.array(7)?;
         write_inbox(e, inbox)?;
@@ -290,12 +272,12 @@ pub fn encode_any_inbox(inbox: &Inbox, people: &PeopleInbox, any: &AnyInbox) -> 
     })
 }
 
-/// Decodes what a relay has for a device that knows about people and about files for any device.
-pub fn decode_any_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox, AnyInbox), Malformed> {
+/// Decodes what a relay has for a device.
+pub fn decode_inbox(bytes: &[u8]) -> Result<(Inbox, PeopleInbox, AnyInbox), Malformed> {
     let d = &mut Decoder::new(bytes);
     expect_array(d, 7)?;
     let (inbox, people) = (read_inbox(d)?, read_people(d)?);
     expect_array(d, 2)?;
     let any = AnyInbox { waiting: read_transfers(d)?, settled: read_settled(d)? };
-    if encode_any_inbox(&inbox, &people, &any) == bytes { Ok((inbox, people, any)) } else { Err(Malformed::NotCanonical) }
+    if encode_inbox(&inbox, &people, &any) == bytes { Ok((inbox, people, any)) } else { Err(Malformed::NotCanonical) }
 }

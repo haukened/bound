@@ -2,7 +2,7 @@
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 
-use crate::{Device, KeyProtection, PublicKey, without_invisible};
+use crate::{Device, KeyProtection, SealingKey, VerifyingKey, without_invisible};
 
 /// A device name that's safe to show in a question such as "Add My Mac?".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,11 +57,11 @@ fn misleads(c: char) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDevice {
     /// Signs transfers, receipts and requests.
-    pub signing_key: PublicKey,
+    pub signing_key: VerifyingKey,
     /// Opens file keys.
-    pub agreement_key: PublicKey,
+    pub agreement_key: SealingKey,
     /// Signs log entries, with the user present.
-    pub admin_key: PublicKey,
+    pub admin_key: VerifyingKey,
     /// Where the device says its keys are.
     pub protection: KeyProtection,
 }
@@ -70,9 +70,9 @@ impl NewDevice {
     /// The device as the log will list it.
     pub fn with_sealed_name(&self, sealed_name: Vec<u8>) -> Device {
         Device {
-            signing_key: self.signing_key,
-            agreement_key: self.agreement_key,
-            admin_key: self.admin_key,
+            signing_key: self.signing_key.clone(),
+            agreement_key: self.agreement_key.clone(),
+            admin_key: self.admin_key.clone(),
             protection: self.protection,
             sealed_name,
         }

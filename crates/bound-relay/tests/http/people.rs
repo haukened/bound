@@ -10,7 +10,7 @@ pub const ANA: u8 = 100;
 const BEN: u8 = 101;
 
 pub fn drop_path(drop: u8) -> String {
-    format!("/v1/drops/{}", hex(&drop_id(drop).0))
+    format!("/v2/drops/{}", hex(&drop_id(drop).0))
 }
 pub fn note_path(drop: u8, slot: u8) -> String {
     format!("{}/notes/{}", drop_path(drop), hex(&[slot; 16]))
@@ -41,9 +41,8 @@ impl Server {
         decode_drop_status(&reply.body).unwrap()
     }
     async fn people_inbox(&self, log: &IdentityLog, by: u8, after: u64, wait: u64) -> (Inbox, PeopleInbox) {
-        let reply = self.signed(log, by, "GET", &format!("/v1/inbox?after={after}&wait={wait}&people=1"), b"").await;
-        assert_eq!(reply.status, 200);
-        decode_people_inbox(&reply.body).unwrap()
+        let (inbox, people, _) = self.whole_inbox(log, by, after, wait).await;
+        (inbox, people)
     }
     async fn metrics(&self) -> String {
         ask(self.inside, "GET", "/metrics", &[], b"").await.text().into()
@@ -85,7 +84,6 @@ async fn a_file_from_a_person_arrives() {
     });
     last.is(201, "");
     assert_eq!((two.0.waiting.as_slice(), three.0.waiting.as_slice()), ([file.upload.id()].as_slice(), [file.upload.id()].as_slice()));
-    assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting, [], "an older app couldn't read it");
 
     let path = file.path();
     server.signed(&log, 2, "POST", &format!("{path}/claim"), b"").await;
@@ -147,13 +145,13 @@ async fn a_drops_key_opens_nothing_else() {
     let path = file.path();
     // A signature that's good, but for what only devices may do. Few enough that the address isn't held back.
     for (method, path) in [
-        ("GET", "/v1/inbox?people=1".into()),
-        ("GET", "/v1/usage".into()),
-        ("GET", "/v1/people".into()),
-        ("PUT", "/v1/people".into()),
-        ("GET", format!("/v1/identities/{id}/log")),
-        ("GET", format!("/v1/devices/{device}/prekeys")),
-        ("PUT", format!("/v1/devices/{device}/push")),
+        ("GET", "/v2/inbox".into()),
+        ("GET", "/v2/usage".into()),
+        ("GET", "/v2/people".into()),
+        ("PUT", "/v2/people".into()),
+        ("GET", format!("/v2/identities/{id}/log")),
+        ("GET", format!("/v2/devices/{device}/prekeys")),
+        ("PUT", format!("/v2/devices/{device}/push")),
         ("GET", format!("{path}/offer")),
         ("POST", format!("{path}/claim")),
         ("GET", format!("{path}/payload")),
@@ -267,7 +265,7 @@ async fn people_come_and_go_with_a_log() {
     server.signed(&log, 1, "DELETE", &drop_path(ANA), b"").await.is(204, "");
     server.visit(ANA, "GET", &drop_path(ANA), b"").await.is(401, "removed");
     let metrics = server.metrics().await;
-    assert!(metrics.contains("route=\"/v1/drops/{id}/notes/{slot}\""), "{metrics}");
+    assert!(metrics.contains("route=\"/v2/drops/{id}/notes/{slot}\""), "{metrics}");
     println!("{metrics}");
 }
 
@@ -277,12 +275,12 @@ fn logs_say_nothing_about_people() {
     let output = relay.args(["--exact", "people::people_come_and_go_with_a_log", "--nocapture"]).output().unwrap();
     let log = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
     assert!(output.status.success(), "{log}");
-    for expected in ["\"event\":\"device_removed\"", "\"route\":\"/v1/drops/{id}\"", "\"route\":\"/v1/transfers/{id}/status\""] {
+    for expected in ["\"event\":\"device_removed\"", "\"route\":\"/v2/drops/{id}\"", "\"route\":\"/v2/transfers/{id}/status\""] {
         assert!(log.contains(expected), "the relay didn't log {expected}");
     }
     let requests = || log.lines().filter(|line| line.contains("\"event\":\"request\""));
     assert!(requests().all(|line| !line.contains("127.0.0.1\"")), "only a part of the address");
-    let visits = requests().filter(|line| line.contains("/v1/drops/{id}/notes") || line.contains("/status"));
+    let visits = requests().filter(|line| line.contains("/v2/drops/{id}/notes") || line.contains("/status"));
     assert!(visits.inspect(|line| assert!(line.contains("\"device\":null"), "{line}")).count() >= 2);
     let key = common::public(ANA);
     let secrets = [&drop_id(ANA).0[..], &drop_id(BEN).0, &key.as_bytes()[..], &[7; 16], &[9; 16], &common::id(2).0];
@@ -423,9 +421,9 @@ fn update(previous: Option<&[u8]>, list: &[u8]) -> Vec<u8> {
 /// The app merges two lists. For the relay, adding a line does the same.
 async fn add_to_list(server: &Server, log: &IdentityLog, by: u8, line: &str) -> u32 {
     for tries in 1.. {
-        let before = decode_people_answer(&server.signed(log, by, "GET", "/v1/people", b"").await.body).unwrap();
+        let before = decode_people_answer(&server.signed(log, by, "GET", "/v2/people", b"").await.body).unwrap();
         let list = [before.as_deref().unwrap_or_default(), line.as_bytes()].concat();
-        match server.signed(log, by, "PUT", "/v1/people", &update(before.as_deref(), &list)).await.status {
+        match server.signed(log, by, "PUT", "/v2/people", &update(before.as_deref(), &list)).await.status {
             204 => return tries,
             status => assert_eq!(status, 409),
         }
@@ -447,7 +445,7 @@ async fn two_devices_change_the_list_and_nothing_is_lost() {
     assert_eq!(after.list, Some(Sha256::digest(b"start;").into()));
 
     let both = [update(Some(b"start;"), b"start;one;"), update(Some(b"start;"), b"start;two;")];
-    let (one, two) = tokio::join!(server.signed(&log, 1, "PUT", "/v1/people", &both[0]), server.signed(&log, 2, "PUT", "/v1/people", &both[1]));
+    let (one, two) = tokio::join!(server.signed(&log, 1, "PUT", "/v2/people", &both[0]), server.signed(&log, 2, "PUT", "/v2/people", &both[1]));
     assert_eq!((one.status.min(two.status), one.status.max(two.status)), (204, 409));
     let (loser, line) = if one.status == 409 { (1, "one;") } else { (2, "two;") };
     assert_eq!(add_to_list(&server, &log, loser, line).await, 1);
@@ -457,14 +455,14 @@ async fn two_devices_change_the_list_and_nothing_is_lost() {
     }
     server.app.stop();
     let server = start_with(&folder.0, |name| (name == "BOUND_PEOPLE").then(|| "off".into())).await;
-    let list = decode_people_answer(&server.signed(&log, 3, "GET", "/v1/people", b"").await.body).unwrap().unwrap();
+    let list = decode_people_answer(&server.signed(&log, 3, "GET", "/v2/people", b"").await.body).unwrap().unwrap();
     let list = String::from_utf8(list).unwrap();
     let mut lines: Vec<_> = list.split_terminator(';').collect();
     lines.sort_unstable();
     assert_eq!(lines, ["1-0", "1-1", "1-2", "1-3", "1-4", "2-0", "2-1", "2-2", "2-3", "2-4", "one", "start", "two"]);
 
     let too_large = update(Some(list.as_bytes()), &vec![1; MAX_PEOPLE_BYTES + 1]);
-    server.signed(&log, 1, "PUT", "/v1/people", &too_large).await.is(413, "too_large");
+    server.signed(&log, 1, "PUT", "/v2/people", &too_large).await.is(413, "too_large");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -474,7 +472,7 @@ async fn drops_and_lists_are_in_backups_and_gone_with_their_owner() {
     server.signed(&log, 1, "DELETE", &drop_path(BEN), b"").await.is(204, "");
     server.visit(ANA, "PUT", &note_path(ANA, 1), b"a note from Ana").await.is(204, "");
     server.send_from(ANA, &file_from(&log, ANA, 7, 1000, &[2])).await;
-    server.signed(&log, 1, "PUT", "/v1/people", &update(None, b"an encrypted list")).await.is(204, "");
+    server.signed(&log, 1, "PUT", "/v2/people", &update(None, b"an encrypted list")).await.is(204, "");
     let newest = server.drop_status(ANA, "").await.newest;
     let mut backup = Vec::new();
     care::back_up(&folder.0, &mut backup).unwrap();
@@ -485,7 +483,7 @@ async fn drops_and_lists_are_in_backups_and_gone_with_their_owner() {
     let restored = start(&elsewhere.0).await;
     let (_, people) = restored.people_inbox(&log, 2, 0, 0).await;
     assert_eq!((people.list, people.notes), (Some(Sha256::digest(b"an encrypted list").into()), vec![]));
-    let list = restored.signed(&log, 2, "GET", "/v1/people", b"").await;
+    let list = restored.signed(&log, 2, "GET", "/v2/people", b"").await;
     assert_eq!(decode_people_answer(&list.body).unwrap().unwrap(), b"an encrypted list");
     restored.visit(BEN, "GET", &drop_path(BEN), b"").await.is(401, "removed");
     tokio::time::sleep(Duration::from_secs(1)).await;

@@ -10,7 +10,7 @@ pub fn person(test: &str, first_key: u8, name: &str) -> App {
 /// The same, with their recovery words.
 pub fn person_and_words(test: &str, first_key: u8, name: &str) -> (App, String) {
     let (store, _) = store(test);
-    let new = new_identity(keys(first_key), "iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(first_key), "iPhone".into(), 100, signs(first_key)).unwrap();
     let secret = new.change.new_secret().unwrap().bytes;
     new.change.finish(&store, sign(first_key, &new.change)).unwrap();
     let app = App::new(first_key, store, vec![secret]);
@@ -85,6 +85,5 @@ pub fn share(one: &App, two: &App) -> [usize; 2] {
             _ => {}
         }
     }
-    assert!(sides.iter().all(|side| !side.is_other_too_old_for_people()));
     changed
 }

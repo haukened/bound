@@ -5,15 +5,16 @@ use std::{
 };
 
 use bound_client::{
-    DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_any_inbox, decode_inbox,
-    decode_people_inbox, decode_relay_use, read_relay_code,
+    DropRequest, Invite, LogAtRelay, LogFromRelay, MAX_PUSH_TOKEN_BYTES, PrekeySecret, UnreadableCode, decode_inbox, decode_relay_use,
+    read_relay_code,
 };
-use bound_domain::{DeviceId, DropId, IdentityLog, MergeOutcome, Signature, TransferId, TransferState};
+use bound_domain::{DeviceId, DropId, IdentityLog, MergeOutcome, TransferId, TransferState};
 
 use crate::{
     BoundError, BoundStore, DeviceSigner, Identity, NewPrekeySecrets, OpenedFileKey, PendingChange, PersonRelay, PlaceResult, Rest, SealedFileKey,
     SealedNoteKey, SealedOwnerSecret, Transfers,
     farewell::Farewell,
+    hardware,
     nearby::{split, unix_now},
     relay_files::{FilePurpose, Files},
     relay_inbox::{InboxPurpose, Incoming},
@@ -32,6 +33,8 @@ pub enum RelayCodeError {
     NotBound,
     /// It needs a newer version of Bound.
     NewerVersion,
+    /// The relay has a version before v0.5: "Update your relay, then make a new code".
+    OlderVersion,
     /// It's for adding a device or a person.
     ForPairing,
     /// It can't be read.
@@ -110,8 +113,6 @@ pub enum RelayRefusal {
     /// The other person's relay takes nothing from the owner any more: they removed the owner, or changed
     /// something that this device hasn't heard of. "Not sent, no longer available".
     Gone,
-    /// The owner's relay doesn't know files for any device yet: "Not sent, update your relay".
-    TooOld,
 }
 
 /// Why the relay can't be used now.
@@ -128,6 +129,9 @@ pub enum RelayProblem {
     WrongTime,
     /// The setup code was used or is too old.
     CodeUsed,
+    /// The relay has a version before v0.5, which nothing works with any more: "Update your relay". On a
+    /// connection to a person's relay, it's theirs.
+    TooOld,
     /// The relay said something that makes no sense.
     Damaged,
 }
@@ -266,9 +270,6 @@ pub enum RelayStep {
     /// The list of people changed. Load it again, make new `NearbyPeople`, and call `exchange_people` on
     /// connections to own devices.
     PeopleChanged,
-    /// The owner's relay doesn't know about people: "Update your relay to get files from people". All else
-    /// goes on.
-    RelayTooOld,
     /// The operator turned people off: "This relay only takes files from your own devices". All else goes
     /// on.
     PeopleOff,
@@ -299,6 +300,7 @@ impl RelayCode {
         let invite = read_relay_code(text).map_err(|error| match error {
             UnreadableCode::NotBound => RelayCodeError::NotBound,
             UnreadableCode::NewerVersion => RelayCodeError::NewerVersion,
+            UnreadableCode::OlderVersion => RelayCodeError::OlderVersion,
             UnreadableCode::OtherPurpose => RelayCodeError::ForPairing,
             UnreadableCode::Damaged => RelayCodeError::Damaged,
         })?;
@@ -325,7 +327,11 @@ impl RelayCode {
 /// What the answer to a registration means: `None` if the owner is in.
 #[uniffi::export]
 pub fn registration_problem(status: u16, body: &[u8]) -> Option<RelayProblem> {
-    if status == 201 { None } else { Some(problem(status, body)) }
+    match status {
+        201 => None,
+        _ if is_too_old(status, body) => Some(RelayProblem::TooOld),
+        _ => Some(problem(status, body)),
+    }
 }
 
 #[uniffi::export]
@@ -459,28 +465,20 @@ impl RelayConnection {
         vec![running.ask_inbox(0)]
     }
 
-    /// Whether the relay takes files for any of the owner's devices. `None` before `Connected`, unless this
-    /// process has heard it from the relay before. An older relay doesn't, and `TooOld` says so for each file.
-    pub fn takes_files_for_any(&self) -> Option<bool> {
-        self.lock().files.knows_any
-    }
-
     /// Asks how much of the relay is in use.
     pub fn ask_usage(&self) -> Vec<RelayStep> {
-        vec![self.lock().ask(Purpose::Usage, ("GET", "/v1/usage".into(), Vec::new()), 0)]
+        vec![self.lock().ask(Purpose::Usage, ("GET", "/v2/usage".into(), Vec::new()), 0)]
     }
 
     /// Has the relay tell this device about files through Apple. Call on `Connected` with the bytes
     /// that Apple gave the app, whenever they changed and at least every 30 days. `PushTokenSaved` or
-    /// `NoPush` follows. Also call it once `takes_files_for_any` is `true` for the first time at this relay,
-    /// or it won't tell this device about those.
+    /// `NoPush` follows.
     pub fn save_push_token(&self, token: &[u8]) -> Result<Vec<RelayStep>, BoundError> {
         if token.is_empty() || token.len() > MAX_PUSH_TOKEN_BYTES {
             return Err(BoundError::Invalid);
         }
         let mut running = self.lock();
-        // Without the last part, the relay wouldn't tell this device about files for any device.
-        let path = format!("{}?any=1", bound_client::push_path(running.me));
+        let path = bound_client::push_path(running.me);
         let what = ("PUT", path, bound_client::encode_push_token(token));
         Ok(vec![running.ask(Purpose::SavePushToken, what, 0)])
     }
@@ -663,8 +661,7 @@ impl RelayConnection {
         if !identity.log.active(&identity.me).is_some_and(|me| me.policy.may_use_relay) {
             return Err(BoundError::NotAllowed);
         }
-        let mut files = Files::new(transfers.clone());
-        files.knows_any = transfers.visits().knows_any(&relay);
+        let files = Files::new(transfers.clone());
         Ok(Arc::new(Self(Mutex::new(Running {
             relay,
             log: identity.log.clone(),
@@ -696,7 +693,7 @@ impl Running {
         self.asked.clear();
         self.incoming.stop();
         match self.folk.as_ref().map(|folk| folk.visit.as_ref()) {
-            Some(Some(visit)) if problem == RelayProblem::Refused => {
+            Some(Some(visit)) if matches!(problem, RelayProblem::Refused | RelayProblem::TooOld) => {
                 self.files.transfers.visits().note_tried(visit.drop, unix_now(), true);
             }
             Some(None) => self.files.transfers.forget_claims(RELAY),
@@ -729,9 +726,7 @@ impl Running {
     }
 
     pub(crate) fn ask_inbox(&mut self, wait: u32) -> RelayStep {
-        // Older relays ignore what they don't know.
-        let knows = if self.folk.is_some() { "&people=1&any=1" } else { "" };
-        let path = format!("/v1/inbox?after={}&wait={wait}{knows}", self.newest);
+        let path = format!("/v2/inbox?after={}&wait={wait}", self.newest);
         self.ask(Purpose::Inbox, ("GET", path, Vec::new()), wait)
     }
 
@@ -753,6 +748,10 @@ impl Running {
         if self.is_visiting() && (status, body) == (401, b"removed") {
             return self.drop_is_gone();
         }
+        // The body of an answer about a file isn't always here. But something else is asked before.
+        if !matches!(purpose, Purpose::File(_) | Purpose::Incoming(_)) && is_too_old(status, body) {
+            return Err(RelayProblem::TooOld);
+        }
         let purpose = match purpose {
             Purpose::People(purpose) => return self.people_answered(purpose, status, body),
             Purpose::File(purpose) => return self.file_answered(purpose, status, body),
@@ -766,7 +765,6 @@ impl Running {
             if matches!(purpose, Purpose::Inbox) && (status, body) == (401, b"unauthorized") && !self.has_sent_log {
                 return Ok(vec![self.send_log(bound_client::whole_log(&self.log, None))]);
             }
-            // Also from relays that are older than this.
             if status == 404 {
                 match purpose {
                     Purpose::SavePushToken => return Ok(vec![RelayStep::NoPush]),
@@ -809,10 +807,7 @@ impl Running {
                 }
             }
             Purpose::Inbox => {
-                let with_any = decode_any_inbox(body).map(|(inbox, people, any)| (inbox, Some(people), Some(any)));
-                let with_people = || decode_people_inbox(body).map(|(inbox, people)| (inbox, Some(people), None));
-                let read = with_any.or_else(|_| with_people()).or_else(|_| decode_inbox(body).map(|inbox| (inbox, None, None)));
-                let (mut inbox, mut people, any) = read.map_err(|_| RelayProblem::Damaged)?;
+                let (mut inbox, mut people, any) = decode_inbox(body).map_err(|_| RelayProblem::Damaged)?;
                 match bound_client::compare_with_relay(&self.log, inbox.log, !self.has_sent_log) {
                     LogAtRelay::Different => self.read_log(),
                     LogAtRelay::Behind(runs) => self.send_log(runs),
@@ -821,20 +816,17 @@ impl Running {
                             return Ok(vec![step]);
                         }
                         self.newest = self.newest.max(inbox.newest);
-                        self.files.knows_any = Some(any.is_some());
-                        self.files.transfers.visits().note_knows_any(&self.relay, any.is_some());
-                        if let (Some(people), Some(any)) = (&mut people, any) {
-                            inbox.waiting.extend(any.waiting);
-                            people.settled.extend(any.settled);
-                        }
+                        inbox.waiting.extend(any.waiting);
+                        people.settled.extend(any.settled);
                         let mut steps = vec![self.ask_inbox(WAIT)];
                         if !core::mem::replace(&mut self.is_connected, true) {
                             steps.insert(0, RelayStep::Connected);
                         }
-                        steps.extend(match people {
-                            Some(people) => self.look_at_people(people)?,
-                            None => self.is_too_old().into_iter().collect(),
-                        });
+                        // The owner leaves this relay, and all is said.
+                        if self.farewell.is_some() {
+                            return Ok(steps);
+                        }
+                        steps.extend(self.look_at_people(people)?);
                         steps.extend(self.look(&inbox)?);
                         return Ok(steps);
                     }
@@ -843,6 +835,11 @@ impl Running {
         };
         Ok(vec![step])
     }
+}
+
+/// Whether a relay from before v0.5 answered: it knows none of these addresses. Later ones always say why.
+pub(crate) fn is_too_old(status: u16, body: &[u8]) -> bool {
+    status == 404 && body.is_empty()
 }
 
 pub(crate) fn problem(status: u16, body: &[u8]) -> RelayProblem {
@@ -862,7 +859,7 @@ pub(crate) fn shown(relay: &str) -> String {
 }
 
 pub(crate) fn sign(request: bound_client::RelayRequest, number: u32, waits: u32, signer: &dyn DeviceSigner) -> Option<RelayRequest> {
-    let signature = Signature(signer.sign(request.to_sign())?.try_into().ok()?);
+    let signature = hardware::sign(signer, request.to_sign())?;
     let (url, proof) = (format!("{}{}", request.relay, request.path), request.header(&signature));
     Some(RelayRequest { number, method: request.method.into(), url, proof, body: request.body, waits, header: "Bound-Request".into() })
 }

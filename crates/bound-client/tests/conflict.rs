@@ -18,15 +18,14 @@ fn id(first: u8) -> DeviceId {
     DeviceId::of(&common::public(first))
 }
 fn finish(pending: PendingChange, by: u8) -> IdentityLog {
-    let signature = sign(by + 2, pending.to_sign());
-    pending.finish(signature).unwrap()
+    common::finished(pending, by)
 }
 fn enroll(log: &IdentityLog, by: u8, new: u8) -> IdentityLog {
     let change = Change::Enroll { device: device(new).with_sealed_name(vec![1; 40]), policy: Policy::UNRESTRICTED };
     let content = EntryContent { sequence: log.entries().len() as u64, previous: log.head(), claimed_time: 200, change };
     let entry = UnsignedEntry::new(content);
     let signed = |n: u8| Signed { by: Signer::Device(id(n)), signature: sign(n + 2, entry.signed_bytes()) };
-    let signatures = vec![signed(by), signed(new)];
+    let signatures = vec![signed(by), signed(new), common::proof(&entry, new)];
     let mut log = log.clone();
     log.append(entry.with_signatures(signatures)).unwrap();
     log

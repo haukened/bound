@@ -5,39 +5,38 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{Aead, KeyInit},
 };
-use bound_domain::{DeviceId, DropId, DropSeed, EntryHash, Fallback, Histories, IdentityLog, PublicKey, Signature, SignedFallback, is_signed_by};
+use bound_domain::{
+    DeviceId, DropId, DropSeed, EntryHash, Fallback, Histories, IdentityLog, SealingKey, Signature, SignedFallback, VerifyingKey, is_signed_by,
+};
 use bound_wire::{
     NoteContents, SealedNote, decode_note_contents, decode_signed_note, encode_prekeys, encode_sealed_note, fallback_to_sign, note_to_sign, pad_note,
     prekeys_to_sign, unpad_note,
 };
-use hpke::{Kem as _, Serializable, kem::DhP256HkdfSha256};
-use p256::ecdsa::{SigningKey, signature::Signer};
 use rand_core::CryptoRng;
 
 use crate::{
     channel::Refused,
+    hybrid::seal_to,
     pairing::random,
     prekeys::{Prekey, PrekeyBatch, PrekeySecret},
-    secrets::seal_to,
+    software_key::SoftwareKey,
 };
 
 /// The HPKE `info` for a note's key. The associated data is the ID of the drop where it's left.
-pub const NOTE_INFO: &[u8] = b"bound/v1/person/note";
+pub const NOTE_INFO: &[u8] = b"bound/v2/person/note";
 
 /// Signs what somebody does at another person's relay. All of that somebody's devices have it.
-pub struct DropKey(SigningKey);
+pub struct DropKey(SoftwareKey);
 
 impl DropKey {
-    /// Makes the key from its seed, in HPKE's own way.
-    pub fn new(seed: &DropSeed) -> Result<Self, Refused> {
-        let secret = DhP256HkdfSha256::derive_keypair(&seed.0).0;
-        SigningKey::from_slice(&secret.to_bytes()).map(Self).map_err(|_| Refused)
+    /// Makes the key from its seed.
+    pub fn new(seed: &DropSeed) -> Self {
+        Self(SoftwareKey::new(&seed.0))
     }
 
     /// The public half, which the relay gets.
-    pub fn public(&self) -> Result<PublicKey, Refused> {
-        let point = self.0.verifying_key().to_sec1_point(true);
-        PublicKey::from_compressed(point.as_bytes().try_into().map_err(|_| Refused)?).map_err(|_| Refused)
+    pub fn public(&self) -> Result<VerifyingKey, Refused> {
+        self.0.public()
     }
 
     /// The drop's name.
@@ -47,8 +46,7 @@ impl DropKey {
 
     /// Signs a request or a part of a file.
     pub fn sign(&self, bytes: &[u8]) -> Result<Signature, Refused> {
-        let signature: p256::ecdsa::Signature = self.0.try_sign(bytes).map_err(|_| Refused)?;
-        Ok(Signature(signature.to_bytes().into()))
+        self.0.sign(bytes)
     }
 }
 
@@ -82,7 +80,7 @@ impl NewFallback {
 
     /// The fallback, for a note.
     pub fn signed(&self, signature: Signature) -> SignedFallback {
-        SignedFallback { fallback: self.fallback, signature }
+        SignedFallback { fallback: self.fallback.clone(), signature }
     }
 }
 
@@ -90,9 +88,10 @@ impl NewFallback {
 /// relay sees neither which devices they are nor exactly how many.
 pub fn seal_note(signed: &[u8], drop: DropId, reader: &IdentityLog, rng: &mut impl CryptoRng) -> Result<Vec<u8>, Refused> {
     let key: [u8; 32] = random(rng);
-    let mut readers: Vec<PublicKey> = reader.devices().filter(|(_, record)| record.active).map(|(_, record)| record.device.agreement_key).collect();
+    let mut readers: Vec<SealingKey> =
+        reader.devices().filter(|(_, record)| record.active).map(|(_, record)| record.device.agreement_key.clone()).collect();
     // The others are sealed as well, for keys that nobody has. Random bytes wouldn't be a point on
-    // the curve, so anybody could tell them apart.
+    // the curve or valid numbers, so anybody could tell them apart.
     while readers.len() < SealedNote::keys_for(readers.len()) {
         readers.push(PrekeySecret::new(rng).public()?.0);
     }
@@ -126,7 +125,7 @@ impl Note {
     /// The prekeys for this device of the reader's.
     pub fn prekeys_for(&self, me: DeviceId) -> Option<PrekeyBatch> {
         let batch = &self.contents.prekeys.iter().find(|signed| signed.batch.sender == me)?.batch;
-        Some(PrekeyBatch { time: batch.time, is_fallback: false, prekeys: batch.keys.iter().copied().map(Prekey).collect() })
+        Some(PrekeyBatch { time: batch.time, is_fallback: false, prekeys: batch.keys.iter().cloned().map(Prekey).collect() })
     }
 }
 
@@ -150,7 +149,7 @@ pub fn read_note(signed: &[u8], known: &Histories, me: EntryHash) -> Result<Note
     }
     contents.fallbacks.retain(|one| theirs.active(&one.fallback.device).is_some());
     let is_genuine = |one: &SignedFallback| {
-        let key = theirs.active(&one.fallback.device).map(|record| record.device.signing_key);
+        let key = theirs.active(&one.fallback.device).map(|record| record.device.signing_key.clone());
         one.fallback.reader == me && key.is_some_and(|key| is_signed_by(&key, &fallback_to_sign(&one.fallback), &one.signature))
     };
     if contents.fallbacks.iter().all(is_genuine) { Ok(Note { contents, log }) } else { Err(Refused) }

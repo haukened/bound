@@ -13,10 +13,11 @@ use bound_store::{FileError, part_of, parts_folder};
 
 use crate::{
     PlaceResult, RelayDownload, RelayProblem, RelayStep, Transfers,
+    hardware::sign,
     nearby::unix_now,
     relay::{Purpose, Running, problem},
     relay_files::{is_soon_after, stored},
-    transfers::{CannotOpen, Claim, TakenIn, is_folder, sealed_key, sign, write_receipt},
+    transfers::{CannotOpen, Claim, TakenIn, is_folder, sealed_key, write_receipt},
 };
 
 /// The most offers that one connection keeps.
@@ -172,10 +173,9 @@ impl Incoming {
     }
 }
 
-/// Where an offer is. A relay hides files for any device from an app that doesn't say that it knows them.
-/// Older relays ignore that.
+/// Where an offer is.
 fn offer_path(id: TransferId) -> String {
-    format!("{}/offer?any=1", transfer_path(id))
+    format!("{}/offer", transfer_path(id))
 }
 
 type Steps = Result<Vec<RelayStep>, RelayProblem>;
@@ -561,7 +561,7 @@ impl Running {
         if is_busy || !may_ask || self.is_claiming(id) || self.incoming.later.contains_key(&id) {
             return Ok(Vec::new());
         }
-        let path = format!("{}/claim?for=background&any=1", transfer_path(id));
+        let path = format!("{}/claim?for=background", transfer_path(id));
         Ok(vec![self.ask(Purpose::Incoming(InboxPurpose::LongClaim(id, missing)), ("POST", path, Vec::new()), 0)])
     }
 
@@ -658,7 +658,7 @@ impl Running {
     }
 
     fn ask_to_claim(&mut self, id: TransferId, purpose: InboxPurpose) -> RelayStep {
-        self.ask(Purpose::Incoming(purpose), ("POST", format!("{}/claim?any=1", transfer_path(id)), Vec::new()), 0)
+        self.ask(Purpose::Incoming(purpose), ("POST", format!("{}/claim", transfer_path(id)), Vec::new()), 0)
     }
 
     fn is_arriving(&self, id: TransferId) -> bool {

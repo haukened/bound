@@ -91,7 +91,7 @@ fn change(app: &App, change: Arc<PendingChange>) {
 
 /// A phone and a Mac that use this relay, and the recovery words.
 fn using(relay: &TestRelay, test: &str) -> (App, App, String) {
-    let new = new_identity(keys(1), "My iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
     let store = |name: &str| store(&format!("{test}-{name}")).0;
     let mut phone = App::new(1, store("phone"), vec![new.change.new_secret().unwrap().bytes]);
     change(&phone, new.change.clone());
@@ -169,7 +169,7 @@ fn problems_are_told_apart() {
     let relay = TestRelay::new("problems");
     let (phone, ..) = using(&relay, "relay-problems");
     let (other_store, _) = store("relay-stranger");
-    let new = new_identity(keys(7), "Stranger".into(), 100).unwrap();
+    let new = new_identity(keys(7), "Stranger".into(), 100, signs(7)).unwrap();
     let stranger = App::new(7, other_store, vec![new.change.new_secret().unwrap().bytes]);
     change(&stranger, new.change);
     let used = RelayCode::read(&write_relay_code(&Invite { relay: "https://relay.example".into(), code: [1; 16] })).unwrap();
@@ -198,7 +198,7 @@ fn problems_are_told_apart() {
     assert_eq!(ended(open().answered(1, 302, b"")), RelayProblem::Damaged);
 
     assert_eq!(RelayCode::read("https://relay.example").err(), Some(RelayCodeError::NotBound));
-    let pairing = Pairing::show_code(&PairingParty::new_device(keys(4), "Mac".into()).unwrap()).unwrap();
+    let pairing = Pairing::show_code(&PairingParty::new_device(keys(4), "Mac".into(), signs(4)).unwrap()).unwrap();
     assert_eq!(RelayCode::read(&pairing.code_text(vec![]).unwrap()).err(), Some(RelayCodeError::ForPairing));
 }
 
@@ -301,7 +301,9 @@ fn a_new_phone_recovers_the_identity() {
     change(&thief, theirs);
     relay.visit(&thief);
 
-    let joining = found.join(keys(10), "New iPhone".into(), 400).unwrap();
+    let unproved = found.join(keys(10), "New iPhone".into(), 400, signs(1)).unwrap().change;
+    assert_eq!(unproved.finish(&store("relay-recover-unproved").0, sign(10, &unproved)).err(), Some(BoundError::Invalid));
+    let joining = found.join(keys(10), "New iPhone".into(), 400, signs(10)).unwrap();
     assert_eq!(joining.secrets.iter().map(|secret| secret.number).collect::<Vec<_>>(), [0]);
     let mut new = App::new(10, store("relay-recover-new").0, joining.secrets.into_iter().map(|secret| secret.bytes).collect());
     change(&new, joining.change);
@@ -360,12 +362,16 @@ fn recovery_says_what_is_wrong() {
     }
     assert_eq!(Recovery::start(&words, "http://relay.example").err(), Some(RecoveryError::WrongAddress));
 
-    let stranger = new_identity(keys(7), "Stranger".into(), 100).unwrap();
+    let stranger = new_identity(keys(7), "Stranger".into(), 100, signs(7)).unwrap();
     assert_eq!(find(&relay, &stranger.words.join(" ")).err(), Some(RecoveryError::NotFound));
 
     let answered = |status, body: &[u8]| Recovery::start(&words, "relay.example").unwrap().answered(status, body).err();
     assert_eq!(answered(503, b"stopping"), Some(RecoveryError::Offline));
     assert_eq!(answered(429, b"too_many"), Some(RecoveryError::Offline));
+    // What a relay from before v0.5 says to everything.
+    assert_eq!(answered(404, b""), Some(RecoveryError::TooOld));
+    assert_eq!(registration_problem(404, b""), Some(RelayProblem::TooOld));
+    assert_eq!(registration_problem(404, b"<html>"), Some(RelayProblem::Refused));
     assert_eq!(answered(200, b"<html>"), Some(RecoveryError::Damaged));
     // A relay that answers with someone else's identity.
     let (_, theirs) = relay.ask(&Recovery::start(&words, "relay.example").unwrap().request(now()).unwrap());

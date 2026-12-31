@@ -23,7 +23,6 @@ From v0.4, folders go to your own devices and arrive as they were: every file, a
 - **Left out** are links to anywhere else and things that aren't files. **Send to** says how many.
 - **Not kept** are dates, tags, comments and permissions, as with single files.
 - **Saved as a ZIP** means that the device can't hold the folder exactly, for example because two names differ only in capital letters. All of it is in the ZIP.
-- **On a device with v0.3 or older** it arrives as a ZIP, which Finder and Files open.
 - **To a person** you can send a ZIP. In Finder, choose **Compress**. It stays a ZIP on their side.
 
 Bound never opens what's in a folder. On a Mac, everything in it is marked as downloaded, so macOS checks an app before it opens it the first time. If Terminal refuses a tool that you trust, `xattr -d com.apple.quarantine` and its path remove the mark.
@@ -33,8 +32,6 @@ Bound never opens what's in a folder. On a Mac, everything in it is marked as do
 From v0.4, with at least two other devices, **Any of my devices** sends a file to all of them. Each one asks, and the one where you choose **Save** gets it. The others then say where it is. **Decline** ends it on all of them.
 
 It's never saved by itself, also with **Save automatically** on. For that, send it to one particular device.
-
-Update your relay first, and then your devices. With an older relay, such files only go to a device nearby, and a device with an older version doesn't show them. They appear once it's updated, if they still wait.
 
 ## Not added, another device answered
 
@@ -54,7 +51,7 @@ If it says **Wrong code**, check the digits, and that both of you chose **Add a 
 
 ## Sending to people is experimental
 
-Nobody outside the project has checked the cryptography for this yet. A mistake in it could let others read what you send or learn who you know, so don't send anything that must stay secret. The project's [own check](checks/v0.3-cryptography.md) has the details.
+Nobody outside the project has checked the cryptography for this yet. A mistake in it could let others read what you send or learn who you know, so don't send anything that must stay secret. The project's own checks of [v0.3](checks/v0.3-cryptography.md) and [v0.5](checks/v0.5-cryptography.md) have the details.
 
 ## Adding a person
 
@@ -90,7 +87,7 @@ Bound asks a person's relay only while a file of yours is there or on its way, a
 
 Through a relay, they reach you only through your own. All of your devices ask, and the first one where you choose **Save** gets the file. The others then say where it went.
 
-**Update your relay to get files from people** means that your relay's version is older than your apps. If it says **This relay only takes files from your own devices**, whoever runs it has turned files from people off.
+If your relay's screen says **This relay only takes files from your own devices**, whoever runs it has turned files from people off.
 
 One person can't fill your relay, as each has a limited share, and at most 50 files can wait. If somebody sends too much, remove them. Their waiting files go too.
 
@@ -107,6 +104,16 @@ The 24 words let you add a new device and remove the old ones if you lose them a
 Bound doesn't move to a new phone with a backup. Add the new phone from another device, or use the recovery key. Files that were still waiting can't be recovered, so send them again.
 
 If your relay has your people, Bound shows them to you first. Remove anyone who shouldn't be there. Until you've answered, nothing goes to them or comes from them.
+
+## Setting up again for version 0.5.0
+
+Version 0.5.0 has new keys that quantum computers can't break. Nothing made with the old ones works with it, so every device starts afresh:
+
+1. Update your relay, if you run one, and then all your devices.
+2. Choose **Set up** on one device, and save the new recovery key. The old one no longer works, so destroy it.
+3. Add your other devices, your relay and your people again.
+
+Files you saved are still there. Files that were still waiting are gone, so send them again.
 
 ## Removing a device
 

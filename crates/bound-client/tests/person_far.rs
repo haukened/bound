@@ -6,7 +6,6 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use common::{owners::*, *};
-use hpke::{Deserializable, OpModeR, aead::AesGcm256, kdf::HkdfSha256, kem::DhP256HkdfSha256, setup_receiver};
 
 const DAY: u64 = 24 * 60 * 60;
 const START: u64 = 1_000_000;
@@ -31,14 +30,8 @@ fn leave(from: &mut Owned, to: &Owned, before: Option<[u8; 32]>, now: u64) -> Op
 }
 /// What this device's hardware key finds in the note.
 fn open(sealed: &[u8], drop: DropId, reader: u8) -> Option<Vec<u8>> {
-    type Kem = DhP256HkdfSha256;
     let sealed = decode_sealed_note(sealed).unwrap();
-    let key = <Kem as hpke::Kem>::PrivateKey::from_bytes(&[reader + 1; 32]).unwrap();
-    let key = sealed.keys.iter().find_map(|one| {
-        let share = <Kem as hpke::Kem>::EncappedKey::from_bytes(&one[..65]).unwrap();
-        let mut receiver = setup_receiver::<AesGcm256, HkdfSha256, Kem>(&OpModeR::Base, &key, &share, NOTE_INFO).unwrap();
-        receiver.open(&one[65..], &drop.0).ok()
-    })?;
+    let key = sealed.keys.iter().find_map(|one| open_sealed(reader + 1, NOTE_INFO, &drop.0, one))?;
     open_note(&sealed, &key).ok()
 }
 /// Whether it said anything.
@@ -155,8 +148,7 @@ fn recovered(before: &IdentityLog, lost: &[u8]) -> Owned {
     // `log_of` counts from here.
     let recovery = RecoveryKey::new(&mut Counting(0));
     let (pending, _) = recover(before, &recovery, &device(7), &name("New phone"), START, &mut rng()).unwrap();
-    let signature = sign(9, pending.to_sign());
-    let mut log = pending.finish(signature).unwrap();
+    let mut log = finished(pending, 7);
     for lost in lost {
         remove(&mut log, 7, *lost);
     }

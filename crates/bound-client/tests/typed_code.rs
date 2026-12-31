@@ -6,6 +6,7 @@ mod common;
 use bound_client::*;
 use bound_domain::{Role, SessionId, TypedCode};
 use common::{Counting, at, check_vectors, hex, rng};
+use hpke::{Kem as _, Serializable, kem::MlKem768};
 
 const DEVICE: Purpose = Purpose::AddDevice(Role::Existing);
 
@@ -30,12 +31,16 @@ fn almost(code: &TypedCode, at: usize) -> TypedCode {
     TypedCode::parse(core::str::from_utf8(&digits).unwrap()).unwrap()
 }
 /// Goes as far as a joined channel at both ends, and returns what was sent on the way.
-fn join(shown: &mut ShownDigits, code: &TypedCode) -> (Channel, Channel, Vec<u8>, [u8; 32]) {
+fn join(shown: &mut ShownDigits, code: &TypedCode) -> (Channel, Channel, Vec<u8>, Vec<u8>) {
     let attempt = typed(code, shown);
     let share = attempt.share().to_vec();
-    let (typing, proof) = attempt.finish(&answer(shown, &share)).unwrap();
-    match shown.receive_proof(&proof, at(1)) {
-        Ok(AfterProof::Joined(showing)) => (typing, showing, share, proof),
+    let (mut typing, proof) = attempt.finish(&answer(shown, &share)).unwrap();
+    assert!(typing.seal(b"too early").is_err());
+    match shown.receive_proof(&proof, &mut rng(), at(1)) {
+        Ok(AfterProof::Joined(showing)) => {
+            assert_eq!(typing.open(&showing.sent()[0]), Ok(None));
+            (typing, showing, share, proof)
+        }
         _ => panic!("not joined"),
     }
 }
@@ -85,7 +90,7 @@ fn a_wrong_code_is_noticed_and_ends_the_session() {
         // The typing device notices first.
         assert!(attempt.finish(&reply).is_err(), "digit {digit}");
         // If it answers anyway, or tries the same share again, that was its only guess.
-        assert!(matches!(shown.receive_proof(&[0; 32], at(1)), Ok(AfterProof::WrongCode)));
+        assert!(matches!(shown.receive_proof(&[0; 32], &mut rng(), at(1)), Ok(AfterProof::WrongCode)));
         assert_eq!(shown.receive_share(&share, &mut rng(), at(1)), Err(Refused));
         assert_eq!(shown.receive_share(typed(&code, &shown).share(), &mut rng(), at(1)), Err(Refused));
         assert_eq!(shown.code(at(1)), None);
@@ -113,7 +118,7 @@ fn two_devices_at_once_end_the_session() {
     let first = typed(&code, &shown);
     answer(&mut shown, first.share());
     assert_eq!(shown.receive_share(typed(&code, &shown).share(), &mut rng(), at(1)), Ok(AfterShare::Ended));
-    assert!(shown.receive_proof(&[0; 32], at(1)).is_err());
+    assert!(shown.receive_proof(&[0; 32], &mut rng(), at(1)).is_err());
 }
 
 #[test]
@@ -124,15 +129,30 @@ fn the_same_device_can_reconnect() {
     let first = answer(&mut shown, &share);
     assert_eq!(answer(&mut shown, &share), first, "never a second answer to test guesses against");
     let (_, proof) = attempt.finish(&first).unwrap();
-    assert!(matches!(shown.receive_proof(&proof, at(1)), Ok(AfterProof::Joined(_))));
+    assert!(matches!(shown.receive_proof(&proof, &mut rng(), at(1)), Ok(AfterProof::Joined(_))));
 
     assert_eq!(answer(&mut shown, &share), first);
-    assert!(matches!(shown.receive_proof(&proof, at(2)), Ok(AfterProof::Again)));
+    assert!(matches!(shown.receive_proof(&proof, &mut rng(), at(2)), Ok(AfterProof::Again)));
     // Strangers can't disturb it now.
     assert_eq!(shown.receive_share(typed(&code, &shown).share(), &mut rng(), at(2)), Err(Refused));
-    assert!(shown.receive_proof(&[0; 32], at(2)).is_err());
-    assert!(matches!(shown.receive_proof(&proof, at(2)), Ok(AfterProof::Again)));
-    assert!(shown.receive_proof(&proof, at(300)).is_err(), "too late");
+    assert!(shown.receive_proof(&[0; 32], &mut rng(), at(2)).is_err());
+    assert!(matches!(shown.receive_proof(&proof, &mut rng(), at(2)), Ok(AfterProof::Again)));
+    assert!(shown.receive_proof(&proof, &mut rng(), at(300)).is_err(), "too late");
+}
+
+#[test]
+fn a_changed_key_ends_the_session() {
+    for at_byte in [32, 36, 600, 1235] {
+        let (mut shown, code) = shown();
+        let attempt = typed(&code, &shown);
+        let reply = answer(&mut shown, attempt.share());
+        let (_, mut proof) = attempt.finish(&reply).unwrap();
+        assert_eq!(proof.len(), 32 + 4 + 1184 + 16);
+        proof[at_byte] ^= 1;
+        assert!(matches!(shown.receive_proof(&proof, &mut rng(), at(1)), Ok(AfterProof::WrongCode)));
+        proof[at_byte] ^= 1;
+        assert!(shown.receive_proof(&proof, &mut rng(), at(1)).is_err());
+    }
 }
 
 #[test]
@@ -144,7 +164,7 @@ fn invalid_shares_do_not_use_up_the_guess() {
     for bad in [&[][..], &[0], &[0; 65], &good[..64], &off_curve] {
         assert_eq!(shown.receive_share(bad, &mut rng(), at(1)), Err(Refused));
     }
-    assert!(shown.receive_proof(&[0; 32], at(1)).is_err(), "no share yet");
+    assert!(shown.receive_proof(&[0; 32], &mut rng(), at(1)).is_err(), "no share yet");
     join(&mut shown, &code);
 }
 
@@ -186,18 +206,25 @@ fn shared_vectors_match() {
             let mut shown = ShownDigits::new(*purpose, &[], &mut Counting(0), at(0)).unwrap();
             let code = shown.code(at(0)).unwrap().clone();
             // Each side's one-time private key is the next 32 bytes its random source gives.
-            let attempt = TypedAttempt::start(*purpose, &code, shown.session(), &mut Counting(100)).unwrap();
+            let mut random = Counting(100);
+            let attempt = TypedAttempt::start(*purpose, &code, shown.session(), &mut random).unwrap();
+            // Then comes the ML-KEM key.
+            let mut same = Counting(132);
+            let ml_kem_key = MlKem768::gen_keypair_with_rng(&mut same).0.to_bytes();
+            assert_eq!(random.0, same.0);
             let share = attempt.share().to_vec();
             let Ok(AfterShare::Answer(answer)) = shown.receive_share(&share, &mut Counting(50), at(1)) else { panic!() };
             let (mut typing, proof) = attempt.finish(&answer).unwrap();
-            let Ok(AfterProof::Joined(mut showing)) = shown.receive_proof(&proof, at(1)) else { panic!() };
+            let Ok(AfterProof::Joined(mut showing)) = shown.receive_proof(&proof, &mut Counting(150), at(1)) else { panic!() };
+            let sealed_answer = showing.sent()[0].clone();
+            assert_eq!(typing.open(&sealed_answer), Ok(None));
             assert_eq!(showing.binding(), typing.binding());
             let binding = if *purpose == Purpose::AddPerson { format!(",\n     \"binding\": \"{}\"", hex(typing.binding())) } else { String::new() };
             let private = |first: u8| hex(&(first..first + 32).collect::<Vec<_>>());
             format!(
-                "    {{\"name\": \"{name}\", \"code\": \"{}\", \"session\": \"{}\",\n     \"typing_private_key\": \"{}\", \"showing_private_key\": \"{}\",\n     \"share\": \"{}\",\n     \"answer\": \"{}\",\n     \"proof\": \"{}\",\n     \"typing_says\": \"{}\", \"typing_sends\": \"{}\",\n     \"showing_says\": \"{}\", \"showing_sends\": \"{}\"{binding}}}",
+                "    {{\"name\": \"{name}\", \"code\": \"{}\", \"session\": \"{}\",\n     \"typing_private_key\": \"{}\", \"showing_private_key\": \"{}\",\n     \"ml_kem_private_key\": \"{}\",\n     \"share\": \"{}\",\n     \"answer\": \"{}\",\n     \"proof\": \"{}\",\n     \"ml_kem_answer\": \"{}\",\n     \"typing_says\": \"{}\", \"typing_sends\": \"{}\",\n     \"showing_says\": \"{}\", \"showing_sends\": \"{}\"{binding}}}",
                 core::str::from_utf8(code.digits()).unwrap(), hex(&shown.session().0),
-                private(100), private(50), hex(&share), hex(&answer), hex(&proof),
+                private(100), private(50), hex(&ml_kem_key), hex(&share), hex(&answer), hex(&proof), hex(&sealed_answer),
                 hex(b"one"), hex(&typing.seal(b"one").unwrap()), hex(b"two"), hex(&showing.seal(b"two").unwrap()),
             )
         })

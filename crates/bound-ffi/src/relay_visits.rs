@@ -47,8 +47,6 @@ pub(crate) struct Visits {
     refusals: BTreeMap<TransferId, RelayRefusal>,
     /// Files of which the owner has heard that it was too late to cancel them.
     pub told_late: BTreeSet<TransferId>,
-    /// The owner's relay that answered last, if it takes files for any device.
-    knows_any: Option<String>,
     /// When each drop was tried last, whether the relay refused it, and how often it ever did.
     tried: BTreeMap<DropId, (u64, bool, u32)>,
     /// When a note was last written for a drop at a relay, and what it says.
@@ -92,25 +90,6 @@ impl Visits {
         *tried = (now, was_refused, tried.2.saturating_add(u32::from(was_refused)));
     }
 
-    /// Whether this relay takes files for any device, as far as it has said. A connection that opens as the
-    /// app leaves the screen can't wait for its answer.
-    pub fn knows_any(&self, relay: &str) -> Option<bool> {
-        self.knows_any.as_deref().is_some_and(|known| known == relay).then_some(true)
-    }
-
-    /// The owner's relay answered.
-    pub fn note_knows_any(&mut self, relay: &str, knows_any: bool) {
-        self.knows_any = knows_any.then(|| relay.into());
-        if knows_any {
-            self.forget_too_old();
-        }
-    }
-
-    /// The owner's relay was updated, or there's none any more.
-    pub fn forget_too_old(&mut self) {
-        self.refusals.retain(|_, refusal| *refusal != RelayRefusal::TooOld);
-    }
-
     /// Whether a file could only go if the relay's rules changed.
     fn is_too_large(&self, id: TransferId) -> bool {
         self.refusals.get(&id) == Some(&RelayRefusal::TooLarge)
@@ -140,7 +119,7 @@ impl Transfers {
         let drops = self.store.lock().drops_at_relays()?;
         let mut due = Vec::new();
         for (place, files) in self.places(&keeper)? {
-            let drop = DropKey::new(&place.seed)?.id()?;
+            let drop = DropKey::new(&place.seed).id()?;
             let relay = bound_client::hash_of(place.relay.as_bytes());
             let known = drops.iter().find(|known| known.drop == drop && known.relay == relay);
             if known.is_some_and(|known| known.is_gone) {
@@ -178,7 +157,7 @@ impl Transfers {
     pub(crate) fn place(&self, keeper: &Keeper, named: &PersonRelay) -> Result<Place, BoundError> {
         let person = read_id(named.person.clone())?;
         let is_it = |place: &Place| {
-            let drop = DropKey::new(&place.seed).and_then(|key| key.id());
+            let drop = DropKey::new(&place.seed).id();
             place.person == person && shown(&place.relay) == named.relay && drop.is_ok_and(|drop| drop.0[..] == named.drop)
         };
         self.places(keeper)?.into_iter().map(|(place, _)| place).find(is_it).ok_or(BoundError::Changed)

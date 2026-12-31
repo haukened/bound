@@ -24,8 +24,8 @@ for _ in $(seq 60); do docker exec $crowdsec cscli lapi status >/dev/null 2>&1 &
 docker exec $crowdsec cscli lapi status >/dev/null 2>&1 || { echo "FAIL  CrowdSec started"; docker logs --tail 40 $crowdsec; exit 1; }
 sleep 8
 
-ask 203.0.113.7 15 /v1/inbox
-ask 203.0.113.8 3 /v1/inbox
+ask 203.0.113.7 15 /v2/inbox
+ask 203.0.113.8 3 /v2/inbox
 ask 203.0.113.10 15 /healthz
 for _ in $(seq 30); do case "$(banned)" in *.7*) break;; esac; sleep 1; done
 sleep 3
@@ -36,7 +36,7 @@ line=$(docker logs $relay 2>/dev/null | grep '"client_ip":"203.0.113.8"' | tail 
 ok "logs the client's address" "$([ -n "$line" ] && echo yes)" yes
 for _ in $(seq 60); do
   jq -c '.client_ip="203.0.113.20" | .event="device_removed" | .reason="removed" | .status=403' <<< "$line"
-  jq -c '.client_ip="203.0.113.24" | .event="device_removed" | .reason="removed" | .route="/v1/drops/{id}"' <<< "$line"
+  jq -c '.client_ip="203.0.113.24" | .event="device_removed" | .reason="removed" | .route="/v2/drops/{id}"' <<< "$line"
   jq -c '.client_ip="203.0.113.21" | .reason="wrong_time"' <<< "$line"
   jq -c 'del(.category) | .client_ip="203.0.113.22" | .event="request" | .level="info" | .status=409' <<< "$line"
 done > "$lines"

@@ -100,7 +100,7 @@ fn codes_say_what_they_are_for() {
     assert_eq!(Pairing::scanned(&party(&ana), "https://example.com").err(), Some(CodeError::NotBound));
 
     let (store, _) = store("codes-new");
-    let new = new_identity(keys(31), "iPhone".into(), 100).unwrap();
+    let new = new_identity(keys(31), "iPhone".into(), 100, signs(31)).unwrap();
     let identity = new.change.finish(&store, sign(31, &new.change)).unwrap();
     assert_eq!(PairingParty::person(identity, &store, Arc::new(TestSigner(31))).err(), Some(BoundError::Invalid), "no name yet");
 }

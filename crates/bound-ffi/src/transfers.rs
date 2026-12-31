@@ -15,12 +15,13 @@ use bound_client::{
     PeopleStore, Prekey, PrekeyStore, Sealing, Settled, Transfer, TransferStore, decode_offer, decode_offer_for_any, decode_person_offer,
     encode_offer,
 };
-use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Outcome, Problem, Signature, TransferId, TransferState};
+use bound_domain::{DeviceId, DropId, EntryHash, IdentityLog, Outcome, Problem, TransferId, TransferState};
 use bound_store::{CannotPack, FileError, FoundFolder, PartialFile, SavedAs, part_of, parts_folder};
 
 use crate::{
     BoundError, BoundStore, DeviceSigner, Elsewhere, Identity, RelayRefusal, SealedFileKey,
     given::Given,
+    hardware::{self, sign},
     nearby::unix_now,
     people::read_id,
     people_nearby::{Known, load, version},
@@ -303,7 +304,6 @@ impl Transfers {
         let all = self.store.lock().transfers()?;
         // Nobody can get anything from a relay that the owner has removed, or tell it anything.
         if identity.relay().is_none() {
-            self.visits().forget_too_old();
             let is_at_own = |transfer: &&Transfer| transfer.direction == Direction::Receiving || transfer.other.person().is_none();
             for transfer in all.iter().filter(|transfer| transfer.at_relay != AtRelay::Nothing).filter(is_at_own) {
                 self.store.lock().note_at_relay(transfer.direction, transfer.id, AtRelay::Nothing)?;
@@ -437,11 +437,12 @@ impl Transfers {
         let start = |info| {
             let mut prekeys = BTreeMap::new();
             for (device, _) in log.devices().filter(|(_, record)| record.active && record.policy.may_receive) {
-                let fallback = || to.details.their_fallbacks.iter().find(|one| one.fallback.device == *device).map(|one| Prekey(one.fallback.key));
+                let fallback =
+                    || to.details.their_fallbacks.iter().find(|one| one.fallback.device == *device).map(|one| Prekey(one.fallback.key.clone()));
                 let one_time = self.store.lock().take_prekey(*device, now.saturating_sub(PREKEY_SECONDS))?;
                 prekeys.extend(one_time.or_else(fallback).map(|prekey| (*device, prekey)));
             }
-            let drop = DropKey::new(&to.details.their_drop.seed)?.id()?;
+            let drop = DropKey::new(&to.details.their_drop.seed).id()?;
             Sealing::for_person(&identity.log, identity.me, (drop, log), &prekeys, info, expires_at, &mut rng()).map_err(no_prekeys)
         };
         let sent = self.seal(Other::Person { person, device: None }, file, None, now, signer, progress, start)?;
@@ -1012,7 +1013,8 @@ pub(crate) enum CannotOpen {
     NotTheirs,
 }
 
-/// What a packed folder's name ends with, so that an older version saves something that other programs open.
+/// What a packed folder's name ends with. Where it can't be unpacked, it's saved as a file that other programs
+/// open.
 const ZIP: &str = ".zip";
 
 /// The folder as it is now, as the owner may have worked in it since.
@@ -1038,13 +1040,13 @@ pub(crate) fn has_copy(transfer: &Transfer) -> bool {
 /// What the app needs to open an offer. `from` is the device that sends it, if it's a person's and known.
 pub(crate) fn sealed_key(offer: &Offer, me: DeviceId, from: Option<DeviceId>) -> Option<SealedFileKey> {
     let (prekey, sealed) = bound_client::wrapped_for(offer, me)?;
-    let (encapsulated_key, ciphertext) = sealed.split_at_checked(65)?;
+    let (encapsulated_key, ciphertext) = hardware::split(sealed)?;
     Some(SealedFileKey {
         transfer: offer.preamble.transfer.0.into(),
         sender: from.or(offer.preamble.sender.device()).map(|sender| sender.0.into()).unwrap_or_default(),
         prekey: prekey.0.into(),
-        encapsulated_key: encapsulated_key.into(),
-        ciphertext: ciphertext.into(),
+        encapsulated_key,
+        ciphertext,
         context: bound_client::wrapping_context(offer),
         is_from_person: offer.preamble.sender.device().is_none(),
     })
@@ -1170,10 +1172,6 @@ pub(crate) fn write_receipt(offer: &Offer, me: DeviceId, outcome: Outcome, now: 
 
 fn hex(id: TransferId) -> String {
     id.0.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub(crate) fn sign(signer: &dyn DeviceSigner, message: Vec<u8>) -> Option<Signature> {
-    Some(Signature(signer.sign(message)?.try_into().ok()?))
 }
 
 impl From<Problem> for TransferProblem {

@@ -465,37 +465,6 @@ fn without_internet_two_can_save_it_and_it_is_delivered_once() {
     }
 }
 
-#[test]
-fn an_older_relay_is_noticed_before_anything_goes_there() {
-    let (mut relay, [phone, mac, tablet]) = at_relay("older");
-    relay.is_before_any = true;
-    relay.take_asked();
-    let id = send(&phone, "One.txt", b"one").unwrap().id;
-    let is_refusal = |step: &&RelayStep| **step == RelayStep::NotTaken { transfer: id.clone(), refusal: RelayRefusal::TooOld };
-    assert_eq!(sync(&phone, &relay).iter().filter(is_refusal).count(), 1);
-    assert_eq!((phone.list()[0].refusal, phone.list()[0].relay_copy), (Some(RelayRefusal::TooOld), RelayCopy::Nothing));
-    let asked = relay.take_asked();
-    assert!(asked.iter().all(|(what, status)| *status < 300 && !what.contains("/v1/transfers")), "{asked:?}");
-    assert_eq!(relay.count("transfer"), 0);
-
-    // It still goes directly.
-    let mut link = near(&phone, &mac);
-    mac.accept();
-    link.update([&phone, &mac]);
-    assert_eq!((phone.statuses(), mac.inbox().len()), (DELIVERED.into(), 1));
-    assert_eq!(phone.list()[0].refusal, None);
-
-    // The next one waits until the relay is updated.
-    send(&phone, "Two.txt", b"two").unwrap();
-    sync(&phone, &relay);
-    assert_eq!(phone.list()[0].refusal, Some(RelayRefusal::TooOld));
-    relay.is_before_any = false;
-    sync(&phone, &relay);
-    assert_eq!((phone.list()[0].refusal, phone.list()[0].relay_copy), (None, RelayCopy::Everything));
-    sync(&tablet, &relay);
-    assert_eq!(newest(&tablet).0, TransferStatus::Waiting);
-}
-
 /// What the system gets to upload.
 fn with_system(device: &Device, relay: &TestRelay) -> Vec<(Vec<u8>, RelayUpload)> {
     let connection = RelayConnection::open(&device.app.identity(), device.signer(), device.transfers.clone()).unwrap();
@@ -507,27 +476,16 @@ fn with_system(device: &Device, relay: &TestRelay) -> Vec<(Vec<u8>, RelayUpload)
 
 /// The systems upload and download by themselves, as on an iPhone.
 #[test]
-fn the_system_only_gets_what_the_relay_takes_and_the_owner_wants() {
-    let (mut relay, [phone, mac, tablet]) = at_relay("system");
-    relay.is_before_any = true;
+fn the_system_only_gets_what_the_owner_wants() {
+    let (relay, [phone, mac, tablet]) = at_relay("system");
     let id = send(&phone, "One.txt", b"one").unwrap().id;
-    assert_eq!(with_system(&phone, &relay).len(), 0);
-    let takes_any = |relay: &TestRelay| {
-        let mut visit = Visit::home(&tablet, relay);
-        let before = visit.connection.takes_files_for_any();
-        assert!(visit.run_for(usize::MAX));
-        [before, visit.connection.takes_files_for_any()]
-    };
-    assert_eq!(takes_any(&relay)[1], Some(false));
-    relay.is_before_any = false;
-    assert_eq!([takes_any(&relay), takes_any(&relay)], [[None, Some(true)], [Some(true); 2]]);
     let uploads = with_system(&phone, &relay);
     assert!(!uploads.is_empty());
     for (_, upload) in &uploads {
         assert!(relay.upload(upload).0 < 300);
     }
 
-    // As the app leaves the screen, there's no time to ask. The relay has said before what it takes.
+    // As the app leaves the screen, there's no time to ask.
     let second = send(&phone, "Two.txt", b"two").unwrap().id;
     let leaving = RelayConnection::open(&phone.app.identity(), phone.signer(), phone.transfers.clone()).unwrap();
     leaving.use_system_uploads(vec![id.clone()]);

@@ -129,7 +129,7 @@ fn people_to_search_for() {
 }
 
 fn search_with(plant: bool) -> Vec<String> {
-    let logged = ["\"event\":\"request\"", "/v1/drops/{id}/notes/{slot}", "/v1/people", "/v1/transfers/{id}/receipt"];
+    let logged = ["\"event\":\"request\"", "/v2/drops/{id}/notes/{slot}", "/v2/people", "/v2/transfers/{id}/receipt"];
     search("privacy::people_to_search_for", plant, 2 * 400 * CONTENT.len(), &logged)
 }
 

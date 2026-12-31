@@ -16,7 +16,7 @@ The Bound design system and the "Bound iPhone app" designs, kept outside this re
 
 | Screen | Text | Button |
 |---|---|---|
-| Welcome | Logo | **Set up**, **Add this iPhone** and **Use recovery key** |
+| Welcome | Logo. After an update from a version before 0.5.0, also **Set up Bound again** and why | **Set up**, **Add this iPhone** and **Use recovery key** |
 | Name | "Name this iPhone", with a field | **Continue**, then Face ID, Touch ID or passcode |
 | Recovery key | "Recovery key", then "Write these 24 words down. Bound can't recover them." | **Continue**, and **Print**, **Later** |
 | Check | "Enter words 4, 11 and 19" | **Continue** |
@@ -93,8 +93,6 @@ From v0.4. Each of the owner's other devices asks, and the file is saved on the 
 - **On its way** it's one row in Home and History, with the usual words and "Any of my devices" where a device's name would be. Once it's delivered, the device's name is there, and its own screen says "Saved on My Mac". **Send again** has "Any of my devices" chosen already.
 - **The other devices** ask as they do for a file from a person, whatever "Save automatically" says. After that they say "Being saved on My Mac", "Saved on My Mac" or "Declined on My Mac". **Decline** ends it on all of them.
 - **Notifications** say "Sent to any of your devices", then "Delivered to My Mac".
-- **A device with v0.3 or older** shows nothing of it until it's updated. Its screen says "Update Bound on My Mac to get files for any of your devices."
-- **With an older relay** it says "Not sent, update your relay" and goes directly as soon as another device is near.
 
 ## Sending (Mac)
 
@@ -126,7 +124,7 @@ From v0.4, from an own device. It waits as "Folder, 1.2 GB" and is saved like a 
 
 - **If the device can't hold it as it is,** it's "Saved as a ZIP", then "This Mac can't hold some of its names or links." On the Mac that's in the list, on the iPhone on its own screen.
 - **"Not saved, 1.2 GB needed"** counts the packed and the unpacked folder.
-- **A device with v0.3 or older** saves a ZIP. So does everyone with a folder that a person compressed. Bound never unpacks those.
+- **A folder that a person compressed** is saved as the ZIP it is. Bound never unpacks those.
 
 ## Receiving (Mac)
 
@@ -222,13 +220,15 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Digits typed, others answered, and none gave an answer that could be checked | Not added, another device answered, then "Show a new code, or scan it instead." On a Mac: "Show a new code, or a QR code on this Mac." | **Start again** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
+| Relay from before v0.5 | Not added, relay too old, then "Update your relay, then get a new code from it." | |
 | Clock is wrong, here or on the relay | Not added, clock is wrong, then "Check the date and time on this iPhone." | |
 | Relay doesn't accept the request | Not added, relay refused | |
 | Devices can't reach each other | Not added, My Mac not found | **Retry** |
 | Wi-Fi and Bluetooth both off or not allowed | Not added, Wi-Fi and Bluetooth off | **Settings** |
 | No relay, and the device isn't nearby | Not sent, My Mac not nearby | |
 | For any device, and none has been near this one yet | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone, then try again." | |
-| For any device, without a relay or with one that's too old for it | Not sent, no device nearby, or Not sent, update your relay. Then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
+| Relay from before v0.5 | Not sent, update your relay, or Not sent, Ana's relay is too old | |
+| For any device, without a relay | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
 | No relay, and Wi-Fi is off on this device | Not sent, Wi-Fi off, then "Turn on Wi-Fi. It will be sent when My Mac is nearby." | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
@@ -377,7 +377,7 @@ Somebody who can't be sent to now is still shown, but can't be chosen, and the r
 | Their share full | "Not sent, Sam's relay is full" | **Retry** |
 | Too large for their relay | "Not sent, too large", then "Send it when Sam is nearby." | |
 | Removed there, or the relay changed and nobody heard | "Not sent, no longer available" | |
-| All of their devices have an older Bound, or no keys are here yet | "Not sent, waiting for Sam's devices", then "Open Bound near each other, with its latest version on both. Leave this open until then." It goes on by itself | **Cancel** |
+| No keys of their devices are here yet | "Not sent, waiting for Sam's devices", then "Open Bound near each other, with its latest version on both. Leave this open until then." It goes on by itself | **Cancel** |
 
 Names of people replace names of devices in statuses and notifications: "Sent to Sam", "Delivered to Sam", "Declined by Sam". Several files are sent to one person at once, as to a device.
 
@@ -396,8 +396,7 @@ The same cards and notifications as from own devices, with "From Sam", **Decline
 
 - **Your name:** in You, above the devices. On the Mac, in Settings.
 - **"Show me to people nearby":** starts on, and is for one device: "On this iPhone" or "On this Mac". When off, this device doesn't look for people either: "People can reach you only through your relay." Own devices still see each other.
-- On the relay's screen, if it's too old: "Update your relay to get files from people". If its operator turned people off: "This relay only takes files from your own devices".
-- On the screen of an own device with an older version: "Update Bound on My Mac to get files from people." This device knows it once the two have met nearby since Bound was opened, because a relay doesn't say.
+- On the relay's screen, if its operator turned people off: "This relay only takes files from your own devices".
 
 ## Accessibility
 

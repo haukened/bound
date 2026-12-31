@@ -1,6 +1,6 @@
 //! What a relay must not know of files between own devices.
 use bound_client::{FileKey, PrekeySecret, open_manifest, unwrap_key, wrapped_for};
-use bound_domain::{DeviceId, PublicKey, TransferId};
+use bound_domain::{DeviceId, TransferId, VerifyingKey};
 use bound_wire::{decode_offer, decode_offer_for_any, encode_preamble, write_header};
 
 use super::{common::privacy::*, *};
@@ -39,20 +39,20 @@ fn keys_of(relay: &TestRelay, mac: &Mac, transfer: &[u8]) -> Vec<(String, Vec<u8
         decode_offer(&bytes).or_else(|_| decode_offer_for_any(&bytes)).ok()
     });
     let offer = offers.into_iter().find(|offer| offer.preamble.transfer == id).unwrap();
-    let me = PublicKey::from_uncompressed(&keys(4).signing.try_into().unwrap()).unwrap();
+    let me = VerifyingKey::new(&keys(4).signing).unwrap();
     let (prekey, sealed) = wrapped_for(&offer, DeviceId::of(&me)).unwrap();
     let key = SealedFileKey {
         transfer: transfer.into(),
         sender: offer.preamble.sender.bytes().into(),
         prekey: prekey.0.into(),
-        encapsulated_key: sealed[..65].into(),
-        ciphertext: sealed[65..].into(),
+        encapsulated_key: sealed[..1153].into(),
+        ciphertext: sealed[1153..].into(),
         context: encode_preamble(&offer.preamble),
         is_from_person: false,
     };
     let opened = open_file_key(4, &mac.prekeys, &key).unwrap();
     let file_key = unwrap_key(&opened.inner, &offer.preamble, &PrekeySecret(opened.prekey.clone().try_into().unwrap())).unwrap();
-    let sender = PublicKey::from_uncompressed(&keys(1).signing.try_into().unwrap()).unwrap();
+    let sender = VerifyingKey::new(&keys(1).signing).unwrap();
     let manifest = open_manifest(&file_key, &offer.preamble, &offer.keys, &sender, &offer.manifest).unwrap();
     assert_eq!(manifest.name, NAME);
     let FileKey(file_key) = file_key;
@@ -116,7 +116,7 @@ fn transfers_to_search_for() {
 }
 
 fn search_with(plant: bool) -> Vec<String> {
-    let logged = ["\"event\":\"request\"", "/v1/transfers/{id}/parts/{number}", "/v1/transfers/{id}/receipt"];
+    let logged = ["\"event\":\"request\"", "/v2/transfers/{id}/parts/{number}", "/v2/transfers/{id}/receipt"];
     search("privacy::transfers_to_search_for", plant, 2 * 4000 * CONTENT.len(), &logged)
 }
 

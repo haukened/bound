@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 
-use crate::{DeviceId, EntryHash, PublicKey, Signature};
+use sha2::{Digest, Sha256};
+
+use crate::{DeviceId, EntryHash, SealingKey, Signature, VerifyingKey};
 
 /// Where a device says its private keys are kept. Nothing proves the claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,15 +34,25 @@ impl Policy {
     }
 }
 
+/// Stands for a key, whatever it's for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct KeyHash([u8; 32]);
+
+impl KeyHash {
+    fn of(key: &[u8]) -> Self {
+        Self(Sha256::digest(key).into())
+    }
+}
+
 /// A device as its owner's log describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     /// Signs transfers, receipts and requests.
-    pub signing_key: PublicKey,
+    pub signing_key: VerifyingKey,
     /// Opens file keys.
-    pub agreement_key: PublicKey,
+    pub agreement_key: SealingKey,
     /// Signs log entries, with the user present.
-    pub admin_key: PublicKey,
+    pub admin_key: VerifyingKey,
     /// Where the device says its keys are.
     pub protection: KeyProtection,
     /// The name, encrypted for the owner's devices.
@@ -53,23 +65,27 @@ impl Device {
         DeviceId::of(&self.signing_key)
     }
 
-    pub(crate) fn keys(&self) -> [PublicKey; 3] {
-        [self.signing_key, self.agreement_key, self.admin_key]
+    /// Its keys, with the halves of the one that opens on their own.
+    pub(crate) fn keys(&self) -> [KeyHash; 4] {
+        let [ml_kem, p256] = self.agreement_key.halves();
+        [self.signing_key.as_bytes(), ml_kem, p256, self.admin_key.as_bytes()].map(KeyHash::of)
     }
 }
 
 /// The public half of a recovery key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoveryKeys {
     /// Signs entries that outrank every device.
-    pub signing_key: PublicKey,
+    pub signing_key: VerifyingKey,
     /// Opens the owner's secrets.
-    pub agreement_key: PublicKey,
+    pub agreement_key: SealingKey,
 }
 
 impl RecoveryKeys {
-    pub(crate) fn keys(&self) -> [PublicKey; 2] {
-        [self.signing_key, self.agreement_key]
+    /// Like [`Device::keys`].
+    pub(crate) fn keys(&self) -> [KeyHash; 3] {
+        let [ml_kem, p256] = self.agreement_key.halves();
+        [self.signing_key.as_bytes(), ml_kem, p256].map(KeyHash::of)
     }
 }
 
@@ -80,6 +96,12 @@ pub struct SealedSecret {
     pub to: Signer,
     /// The encrypted secret.
     pub sealed: Vec<u8>,
+}
+
+impl SealedSecret {
+    /// How long a sealed secret of 32 bytes is: a key share of ML-KEM-768 and one of P-256, the secret and a
+    /// tag. More secrets sealed together take 32 bytes each.
+    pub const BYTES: usize = 1088 + 65 + 32 + 16;
 }
 
 /// What an entry changes.
@@ -151,10 +173,18 @@ pub enum Signer {
     Recovery,
     /// The recovery key that an entry brings, which proves that whoever replaced the old one has it.
     NewRecovery,
+    /// The device that an entry brings, with its signing key. That key is what its ID stands for, so this
+    /// proves that nobody lists somebody else's device as theirs.
+    NewDevice,
+}
+
+/// What a new device signs with its signing key: a label of its own, then the bytes that the others sign.
+pub fn new_device_to_sign(signed_bytes: &[u8]) -> Vec<u8> {
+    [b"bound/v2/new-device".as_slice(), signed_bytes].concat()
 }
 
 /// A signature and who claims to have made it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signed {
     /// The claimed signer.
     pub by: Signer,
@@ -192,6 +222,14 @@ impl Entry {
     /// The signatures.
     pub fn signatures(&self) -> &[Signed] {
         &self.signatures
+    }
+
+    /// How much room the entry takes in a log. Its encoding is never longer than this, and only a little
+    /// shorter.
+    pub fn size(&self) -> usize {
+        // A signature comes with its signer's ID, and both with their lengths.
+        const SIGNED: usize = Signature::BYTES + 32 + 8;
+        self.signed_bytes.len() + self.signatures.len() * SIGNED
     }
 
     /// The hash that the next entry must name.
