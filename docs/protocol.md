@@ -117,6 +117,17 @@ The scanning device's first message is the 65-byte HPKE key share, then its hell
 - The channel's keys come from HKDF-SHA256 with an empty salt, the CPace key as input, and the labels under [Messages](#then-either-way).
 - After a dropped connection, the same device sends the same share and proof again, and gets the same answer.
 
+**Finding the right device.** Others nearby can show a code that begins the same, so the typing device connects to every one that may be the right one. They take turns, and it sends its share only to the one whose turn it is.
+
+- A turn lasts 5 seconds, or 10 over Bluetooth. It ends early if the connection closes, or if anything comes that doesn't belong there, such as `pairing_over`. The next is the device that had the fewest turns. The session ID tells devices apart, so one on both Wi-Fi and Bluetooth counts once.
+- Silence isn't an answer. A device that was passed over gets another turn later, with the same share for the same session ID. For that device it's the same try. If it answers when it isn't its turn, the answer waits until it is.
+- **At most one answer is checked each time the code is typed,** because each check is a guess at the code. If it's wrong, the attempt ends, whoever else is there. If it's right, the typing device closes all other connections, and from then on only accepts the same device again.
+- If the same code is typed again, devices whose answer wasn't checked come first, with the same share as before. Others wait for them for up to 10 seconds.
+- A connection that names no session within a turn's time, or stays silent for two turns, is closed. The device can come back on a new one.
+- If no answer could be checked before the session expires, the user learns whether any device was there at all.
+
+The messages are the same as in v0.1, and the showing device does nothing differently.
+
 ### Then, either way
 
 1. Each side sends its device name, and N its device public keys and where they're kept, inside the channel.

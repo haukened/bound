@@ -140,7 +140,7 @@ impl World {
         let id = self.connections;
         self.open.push(id);
         for side in [0, 1] {
-            let steps = self.sessions[side].opened(id);
+            let steps = self.sessions[side].opened(id, Carrier::Network, at(1));
             self.carry_out(side, steps);
         }
         id
@@ -173,6 +173,10 @@ impl World {
                     people.add(&new);
                     people.save(&mut owned.store, Some(&new), &mut rng()).unwrap();
                     let more = self.sessions[side].saved();
+                    self.carry_out(side, more);
+                }
+                Step::CheckAnswer => {
+                    let more = self.sessions[side].check_answer();
                     self.carry_out(side, more);
                 }
                 Step::WaitFor(name) => self.seen[side].push(format!("wait {}", name.as_str())),

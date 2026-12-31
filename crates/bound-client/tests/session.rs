@@ -58,7 +58,7 @@ impl World {
         let id = self.connections;
         self.open.push(id);
         for side in [PHONE, MAC] {
-            let steps = self.devices[side].opened(id);
+            let steps = self.devices[side].opened(id, Carrier::Network, at(1));
             self.carry_out(side, steps);
         }
         id
@@ -80,6 +80,10 @@ impl World {
                 Step::SaveLog(log) | Step::SaveIdentity { log, .. } => {
                     self.logs[side] = Some(log);
                     let more = self.devices[side].saved();
+                    self.carry_out(side, more);
+                }
+                Step::CheckAnswer => {
+                    let more = self.devices[side].check_answer();
                     self.carry_out(side, more);
                 }
                 Step::WaitFor(name) => self.seen[side].push(format!("wait {}", name.as_str())),
@@ -204,8 +208,8 @@ fn a_second_device_that_saw_the_code_ends_the_session() {
     world.connect();
     // The first device got as far as asking its user.
     world.deliver_one(usize::MAX);
-    assert_eq!(world.devices[MAC].opened(99), []);
-    let Step::Send(_, first) = thief.opened(99).remove(0) else { panic!() };
+    assert_eq!(world.devices[MAC].opened(99, Carrier::Network, at(1)), []);
+    let Step::Send(_, first) = thief.opened(99, Carrier::Network, at(1)).remove(0) else { panic!() };
     let steps = world.devices[MAC].received(99, &first, &mut rng(), at(2));
     let to_thief: Vec<u8> = steps.iter().filter_map(|s| if let Step::Send(99, bytes) = s { Some(bytes.clone()) } else { None }).flatten().collect();
     assert_eq!(thief.received(99, &to_thief, &mut rng(), at(2)).last(), Some(&Step::Ended(Ending::CodeUsedTwice)));
@@ -248,7 +252,7 @@ fn strangers_on_the_network_change_nothing() {
         .enumerate()
         {
             let id = 100 + number as u64;
-            world.devices[showing].opened(id);
+            world.devices[showing].opened(id, Carrier::Network, at(1));
             assert_eq!(world.devices[showing].received(id, &junk, &mut rng(), at(1)), [Step::Close(id)], "{number}");
         }
         world.connect();
@@ -260,10 +264,10 @@ fn strangers_on_the_network_change_nothing() {
 #[test]
 fn many_connections_are_refused() {
     let mut mac = PairingSession::show_code(mac(), &mut rng(), at(0)).unwrap();
-    assert!((0..8).all(|id| mac.opened(id).is_empty()));
-    assert_eq!(mac.opened(8), [Step::Close(8)]);
+    assert!((0..8).all(|id| mac.opened(id, Carrier::Network, at(1)).is_empty()));
+    assert_eq!(mac.opened(8, Carrier::Network, at(1)), [Step::Close(8)]);
     mac.closed(3);
-    assert_eq!(mac.opened(9), []);
+    assert_eq!(mac.opened(9, Carrier::Network, at(1)), []);
 }
 
 #[test]

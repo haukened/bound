@@ -39,7 +39,7 @@ pub fn party(app: &App) -> Arc<PairingParty> {
 pub fn add(one: &mut App, two: &mut App, with_digits: bool) {
     let (scanned, shown) = if with_digits {
         let shown = Pairing::show_digits(&party(two), vec![], vec![]).unwrap();
-        (Pairing::typed(&party(one), &shown.digits().unwrap()).unwrap(), shown)
+        (Pairing::typed(&party(one), &shown.digits().unwrap(), None).unwrap(), shown)
     } else {
         let shown = Pairing::show_code(&party(two)).unwrap();
         (Pairing::scanned(&party(one), &shown.code_text(vec![]).unwrap()).unwrap(), shown)

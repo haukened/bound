@@ -6,7 +6,8 @@ use std::{
 };
 
 use bound_client::{
-    Adding, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code, read_relay_code,
+    Adding, Carrier, Ending, Keeper, NewPerson, OwnPeople, PairingSession, Party, Step, UnreadableCode, read_device_code, read_person_code,
+    read_relay_code,
 };
 use bound_domain::{Address, DeviceName, EntryHash, IdentityLog, Invitation, KeyProtection, Network, NewDevice, Role, Signature, TypedCode};
 
@@ -109,10 +110,16 @@ pub enum PairingEnding {
     Declined,
     /// The typed code was wrong, or two devices tried it.
     WrongCode,
+    /// The answer to the typed code was wrong, but another device nearby showed a code that begins the
+    /// same: "Another device nearby answered. Type the code again." Give this session to `typed` then.
+    WrongCodeOthersNear,
     /// A second device knew the code. Show the full-screen warning.
     CodeUsedTwice,
     /// Five minutes passed.
     Expired,
+    /// Five minutes passed. Some device showed a code that begins like the typed one, but none gave an
+    /// answer that could be checked.
+    AnotherAnswered,
     /// The other device stopped, or broke the rules.
     Failed,
     /// The new device is listed, but never said that it finished. With a person: they're listed here,
@@ -285,11 +292,17 @@ impl Pairing {
         Ok(party.start(session, Some(code.invitation), Instant::now()))
     }
 
-    /// Uses eight digits someone typed.
+    /// Uses eight digits someone typed. Connect to every service that may be the other, over Wi-Fi and
+    /// Bluetooth, and again after a connection closes. `before` is the last session with typed digits, if
+    /// there was one. If they're the same digits, a device that wasn't checked then comes first.
     #[uniffi::constructor]
-    pub fn typed(party: &PairingParty, digits: &str) -> Result<Arc<Self>, CodeError> {
+    pub fn typed(party: &PairingParty, digits: &str, before: Option<Arc<Pairing>>) -> Result<Arc<Self>, CodeError> {
         let code = TypedCode::parse(digits).ok_or(CodeError::Damaged)?;
-        Ok(party.start(PairingSession::typed(party.party(), code, Duration::ZERO), None, Instant::now()))
+        let session = match before {
+            Some(before) => PairingSession::typed_again(party.party(), code, &mut before.lock().session, Duration::ZERO),
+            None => PairingSession::typed(party.party(), code, Duration::ZERO),
+        };
+        Ok(party.start(session, None, Instant::now()))
     }
 
     /// The text for the QR code now, or `None` if there's nothing to show. It changes every five
@@ -336,9 +349,14 @@ impl Pairing {
         self.with(|session, now| session.tick(now))
     }
 
-    /// A connection opened, in either direction. Give each its own number.
+    /// A connection over Wi-Fi or a cable opened, in either direction. Give each its own number.
     pub fn opened(&self, connection: u64) -> Vec<PairingStep> {
-        self.with(|session, _| session.opened(connection))
+        self.with(|session, now| session.opened(connection, Carrier::Network, now))
+    }
+
+    /// The same over Bluetooth, which gets more time.
+    pub fn opened_over_bluetooth(&self, connection: u64) -> Vec<PairingStep> {
+        self.with(|session, now| session.opened(connection, Carrier::Bluetooth, now))
     }
 
     /// A connection closed or couldn't be used. Open another if the session isn't over.
@@ -425,11 +443,15 @@ impl Running {
     }
 
     fn translate(&mut self, steps: Vec<Step>) -> Vec<PairingStep> {
-        steps.into_iter().map(|step| self.translate_one(step)).collect()
+        steps.into_iter().flat_map(|step| self.translate_one(step)).collect()
     }
 
-    fn translate_one(&mut self, step: Step) -> PairingStep {
-        match step {
+    fn translate_one(&mut self, step: Step) -> Vec<PairingStep> {
+        vec![match step {
+            Step::CheckAnswer => {
+                let steps = self.session.check_answer();
+                return self.translate(steps);
+            }
             Step::Send(connection, bytes) => PairingStep::Send { connection, bytes },
             Step::Close(connection) => PairingStep::Close { connection },
             Step::HideCode => PairingStep::HideCode,
@@ -457,8 +479,10 @@ impl Running {
                     Ending::Cancelled => PairingEnding::Cancelled,
                     Ending::Declined => PairingEnding::Declined,
                     Ending::WrongCode => PairingEnding::WrongCode,
+                    Ending::WrongCodeOthersNear => PairingEnding::WrongCodeOthersNear,
                     Ending::CodeUsedTwice => PairingEnding::CodeUsedTwice,
                     Ending::Expired => PairingEnding::Expired,
+                    Ending::AnotherAnswered => PairingEnding::AnotherAnswered,
                     Ending::Failed => PairingEnding::Failed,
                     Ending::Unfinished => PairingEnding::Unfinished,
                     Ending::Yourself => PairingEnding::Yourself,
@@ -466,6 +490,6 @@ impl Running {
                     Ending::TwoHistories => PairingEnding::TwoHistories,
                 },
             },
-        }
+        }]
     }
 }

@@ -127,7 +127,8 @@ fn a_session_that_stops_leaves_nothing_until_both_agreed() {
                     assert_eq!(asked, [true, true]);
                     assert!(last == "Unfinished" || last == "finished", "{last}");
                 } else {
-                    assert_eq!(last, "Expired");
+                    let only_heard = with_digits && asked == [false, false] && last == "AnotherAnswered";
+                    assert!(last == "Expired" || only_heard, "{last}");
                     assert!(world.owned[side].people().everybody().get(&world.owned[1 - side].log.id()).is_none());
                 }
             }
@@ -362,8 +363,8 @@ fn a_second_device_that_saw_the_code_ends_the_session() {
     let mut to_scanned = [vec![], vec![]];
     let mut last = vec![];
     for side in [0, 1] {
-        assert_eq!(shown.opened(side as u64), []);
-        let Step::Send(_, first) = scanned[side].opened(side as u64).remove(0) else { panic!() };
+        assert_eq!(shown.opened(side as u64, Carrier::Network, at(1)), []);
+        let Step::Send(_, first) = scanned[side].opened(side as u64, Carrier::Network, at(1)).remove(0) else { panic!() };
         last = shown.received(side as u64, &first, &mut rng(), at(2));
         for step in &last {
             if let Step::Send(id, bytes) = step {
@@ -390,15 +391,20 @@ fn digits_for_a_device_never_add_a_person() {
     for (shows, types) in [(device(), person()), (person(), Party::New { me: common::device(31), name: name("New") })] {
         let mut shown = PairingSession::show_digits(shows, &[], &[], &mut rng(), at(0)).unwrap();
         let mut typed = PairingSession::typed(types, shown.digits(at(1)).unwrap().clone(), at(1));
-        let mut to_typed = shown.opened(1);
-        let mut to_shown = typed.opened(1);
+        let mut to_typed = shown.opened(1, Carrier::Network, at(1));
+        let mut to_shown = typed.opened(1, Carrier::Network, at(1));
         let mut endings = Vec::new();
         for _ in 0..10 {
             let (from_shown, from_typed) = (std::mem::take(&mut to_typed), std::mem::take(&mut to_shown));
             for (steps, session, answers) in [(from_shown, &mut typed, &mut to_shown), (from_typed, &mut shown, &mut to_typed)] {
                 for step in steps {
                     match step {
-                        Step::Send(id, bytes) => answers.extend(session.received(id, &bytes, &mut rng(), at(1))),
+                        Step::Send(id, bytes) => {
+                            answers.extend(session.received(id, &bytes, &mut rng(), at(1)));
+                            if answers.pop_if(|last| *last == Step::CheckAnswer).is_some() {
+                                answers.extend(session.check_answer());
+                            }
+                        }
                         Step::Ended(ending) => endings.push(ending),
                         Step::Close(_) => {}
                         other => panic!("{other:?}"),

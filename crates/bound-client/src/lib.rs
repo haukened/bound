@@ -14,6 +14,7 @@ mod enrollment;
 mod envelope;
 mod file_names;
 mod identity;
+mod looking;
 mod notes;
 mod pairing;
 mod people;
@@ -70,7 +71,7 @@ pub use relay::{
 };
 pub use secrets::{discovery_key, new_secret, open_name, open_relay, seal_name, seal_relay, sealed_secrets, secret_for};
 pub use sending::{CannotSend, FileInfo, Sealing};
-pub use session::{ConnectionId, Ending, PairingSession, Party, SameRole, Step};
+pub use session::{Carrier, ConnectionId, Ending, PairingSession, Party, SameRole, Step};
 pub use store::{
     AtRelay, ConflictStore, Contact, ContactStore, Direction, DropAtRelay, IdentityStore, LastNote, ListAtRelay, LoadError, Other, PeopleCheck,
     PeopleStore, PersonChange, PrekeyStore, RemovalStore, Removals, SavedLog, SavedPeople, SealedPrekey, SentTo, StoreError, Transfer, TransferStore,
