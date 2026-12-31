@@ -124,10 +124,6 @@ const PERSON: [&[u8]; 2] = [b"bound/v2/person/connecting", b"bound/v2/person/lis
 const OWN_KEYS: [&[u8]; 2] = [b"bound/v2/lan/connecting/key", b"bound/v2/lan/listening/key"];
 const PERSON_KEYS: [&[u8]; 2] = [b"bound/v2/person/connecting/key", b"bound/v2/person/listening/key"];
 
-/// The end of a nonce from a device that puts TLS in an [`Envelope`]. Versions before 0.3 see only a
-/// random nonce. The proofs cover it, so nobody in between can take it away.
-const MARK: [u8; 8] = *b"envelope";
-
 /// One side's part in proving, before TLS shows anyone a permanent key, that both devices know one
 /// of the owner's secrets, or a nearby key that one person made for the other.
 pub struct Greeting {
@@ -139,14 +135,10 @@ pub struct Greeting {
 impl Greeting {
     /// Starts a greeting, on the side that connects or the one that was connected to.
     pub fn new(connecting: bool, rng: &mut impl CryptoRng) -> Self {
-        let mut ours: [u8; 32] = random(rng);
-        if let Some(end) = ours.last_chunk_mut() {
-            *end = MARK;
-        }
-        Self { connecting, ours, theirs: None }
+        Self { connecting, ours: random(rng), theirs: None }
     }
 
-    /// The first message, which is random apart from its end.
+    /// The first message, which is random.
     pub fn nonce(&self) -> &[u8; 32] {
         &self.ours
     }
@@ -182,19 +174,14 @@ impl Greeting {
         keys.iter().position(|key| self.is_proof(proof, &key.0, PERSON))
     }
 
-    /// What encrypts everything after the proofs. `None` if the other device has a version before 0.3,
-    /// which expects bare TLS. Only ask once its proof was right.
-    pub fn envelope(&self, secret: &OwnerSecret) -> Result<Option<Envelope>, Refused> {
-        if self.has_mark()? { self.keyed(&discovery_key(secret)?, OWN_KEYS).map(Some) } else { Ok(None) }
+    /// What encrypts everything after the proofs.
+    pub fn envelope(&self, secret: &OwnerSecret) -> Result<Envelope, Refused> {
+        self.keyed(&discovery_key(secret)?, OWN_KEYS)
     }
 
-    /// The same between two people, where every version has it.
+    /// The same between two people.
     pub fn person_envelope(&self, key: &NearbyKey) -> Result<Envelope, Refused> {
-        if self.has_mark()? { self.keyed(&key.0, PERSON_KEYS) } else { Err(Refused) }
-    }
-
-    fn has_mark(&self) -> Result<bool, Refused> {
-        Ok(self.theirs.ok_or(Refused)?.ends_with(&MARK))
+        self.keyed(&key.0, PERSON_KEYS)
     }
 
     fn keyed(&self, key: &[u8; 32], labels: [&[u8]; 2]) -> Result<Envelope, Refused> {

@@ -326,7 +326,7 @@ dependencies = [
  "bound-domain",
  "bound-wire",
  "getrandom 0.4.4",
- "p256",
+ "ml-dsa",
  "rand_core",
  "rustls",
 ]

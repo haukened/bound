@@ -5,41 +5,15 @@ use std::{sync::Arc, time::Duration};
 
 use bound_client::*;
 use bound_domain::*;
-use bound_lan::{Connection, Event, Me, Role, Session, SigningKey, Step};
-use p256::ecdsa::{SigningKey as Key, signature::Signer as _};
-use rand_core::UnwrapErr;
+use bound_lan::{Connection, Event, Me, Role, Session, SigningKey as _, Step};
+
+mod common;
+use common::{device, id, key, rng};
 
 const PHONE: u8 = 1;
 const MAC: u8 = 4;
 const START: Duration = Duration::from_secs(100);
 
-struct TestKey(Key);
-impl SigningKey for TestKey {
-    fn public(&self) -> PublicKey {
-        PublicKey::from_compressed(self.0.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
-    }
-    fn sign(&self, message: &[u8]) -> Option<Signature> {
-        let signature: p256::ecdsa::Signature = self.0.sign(message);
-        Some(Signature(signature.to_bytes().into()))
-    }
-}
-fn key(n: u8) -> TestKey {
-    TestKey(Key::from_slice(&[n; 32]).unwrap())
-}
-fn id(first: u8) -> DeviceId {
-    DeviceId::of(&key(first).public())
-}
-fn device(first: u8) -> NewDevice {
-    NewDevice {
-        signing_key: key(first).public(),
-        agreement_key: key(first + 1).public(),
-        admin_key: key(first + 2).public(),
-        protection: KeyProtection::Hardware,
-    }
-}
-fn rng() -> UnwrapErr<getrandom::SysRng> {
-    UnwrapErr(getrandom::SysRng)
-}
 fn finish(pending: PendingChange, by: u8) -> IdentityLog {
     let signature = key(by + 2).sign(pending.to_sign()).unwrap();
     pending.finish(signature).unwrap()
@@ -206,7 +180,7 @@ fn offer(n: u8) -> Offer {
         manifest_bytes: 5,
         part_bytes: 1024.try_into().unwrap(),
     };
-    Offer { preamble, keys: vec![WrappedKey { device: id(MAC), prekey: PrekeyId([4; 16]), sealed: vec![9; 194] }], manifest: vec![0; 5] }
+    Offer { preamble, keys: vec![WrappedKey { device: id(MAC), prekey: PrekeyId([4; 16]), sealed: vec![9; 2370] }], manifest: vec![0; 5] }
 }
 fn receipt(offer: &Offer) -> Vec<u8> {
     let (receipt, to_sign) = write_receipt(offer, id(MAC), Outcome::Delivered, 1);

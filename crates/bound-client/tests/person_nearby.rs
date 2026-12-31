@@ -173,18 +173,17 @@ fn everything_after_the_proofs_is_in_an_envelope() {
     assert!(next.person_envelope(&KEY).unwrap().open(&first).is_err());
     let secret = OwnerSecret([5; 32]);
     let same = NearbyKey(discovery_key(&secret).unwrap());
-    let sent = connecting.envelope(&secret).unwrap().unwrap().seal(b"first").unwrap();
+    let sent = connecting.envelope(&secret).unwrap().seal(b"first").unwrap();
     assert!(listening.person_envelope(&same).unwrap().open(&sent).is_err());
-    assert_eq!(listening.envelope(&secret).unwrap().unwrap().open(&sent).unwrap(), b"first");
+    assert_eq!(listening.envelope(&secret).unwrap().open(&sent).unwrap(), b"first");
 }
 
 #[test]
-fn only_an_older_own_device_goes_without_an_envelope() {
+fn an_envelope_needs_both_nonces() {
     let mut greeting = Greeting::new(true, &mut rng());
     assert!(greeting.envelope(&OwnerSecret([5; 32])).is_err() && greeting.person_envelope(&KEY).is_err(), "before the other side's message");
     greeting.receive_nonce(&[9; 32]).unwrap();
-    assert!(greeting.envelope(&OwnerSecret([5; 32])).unwrap().is_none());
-    assert!(greeting.person_envelope(&KEY).is_err());
+    assert!(greeting.envelope(&OwnerSecret([5; 32])).is_ok() && greeting.person_envelope(&KEY).is_ok());
 }
 
 #[test]
@@ -234,7 +233,7 @@ fn shared_vectors_match() {
     fields
         .extend([("connecting_proof", quoted(&connecting.proof(&secret).unwrap())), ("listening_proof", quoted(&listening.proof(&secret).unwrap()))]);
     for (sent, side) in [("connecting_sends", &connecting), ("listening_sends", &listening)] {
-        let mut envelope = side.envelope(&secret).unwrap().unwrap();
+        let mut envelope = side.envelope(&secret).unwrap();
         fields.push((sent, list([&b"first"[..], b"second"].map(|plain| quoted(&envelope.seal(plain).unwrap())))));
     }
     cases.push(case("two devices of one owner", None, &fields));

@@ -5,6 +5,13 @@
 //! then does TLS start on the same connection. TLS uses the devices' own signing keys, without
 //! certificates (RFC 7250).
 
+// The shared test helpers name the crate from outside.
+#[cfg(test)]
+extern crate self as bound_lan;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 mod connection;
 mod session;
 mod tls;

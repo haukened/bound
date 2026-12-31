@@ -4,36 +4,17 @@
 use std::sync::Arc;
 
 use bound_client::{Advertisement, recognize};
-use bound_domain::{DeviceId, NearbyKey, OwnerSecret, PublicKey, Signature};
+use bound_domain::{NearbyKey, OwnerSecret};
 use bound_lan::*;
-use p256::ecdsa::{SigningKey as Key, signature::Signer};
-use rand_core::UnwrapErr;
+
+mod common;
+use common::{TestKey, id, key, rng};
 
 const OLD: OwnerSecret = OwnerSecret([1; 32]);
 const NEW: OwnerSecret = OwnerSecret([2; 32]);
 
-/// A key in memory. `works` is false for one that's locked away.
-struct TestKey {
-    key: Key,
-    works: bool,
-}
-impl SigningKey for TestKey {
-    fn public(&self) -> PublicKey {
-        PublicKey::from_compressed(self.key.verifying_key().to_sec1_point(true).as_bytes().try_into().unwrap()).unwrap()
-    }
-    fn sign(&self, message: &[u8]) -> Option<Signature> {
-        let signature: p256::ecdsa::Signature = self.key.sign(message);
-        self.works.then(|| Signature(signature.to_bytes().into()))
-    }
-}
-fn key(n: u8) -> Arc<TestKey> {
-    Arc::new(TestKey { key: Key::from_slice(&[n; 32]).unwrap(), works: true })
-}
-fn id(n: u8) -> DeviceId {
-    DeviceId::of(&key(n).public())
-}
-fn side(role: Role, secrets: &[OwnerSecret], key: Arc<TestKey>) -> (Connection, Vec<Event>) {
-    Connection::new(role, secrets.to_vec(), key, &mut UnwrapErr(getrandom::SysRng))
+fn side(role: Role, secrets: &[OwnerSecret], key: TestKey) -> (Connection, Vec<Event>) {
+    Connection::new(role, secrets.to_vec(), Arc::new(key), &mut rng())
 }
 
 /// Passes bytes both ways, at most `size` at a time. Returns what else happened on each side, and
@@ -106,8 +87,8 @@ fn a_stranger_sees_no_key() {
     let (_, (_, wire, result)) = pair((Role::Connecting(0), &[OLD]), &[OLD], [1, 2], 1000);
     assert_eq!(result, Ok(()));
     for n in [1, 2] {
-        let public = key(n).public().to_uncompressed();
-        assert!(!wire.windows(32).any(|w| w == &public[1..33]));
+        let public = key(n).public();
+        assert!(!wire.windows(32).any(|w| w == &public.as_bytes()[..32]));
     }
 }
 
@@ -115,7 +96,7 @@ fn a_stranger_sees_no_key() {
 #[test]
 fn a_device_with_a_secret_that_stopped_counting_learns_nothing() {
     let now = 1_900_000_000;
-    let name = Advertisement::new(&OLD, now, &mut UnwrapErr(getrandom::SysRng)).unwrap();
+    let name = Advertisement::new(&OLD, now, &mut rng()).unwrap();
     for (counting, finds_out) in [([OLD, NEW].as_slice(), true), (&[NEW], false)] {
         assert_eq!(recognize(&name.0, counting, now).is_some(), finds_out);
         let (_, (seen, wire, result)) = pair((Role::Connecting(0), &[OLD]), counting, [9, 2], 1000);
@@ -133,7 +114,7 @@ fn a_device_with_a_secret_that_stopped_counting_learns_nothing() {
 fn nobody_in_between_can_speak_tls_with_either_side() {
     for (role, people) in [(Role::Connecting(0), false), (Role::ToPerson(0), true)] {
         let secrets = || Secrets { own: if people { vec![] } else { vec![OLD] }, people: if people { vec![NearbyKey([7; 32])] } else { vec![] } };
-        let side = |role, n| Connection::new(role, secrets(), key(n), &mut UnwrapErr(getrandom::SysRng));
+        let side = |role, n| Connection::new(role, secrets(), Arc::new(key(n)), &mut rng());
         let bytes = |events: Vec<Event>| -> Vec<Vec<u8>> {
             events.into_iter().map(|event| if let Event::Send(bytes) = event { bytes } else { panic!("{event:?}") }).collect()
         };
@@ -146,7 +127,7 @@ fn nobody_in_between_can_speak_tls_with_either_side() {
         let sent = bytes(phone.received(&proof[0]).unwrap());
         assert_eq!(sent.len(), 1);
         assert_ne!(sent[0][2..4], [0x16, 3], "bare TLS");
-        assert!(!sent[0].windows(7).any(|part| part == b"bound/2" || part == b"bound-p"));
+        assert!(!sent[0].windows(7).any(|part| part == b"bound/4" || part == b"bound-p"));
         // The start of TLS, and enough after it that it would be a whole record.
         let own_hello = [&[0x16, 3, 1][..], &[0; 6000]].concat();
         assert_eq!(phone.received(&own_hello), Err(Broken));
@@ -185,7 +166,8 @@ fn changed_bytes_and_a_locked_key_end_it() {
     *bytes.last_mut().unwrap() ^= 1;
     assert_eq!(sides[1].received(&bytes), Err(Broken));
 
-    let locked = Arc::new(TestKey { key: Key::from_slice(&[2; 32]).unwrap(), works: false });
+    let mut locked = key(2);
+    locked.works = false;
     let (phone, hello) = side(Role::Connecting(0), &[OLD], key(1));
     let (mac, answer) = side(Role::Listening, &[OLD], locked);
     assert_eq!(exchange(&mut [phone, mac], [hello, answer], 1000).2, Err(Broken));
