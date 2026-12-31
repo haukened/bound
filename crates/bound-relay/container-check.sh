@@ -6,7 +6,7 @@ image=$1 name=bound-relay-check port=18083 fail=0
 ok() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fail=1; fi; }
 status() { curl -s -o /dev/null -w '%{http_code}' "127.0.0.1:$port$1"; }
 healthy() { for _ in $(seq 45); do health=$(docker inspect --format '{{.State.Health.Status}}' $name); [ "$health" = healthy ] && return; sleep 1; done; }
-trap 'docker rm -f $name >/dev/null 2>&1; docker volume rm $name >/dev/null 2>&1; rm -rf "${key:-}"' EXIT
+trap 'docker rm -f $name >/dev/null 2>&1; docker volume rm $name $name-large >/dev/null 2>&1; rm -rf "${key:-}"' EXIT
 
 ok "runs as" "$(docker inspect --format '{{.Config.User}}' "$image")" 10001:10001
 docker run --rm "$image" >/dev/null 2>&1
@@ -35,6 +35,18 @@ docker run --rm -i --read-only --tmpfs /data:uid=10001 "$image" restore < "$back
 ok "restores that elsewhere" $? 0
 docker run --rm -i --read-only -v $name:/data "$image" restore < "$backup" >/dev/null 2>&1
 ok "doesn't restore over a relay" $? 1
+# Too large for SQLite to clean up in memory.
+python3 - "$backup" <<'END'
+import sqlite3, sys
+records = sqlite3.connect(sys.argv[1])
+for _ in range(4):
+    records.execute("INSERT INTO people (identity, hash, list) VALUES (randomblob(32), randomblob(32), randomblob(7000000))")
+records.commit()
+END
+docker run --rm -i --read-only -v $name-large:/data "$image" restore < "$backup" >/dev/null 2>&1
+ok "restores a large database" $? 0
+docker run --rm --read-only -v $name-large:/data "$image" backup 2>/dev/null | head -c 20000001 | wc -c | tr -d ' ' > "$backup"
+ok "backs up a large database" "$(cat "$backup")" 20000001
 rm -f "$backup"
 docker restart $name >/dev/null
 healthy
