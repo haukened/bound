@@ -8,7 +8,8 @@ use bound_relay_core::{Refusal, Relay, Session, Side};
 use bound_wire::{MAX_NOTE_BYTES, MAX_PEOPLE_BYTES, NoteSlot, encode_drop_status, encode_people_answer};
 
 use crate::{
-    http::{Answer, App, Changes, DROP, MAX_BODY, Shared, Waiting, by, id, ip_from, now, proof, read_body, read_little, refuse, signed},
+    bodies::Source,
+    http::{Answer, App, Changes, DROP, MAX_BODY, Shared, Waiting, by, id, ip_from, now, proof, read_body, refuse, signed},
     parts::DiskParts,
     store::SqliteStore,
 };
@@ -27,12 +28,8 @@ pub(crate) async fn signed_by_side<T>(
     }
     let (proof, ip) = (proof(request.headers(), DROP)?, ip_from(&request));
     let (head, body) = request.into_parts();
-    // The key of a deleted drop is known, so its requests needn't be read.
-    if let Err(refusal) = app.relay(|relay| relay.may_visit(&proof)) {
-        read_little(body).await;
-        return Err(refuse(refusal));
-    }
-    let body = read_body(app, ip, body, most).await?;
+    let find = |relay: &Relay<_, _>| Ok(relay.may_visit(&proof, now())?.map_or(Source::Anyone, Source::Visitor));
+    let body = read_body(app, ip, body, most, find).await?;
     let path = head.uri.path_and_query().map_or("", |path| path.as_str());
     app.relay(|relay| {
         let side = Side::Visitor(relay.check_visitor(&proof, head.method.as_str(), path, &body, now())?);

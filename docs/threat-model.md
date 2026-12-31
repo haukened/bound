@@ -45,7 +45,7 @@ Status: draft, not independently reviewed
 | Policy bypass by changing route | Policy checked on both ends and before each route | E8-03 |
 | Plaintext left on the phone | Immediate encryption, prompt deletion, no backup | E2-04 |
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
-| Guessing or flooding | Refusal before the body is read, rate limits, security events that ban tools can read | E7-03, E7-04 |
+| Guessing or flooding | Files are refused before they're read, and other requests if nobody here is named in them; limited places, time and rates; security events that ban tools can read | E7-03, E7-04 |
 | Metrics reveal activity | Totals only, on an internal port | E7-08 |
 | Push messages reveal something | They say only "A file is waiting", with a random ID. The phone fetches and decrypts the rest itself | E12-01 |
 | Unwanted pushes | Only a completely stored file causes one, and at most 10 files an hour from one person. No request asks for a push | E12-02, E17-04 |
@@ -64,7 +64,7 @@ Status: draft, not independently reviewed
 | Contact passes off a file as somebody else's | The signature covers the sender's identity, and the drop belongs to one person | E16-02 |
 | Contact takes over another contact's name | The approved name stays until the owner accepts a new one | E18-02 |
 | Contact presents a log that isn't theirs | Proof with a device key, bound to the channel | E14-01 |
-| Contact fills the relay or sends too much | A share for each person, fixed numbers of files and pushes, removal | E17-05, E19-02 |
+| Contact fills the relay or sends too much | A share for each person, fixed numbers of files and pushes, no lasting room for files that don't come, removal | E17-05, E19-02 |
 | Unwanted or harmful pictures | The preview isn't opened until it's tapped, and nothing is saved unasked | E17-01 |
 | Relay's database shows who knows whom | It has only drops | E19-04 |
 | A restricted or stolen device adds people | Admin key and a presence check. Devices with a limit can't | E14-01, E14-05 |

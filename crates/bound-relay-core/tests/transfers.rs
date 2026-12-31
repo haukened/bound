@@ -205,6 +205,82 @@ fn time_runs_out() {
 }
 
 #[test]
+fn an_upload_that_never_comes_is_forgotten() {
+    let log = two_devices();
+    let (mut relay, disk, one, _) = with_identity(&log, Limits { identity_bytes: 100 * MIB, ..limits() });
+    let [first, second] = [1, 2].map(|n| Upload::new(&log, n, 90 * MIB));
+    first.arrive(&mut relay, 1, NOW).unwrap();
+    relay.clean_up(NOW + ROOM_SECONDS - 1).unwrap();
+    assert_eq!(second.arrive(&mut relay, 1, NOW + ROOM_SECONDS - 1), Err(Refusal::Full), "it could be slow");
+    let later = NOW + ROOM_SECONDS;
+    assert_eq!(relay.clean_up(later), Ok(0));
+    assert_eq!(relay.totals(later), Ok(Totals::default()));
+    assert_eq!(relay.status(&one, first.id(), later), Err(Refusal::NotFound));
+    second.arrive(&mut relay, 1, later).unwrap();
+    // It isn't over, so it can come once there's room.
+    assert_eq!(first.arrive(&mut relay, 1, later), Err(Refusal::Full));
+    relay.cancel(&one, second.id(), later).unwrap();
+    first.send(&mut relay, &disk, 1, later).unwrap();
+}
+
+#[test]
+fn a_slow_upload_keeps_its_room() {
+    let log = two_devices();
+    let (mut relay, disk, ..) = with_identity(&log, Limits { identity_bytes: 300 * MIB, ..limits() });
+    let upload = Upload::new(&log, 1, 250 * MIB);
+    let mut now = NOW;
+    for number in 0..=upload.preamble.parts() {
+        let Ok(Arrival::Read(ticket)) = upload.arrive(&mut relay, number, now) else { panic!() };
+        // About as long as the slowest part takes.
+        for _ in 0..70 {
+            now += 60;
+            relay.clean_up(now).unwrap();
+            assert_eq!(Upload::new(&log, 2, 50 * MIB).arrive(&mut relay, 1, now), Err(Refusal::Full));
+        }
+        disk.0.borrow_mut().1.push(upload.id());
+        relay.part_saved(&ticket, (number == 0).then_some(&upload.offer), now).unwrap();
+    }
+    assert_eq!(relay.totals(now).unwrap().own.stored.0, 1);
+}
+
+#[test]
+fn a_paused_upload_goes_on_or_starts_over() {
+    let log = two_devices();
+    let (mut relay, disk, one, _) = with_identity(&log, Limits { identity_bytes: 300 * MIB, ..limits() });
+    let mut preamble = Upload::new(&log, 1, 200 * MIB).preamble;
+    preamble.expires_at = NOW + 30 * DAY;
+    let upload = Upload::with(preamble, 2);
+    upload.send(&mut relay, &disk, 1, NOW).unwrap();
+
+    // The phone was off for some days. What's here stays, and only that takes room.
+    let back = NOW + 6 * DAY;
+    relay.clean_up(back).unwrap();
+    assert_eq!(relay.totals(back).unwrap().reserved_bytes, 64 * MIB);
+    assert_eq!(relay.status(&one, upload.id(), back), Ok(RelayStatus::Uploading(vec![0, 2, 3, 4])));
+    let other = Upload::new(&log, 2, 200 * MIB);
+    other.arrive(&mut relay, 1, back).unwrap();
+    assert_eq!(upload.arrive(&mut relay, 2, back), Err(Refusal::Full));
+    relay.cancel(&one, other.id(), back).unwrap();
+    upload.send(&mut relay, &disk, 2, back).unwrap();
+    assert_eq!(other.arrive(&mut relay, 1, back), Err(Refusal::Gone));
+    assert_eq!(Upload::new(&log, 3, 200 * MIB).arrive(&mut relay, 1, back), Err(Refusal::Full), "it has its room again");
+
+    // It didn't come back for a week.
+    relay.clean_up(back + 7 * DAY - 1).unwrap();
+    assert!(relay.status(&one, upload.id(), back).is_ok());
+    let much_later = back + 7 * DAY;
+    relay.clean_up(much_later).unwrap();
+    assert_eq!(relay.status(&one, upload.id(), much_later), Err(Refusal::NotFound));
+    assert!(disk.0.borrow().1.is_empty());
+    for number in 0..=upload.preamble.parts() {
+        upload.send(&mut relay, &disk, number, much_later).unwrap();
+    }
+    // A complete file waits until its own time is up.
+    relay.clean_up(much_later + 10 * DAY).unwrap();
+    assert_eq!(relay.status(&one, upload.id(), much_later), Ok(RelayStatus::Stored));
+}
+
+#[test]
 fn receipts_must_be_genuine() {
     let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
     let (mut relay, disk, one, two) = with_identity(&log, limits());

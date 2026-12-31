@@ -31,6 +31,7 @@ webpki-roots = "1"
 
 [dev-dependencies]
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+tokio = { version = "1.55.1", features = ["test-util"] }
 
 [lints]
 workspace = true

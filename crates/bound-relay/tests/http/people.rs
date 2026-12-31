@@ -368,7 +368,10 @@ async fn many_uploads_at_once_stay_within_the_share_of_people() {
     assert_eq!(metric(&metrics, "bound_transfers{source=\"own\",state=\"uploading\"}"), 0);
     assert_eq!(metric(&metrics, "bound_drops"), 6);
     assert!(metric(&metrics, "bound_reserved_bytes") <= 10_000_000);
-    server.visit(ANA, "PUT", &note_path(ANA, 1), &[1; 600_000]).await.is(507, "full");
+    // Notes don't wait for files that may never come.
+    for note in [&[1; 600_000][..], b"x"] {
+        server.visit(ANA, "PUT", &note_path(ANA, 1), note).await.is(204, "");
+    }
     // Own devices have what they were promised.
     let own = File::new(&log, 200, 8_900_000);
     server.put(&own, 1, own.body(1)).await.is(202, "");

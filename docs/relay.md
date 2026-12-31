@@ -14,7 +14,7 @@ One container, one data volume, SQLite for records and plain files for transfers
 | `BOUND_TRUSTED_PROXIES` | Required; list of IP addresses or CIDR ranges |
 | `BOUND_LISTEN` | `0.0.0.0:8080`, plain HTTP |
 | `BOUND_INTERNAL_LISTEN` | `0.0.0.0:9090`, status and metrics; never public |
-| `BOUND_LOG_LEVEL` | `info`; with `warn`, ordinary requests aren't logged |
+| `BOUND_LOG_LEVEL` | `warn`; `info` also logs every request, for [finding faults](#logging) |
 | `BOUND_DATA_DIR` | `/data` |
 | `BOUND_MAX_FILE_SIZE` | 5 GB |
 | `BOUND_IDENTITY_QUOTA` | 20 GB |
@@ -41,14 +41,15 @@ One container, one data volume, SQLite for records and plain files for transfers
 2. The command prints a QR code, and the same as text, containing the relay address and a single-use code, valid for 24 hours.
 3. The owner scans or pastes it in the app. The app registers the identity.
 
-There is no open registration. Without an invite, the relay answers only a health check, the log lookup for recovery, and valid new entries for identities it already holds.
+There is no open registration. Without an invite, the relay answers only a health check, the log lookup for recovery, and valid new entries for identities it already holds. Whoever knows an identity's ID or recovery public key, such as a person the owner added, can tell from its answers whether the identity is at this relay.
 
 ## Storage rules
 
 - An upload becomes visible only when every part is present and flushed to disk. Only then does the relay answer **Stored**.
 - Space for the declared size is reserved when the first part of an upload arrives, against the identity quota, total storage and free disk.
+- **An upload that stops** keeps that space for 2 hours after a part last arrived or began to. Then only the parts that are here take room, and the next one is accepted if the rest still fits. An upload without any part is forgotten at that time, and any other after 7 days without a new one. It isn't over then: its sender gets `404` for its status and can start again. A restart of the relay starts these times again.
 - Every minute the relay deletes expired transfers, abandoned uploads and lapsed leases. It also checks expiry before every new download, so a late cleanup never delivers an expired file. A download already running may finish within its current lease.
-- On delivery, decline, cancel, failure reported by the receiver, or expiry, the file and wrapped keys are deleted. A status record (ID, result, times, receipt) remains for 30 days.
+- On delivery, decline, cancel, failure reported by the receiver, or expiry, the file and wrapped keys are deleted. A status record remains for 30 days: the transfer's ID, size, sending and receiving devices, times, result and receipt. For a person's file it has the drop instead of a sending device. The relay needs it to answer the sender and to refuse the same transfer a second time.
 - Deleted data may remain in filesystem snapshots or backups. Excluding transfers from backups avoids this.
 
 ## What the relay learns
@@ -75,7 +76,7 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 
 - If both people use the same relay, its operator can compare addresses and times, and so work out who knows whom. Bound can't prevent that. Hiding addresses would take a second operator in between, as with Oblivious HTTP ([RFC 9458](https://www.rfc-editor.org/rfc/rfc9458)).
 - Logs and metrics never have a drop's ID. Requests with one count as `POST /v1/drops/{id}` and so on, like today's.
-- The sender's address is in the same places as every other client's: shortened in ordinary logs, in full only in security events.
+- The sender's address is in the same places as every other client's: in full in security events, and otherwise only with `BOUND_LOG_LEVEL=info`, shortened.
 
 ### Settings for people
 
@@ -86,29 +87,42 @@ A relay keeps a **drop** for each person its owner receives from ([decision 0007
 | `BOUND_PEOPLE_QUOTA` | Half of `BOUND_IDENTITY_QUOTA`, of which it's a part |
 
 - An upload through a drop is refused from its headers, before the body is read, if the signature is wrong, a limit is reached or the drop is gone.
-- Own devices can use what people don't, but not the other way round. One person can have 50 files here (`507` beyond that) and 5 unfinished uploads (`429`), and these don't count for own devices.
+- Own devices can use what people don't, but not the other way round. Space that's only reserved for files from people never stops own devices or notes. If they use it, the next part from a person is refused with `507`. The owner's own notes aren't limited by the share of people.
+- One person can have 50 files here (`507` beyond that) and 5 unfinished uploads (`429`), and these don't count for own devices.
 - Of the parts that may arrive at once, people get at most half, and one person at most a quarter.
-- Requests are limited for each drop as they are for each identity, so one person can't use up another's.
+- Requests are limited for each drop as they are for each identity: 5,000 in the up to 10 minutes that they're remembered. All drops of one identity together have 100,000, and nothing is shared between identities.
 - A deleted drop answers `removed` for 30 days, with the event `device_removed`, which bans nobody. After that it's like any unknown one. It can't be made again meanwhile (`410`).
 - Requests through a drop are logged without a device, as the relay knows none.
 - `bound-relay backup` includes the lists of people, because recovery needs them, and drops, but no notes. `bound-relay remove` deletes all of them.
 - A push goes to each of the owner's iPhones that a file from a person is for, still saying only "A file is waiting". So now other people can cause pushes, for up to 10 files an hour each. Beyond that, their files wait without one. This changes a rule of [decision 0005](decisions/0005-push-in-the-relay.md).
 - New [metrics](#metrics): `bound_drops`, and `source` on `bound_transfers` and `bound_stored_bytes`. Totals only. A dashboard that names only `state` has to add up both sources.
 
+## Slow and busy clients
+
+A signature covers the whole body of a request, so the relay can check it only after reading that. Parts are the exception, as their header has a signature of its own. For other requests:
+
+- **Before reading,** the relay looks whether the identity, device or drop in the header is known here, and otherwise refuses. Only a registration may name a new one. Log entries for an unknown identity get `404`.
+- **Places** for bodies that are arriving are separate for owners' devices, for people, for log entries and for everyone else, such as new identities. One address can have 4 of each sort, and one identity or drop a quarter of them. Beyond 64 KiB, a body needs one of a few large places, but only once that much has arrived. An address can have 2 of those, and an identity or drop half.
+- **A body that stands still** for 20 seconds is given up with `429`. So is one that takes longer than 30 seconds plus what it needs at 1 KiB a second, or at 8 KiB a second beyond 64 KiB.
+- **An address** that makes 20 bad requests in a minute has to wait until the minute is over, and each body that stopped counts as 3. A wrong clock and a removed device don't count. Requests with a good signature still work from there, also for log entries, as others can share the address.
+
+A part may stand still for 2 minutes, and take a minute plus what it needs at 16 KiB a second.
+
 ## Logging
 
-The relay writes one JSON object per line and never writes log files itself.
+The relay writes one JSON object per line and never writes log files itself. The example keeps at most 50 MB of each container's log.
 
-- **stdout:** requests, security events and state changes.
+- **stdout:** start and stop, state changes, security events, and failed pushes. With `BOUND_LOG_LEVEL=info`, also every request.
+- **Requests that aren't security events leave no line** unless the level is `info`. Use that only while you look for a fault. [Metrics](#health-state-and-metrics) count all requests at either level.
 - **stderr:** faults that need the operator, including the reason for a failed start.
 
-Common fields: `time` (UTC), `level`, `event`, `request_id`. Requests add `method`, `route` (the pattern, such as `/v1/transfers/{id}`), `status`, `bytes`, `duration_ms`, and a device pseudonym that changes at each restart.
+Common fields: `time` (UTC), `level`, `event`. At `info`, requests add `request_id`, `method`, `route` (the pattern, such as `/v1/transfers/{id}`), `status`, `bytes`, `duration_ms`, a shortened address in `client_net` (/24 for IPv4, /48 for IPv6), and a device pseudonym that changes at each restart.
 
 Logs never contain filenames, keys, tokens, request bodies, invite codes or raw URLs. Text from clients is length-limited and JSON-escaped, so it can't forge a log line. Debug logging follows the same rules.
 
 ### Security events
 
-Tools such as CrowdSec can ban abusive addresses by reading these events. They have `"level":"warn"`, `"category":"security"` and the **full** `client_ip`:
+Tools such as CrowdSec can ban abusive addresses by reading these events, which are logged at either level. They have `"level":"warn"`, `"category":"security"` and the **full** `client_ip`:
 
 ```json
 {"time":"2026-12-28T21:04:11Z","level":"warn","category":"security","event":"auth_failed","reason":"bad_signature","client_ip":"203.0.113.7","route":"/v1/inbox","status":401,"request_id":"c1f0"}
@@ -127,7 +141,7 @@ Ordinary results such as a full inbox, a conflict or an expired transfer aren't 
 
 `client_ip` follows the trusted-proxy rules above. If those are wrong, a tool could ban the proxy and block everyone, so the relay warns at start-up and in its status when a private address that isn't a trusted proxy sends forwarding headers.
 
-Other events contain only a shortened address (/24 for IPv4, /48 for IPv6). The deployment guide includes [a tested CrowdSec parser and scenarios](running-a-relay.md#ban-attackers).
+No other event has a full address. The deployment guide includes [a tested CrowdSec parser and scenarios](running-a-relay.md#ban-attackers).
 
 **The reverse proxy has its own logs**, which usually include full client addresses and URLs. Bound never puts secrets, invite codes or names in URLs, but transfer and device IDs do appear. The deployment guide tells operators how to shorten or turn off these logs.
 
