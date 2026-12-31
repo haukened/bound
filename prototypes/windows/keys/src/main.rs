@@ -9,7 +9,11 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
-    probe::run();
+    match std::env::args().nth(1).as_deref() {
+        Some("keep") => probe::keep(false),
+        Some("later") => probe::keep(true),
+        _ => probe::run(),
+    }
 }
 
 #[cfg(windows)]
@@ -113,6 +117,42 @@ mod probe {
         Ok(Key(handle))
     }
 
+    /// Asks Windows whether the key really is isolated.
+    fn is_isolated(key: &Key) -> Result<(), String> {
+        let (mut answer, mut size) = ([0u8; 4], 0);
+        // SAFETY: the buffer has the length that's given.
+        unsafe { check(NCryptGetProperty(key.0, NCRYPT_USE_VIRTUAL_ISOLATION_PROPERTY, answer.as_mut_ptr(), 4, &mut size, 0))? };
+        if u32::from_le_bytes(answer) != 0 { Ok(()) } else { Err("it isn't".into()) }
+    }
+
+    /// Makes a key that stays, or uses the one that an earlier run made and deletes it.
+    pub fn keep(is_later: bool) {
+        let provider = wide("Microsoft Software Key Storage Provider");
+        let (algorithm, name, mut handle, mut key) = (wide("ML-DSA"), wide("bound-probe-kept"), 0, 0);
+        // SAFETY: the strings end with a zero and outlive the calls.
+        let done = unsafe {
+            check(NCryptOpenStorageProvider(&mut handle, provider.as_ptr(), 0)).and_then(|()| {
+                if is_later {
+                    return check(NCryptOpenKey(handle, &mut key, name.as_ptr(), 0, SILENT));
+                }
+                let (property, value) = (wide("ParameterSetName"), wide("65"));
+                check(NCryptCreatePersistedKey(handle, &mut key, algorithm.as_ptr(), name.as_ptr(), 0, OVERWRITE | NCRYPT_USE_VIRTUAL_ISOLATION_FLAG))?;
+                check(NCryptSetProperty(key, property.as_ptr(), value.as_ptr().cast(), value.len() as u32 * 2, 0))?;
+                check(NCryptFinalizeKey(key, SILENT))
+            })
+        };
+        if say(if is_later { "a later run finds the isolated key" } else { "makes an isolated key that stays" }, done).is_none() {
+            return;
+        }
+        let key = Key(key);
+        say("  it's isolated", is_isolated(&key));
+        say("  it signs", sign(&key));
+        if !is_later {
+            // The next run needs it.
+            std::mem::forget(key);
+        }
+    }
+
     fn export(key: &Key, kind: &str) -> Result<Vec<u8>, String> {
         let (kind, mut size) = (wide(kind), 0);
         // SAFETY: the first call only asks for the size, and the second gets a buffer of that size.
@@ -192,6 +232,9 @@ mod probe {
             }
             if let Some(key) = say("ML-KEM-768 key", make(place, "ML-KEM", Some("768"))) {
                 say("  finds the secret", encapsulate(&key));
+                if flags != 0 {
+                    say("  is isolated, says Windows", is_isolated(&key));
+                }
             }
             say("AES key, to encrypt other keys with", make(place, "AES", None));
             // SAFETY: the handle is valid, and every key made with it is gone.
