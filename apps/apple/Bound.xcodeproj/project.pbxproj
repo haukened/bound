@@ -283,8 +283,10 @@
 				MARKETING_VERSION = 0.5.0;
 				ARCHS = arm64;
 				SWIFT_VERSION = 6.0;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
 				VALIDATE_PRODUCT = YES;
 			}; name = Release; };
 		B00000000000000000000025 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000023, B00000000000000000000024, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };

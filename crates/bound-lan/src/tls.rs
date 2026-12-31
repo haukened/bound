@@ -13,11 +13,11 @@ use rustls::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
     crypto::{
-        CryptoProvider,
-        aws_lc_rs::{self, kx_group::X25519MLKEM768},
+        CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom, SupportedKxGroup, WebPkiSupportedAlgorithms,
+        aws_lc_rs::{cipher_suite::TLS13_AES_256_GCM_SHA384, kx_group::X25519MLKEM768},
         verify_tls13_signature_with_raw_key,
     },
-    pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
     server::{
         AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage,
         danger::{ClientCertVerified, ClientCertVerifier},
@@ -49,7 +49,37 @@ pub(crate) fn protocol(is_person: bool) -> &'static [u8] {
 
 /// There's only one key exchange, so nobody can talk two devices into a weaker one.
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(CryptoProvider { kx_groups: vec![X25519MLKEM768], ..aws_lc_rs::default_provider() })
+    provider_with(&[X25519MLKEM768])
+}
+
+/// Names only what Bound uses. With a whole default set, all of it would be part of the app.
+fn provider_with(groups: &[&'static dyn SupportedKxGroup]) -> Arc<CryptoProvider> {
+    Arc::new(CryptoProvider {
+        cipher_suites: vec![TLS13_AES_256_GCM_SHA384],
+        kx_groups: groups.to_vec(),
+        signature_verification_algorithms: ALGORITHMS,
+        secure_random: &System,
+        key_provider: &System,
+    })
+}
+
+const ALGORITHMS: WebPkiSupportedAlgorithms =
+    WebPkiSupportedAlgorithms { all: &[webpki::aws_lc_rs::ML_DSA_65], mapping: &[(SCHEME, &[webpki::aws_lc_rs::ML_DSA_65])] };
+
+/// The system's random numbers, and no way to load a key: they stay in secure hardware.
+#[derive(Debug)]
+struct System;
+
+impl SecureRandom for System {
+    fn fill(&self, bytes: &mut [u8]) -> Result<(), GetRandomFailed> {
+        getrandom::fill(bytes).map_err(|_| GetRandomFailed)
+    }
+}
+
+impl KeyProvider for System {
+    fn load_private_key(&self, _: PrivateKeyDer<'static>) -> Result<Arc<dyn rustls::sign::SigningKey>, Error> {
+        Err(Error::General("keys stay in secure hardware".into()))
+    }
 }
 
 pub(crate) fn connect(key: Arc<dyn SigningKey>, is_person: bool) -> Result<(rustls::Connection, Peer), Broken> {
@@ -109,9 +139,8 @@ impl Peer {
 
     fn verify(&self, message: &[u8], key: &CertificateDer, signature: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, Error> {
         let public = Self::read(key)?;
-        let algorithms = aws_lc_rs::default_provider().signature_verification_algorithms;
         let encoded = SubjectPublicKeyInfoDer::from(key.as_ref());
-        let valid = verify_tls13_signature_with_raw_key(message, &encoded, signature, &algorithms)?;
+        let valid = verify_tls13_signature_with_raw_key(message, &encoded, signature, &ALGORITHMS)?;
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(public);
         Ok(valid)
     }
@@ -217,14 +246,14 @@ impl Signer for HardwareKey {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use rustls::{NamedGroup, crypto::SupportedKxGroup};
+    use rustls::NamedGroup;
 
     use super::*;
     use crate::common::key;
 
     /// Passes bytes on until both are quiet. Returns whether both sides finished, and with which key exchange.
     fn finish(groups: &[&'static dyn SupportedKxGroup]) -> Option<NamedGroup> {
-        let provider = Arc::new(CryptoProvider { kx_groups: groups.to_vec(), ..aws_lc_rs::default_provider() });
+        let provider = provider_with(groups);
         let mut sides = [connect_with(provider, Arc::new(key(1)), false).unwrap().0, listen(Arc::new(key(2)), false).unwrap().0];
         while let Some(from) = sides.iter().position(|side| side.wants_write()) {
             let mut bytes = Vec::new();
@@ -244,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_side_without_ml_kem_cannot_connect() {
-        use aws_lc_rs::kx_group::{SECP256R1, X25519};
+        use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519};
         assert_eq!(finish(&[X25519MLKEM768]), Some(NamedGroup::X25519MLKEM768));
         assert_eq!(finish(&[X25519, X25519MLKEM768]), Some(NamedGroup::X25519MLKEM768));
         assert_eq!(finish(&[X25519, SECP256R1]), None);

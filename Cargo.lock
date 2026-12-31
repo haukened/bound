@@ -331,6 +331,7 @@ dependencies = [
  "ml-dsa",
  "rand_core",
  "rustls",
+ "rustls-webpki",
 ]
 
 [[package]]
