@@ -33,7 +33,7 @@ struct FileView: View {
                 }
             }
             if file.isSending, file.status == .waiting, !file.isSent, let advice = advice(reach, name, file.person) { Text(advice) }
-            if receiver(of: file) != nil { Text("Choose the file again. Bound didn't keep a copy.") }
+            if receiver(of: file) != nil { Text("Choose the \(file.isFolder ? "folder" : "file") again. Bound didn't keep a copy.") }
         } buttons: {
             if let close, file.status.isOver || file.isSent || reach != .nearby { Button("Done", action: close).buttonStyle(.boundMain) }
             #if os(iOS)

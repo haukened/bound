@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Send": picks files, then opens "Send to".
+/// "Send": picks files and folders, then opens "Send to".
 struct SendButton: View {
     let identity: Identity
     /// Already chosen in "Send to", if the owner started from it.
@@ -17,7 +17,7 @@ struct SendButton: View {
         Button(title) { isChoosing = true }
             .buttonStyle(isMain ? .boundMain : .boundSoft)
             .disabled(model.isInConflict)
-            .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.item, .folder], allowsMultipleSelection: true) { result in
                 guard case .success(let files) = result else { return }
                 chosen()
                 Task { await toSend.add(files, for: receiver) }

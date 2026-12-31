@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Bound
 
@@ -121,6 +122,94 @@ final class FolderTests: TwoDevicesTestCase {
         deviceInbox.forgetPlaces()
         XCTAssertEqual(inInbox(), ["Holiday (2).zip", "Holiday.zip"])
     }
+
+    // MARK: - Sending
+
+    private var identity: Identity { if case .ready(let identity) = model.stage { identity } else { fatalError() } }
+
+    func testAFolderGoesAsItIs() async throws {
+        let toSend = try await sending()
+        let holiday = try writeFolder(), app = try writeFolder("Tool.app"), notes = try write(10, as: "Notes.txt")
+        try FileManager.default.createSymbolicLink(atPath: holiday.appending(path: "outside").path, withDestinationPath: "/etc/hosts")
+        let original = try contents(of: holiday)
+        // From the picker or the Dock, and dropped on the window.
+        await toSend.add([holiday])
+        await toSend.add([NSItemProvider(object: app as NSURL), NSItemProvider(object: notes as NSURL)])
+        XCTAssertEqual(toSend.picked.map { $0.files.map(\.name) }, [["Holiday"], ["Tool.app", "Notes.txt"]])
+        let info = try XCTUnwrap(toSend.picked[0].files[0].folder?.info())
+        XCTAssertEqual([info.files, info.leftOut], [4, 1])
+        XCTAssertNil(toSend.picked[1].files[1].folder)
+        let sam = try await addSam()
+        defer { sam.other.stop() }
+        let person = try XCTUnwrap(model.receivingPeople.first)
+        let size = CGSize(width: 480, height: 640)
+        try await capture("57-folder", [
+            ("send-to", sendTo(toSend.picked[0].files), size), ("with-files", sendTo(toSend.picked[1].files), size),
+            ("from-person", sendTo(toSend.picked[0].files, .person(person)), size),
+        ])
+
+        phone.savesAutomatically = true
+        for file in toSend.picked.flatMap(\.files) {
+            guard case .sent = await model.files.send(file, to: .device(identity.receivers[0]), for: 3600) else {
+                return XCTFail(model.files.problem?.title ?? "Not sent")
+            }
+        }
+        XCTAssertEqual(model.files.all.map(\.name).sorted(), ["Holiday", "Notes.txt", "Tool.app"])
+        try await wait(for: "delivery") { self.model.files.all.allSatisfy { $0.status == .delivered } }
+        XCTAssertEqual(try contents(of: phone.place(of: "Holiday")), original.filter { $0.key != "outside" })
+        XCTAssertEqual(try contents(of: phone.place(of: "Tool.app")), try contents(of: app))
+        XCTAssertEqual(try contents(of: holiday), original)
+    }
+
+    /// "Not sent" says why, and nothing is left of it.
+    func testWhatIsWrongWithAFolder() async throws {
+        let toSend = try await sending()
+        let holiday = try writeFolder()
+        // The owner didn't see that this one stays behind.
+        let out = holiday.appending(path: "out").path
+        let changed = try await refusal(holiday) { try FileManager.default.createSymbolicLink(atPath: out, withDestinationPath: "/etc") }
+        XCTAssertEqual(changed, "Not sent, folder changed")
+        let large = holiday.appending(path: "large").path
+        let locked = try await refusal(holiday) { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: large) }
+        XCTAssertEqual(locked, "Not sent, file can't be read")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: large)
+        setenv("BOUND_TEST_FREE", "3000000", 1)
+        let full = try await refusal(holiday) {}
+        unsetenv("BOUND_TEST_FREE")
+        XCTAssertTrue(full?.hasSuffix(" needed") == true, full ?? "")
+        let gone = try await refusal(holiday) { try FileManager.default.removeItem(at: holiday) }
+        XCTAssertEqual(gone, "Not sent, file can't be read")
+        XCTAssertTrue(model.files.all.isEmpty)
+
+        // This is said before a device is chosen.
+        let deep = folder.appending(path: "Deep")
+        try FileManager.default.createDirectory(at: deep.appending(path: Array(repeating: "a", count: 65).joined(separator: "/")), withIntermediateDirectories: true)
+        await toSend.add([deep])
+        XCTAssertEqual(model.problem?.title, "Not sent, names too long")
+        await toSend.add([holiday])
+        XCTAssertEqual(model.problem?.title, "Not sent, file can't be read")
+        XCTAssertTrue(toSend.picked.isEmpty)
+        XCTAssertEqual(PickFailure(BoundError.TooManyItems)?.problem.title, "Not sent, too many files")
+    }
+
+    /// Why a folder isn't sent if this happens once it's picked.
+    private func refusal(_ folder: URL, _ change: () throws -> Void) async throws -> String? {
+        model.files.problem = nil
+        let picked = try await PickedFile.chosen(folder)
+        try change()
+        if case .sent = await model.files.send(picked, to: .device(identity.receivers[0]), for: 3600) { XCTFail("Sent") }
+        return model.files.problem?.title
+    }
+
+    private func sending() async throws -> ToSend {
+        FolderInbox.settings.set(true, forKey: FolderInbox.Setting.isChosen)
+        try await wait(for: "the other device") { !self.model.nearby.devices.isEmpty }
+        // The Mac gets its keys in the same exchange, though not at the same moment.
+        try await Task.sleep(for: .seconds(1))
+        return ToSend(model: model) {}
+    }
+
+    private func sendTo(_ files: [PickedFile], _ first: Receiver? = nil) -> AnyView { AnyView(SendView(files: files, identity: identity, first: first) {}) }
 
     /// Everything there, also what's hidden.
     private func inInbox() -> [String] {

@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 private let log = Log("files")
 
-/// A file the owner picked, before it's sent.
+/// A file or folder the owner picked, before it's sent.
 final class PickedFile: Identifiable, Sendable {
     let id = UUID()
     let url: URL
@@ -13,6 +13,8 @@ final class PickedFile: Identifiable, Sendable {
     let type: UTType
     let size: UInt64
     let thumbnail: Data?
+    /// What was found if it's a folder.
+    let folder: FolderToSend?
     /// Deletes Bound's copy, or gives up access to the original.
     let letGo: @Sendable () -> Void
     private let isOver = Mutex(false)
@@ -26,8 +28,8 @@ final class PickedFile: Identifiable, Sendable {
         if !wasOver { letGo() }
     }
 
-    init(url: URL, name: String, type: UTType, size: UInt64, thumbnail: Data?, letGo: @escaping @Sendable () -> Void) {
-        (self.url, self.name, self.type, self.size, self.thumbnail, self.letGo) = (url, name, type, size, thumbnail, letGo)
+    init(url: URL, name: String, type: UTType, size: UInt64, thumbnail: Data?, folder: FolderToSend? = nil, letGo: @escaping @Sendable () -> Void) {
+        (self.url, self.name, self.type, self.size, self.thumbnail, self.folder, self.letGo) = (url, name, type, size, thumbnail, folder, letGo)
     }
 }
 
@@ -156,6 +158,14 @@ final class FilesModel {
             // Off the main thread, and not in the vault, which others need meanwhile.
             let sent = try await Task.detached(priority: .userInitiated) {
                 switch receiver {
+                case .device(let device) where file.folder != nil:
+                    try reading(file.url) {
+                        try transfers.sendFolder(
+                            identity: identity, device: device.id, folder: file.folder!, expiresAt: toSend.expiresAt, now: now(), signer: signer,
+                            progress: Patient()
+                        )
+                    }
+                case .person where file.folder != nil: throw BoundError.NotAllowed
                 case .device(let device):
                     try transfers.send(identity: identity, device: device.id, file: toSend, now: now(), signer: signer, progress: Patient())
                 case .person(let person):
@@ -178,9 +188,9 @@ final class FilesModel {
             // Something changed since they were chosen.
             problem = .init(title: "Not sent, sending to \(receiver.name) paused", detail: nil)
         } catch BoundError.Changed {
-            problem = .init(title: "Not sent, file changed", detail: nil)
+            problem = .init(title: file.folder == nil ? "Not sent, file changed" : "Not sent, folder changed", detail: nil)
         } catch {
-            problem = AppModel.problem("Not sent", error, log)
+            problem = PickFailure(error)?.problem ?? AppModel.problem("Not sent", error, log)
         }
         return .failed
     }
@@ -244,6 +254,14 @@ enum Receiver: Sendable {
         }
     }
     var isPerson: Bool { if case .person = self { true } else { false } }
+}
+
+/// Has the system fetch everything in a folder first, such as from iCloud, and lets nobody else save in it
+/// meanwhile, if they ask.
+private func reading<Result>(_ folder: URL, _ read: () throws -> Result) throws -> Result {
+    var result = Swift.Result<Result, any Error> { throw BoundError.Unreadable }
+    NSFileCoordinator().coordinate(readingItemAt: folder, error: nil) { _ in result = .init(catching: read) }
+    return try result.get()
 }
 
 /// How much more space a file needs on this device, if there isn't enough.

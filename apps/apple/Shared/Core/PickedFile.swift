@@ -4,10 +4,24 @@ import UniformTypeIdentifiers
 
 /// Why a file that was picked can't be sent.
 enum PickFailure: Error {
-    case unreadable, folder
+    case unreadable, tooManyFiles, namesTooLong
 
     var problem: AppModel.Problem {
-        .init(title: self == .folder ? "Not sent, folders can't be sent" : "Not sent, file can't be read", detail: nil)
+        switch self {
+        case .unreadable: .init(title: "Not sent, file can't be read", detail: nil)
+        case .tooManyFiles: .init(title: "Not sent, too many files", detail: nil)
+        case .namesTooLong: .init(title: "Not sent, names too long", detail: "Use shorter names or fewer folders inside each other.")
+        }
+    }
+
+    /// Why a folder can't be packed.
+    init?(_ error: any Error) {
+        switch error {
+        case BoundError.Unreadable: self = .unreadable
+        case BoundError.TooManyItems: self = .tooManyFiles
+        case BoundError.PathTooLong: self = .namesTooLong
+        default: return nil
+        }
     }
 }
 
@@ -37,15 +51,28 @@ extension PickedFile {
     }
 
     private static func make(_ url: URL, letGo: @escaping @Sendable () -> Void) async throws(PickFailure) -> PickedFile {
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .isDirectoryKey])
-        guard let size = values?.fileSize, values?.isDirectory != true, FileManager.default.isReadableFile(atPath: url.path) else {
+        if url.isFolder { return try await makeFolder(url, letGo: letGo) }
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        guard let size = values?.fileSize, FileManager.default.isReadableFile(atPath: url.path) else {
             letGo()
-            throw values?.isDirectory == true ? .folder : .unreadable
+            throw .unreadable
         }
         return PickedFile(
             url: url, name: url.lastPathComponent, type: values?.contentType ?? .data, size: UInt64(size),
             thumbnail: await thumbnail(of: url), letGo: letGo
         )
+    }
+
+    /// Looks through a folder, or an app or document that's kept as one. It's packed when it's sent.
+    private static func makeFolder(_ url: URL, letGo: @escaping @Sendable () -> Void) async throws(PickFailure) -> PickedFile {
+        do {
+            let folder = try await Task.detached(priority: .userInitiated) { try FolderToSend.find(path: url.path) }.value
+            let info = folder.info()
+            return PickedFile(url: url, name: info.name, type: .folder, size: info.size, thumbnail: nil, folder: folder, letGo: letGo)
+        } catch {
+            letGo()
+            throw PickFailure(error) ?? .unreadable
+        }
     }
 
     /// A small JPEG, without the location or anything else that the original says about itself.
@@ -66,4 +93,9 @@ extension PickedFile {
         let files = (try? FileManager.default.contentsOfDirectory(at: .temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.lastPathComponent.hasPrefix("Picked-") { try? FileManager.default.removeItem(at: file) }
     }
+}
+
+extension URL {
+    /// Also for an app, or a document that looks like one file.
+    var isFolder: Bool { (try? resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
 }

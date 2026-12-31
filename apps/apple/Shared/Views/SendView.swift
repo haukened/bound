@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Send to": the files, the owner's other devices and people, and how long it may take. Then how it goes.
+/// "Send to": the files and folders, the owner's other devices and people, and how long it may take. Then how it goes.
 struct SendView: View {
     let files: [PickedFile]
     let identity: Identity
@@ -16,13 +16,18 @@ struct SendView: View {
     @State private var hasFailed = false
     /// Whoever the files are for, while none of their devices has left a key here.
     @State private var awaited: Receiver?
+    /// The owner started from a person's own screen.
+    private let isForPerson: Bool
     /// From this many people on, there's a search field.
     private static let many = 9
 
     init(files: [PickedFile], identity: Identity, first: Receiver? = nil, close: @escaping () -> Void) {
         (self.files, self.identity, self.close) = (files, identity, close)
         let others = identity.receivers
-        _chosen = State(initialValue: first?.id ?? (others.count == 1 ? others.first?.id : nil))
+        isForPerson = first?.isPerson == true
+        // Nobody else gets a folder just because the person can't.
+        let isRefused = isForPerson && files.contains { $0.folder != nil }
+        _chosen = State(initialValue: isRefused ? nil : first?.id ?? (others.count == 1 ? others.first?.id : nil))
     }
 
     /// As it is now, unless nothing can be sent there any more.
@@ -40,17 +45,37 @@ struct SendView: View {
         .filesProblem(model.files)
     }
 
+    private var hasFolder: Bool { files.contains { $0.folder != nil } }
+
+    /// What is sent, in a few words.
+    private var content: String {
+        let size = Int64(clamping: files.map(\.size).reduce(0, +)).formatted(.byteCount(style: .file))
+        guard files.count == 1, let count = files[0].folder?.info().files else { return size }
+        return "\(count == 1 ? "1 file" : "\(count.formatted()) files"), \(size)"
+    }
+
+    private var onlyOwnDevices: some View { Text("Folders only go to your own devices. Compress it to send it to a person.") }
+
     private var choice: some View {
         Screen("Send to") {
             HStack(spacing: Space.medium) {
                 FileThumbnail(file: files[0])
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(files.count == 1 ? files[0].name : "\(files.count) files").font(.body.weight(.semibold))
-                    Text(Int64(clamping: files.map(\.size).reduce(0, +)), format: .byteCount(style: .file))
+                    Text(files.count == 1 ? files[0].name : "\(files.count) \(hasFolder ? "items" : "files")").font(.body.weight(.semibold))
+                    Text(content)
                         .font(.subheadline).foregroundStyle(Color.boundTextSecondary)
                 }
             }
             .accessibilityElement(children: .combine)
+            let leftOut = files.compactMap { $0.folder?.info().leftOut }.reduce(0, +)
+            if leftOut > 0 {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(leftOut == 1 ? "1 item will be left out" : "\(leftOut.formatted()) items will be left out")
+                    Text("Links that lead outside, for example.").font(.subheadline).foregroundStyle(Color.boundTextSecondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if hasFolder, isForPerson { onlyOwnDevices }
             let (devices, people) = (identity.receivers, model.receivingPeople)
             if !devices.isEmpty {
                 // With nobody else, there's nothing to tell apart.
@@ -65,13 +90,14 @@ struct SendView: View {
             if !people.isEmpty {
                 let shown = people.filter { search.isEmpty || $0.name.localizedStandardContains(search) || $0.id == chosen }
                 group("People") {
+                    if hasFolder, !isForPerson { onlyOwnDevices }
                     if people.count >= Self.many { Field(label: "Search", text: $search) }
                     if !shown.isEmpty {
                         Card {
                             ForEach(shown, id: \.id) { person in
                                 let detail = person.whyPaused ?? (model.nearby.people.contains(person.id) ? "Nearby" : nil)
                                 choiceRow(person.id, person.name, detail, value: model.whenAdded(person), symbol: "person")
-                                    .disabled(person.status != .ready)
+                                    .disabled(person.status != .ready || hasFolder)
                             }
                         }
                     }
@@ -153,7 +179,7 @@ private struct FileThumbnail: View {
         if let picture = file.thumbnail.flatMap(Image.init(picture:)) {
             picture.resizable().scaledToFill().frame(width: 56, height: 56).clipShape(.rect(cornerRadius: Space.corner)).accessibilityHidden(true)
         } else {
-            FilePicture(path: nil, kind: file.type.conforms(to: .movie) ? "Video" : file.type.conforms(to: .image) ? "Photo" : "File", size: 56)
+            FilePicture(path: nil, kind: file.folder != nil ? "Folder" : file.type.conforms(to: .movie) ? "Video" : file.type.conforms(to: .image) ? "Photo" : "File", size: 56)
         }
     }
 }
