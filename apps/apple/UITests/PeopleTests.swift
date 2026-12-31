@@ -162,6 +162,8 @@ final class PeopleTests: AppTestCase {
         app.buttons["Start again"].tap()
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 30))
         app.buttons["Cancel"].tap()
+        // The button behind the closing sheet can't be tapped yet.
+        XCTAssertTrue(app.buttons["Cancel"].waitForNonExistence(timeout: 30))
 
         // Two devices scan what this iPhone shows.
         app.buttons["Add a person"].tap()
