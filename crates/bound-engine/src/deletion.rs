@@ -163,7 +163,7 @@ mod tests {
     fn asks_each_relay_until_nothing_is_left() {
         let folder = std::env::temp_dir().join(format!("bound-deletion-{}", random_name().expect("a name")));
         let mut vault = Vault::new(&folder, &crate::tests::platform()).expect("a folder");
-        let asking = vault.asking();
+        let asking = vault.asking(1);
         vault.create(&asking, "Test PC").expect("an identity");
         let relays = |vault: &Vault| vault.identity().expect("an identity").deletions(vault.signer().expect("a key"));
         assert!(relays(&vault).is_empty());

@@ -212,7 +212,8 @@ impl Vault {
     }
 
     /// Only call this to ask the owner.
-    pub fn asking(&self) -> Arc<Asking> {
+    pub fn asking(&self, number: u32) -> Arc<Asking> {
+        self.safe.admin_asked(number);
         Arc::new(Asking { safe: self.safe.clone(), is_over: Arc::default() })
     }
 

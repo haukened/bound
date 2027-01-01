@@ -109,6 +109,10 @@ pub trait Safe: Send + Sync {
     fn seal(&self, secret: &[u8]) -> Done<Vec<u8>>;
     /// Opens it again.
     fn open(&self, sealed: &[u8]) -> Done<Vec<u8>>;
+    /// The owner is about to be asked to confirm something: the [`crate::AsksOwner`] with this number. This comes exactly
+    /// once for each, before the screen can know of it, and then [`Safe::admin_done`] ends it. So if their yes comes late,
+    /// when this is over or something else is asked, a safe can refuse it. It comes on the thread that decides.
+    fn admin_asked(&self, _number: u32) {}
     /// What the owner was asked to confirm is over: it's done, it failed, they said no, or nobody waits for it any more.
     /// This comes exactly once after each time they're asked, and before they're asked again. [`Keys::sign_as_admin`]
     /// is only called in between. If their yes opened the key, this has to close it. It can come on any thread.

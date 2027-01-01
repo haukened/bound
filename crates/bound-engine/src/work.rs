@@ -327,7 +327,7 @@ impl Work {
             return false;
         }
         self.asked += 1;
-        let asking = self.vault.asking();
+        let asking = self.vault.asking(self.asked);
         self.is_asking_over = asking.is_over();
         self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what }, failure, is_for_adding, act, asking });
         true

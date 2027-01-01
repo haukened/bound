@@ -53,7 +53,10 @@ impl Pc {
     /// Waits until the owner is asked for this time.
     fn is_asked(&self, number: u32) {
         self.until(|shown| shown.asks_owner.as_ref().is_some_and(|asks| asks.number == number));
-        assert_eq!(self.2.counts().ends, number - 1, "What was before is over");
+        // The safe has heard of each, and that what was before is over.
+        let mut order: Vec<_> = (1..=number).flat_map(|number| [Some(number), None]).collect();
+        order.pop();
+        assert_eq!(self.2.counts().order, order);
     }
 
     /// Opens the key first, as a phone does.
@@ -72,6 +75,8 @@ impl Pc {
         }
         let counts = self.2.counts();
         assert_eq!(counts.ends, ends);
+        let order: Vec<_> = (1..=ends).flat_map(|number| [Some(number), None]).collect();
+        assert!(counts.order.starts_with(&order), "{:?}", counts.order);
         counts.signed
     }
 
@@ -319,6 +324,7 @@ fn nothing_else_is_asked_while_another_thread_still_signs() {
     });
     assert!(!asked.recv().unwrap());
     assert_eq!(pc.ended(1), 1);
+    assert_eq!(pc.2.counts().order, [Some(1), None, Some(2)], "nobody was asked anything else");
     go_on.send(()).unwrap();
     assert_eq!(told.recv().unwrap(), (true, true));
     assert_eq!(pc.ended(2), 3);

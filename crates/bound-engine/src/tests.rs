@@ -112,6 +112,8 @@ pub struct Opening(Arc<dyn Safe>, Arc<Mutex<Counts>>);
 #[derive(Default)]
 pub struct Counts {
     is_open: bool,
+    /// What the owner was asked, and `None` whenever that was over.
+    pub order: Vec<Option<u32>>,
     /// How often something was over.
     pub ends: u32,
     /// How often the key signed, and how often it should have while it wasn't open.
@@ -152,8 +154,12 @@ impl Safe for Opening {
     fn open(&self, sealed: &[u8]) -> Done<Vec<u8>> {
         self.0.open(sealed)
     }
+    fn admin_asked(&self, number: u32) {
+        self.counts().order.push(Some(number));
+    }
     fn admin_done(&self) {
         let mut counts = self.counts();
+        counts.order.push(None);
         (counts.is_open, counts.ends) = (false, counts.ends + 1);
     }
 }
