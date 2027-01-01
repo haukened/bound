@@ -420,6 +420,26 @@ final class PeopleRelaysTests: TwoDevicesTestCase {
         XCTAssertEqual(model.people?.people.isEmpty, true)
     }
 
+    func testOldKeysAreKeptUntilTheRelayWasAsked() async throws {
+        let keychain = Keychain(service: "us.hauken.bound-\(profile!)".lowercased())
+        let sender = try XCTUnwrap(identity.devices().first { !$0.isThisDevice }).id.map { String(format: "%02x", $0) }.joined()
+        let (old, new) = ("prekeys-\(sender)-1-fallback-old", "prekeys-\(sender)-2-fallback-new")
+        func leaveOldKeys() throws { for name in [old, new] { try keychain.save(Data("old".utf8), as: name) } }
+
+        // Without a relay, nothing can still be on its way.
+        try leaveOldKeys()
+        try await restart()
+        XCTAssertFalse(try keychain.has(old))
+
+        try await useOwnRelay()
+        if try keychain.has(new) { try keychain.delete(new) }
+        try leaveOldKeys()
+        try await restart()
+        try await wait(for: "the relay") { self.model.relay.status == .online }
+        await model.files.refresh()
+        XCTAssertTrue(try keychain.has(old), "a file that waits at the relay may need it")
+    }
+
     func testWhatTheOwnersRelayCannotDo() async throws {
         try await useOwnRelay()
         let connection = try XCTUnwrap(model.relay.connection)

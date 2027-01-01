@@ -189,8 +189,8 @@ final class RelayLink: RelayCarrier {
         (watch, identity, signer) = (nil, nil, nil)
     }
 
-    /// Whether any file that waited at the relay has been opened by now, or there's no relay.
-    var hasCheckedInbox: Bool { address == nil || onlineSince.map { $0 < .now - 600 } == true }
+    /// Whether any file that waited at the relay has been opened by now.
+    var hasCheckedInbox: Bool { onlineSince.map { $0 < .now - 600 } == true }
 
     /// Whether it had time to ask about every file, or can't be reached.
     var hasSettled: Bool { address == nil || status != .connecting && (onlineSince.map { $0 < .now - 4 } ?? true) }
