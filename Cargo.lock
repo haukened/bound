@@ -384,6 +384,7 @@ dependencies = [
  "mdns-sd",
  "ml-dsa",
  "p256",
+ "qrcode",
  "uniffi",
  "windows-sys 0.61.2",
 ]

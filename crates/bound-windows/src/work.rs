@@ -259,6 +259,7 @@ impl Work {
             Act::ReplaceRecoveryKey { words } => self.replace_recovery_key(words),
             Act::Confirm { number, presence } => self.confirmed(number, presence),
             Act::SawProblem => self.problem = None,
+            Act::OpenAgain => self.is_outdated = true,
             Act::StartAgain => self.start_again(),
             Act::AddDevice => self.add_device(),
             Act::ChooseEntry { entry } => self.choose_entry(entry),
@@ -274,7 +275,7 @@ impl Work {
             Act::RemoveDevice { device } => self.remove_device(device),
             Act::Limit { device, sends, receives, uses_relay } => self.limit_device(device, DeviceRules { sends, receives, uses_relay }),
             Act::Pick { files, receiver } => self.pick(files, receiver),
-            Act::Send { receiver, days } => self.send(receiver, days),
+            Act::Send { receiver, hours } => self.send(receiver, hours),
             Act::Unpick => self.files.unpick(),
             Act::Cancel { file } => self.change_file("Not cancelled, already received", |transfers| transfers.cancel(file)),
             Act::Retry { file } => self.change_file("Not sent", |transfers| transfers.retry(file)),
@@ -283,7 +284,7 @@ impl Work {
             Act::Clear => self.attempt("Not cleared", Self::clear_files),
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
-            Act::Days { days } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::DAYS, Some(&days.to_string()))),
+            Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
             Act::Woke => {
                 self.is_outdated = true;
                 self.stop_near();
@@ -367,7 +368,7 @@ impl Work {
     }
 }
 
-fn shown_device(device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
+pub fn shown_device(device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
     ShownDevice {
         name: shown_name(&device),
         is_this_device: device.is_this_device,

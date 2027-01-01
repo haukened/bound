@@ -1,0 +1,404 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.Windows.Storage.Pickers;
+using uniffi.bound_windows;
+using Windows.Storage;
+using WinRT.Interop;
+using VirtualKey = Windows.System.VirtualKey;
+
+namespace Bound;
+
+/// <summary>Where the owner went from Home, or during setup. Whatever the engine has to say comes before that.</summary>
+internal abstract record Place
+{
+    public record Name(bool Joins) : Place;
+    public record CheckWords : Place;
+    public record History : Place;
+    public record Devices : Place;
+    public record Settings : Place;
+    public record ReplaceKey : Place;
+    public record Device(string Id) : Place;
+    public record File(string Id, bool IsSending) : Place;
+}
+
+/// <summary>The only window. It shows what the engine says, and tells it what the owner wants.</summary>
+public sealed partial class MainWindow : Window
+{
+    private readonly Grid root = new() { Style = Part.Style("Background") };
+    private readonly Grid bar = new() { Padding = new(16, 8, 16, 0), MinHeight = 48 };
+    private readonly StackPanel icons = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly ProgressBar busy = new() { IsIndeterminate = true, VerticalAlignment = VerticalAlignment.Top, Style = Part.Style("Progress") };
+    private readonly Border screen = new();
+    private readonly Button back;
+
+    private readonly TaskCompletionSource<Engine> started = new();
+    private readonly List<Place> path = [];
+    private Shown? shown;
+    private bool hasFailed, isAsking;
+    private View? view;
+    /// <summary>Tells the screen from others. It changes only if this does.</summary>
+    private object? key;
+    /// <summary>What the owner was asked to confirm last, and the problem that they saw last.</summary>
+    private uint confirmed;
+    private Problem? seen;
+
+    public MainWindow()
+    {
+        Title = "Bound";
+        Content = root;
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico"));
+        Arrange();
+
+        back = IconButton("Back", Glyph.Back, GoBack);
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+        back.KeyboardAccelerators.Add(new() { Key = VirtualKey.Left, Modifiers = Windows.System.VirtualKeyModifiers.Menu });
+        icons.Children.Add(IconButton("History", Glyph.History, () => Go(new Place.History())));
+        icons.Children.Add(IconButton("Devices", Glyph.Devices, () => Go(new Place.Devices())));
+        icons.Children.Add(IconButton("Settings", Glyph.Settings, () => Go(new Place.Settings())));
+        busy.SpokenName = "Busy";
+        bar.Children.Add(back);
+        bar.Children.Add(icons);
+        Grid.SetRow(screen, 1);
+        root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
+        root.Children.Add(bar);
+        root.Children.Add(screen);
+        root.Children.Add(busy);
+
+        root.KeyDown += KeyPressed;
+        root.ActualThemeChanged += (_, _) => ColorTitleBar();
+        ColorTitleBar();
+        // Parts are put together differently for large text.
+        Part.Windows.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => Show(again: true));
+        Explorer.TakeDrops(root, Take);
+        Closed += (_, _) => Stop();
+        Show();
+        _ = Start();
+    }
+
+    private static Button IconButton(string name, string glyph, Action pressed)
+    {
+        var button = Part.Button("", pressed, "IconButton");
+        button.Content = Part.Icon(glyph);
+        button.SpokenName = name;
+        ToolTipService.SetToolTip(button, name);
+        return button;
+    }
+
+    /// <summary>Opens in the middle of the screen, and never larger than it. Windows counts the screen's own dots here.</summary>
+    private void Arrange()
+    {
+        var room = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        var scale = GetDpiForWindow(Handle) / 96.0;
+        var (width, height) = (Math.Min((int)(640 * scale), room.Width), Math.Min((int)(680 * scale), room.Height));
+        AppWindow.MoveAndResize(new(room.X + (room.Width - width) / 2, room.Y + (room.Height - height) / 2, width, height));
+        if (AppWindow.Presenter is OverlappedPresenter window) (window.PreferredMinimumWidth, window.PreferredMinimumHeight) = ((int)(400 * scale), (int)(400 * scale));
+    }
+
+    /// <summary>The title bar has the color of the rest. In a contrast theme, Windows decides.</summary>
+    private void ColorTitleBar()
+    {
+        var bar = AppWindow.TitleBar;
+        bar.PreferredTheme = root.ActualTheme == ElementTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
+        Windows.UI.Color? color = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? null : ((SolidColorBrush)root.Background).Color;
+        bar.BackgroundColor = bar.InactiveBackgroundColor = bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = color;
+    }
+
+    private nint Handle => WindowNative.GetWindowHandle(this);
+
+    // The engine
+
+    private async Task Start()
+    {
+        hasFailed = false;
+        // Tests stay out of the owner's folders.
+        var test = Environment.GetEnvironmentVariable("BOUND_FOLDER");
+        var folder = test ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bound");
+        var received = test is null ? Path.Combine(UserDataPaths.GetDefault().Downloads, "Bound") : Path.Combine(test, "Received");
+        var bell = new Bell(DispatcherQueue, Look);
+        try
+        {
+            started.SetResult(await Task.Run(() => Engine.Start(folder, received, bell)));
+            Look();
+        }
+        catch (EngineException)
+        {
+            hasFailed = true;
+            Show();
+        }
+    }
+
+    /// <summary>Tells the window that something changed. The engine calls it on its own thread.</summary>
+    private sealed class Bell(DispatcherQueue queue, Action act) : Screen
+    {
+        public void Changed() => queue.TryEnqueue(() => act());
+    }
+
+    private void Stop()
+    {
+        if (started.Task.IsCompletedSuccessfully) started.Task.Result.Stop();
+    }
+
+    private void Look()
+    {
+        if (!started.Task.IsCompletedSuccessfully) return;
+        var before = shown;
+        shown = started.Task.Result.Shown();
+        if (before?.Stage != shown.Stage) path.Clear();
+        Show();
+        SayNews(before);
+        if (shown.AsksOwner is { } asks && asks.Number != confirmed) _ = Confirm(asks);
+        if (shown.Problem != seen) _ = ShowProblem(shown.Problem);
+    }
+
+    internal void Do(Act act)
+    {
+        if (started.Task.IsCompletedSuccessfully) started.Task.Result.Act(act);
+    }
+
+    /// <summary>After Bound couldn't open its data.</summary>
+    internal void TryAgain()
+    {
+        if (hasFailed) _ = Start(); else Do(new Act.OpenAgain());
+    }
+
+    /// <summary>The PC was asleep, and may be on another network now.</summary>
+    public void Woke() => Do(new Act.Woke());
+
+    private async Task Confirm(AsksOwner asks)
+    {
+        confirmed = asks.Number;
+#if FOR_TESTS
+        // A build server has nobody to ask. Only the program that it tries has this.
+        var answer = await Task.FromResult(Hello.Answer.Confirmed);
+#else
+        var answer = await Hello.Ask(Handle, $"Confirm to {asks.What}");
+#endif
+        Do(new Act.Confirm(asks.Number, answer switch
+        {
+            Hello.Answer.Confirmed => Presence.Confirmed,
+            Hello.Answer.NotSetUp => Presence.NoPin,
+            _ => Presence.Refused,
+        }));
+    }
+
+    // What's on the screen
+
+    private void Show() => Show(again: false);
+
+    private void Show(bool again)
+    {
+        // The words come and go by themselves.
+        path.RemoveAll(place => shown?.Words is null ? place is Place.CheckWords : place is Place.ReplaceKey);
+        if (path.LastOrDefault() is Place.Device gone && shown?.Home?.Devices.All(device => gone.Id != IdOf(device)) != false) path.RemoveAt(path.Count - 1);
+        var (next, make) = Choose();
+        var isNew = again || !next.Equals(key);
+        if (isNew) (key, view) = (next, make());
+        if (shown is not null) view!.Show(shown);
+        back.IsShown = next is Place;
+        icons.IsShown = next is "home";
+        bar.IsShown = next is not AddingStep.Warning;
+        busy.IsShown = shown is { IsBusy: true, AsksOwner: null };
+        if (isNew)
+        {
+            screen.Child = view!.Root;
+            SetWindowDisplayAffinity(Handle, IsHidden(view) ? 0x11u : 0);
+            // It has to be on the screen first.
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                view.TakeKeyboard();
+                Say(view.Spoken);
+            });
+        }
+        view!.Arrange();
+    }
+
+    /// <summary>Recovery words stay out of pictures of the screen.</summary>
+    private static bool IsHidden(View view) =>
+#if FOR_TESTS
+        // The test takes pictures.
+        false;
+#else
+        view.IsSecret;
+#endif
+
+    /// <summary>Which screen it is now, and how to make it.</summary>
+    private (object, Func<View>) Choose()
+    {
+        if (hasFailed || shown?.Stage == Stage.Failed) return ("failed", () => new FailedView(this));
+        switch (shown)
+        {
+            case null or { Stage: Stage.Loading }:
+                return ("loading", () => new LoadingView(this));
+            case { Stage: Stage.Removed }:
+                return ("removed", () => new RemovedView(this));
+            case { Adding: { } adding }:
+                // While its code changes, it's the same screen.
+                object step = adding.Step switch
+                {
+                    AddingStep.Preparing => adding.Entry,
+                    AddingStep.Code => Entry.ShowCode,
+                    AddingStep.Digits => Entry.ShowDigits,
+                    // Making a signature takes no time, so there's nothing else to say for it.
+                    AddingStep.Working => new AddingStep.Connecting(),
+                    var other => other,
+                };
+                return (step, () => AddingViews.Make(this, adding));
+            case { Words: { } words }:
+                return path.LastOrDefault() is Place.CheckWords check ? (check, () => new CheckWordsView(this, words)) : ("words", () => new WordsView(this, words));
+            case { Stage: Stage.New }:
+                return path.LastOrDefault() is Place.Name name ? (name, () => new NameView(this, name.Joins)) : ("setup", () => new SetupView(this));
+            case { Choices.HasChosenFolder: false }:
+                return ("folder", () => new FolderView(this));
+            case { ToSend: { } toSend }:
+                return ("send", () => new SendView(this, toSend, shown.Choices.Hours));
+            default:
+                return path.LastOrDefault() is { } place ? (place, () => Make(place)) : ("home", () => new HomeView(this));
+        }
+    }
+
+    private View Make(Place place) => place switch
+    {
+        Place.History => new HistoryView(this),
+        Place.Devices => new DevicesView(this),
+        Place.Settings => new SettingsView(this),
+        Place.ReplaceKey => new ReplaceKeyView(this),
+        Place.Device(var id) => new DeviceView(this, id),
+        Place.File(var id, var isSending) => new FileView(this, id, isSending),
+        _ => new HomeView(this),
+    };
+
+    internal static string IdOf(ShownDevice device) => Convert.ToHexString(device.Id);
+    internal static string IdOf(ShownFile file) => Convert.ToHexString(file.Id);
+
+    internal void Go(Place place)
+    {
+        path.Add(place);
+        Show();
+    }
+
+    private void GoBack()
+    {
+        if (path.Count > 0) path.RemoveAt(path.Count - 1);
+        Show();
+    }
+
+    private void KeyPressed(object sender, KeyRoutedEventArgs key)
+    {
+        if (key.Key != VirtualKey.Escape) return;
+        key.Handled = true;
+        if (view?.Cancel is { } cancel) cancel(); else if (back.IsShown) GoBack();
+    }
+
+    /// <summary>Has a screen reader say something that nobody asked for.</summary>
+    private void Say(string text)
+    {
+        var source = (FrameworkElement)(view?.Voice ?? (FrameworkElement)back);
+        if (text != "") FrameworkElementAutomationPeer.CreatePeerForElement(source)?.RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.All, text, "news");
+    }
+
+    /// <summary>Says what became of files.</summary>
+    private void SayNews(Shown? before)
+    {
+        if (before?.Home is not { } old || shown?.Home is not { } now) return;
+        foreach (var file in now.Files)
+            if (!old.Files.Any(one => one.IsSending == file.IsSending && one.Status == file.Status && one.Id.AsSpan().SequenceEqual(file.Id))) Say($"{file.Name}, {file.Status}, {file.Way}");
+    }
+
+    // Questions
+
+    private async Task ShowProblem(Problem? problem)
+    {
+        if (problem is null)
+        {
+            seen = null;
+            return;
+        }
+        // Windows shows one question at a time. This one comes up again after it.
+        if (isAsking) return;
+        seen = problem;
+        await Ask(problem.Title, problem.Detail, null);
+        Do(new Act.SawProblem());
+    }
+
+    /// <summary>Asks the owner before something that can't be undone. Without an answer to give, it only says it.</summary>
+    internal async Task<bool> Ask(string title, string? detail, string? yes)
+    {
+        if (isAsking) return false;
+        isAsking = true;
+        var question = new ContentDialog
+        {
+            Title = title,
+            Content = detail is null ? null : Part.Text(detail),
+            CloseButtonText = yes is null ? "OK" : "Cancel",
+            CloseButtonStyle = Part.Style(yes is null ? "MainButton" : "SoftButton"),
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = root.XamlRoot,
+        };
+        if (yes is not null) (question.PrimaryButtonText, question.PrimaryButtonStyle) = (yes, Part.Style("RemoveButton"));
+        try
+        {
+            return await question.ShowAsync() == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            isAsking = false;
+            DispatcherQueue.TryEnqueue(Look);
+        }
+    }
+
+    internal async void RemoveDevice(ShownDevice device)
+    {
+        if (await Ask($"Remove {device.Name}?", "Files it already saved stay on it.", "Remove")) Do(new Act.RemoveDevice(device.Id));
+    }
+
+    // Files
+
+    /// <summary>Files from Explorer, or dropped on the window.</summary>
+    public void Take(string[] files) => Pick(files, null);
+
+    private async void Pick(IReadOnlyList<string> files, byte[]? receiver)
+    {
+        if (files.Count == 0) return;
+        // Files can be what opened Bound.
+        await started.Task;
+        var picked = new List<Picked>();
+        foreach (var file in files) picked.Add(new(file, await Pictures.Make(file)));
+        Do(new Act.Pick([.. picked], receiver));
+    }
+
+    /// <summary>A button that picks files or a folder, as Windows has no window for both.</summary>
+    internal void MakeSend(Button button, Func<byte[]?> receiver)
+    {
+        var menu = new MenuFlyout();
+        void Add(string title, Func<Task<IReadOnlyList<string>>> choose)
+        {
+            var item = new MenuFlyoutItem { Text = title };
+            item.Click += async (_, _) => Pick(await choose(), receiver());
+            menu.Items.Add(item);
+        }
+        Add("Files", async () => [.. (await new FileOpenPicker(AppWindow.Id).PickMultipleFilesAsync()).Select(file => file.Path)]);
+        Add("Folder", async () => await PickFolder() is { } folder ? [folder] : []);
+        button.Flyout = menu;
+    }
+
+    private async Task<string?> PickFolder() => (await new FolderPicker(AppWindow.Id).PickSingleFolderAsync())?.Path;
+
+    /// <summary>Lets the owner choose where files go.</summary>
+    internal async void ChooseFolder()
+    {
+        if (await PickFolder() is { } folder) Do(new Act.UseFolder(folder));
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint window);
+    [DllImport("user32.dll")]
+    private static extern int SetWindowDisplayAffinity(nint window, uint how);
+}

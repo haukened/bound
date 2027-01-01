@@ -26,7 +26,7 @@ internal static class Program
         // The main thread mustn't wait for Windows, so another one does.
         if (IsInstalled) Task.Run(AskWindows).Wait();
         if (!OnlyOne.IsFirst(Files)) return;
-        Application.Start(_ =>
+        Application.Start(start =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             _ = new App();

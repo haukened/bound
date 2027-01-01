@@ -19,6 +19,7 @@ bound-ffi = { path = "../bound-ffi" }
 getrandom = "0.4"
 if-addrs = "0.15"
 mdns-sd = "0.20"
+qrcode = { version = "0.14", default-features = false }
 uniffi = "0.32.2"
 
 [target.'cfg(windows)'.dependencies]

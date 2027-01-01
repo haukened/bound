@@ -102,7 +102,7 @@ fn main() {
             let begun = Instant::now();
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
             wait(&engine, &changes, 30, |shown| shown.to_send.clone());
-            engine.act(Act::Send { receiver: device.id, days: 1 });
+            engine.act(Act::Send { receiver: device.id, hours: 24 });
             let size = wait(&engine, &changes, 120, |shown| {
                 shown.home.as_ref()?.files.iter().find(|one| one.is_sending && one.status == "Delivered").map(|one| one.size.clone())
             });
@@ -127,7 +127,7 @@ fn agree(engine: &Engine, changes: &Receiver<()>) {
     engine.act(Act::Answer { yes: true });
     let all = wait(engine, changes, 60, |shown| {
         let names: Vec<_> = devices(shown).iter().map(|device| device.name.clone()).collect();
-        (shown.adding.is_none() && names.len() > 1).then(|| names.join(", "))
+        (matches!(step(shown), None | Some(AddingStep::Added { .. })) && names.len() > 1).then(|| names.join(", "))
     });
     println!("Devices: {all}");
     // The other device may not have finished.

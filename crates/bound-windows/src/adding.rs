@@ -12,9 +12,9 @@ use bound_ffi::*;
 use crate::{
     failure::{Done, Failure},
     net::{Event, Service, attached_networks},
-    shown::{Adding, AddingStep, Entry, Problem, Purpose},
+    shown::{Adding, AddingStep, Entry, Problem, Purpose, ShownDevice},
     vault::now,
-    work::{Own, Work},
+    work::{Own, Work, shown_device},
 };
 
 /// What's there of other devices that add one, whether or not this one does.
@@ -46,6 +46,8 @@ pub struct Visit {
     last_typed: Option<Arc<Pairing>>,
     /// The other device.
     name: Option<String>,
+    /// The owner's other devices before this one came, as it may have replaced one of them.
+    others: Vec<ShownDevice>,
     connections: BTreeMap<u64, Connection>,
     /// Names that are connected to, or were a moment ago.
     trying: BTreeMap<String, u32>,
@@ -66,7 +68,7 @@ const LOOK: Duration = Duration::from_millis(800);
 
 impl Visit {
     pub fn shown(&self) -> Adding {
-        Adding { purpose: self.purpose, step: self.step.clone() }
+        Adding { purpose: self.purpose, entry: self.entry, step: self.step.clone() }
     }
 }
 
@@ -76,7 +78,7 @@ fn mark() -> String {
 }
 
 fn ended(problem: Problem) -> AddingStep {
-    AddingStep::Ended { problem }
+    AddingStep::Ended { problem, can_start_again: true }
 }
 
 impl Work {
@@ -116,6 +118,7 @@ impl Work {
             addresses: vec![],
             last_typed: None,
             name: None,
+            others: vec![],
             connections: BTreeMap::new(),
             trying: BTreeMap::new(),
             closings: BTreeMap::new(),
@@ -413,7 +416,7 @@ impl Work {
                 PairingStep::HideCode => visit.step = AddingStep::Connecting,
                 PairingStep::AskToAdd { name, in_hardware } => {
                     visit.name = Some(name.clone());
-                    let keys = if in_hardware { "" } else { " Its keys are in software." };
+                    let keys = if in_hardware { "" } else { "\nSoftware keys" };
                     visit.step = AddingStep::Asking {
                         title: format!("Add {name}?"),
                         detail: Some(format!("It joins your devices.{keys}")),
@@ -445,6 +448,11 @@ impl Work {
                 }
                 PairingStep::Save { secrets } => {
                     (visit.step, visit.is_saving) = (AddingStep::Working, true);
+                    if let (Purpose::OwnDevice, Some(identity)) = (visit.purpose, &self.identity) {
+                        let near = self.near.devices();
+                        let others = identity.devices().into_iter().filter(|device| !device.is_this_device);
+                        visit.others = others.map(|device| shown_device(device, &near)).collect();
+                    }
                     match self.vault.finish_pairing(pairing, &secrets) {
                         Ok(more) => more.into_iter().rev().for_each(|step| steps.push_front(step)),
                         Err(error) => {
@@ -463,14 +471,18 @@ impl Work {
     }
 
     fn finish_adding(&mut self) {
-        self.forget_confirming_adding();
-        let Some(visit) = self.adding.take() else { return };
-        if let Some(name) = visit.service {
-            self.net.stop_advertising(Service::Pairing, &name);
+        let Some(visit) = &mut self.adding else { return };
+        let (connections, others) = (std::mem::take(&mut visit.connections), std::mem::take(&mut visit.others));
+        let name = visit.name.clone().unwrap_or_default();
+        if others.is_empty() {
+            self.end_attempt();
+            self.adding = None;
+        } else {
+            self.end_adding(AddingStep::Added { name, others });
         }
         // A new device's last message must still arrive.
         self.after(Duration::from_secs(5), move |work| {
-            visit.connections.into_keys().for_each(|number| work.net.close(number));
+            connections.into_keys().for_each(|number| work.net.close(number));
             Ok(())
         });
         self.is_outdated = true;
@@ -492,7 +504,8 @@ impl Work {
             PairingEnding::Declined => ended(Problem::new("Not added, declined")),
             PairingEnding::Expired => ended(Problem::new("Not added, code expired")),
             PairingEnding::Unfinished => {
-                ended(Problem::with("Not finished", format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"))))
+                let detail = format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"));
+                AddingStep::Ended { problem: Problem::with("Not finished", detail), can_start_again: false }
             }
             PairingEnding::AnotherAnswered => ended(Problem::with("Not added, another device answered", "Show a new code, or a QR code on this PC.")),
             // The last three are only for people.

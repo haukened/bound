@@ -135,6 +135,8 @@ pub struct ShownFile {
     pub name: String,
     /// Whoever is on the other side.
     pub other: String,
+    /// The same in a sentence, such as "To any of my devices".
+    pub way: String,
     /// A few words about where it is.
     pub status: String,
     /// What the owner can do about it, if there's anything.
@@ -159,6 +161,10 @@ pub struct ShownFile {
     pub can_cancel: bool,
     /// Whether `Act::Retry` can send it again.
     pub can_retry: bool,
+    /// Who can get it again once it was picked again, if this one is of no use any more.
+    pub send_again_to: Option<Vec<u8>>,
+    /// Whether it waits for another folder to be chosen: `Act::UseFolder`.
+    pub needs_folder: bool,
     /// Whether nothing more happens to it.
     pub is_over: bool,
     /// Whether `Act::Clear` took it off Home. It stays in History.
@@ -190,6 +196,8 @@ pub struct ToSend {
     pub title: String,
     /// How large they are together, and what's in a folder.
     pub detail: String,
+    /// A small picture of the first one, if there's one.
+    pub thumbnail: Option<Vec<u8>>,
     /// Something in a folder that won't be sent.
     pub left_out: Option<String>,
     /// Whether one of them is a folder, which people can't get.
@@ -242,6 +250,8 @@ pub enum Purpose {
 pub struct Adding {
     /// What's being added.
     pub purpose: Purpose,
+    /// How its code is shown or entered.
+    pub entry: Entry,
     /// How far it is.
     pub step: AddingStep,
 }
@@ -281,6 +291,13 @@ pub enum AddingStep {
     },
     /// The owner is confirming, or something is being saved.
     Working,
+    /// It's added. Did it replace one of these? `Act::RemoveDevice`, or `Act::StopAdding` to keep them all.
+    Added {
+        /// The new one.
+        name: String,
+        /// The owner's others, except for this one.
+        others: Vec<ShownDevice>,
+    },
     /// Somebody may be interfering. This fills the screen.
     Warning {
         /// What happened.
@@ -292,6 +309,8 @@ pub enum AddingStep {
     Ended {
         /// Why.
         problem: Problem,
+        /// Whether `Act::ChooseEntry` may help.
+        can_start_again: bool,
     },
 }
 
@@ -313,10 +332,12 @@ pub struct Choices {
     pub folder: String,
     /// Whether that folder is there.
     pub has_folder: bool,
+    /// Whether the owner has seen it, and kept or changed it. Setup ends with that.
+    pub has_chosen_folder: bool,
     /// Whether files from the owner's devices are saved without asking.
     pub saves_automatically: bool,
-    /// How long a file waits to be delivered, in days.
-    pub days: u32,
+    /// How long a file waits to be delivered, in hours.
+    pub hours: u32,
 }
 
 /// What the owner wants.
@@ -352,6 +373,8 @@ pub enum Act {
     },
     /// The owner saw the problem.
     SawProblem,
+    /// Try again to open the data on this PC.
+    OpenAgain,
     /// Set this device up again, after another one removed it.
     StartAgain,
 
@@ -402,8 +425,8 @@ pub enum Act {
     Send {
         /// Who gets it.
         receiver: Vec<u8>,
-        /// How long it may take to arrive, in days.
-        days: u32,
+        /// How long it may take to arrive, in hours.
+        hours: u32,
     },
     /// Send none of what was picked.
     Unpick,
@@ -441,9 +464,9 @@ pub enum Act {
         on: bool,
     },
     /// How long a file waits to be delivered.
-    Days {
+    ExpireAfter {
         /// How many.
-        days: u32,
+        hours: u32,
     },
     /// The PC was asleep.
     Woke,

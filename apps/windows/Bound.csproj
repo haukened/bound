@@ -7,12 +7,16 @@
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <Platforms>x64;ARM64</Platforms>
+    <!-- As in the Apple project. The last number is the build. -->
+    <Version>0.5.0.1</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWinUI>true</UseWinUI>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Bound.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!-- The program that the test uses confirms what Windows would ask its owner. It must never be released. -->
+    <DefineConstants Condition="'$(ForTests)' == 'true'">$(DefineConstants);FOR_TESTS</DefineConstants>
     <!-- In the Store's package, Windows brings Microsoft's toolkit, which apps share. A folder has its own copy. -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsPackageType Condition="'$(ForStore)' == 'true'">MSIX</WindowsPackageType>
