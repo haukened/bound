@@ -35,6 +35,8 @@ const MOST_SAVED: usize = 500;
 const CLEARED: &str = "cleared";
 /// Where a folder is unpacked, by its transfer.
 const UNPACKING: &str = ".bound-folder-";
+/// Which folder that's in, for as long as it's there.
+const UNPACKS: &str = "unpacks-";
 /// What the core keeps in there.
 const UNPACKED: &str = "unpacked";
 /// Names whichever of the owner's devices takes a file. No device has this ID.
@@ -581,8 +583,12 @@ impl Work {
         let known = self.vault.transfers().and_then(|transfers| Ok(transfers.received(transfer.clone())?));
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
-        let (id, system) = (transfer.clone(), self.platform.system.clone());
+        let unpacks = format!("{UNPACKS}{}", hex(&transfer));
+        let is_folder = matches!(&known, Ok(Some(file)) if file.is_folder);
+        let noted = if is_folder && !is_saved { self.vault.settings.set(&unpacks, Some(&text(&folder))) } else { Ok(()) };
+        let (id, place, system) = (transfer.clone(), folder.clone(), self.platform.system.clone());
         let save = move || {
+            noted?;
             if is_saved {
                 return Ok(None);
             }
@@ -596,12 +602,14 @@ impl Work {
         };
         self.job(save, move |work, saved| {
             let result = match saved {
-                Ok(place) => {
+                Ok(saved) => {
                     // Nothing about the owner's files may come back once their identity was deleted.
-                    if let Some(place) = place.filter(|_| work.vault.identity().is_ok()) {
-                        work.remember(&transfer, &place)?;
+                    if let Some(saved) = saved.filter(|_| work.vault.identity().is_ok()) {
+                        work.remember(&transfer, &saved)?;
                     }
-                    let _ = fs::remove_dir_all(unpacking_place(&transfer, &work.folder()));
+                    if is_folder {
+                        let _ = fs::remove_dir_all(unpacking_place(&transfer, &place));
+                    }
                     PlaceResult::Done
                 }
                 Err(error) => {
@@ -613,7 +621,11 @@ impl Work {
                     }
                 }
             };
-            work.files.has_folder = result != PlaceResult::Unavailable || work.files.is_there(&work.folder());
+            if is_folder {
+                work.vault.settings.set(&unpacks, None)?;
+            }
+            // Even the usual one can be missing, such as on a disk that isn't there, and then it can't be made.
+            work.files.has_folder = result != PlaceResult::Unavailable || work.folder().is_dir();
             then(work, result)
         });
     }
@@ -636,16 +648,18 @@ impl Work {
         all.iter().map(String::as_str).chain([CLEARED]).try_for_each(|name| self.vault.settings.set(name, None))
     }
 
-    /// Cleans up after a Bound that was stopped while it unpacked a folder.
+    /// Cleans up after a Bound that was stopped while it unpacked a folder. It only looks where it noted that it did,
+    /// as other programs use the owner's folder too.
     pub fn settle_leftovers(&mut self) {
-        let folder = self.folder();
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(transfer) = name.strip_prefix(UNPACKING).and_then(unhex) else { continue };
-            if let Some(saved) = settle_private(&text(&entry.path().join(UNPACKED)), &text(&folder)) {
+        let all: Vec<_> = self.vault.settings.all(UNPACKS).map(|(name, folder)| (name.to_owned(), PathBuf::from(folder))).collect();
+        for (name, folder) in all {
+            let Some(transfer) = unhex(&name) else { continue };
+            let hidden = unpacking_place(&transfer, &folder);
+            if let Some(saved) = settle_private(&text(&hidden.join(UNPACKED)), &text(&folder)) {
                 self.note(|work| work.remember(&transfer, &unpacked(&*work.platform.system, saved, &folder)));
             }
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = fs::remove_dir_all(hidden);
+            self.note(|work| work.vault.settings.set(&format!("{UNPACKS}{name}"), None));
         }
     }
 

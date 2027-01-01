@@ -316,3 +316,63 @@ fn nothing_else_is_asked_while_another_thread_still_signs() {
     pc.say_yes(3);
     assert_eq!((pc.ended(3), pc.2.counts().refused), (3, 0));
 }
+
+/// The folder can be Downloads, where everything else is too.
+#[test]
+fn touches_nothing_else_in_the_folder_for_files() {
+    let pc = Pc::set_up("others");
+    let received = pc.0.join("Received");
+    let (other, own) = (received.join(".bound-folder-0102"), received.join(".bound-folder-0304"));
+    for folder in [&other, &own] {
+        std::fs::create_dir_all(folder.join("unpacked")).unwrap();
+    }
+    std::fs::write(received.join("Lease.pdf"), "theirs").unwrap();
+    let folder = received.to_string_lossy().into_owned();
+    let (tell, told) = channel();
+    pc.has(move |work| {
+        work.vault.settings.set("unpacks-0304", Some(&folder))?;
+        work.settle_leftovers();
+        say(&tell, work.vault.settings.all("unpacks-").count())
+    });
+    assert_eq!(told.recv().unwrap(), 0);
+    assert!(other.join("unpacked").is_dir() && !own.exists());
+    assert_eq!(std::fs::read(received.join("Lease.pdf")).unwrap(), b"theirs");
+
+    // A name that's taken stays taken.
+    let arrived = pc.0.join("arrived");
+    std::fs::write(&arrived, "ours").unwrap();
+    let (tell, told) = channel();
+    let path = arrived.to_string_lossy().into_owned();
+    pc.has(move |work| {
+        work.place(vec![5; 16], path, "Lease.pdf".into(), move |_, result| say(&tell, result));
+        Ok(())
+    });
+    assert_eq!(told.recv().unwrap(), PlaceResult::Done);
+    assert_eq!(std::fs::read(received.join("Lease.pdf")).unwrap(), b"theirs");
+    assert_eq!(std::fs::read(received.join("Lease (2).pdf")).unwrap(), b"ours");
+}
+
+#[test]
+fn makes_the_usual_folder_or_says_that_it_is_missing() {
+    let pc = Pc::set_up("missing");
+    let (received, arrived) = (pc.0.join("Received"), pc.0.join("arrived"));
+    let _ = std::fs::remove_dir_all(&received);
+    let place = |number: u8| {
+        std::fs::write(&arrived, "ours").unwrap();
+        let (tell, told) = channel();
+        let path = arrived.to_string_lossy().into_owned();
+        pc.has(move |work| {
+            work.place(vec![number; 16], path, "a.pdf".into(), move |work, result| say(&tell, (result, work.choices().has_folder)));
+            Ok(())
+        });
+        told.recv().unwrap()
+    };
+    assert_eq!(place(1), (PlaceResult::Done, true));
+    assert!(received.join("a.pdf").is_file());
+    // Something is in its way, as if the disk was gone.
+    std::fs::remove_dir_all(&received).unwrap();
+    std::fs::write(&received, "").unwrap();
+    assert_eq!(place(2), (PlaceResult::Unavailable, false));
+    std::fs::remove_file(&received).unwrap();
+    assert_eq!(place(3), (PlaceResult::Done, true));
+}

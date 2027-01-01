@@ -138,8 +138,9 @@ impl Engine {
 }
 
 impl Engine {
-    /// Keeps everything in `folder`, and saves files in `received` until the owner chooses another. Makes both. The app
-    /// for each system calls this with what it has.
+    /// Keeps everything in `folder`, and saves files in `received` until the owner chooses another. Makes both once
+    /// they're needed. `received` may be full of other files, and Bound touches none of them. The app for each system calls
+    /// this with what it has.
     pub fn start(folder: String, received: String, screen: Arc<dyn Screen>, platform: Platform) -> Result<Arc<Self>, EngineError> {
         let shown = Arc::new(Mutex::new(Shown::default()));
         let mut work = Work::new(PathBuf::from(folder), PathBuf::from(received), shown.clone(), screen, platform)
