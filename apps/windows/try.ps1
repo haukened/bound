@@ -68,7 +68,7 @@ public static class Look {
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr one, IntPtr two, uint how, uint wait, out IntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr menu, uint item, System.Text.StringBuilder text, int size, uint how);
     [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
@@ -88,10 +88,19 @@ public static class Look {
     // With the mouse.
     public static void Click(IntPtr window, uint item) {
         Area area; Check(GetMenuItemRect(IntPtr.Zero, Inside(window), item, out area));
-        SetCursorPos((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2); mouse_event(1, 1, 0, 0, IntPtr.Zero);
-        System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+        Point((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2);
+        if (!IsWindowVisible(window)) throw new Exception("The menu went away before it was used. In front: " + Front());
+        Press();
     }
-    public static string Front() { int owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner); return System.Diagnostics.Process.GetProcessById(owner).ProcessName; }
+    public static void Point(int x, int y) { SetCursorPos(x, y); mouse_event(1, 1, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(300); }
+    public static void Press() { mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
+    // The program and the kind of window that has the keyboard.
+    public static string Front() {
+        var window = GetForegroundWindow(); int owner; GetWindowThreadProcessId(window, out owner);
+        var kind = new System.Text.StringBuilder(100); GetClassNameW(window, kind, 100);
+        return System.Diagnostics.Process.GetProcessById(owner).ProcessName + " (" + kind + ")";
+    }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
         if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
@@ -137,6 +146,16 @@ function Find-Like($pattern, $kind = 'Button', $seconds = 30) {
     }
     Picture 'problem'; Show-All
     throw "There's nothing like '$pattern'."
+}
+# Until no button's name is like this.
+function Wait-Gone($pattern) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    for ($tries = 0; $tries -lt 50; $tries++) {
+        $left = @($window.FindAll($scope::Descendants, $condition) | Where-Object { $_.Current.Name -match $pattern })
+        if (-not $left) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    Picture 'problem'; throw "'$pattern' is still there."
 }
 function Find-Id($id) {
     $found = $null
@@ -244,40 +263,60 @@ function Screen($name) {
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
     $image.Save((Join-Path $Pictures "$name.png"))
 }
-# From the menu of the icon in the notification area.
-function Quit {
-    # A new screen takes the keyboard once it's there, which would close the menu.
-    Start-Sleep 1
+# The menu of the icon in the notification area.
+function Open-Menu {
     [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
     $menu = [IntPtr]::Zero
     for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
     if ($menu -eq [IntPtr]::Zero) { Screen 'problem'; throw "The icon's menu didn't come up. In front: $([Look]::Front())." }
     $names = 0, 1 | ForEach-Object { [Look]::Words($menu, $_) }
-    Write-Host "The icon's menu: $($names -join ', '). In front: $([Look]::Front())."
-    foreach ($one in $automation::FromHandle($menu).FindAll($scope::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
-        Write-Host "  $($one.Current.ControlType.ProgrammaticName) '$($one.Current.Name)'"
+    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw "The menu has other things: $names" }
+    $menu
+}
+# What happens in Bound's window meanwhile mustn't close the menu.
+function Hold-Menu {
+    $menu = Open-Menu
+    $front = [Look]::Front(); Write-Host "With the menu: $front"
+    $receive = Run @($other, 'receive') 'receive-menu.log'
+    for ($tries = 0; $tries -lt 200; $tries++) {
+        Start-Sleep -Milliseconds 100
+        if ([Look]::Front() -ne $front) { $front = [Look]::Front(); Write-Host "After $tries tenths: $front" }
+        if (-not [Look]::IsWindowVisible($menu)) { Show-All; throw "The menu went away after $tries tenths of a second." }
+        if ($tries -eq 80) { Stop-Process $receive }
     }
-    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw 'The menu has other things.' }
-    [Look]::Click($menu, 1)
+    [Look]::Click($menu, 0); Start-Sleep 1
+    if ([Look]::IsWindowVisible($menu)) { throw 'The menu stayed.' }
+}
+function Quit {
+    [Look]::Click((Open-Menu), 1)
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
 }
-# Opens Windows' list of notifications and presses a button there. A build server may not have the list.
+# Opens Windows' list of notifications and presses Save there. The buttons are only there once it's opened up.
 function Press-Notice {
     foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
     Start-Sleep 3; Screen '9-notice'
-    $button = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'),
-        [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
-    foreach ($one in $automation::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-        if ($one.Current.Name -notmatch 'otification') { continue }
-        $found = $one.FindFirst($scope::Descendants, $button)
-        if (-not $found) { continue }
-        $found.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
-        if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "chosen: first 'Save'") { throw "Bound didn't hear about the notification's button." }
-        Write-Host "Bound heard about the notification's button."
-        return
+    $all = [System.Windows.Automation.Condition]::TrueCondition
+    # It's in front, but it isn't among the windows that programs find.
+    $list = $automation::FromHandle([Look]::GetForegroundWindow())
+    Write-Host "In front: $($list.Current.Name)"
+    $null = Find $list 'Photo.heic' 'Text' 5
+    $more = $list.FindAll($scope::Descendants, $all) | Where-Object { $_.Current.Name -match 'Expand this notification' } | Select-Object -First 1
+    if (-not $more) { throw "The notification can't be opened up." }
+    $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1
+    Screen '9-notice-open'
+    (Find $list 'Save' 'Button' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $others = @(); $heard = $false
+    for ($tries = 0; -not $heard -and $tries -lt 100; $tries++) {
+        Start-Sleep -Milliseconds 50
+        $others += (Get-Process Bound -ErrorAction Ignore).Id | Where-Object { $_ -ne $process.Id }
+        $heard = (Get-Content $env:BOUND_TRY -Raw) -match "chosen: first 'Save'"
     }
-    Write-Host 'There was no notification to press.'
+    if ($heard) { Write-Host "Bound heard about the notification's button."; return }
+    # Explorer has administrator rights on a build server, and Bound doesn't. On a PC, neither has them. That's probably
+    # why this only works there for an installed Bound.
+    $isElevated = [Look]::IsElevated((Get-Process explorer | Select-Object -First 1).Handle)
+    Write-Host "NOT TESTED: Bound didn't hear about the notification's button. Other Bounds started: $(@($others | Select-Object -Unique).Count). Explorer has administrator rights: $isElevated."
+    if ($Installed -or -not $isElevated) { Screen 'problem'; throw "Bound didn't hear about the notification's button." }
 }
 # Holds a file with the mouse, and lets go of it in the middle of Bound's window. What holds it is a program of its
 # own, as it needs the same rights as Bound. It notes how far it came.
@@ -453,6 +492,7 @@ try {
     $window = Find $automation::RootElement 'Bound' 'Window'
     $null = Find-Like '^While closed.txt, Received'
     Write-Host 'It got a file while its window was closed, and a click on its icon opened it.'
+    Hold-Menu
 
     # Opened again, it knows who it is. Once for each way Windows can look.
     $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
@@ -495,13 +535,16 @@ try {
     }
     if ($tries -eq 300) { throw "The parts weren't done." }
     Screen 'parts'
-    if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
-    if ((Get-Content $env:BOUND_TRY -Raw) -notmatch 'picture: \d+ bytes') { $wrong += "There's no small picture of a file." }
+    $parts = Get-Content $env:BOUND_TRY -Raw
+    if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
+    if ($Installed -and $parts -notmatch 'turned on Enabled, turned off Disabled') { throw "Windows doesn't start Bound." }
+    if ($parts -notmatch 'picture: \d+ bytes' -or $parts -match ': failed') { throw 'One of the parts failed.' }
     Press-Notice
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
     $null = Find $window 'Started plain.txt'
     if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
+    if ((Get-Content $env:BOUND_TRY -Raw) -match 'no picture:') { $wrong += "Bound couldn't ask Windows for a picture of a file." }
     Press 'Cancel'; $null = Find $window 'Home' 'Text'
     $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
     # If that fails, the rest is still worth seeing before this test ends.
@@ -514,11 +557,13 @@ try {
     $null = Find $window 'Remove Second PC?'; Picture 'device-2-remove'; Show-All
     Use (Find-Id 'CloseButton'); Start-Sleep 1; $null = Find $window 'Last contact' 'Text'
     Press 'Remove'; $null = Find $window 'Remove Second PC?'; Use (Find-Id 'PrimaryButton')
-    $null = Find $window 'This PC' 'Text'; Press 'Back'; $null = Find $window 'No devices'; Picture 'device-3-removed'
+    $null = Find $window 'This PC' 'Text'; Press 'Back'; $null = Find $window 'Home' 'Text'
+    Wait-Gone '^Second PC'
+    Picture 'device-3-removed'
 
     # So does removing a person, and deleting everything.
     Press 'People'; Use (Find-Like '^Kim'); Press 'Remove'; $null = Find $window 'Remove Kim?'; Picture 'people-9-remove'; Use (Find-Id 'PrimaryButton')
-    $null = Find $window 'No people'; Press 'Back'
+    $null = Find $window 'No people'; Press 'Back'; $null = Find $window 'No devices'
     Press 'Settings'; Use (Find-Like '^Delete my identity'); $null = Find $window 'Delete your identity?'; Picture 'delete'; Show-All; Press 'Delete'
     $null = Find $window 'Set up' 'Button'
     Quit
