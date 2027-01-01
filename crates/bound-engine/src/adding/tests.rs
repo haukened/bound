@@ -490,6 +490,18 @@ fn a_phone_that_lost_the_key_says_what_is_left() {
     let lost = phone.now().home.unwrap().cannot_confirm.unwrap();
     assert!(lost.way_on.unwrap().ends_with("stay. Your relay may keep your IDs and waiting files until the operator removes you."));
     assert_eq!(lost.button.unwrap().label, "Start over");
+
+    // The relay doesn't know them, so it has nothing, whether or not they have the recovery key.
+    for is_saved in [false, true] {
+        let forget = move |work: &mut Work| {
+            (work.is_recovery_key_saved, work.relay.state) = (is_saved, RelayState::Unknown);
+            Ok(())
+        };
+        assert!(phone.engine.events.send(Event::Own(Own::Then(Box::new(forget)))).is_ok());
+        let lost = phone.now().home.unwrap().cannot_confirm.unwrap();
+        assert!(lost.way_on.unwrap().ends_with("Files already saved stay."));
+        assert_eq!(lost.button.unwrap().label, "Start over");
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@ use bound_ffi::{DeviceInfo, Identity};
 use crate::{
     log::Detail,
     platform::OwnersKeyState,
-    shown::{Act, CannotConfirm, Problem, ShownButton, Stage},
+    shown::{Act, CannotConfirm, Problem, RelayState, ShownButton, Stage},
     work::Work,
 };
 
@@ -63,7 +63,8 @@ impl Work {
         if identity.devices().iter().any(can_change) {
             return (format!("Remove this {device} on another of your devices, then add it again."), None);
         }
-        let relay = identity.relay();
+        // One that doesn't know the owner has nothing to recover from, and nothing of theirs to keep.
+        let relay = identity.relay().filter(|_| self.relay.state != RelayState::Unknown);
         if let Some(address) = relay.as_ref().filter(|_| self.is_recovery_key_saved) {
             let way_on = format!("Set up this {device} again with your recovery key and your relay's address, {address}.");
             return (way_on, Some("Set up again"));
