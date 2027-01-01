@@ -377,7 +377,7 @@ class Window : Activity() {
     /** Asks before something that can't be undone. Without [yes], it only says it. */
     fun ask(title: String, detail: String?, yes: String?, act: () -> Unit) {
         if (question != null || isFinishing) return
-        val made = AlertDialog.Builder(this).setTitle(title).setMessage(detail)
+        val made = AlertDialog.Builder(this).setTitle(Hyphens.breaking(title)).setMessage(detail?.let(Hyphens::breaking))
         if (yes == null) {
             made.setPositiveButton("OK") { _, _ -> act() }.setOnCancelListener { act() }
         } else {

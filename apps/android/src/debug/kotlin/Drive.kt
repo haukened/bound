@@ -110,7 +110,7 @@ class Drive : Instrumentation() {
             val place = Rect().also(node::getBoundsInScreen)
             all.put(JSONObject().apply {
                 put("parent", parent)
-                put("says", (node.contentDescription ?: node.text ?: "").toString())
+                put("says", (node.contentDescription ?: node.text ?: "").toString().replace("\u200b", ""))
                 put("hint", (node.hintText ?: "").toString())
                 put("state", (node.stateDescription ?: "").toString())
                 put("error", (node.error ?: "").toString())

@@ -35,7 +35,7 @@ abstract class LongPage(window: Window, title: String, private val space: Int) :
     override fun nearsEnd() {
         val now = texts.take(STEP)
         texts = texts.drop(STEP)
-        for ((text, type) in now) all.addView(window.text(text, type).apply { setTextIsSelectable(true) })
+        for ((text, type) in now) all.addView(window.text(text, type).apply { transformationMethod = null; setTextIsSelectable(true) })
     }
 
     private companion object {

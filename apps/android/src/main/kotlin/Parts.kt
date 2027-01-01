@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.text.method.TransformationMethod
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -48,8 +50,16 @@ fun View.allow(on: Boolean) {
 fun View.pad(side: Int, top: Int = side, bottom: Int = top) = setPaddingRelative(context.dp(side), context.dp(top), context.dp(side), context.dp(bottom))
 
 fun Context.text(text: String?, type: Type = Type.TEXT) = TextView(this).apply {
+    transformationMethod = Hyphens
     style(type)
     show(text)
+}
+
+/** Shows a text with an invisible space after each hyphen, because Android only breaks words at spaces. */
+object Hyphens : TransformationMethod {
+    fun breaking(text: CharSequence): CharSequence = if ('-' in text) text.toString().replace("-", "-\u200b") else text
+    override fun getTransformation(source: CharSequence?, view: View?) = breaking(source ?: "")
+    override fun onFocusChanged(view: View?, source: CharSequence?, isFocused: Boolean, direction: Int, place: Rect?) {}
 }
 
 fun TextView.style(type: Type) {
@@ -116,6 +126,7 @@ enum class Kind(val text: Tint, val fill: Tint) { MAIN(Tint.WHITE, Tint.COBALT),
 
 /** A fully round button. There's one main button on a screen. */
 fun Context.button(title: String, kind: Kind = Kind.SOFT, pressed: () -> Unit) = Button(this, null, 0, 0).apply {
+    transformationMethod = Hyphens
     text = title
     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
     typeface = Type.STRONG.font
