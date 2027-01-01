@@ -23,6 +23,13 @@ for number in $(seq $((${#groups[@]} + 1))); do
   id=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" --arg name "$name" '.devices[$runtime][]? | select(.name == $name) | .udid' | head -1)
   simulators+=("${id:-$(xcrun simctl create "$name" "$type" "$runtime")}")
 done
+# A cancelled run can go on by itself with its next tests, and would take a simulator away from this one.
+if [ "${1:-}" = boot ]; then
+  left='test-iphone\.sh$|xcodebuild .*test-without-building'
+  pkill -f "$left" || true
+  for _ in {1..30}; do pgrep -f "$left" >/dev/null || break; sleep 1; done
+  pkill -KILL -f "$left" || true
+fi
 # A cancelled run leaves its simulators on, with the test it was in the middle of.
 for id in "${simulators[@]}"; do
   [ "${1:-}" != boot ] || xcrun simctl shutdown "$id" 2>/dev/null || true
