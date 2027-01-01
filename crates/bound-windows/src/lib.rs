@@ -36,14 +36,17 @@ mod work;
 use std::{
     fmt,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError, mpsc::SyncSender},
-    thread,
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, SyncSender, channel},
+    },
+    time::Duration,
 };
 
 pub use code::*;
-use net::Event;
+use net::{Event, on_a_thread};
 pub use shown::*;
-use work::{Own, Work};
+use work::{Asked, Asks, Own, Work};
 
 uniffi::setup_scaffolding!();
 
@@ -63,8 +66,13 @@ pub trait Screen: Send + Sync {
 pub struct Engine {
     shown: Arc<Mutex<Shown>>,
     events: SyncSender<Event<Own>>,
-    thread: Mutex<Option<thread::JoinHandle<()>>>,
+    asks: Asks,
+    /// Nothing comes here, but it breaks once everything has ended.
+    end: Mutex<mpsc::Receiver<()>>,
 }
+
+/// How long the last words to other devices may take.
+const LONGEST_GOODBYE: Duration = Duration::from_secs(5);
 
 /// Why Bound can't start.
 #[derive(Debug, uniffi::Error)]
@@ -105,9 +113,15 @@ impl Engine {
         let shown = Arc::new(Mutex::new(Shown::default()));
         let mut work = Work::new(PathBuf::from(folder), PathBuf::from(received), shown.clone(), screen)
             .map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
-        let events = work.net.events();
-        let thread = thread::spawn(move || work.run());
-        Ok(Arc::new(Self { shown, events, thread: Mutex::new(Some(thread)) }))
+        let (events, asks) = (work.net.events(), work.asks.clone());
+        let (ending, end) = channel();
+        let started = on_a_thread(move || {
+            work.run();
+            drop(work);
+            drop(ending);
+        });
+        started.map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
+        Ok(Arc::new(Self { shown, events, asks, end: Mutex::new(end) }))
     }
 
     /// What to show now.
@@ -117,14 +131,21 @@ impl Engine {
 
     /// Does what the owner wants. What comes of it is in `shown` a little later.
     pub fn act(&self, act: Act) {
-        let _ = self.events.send(Event::Own(Own::Act(act)));
+        self.ask(Asked::Act(act));
     }
 
-    /// Says goodbye to the other devices, and returns when that's done.
+    /// Says goodbye to the other devices, and returns when that's done, or soon if it can't be.
     pub fn stop(&self) {
-        let _ = self.events.send(Event::Own(Own::Stop));
-        if let Some(thread) = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = thread.join();
-        }
+        self.ask(Asked::Stop);
+        let _: Result<(), _> = self.end.lock().unwrap_or_else(PoisonError::into_inner).recv_timeout(LONGEST_GOODBYE);
+    }
+}
+
+impl Engine {
+    /// Never waits, as the window does meanwhile.
+    fn ask(&self, asked: Asked) {
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner).push_back(asked);
+        // If there's no room, what's there already has the other thread look.
+        let _ = self.events.try_send(Event::Own(Own::Look));
     }
 }

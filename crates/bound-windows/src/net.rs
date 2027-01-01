@@ -335,10 +335,14 @@ impl<C: Send + 'static> Net<C> {
         }
     }
 
-    pub fn stop(&mut self) {
+    pub fn close_all(&mut self) {
         for number in self.open.keys().copied().collect::<Vec<_>>() {
             self.close(number);
         }
+    }
+
+    pub fn stop(&mut self) {
+        self.close_all();
         if let Some(done) = self.daemon.take().and_then(|daemon| daemon.shutdown().ok()) {
             let _ = done.recv_timeout(Duration::from_secs(2));
         }

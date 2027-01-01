@@ -1,6 +1,8 @@
 //! The thread that decides everything. Whatever takes long is a job on another thread, which hands its result
 //! back here.
 use std::{
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, mpsc::RecvTimeoutError},
     thread,
@@ -17,7 +19,7 @@ use crate::{
     files::Files,
     log::{Detail, Log},
     near::Near,
-    net::{Event, Net},
+    net::{Event, Net, on_a_thread},
     notices::Notices,
     people::OwnersPeople,
     recover::Recovering,
@@ -32,12 +34,20 @@ pub type Then = Box<dyn FnOnce(&mut Work) -> Done + Send>;
 
 /// What else can arrive, besides what the network says.
 pub enum Own {
-    /// From a screen.
-    Act(Act),
+    /// A screen asked for something.
+    Look,
     /// A job is done.
     Then(Then),
+}
+
+/// What a screen can ask for.
+pub enum Asked {
+    Act(Act),
     Stop,
 }
+
+/// What screens asked for, in order. They never wait for room, which what comes from the network has to.
+pub type Asks = Arc<Mutex<VecDeque<Asked>>>;
 
 /// Something that the owner has to confirm first.
 struct Pending {
@@ -79,6 +89,9 @@ pub struct Work {
     /// How often the owner was asked.
     asked: u32,
     timers: Vec<(Instant, Then)>,
+    /// How often something broke. Jobs from before that don't count any more.
+    round: u32,
+    pub asks: Asks,
     shown: Arc<Mutex<Shown>>,
     pub screen: Arc<dyn Screen>,
 }
@@ -115,13 +128,51 @@ impl Work {
             pending: None,
             asked: 0,
             timers: vec![],
+            round: 0,
+            asks: Asks::default(),
             shown,
             screen,
         })
     }
 
+    /// Returns once the owner quits. After an error in Bound itself, they see that it can't go on, and can try again.
     pub fn run(&mut self) {
-        self.settle_leftovers();
+        self.is_whole(Self::settle_leftovers);
+        while !self.is_whole(Self::decide) {}
+        self.is_whole(Self::say_goodbye);
+    }
+
+    /// Does this, and returns whether there was no error in Bound itself.
+    fn is_whole(&mut self, act: impl FnOnce(&mut Self)) -> bool {
+        let is_whole = catch_unwind(AssertUnwindSafe(|| act(self))).is_ok();
+        if !is_whole {
+            self.break_off();
+            // If it comes again at once, there's time for something else.
+            thread::sleep(Duration::from_millis(250));
+        }
+        is_whole
+    }
+
+    /// Nothing that's in memory can be relied on now, so it's all let go. What's saved is read when the owner tries
+    /// again.
+    fn break_off(&mut self) {
+        self.round += 1;
+        self.log.add("app", "Stopped by an error", &[]);
+        for stop in [Self::stop_adding, Self::stop_near, Self::forget_relay, Self::stop_their_relays, Self::stop_recovering] {
+            // That may be what went wrong.
+            let _ = catch_unwind(AssertUnwindSafe(|| stop(self)));
+        }
+        self.net.close_all();
+        self.near.forget_all();
+        self.files.forget_all();
+        self.vault.close();
+        (self.adding, self.pending, self.words, self.identity, self.deletion) = (None, None, None, None, None);
+        self.people = OwnersPeople::new(&self.vault.settings);
+        self.timers.clear();
+        (self.is_outdated, self.stage) = (false, Stage::Failed);
+    }
+
+    fn decide(&mut self) {
         let (mut ticked, mut shown, mut has_news) = (Instant::now(), None::<Instant>, true);
         loop {
             if std::mem::take(&mut self.is_outdated) {
@@ -138,11 +189,18 @@ impl Work {
             let next = [Some(tick), look.filter(|_| has_news), self.timers.iter().map(|(time, _)| *time).min()];
             let wait = next.into_iter().flatten().min().unwrap_or(tick).saturating_duration_since(now);
             match self.net.next(wait) {
-                Ok(Event::Own(Own::Stop)) | Err(RecvTimeoutError::Disconnected) => break,
-                Ok(Event::Own(Own::Act(act))) => self.act(act),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Event::Own(Own::Look)) => {}
                 Ok(Event::Own(Own::Then(then))) => self.note(|work| then(work)),
                 Ok(event) => self.note(|work| work.network(event)),
                 Err(RecvTimeoutError::Timeout) => {}
+            }
+            // Also after any other event: if there was no room to say that something was asked, there are others.
+            while let Some(asked) = self.next_asked() {
+                match asked {
+                    Asked::Act(act) => self.act(act),
+                    Asked::Stop => return,
+                }
             }
             has_news |= look.is_none_or(|look| look > now) || self.is_outdated;
             let now = Instant::now();
@@ -156,6 +214,13 @@ impl Work {
                 self.note(Self::tick);
             }
         }
+    }
+
+    fn next_asked(&self) -> Option<Asked> {
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
+    }
+
+    fn say_goodbye(&mut self) {
         self.stop_adding();
         self.stop_near();
         self.stop_relay();
@@ -268,12 +333,34 @@ impl Work {
     }
 
     /// Does something long on another thread, and the rest here once that's done.
-    pub fn job<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Self, T) -> Done + Send + 'static) {
-        let events = self.net.events();
-        thread::spawn(move || {
+    pub fn job<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Self, T) -> Done + Send + 'static) {
+        let (events, round) = (self.net.events(), self.round);
+        self.spawn(Box::new(move || {
             let result = work();
-            let _ = events.send(Event::Own(Own::Then(Box::new(move |work| then(work, result)))));
+            let then: Then = Box::new(move |work| if work.round == round { then(work, result) } else { Ok(()) });
+            let _ = events.send(Event::Own(Own::Then(then)));
+        }));
+    }
+
+    /// Does this on another thread, as soon as Windows has room for one. An error in Bound itself counts here too.
+    pub fn spawn(&mut self, act: Box<dyn FnOnce() + Send>) {
+        let (events, act) = (self.net.events(), Arc::new(Mutex::new(Some(act))));
+        let take = move || act.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let started = on_a_thread({
+            let take = take.clone();
+            move || {
+                let Some(act) = take() else { return };
+                if let Err(error) = catch_unwind(AssertUnwindSafe(act)) {
+                    let _ = events.send(Event::Own(Own::Then(Box::new(|_| resume_unwind(error)))));
+                }
+            }
         });
+        if started.is_err() {
+            self.after(SECOND, move |work| {
+                take().into_iter().for_each(|act| work.spawn(act));
+                Ok(())
+            });
+        }
     }
 
     pub fn after(&mut self, time: Duration, act: impl FnOnce(&mut Self) -> Done + Send + 'static) {
@@ -501,3 +588,7 @@ pub fn receivers(identity: &Identity) -> Vec<DeviceInfo> {
     }
     devices.into_iter().filter(|device| !device.is_this_device && device.rules.receives).collect()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

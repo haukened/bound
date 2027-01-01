@@ -161,8 +161,9 @@ public sealed partial class MainWindow : Window
             Do(new Act.See(sight));
             Look();
         }
-        catch (EngineException)
+        catch (Exception error)
         {
+            App.Note(error);
             hasFailed = true;
             Show();
         }

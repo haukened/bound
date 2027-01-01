@@ -109,6 +109,12 @@ impl Near {
         self.others().filter_map(|other| if let OtherSide::Person(id) = other { Some(id.clone()) } else { None }).collect()
     }
 
+    /// Keeps only what the network says just once.
+    pub fn forget_all(&mut self) {
+        let Self { port, names, own_names, connecting, .. } = std::mem::take(self);
+        *self = Self { port, names, own_names, connecting, ..Self::default() };
+    }
+
     fn others(&self) -> impl Iterator<Item = &OtherSide> {
         self.tried.values().flatten().chain(self.sessions.values().filter_map(|session| session.other.as_ref()))
     }

@@ -544,10 +544,15 @@ impl Vault {
         self.clear()
     }
 
+    /// Lets go of everything until it's opened again.
+    pub fn close(&mut self) {
+        (self.keys, self.joining, self.store, self.transfers, self.identity) = (None, None, None, None, None);
+    }
+
     /// Deletes the keys, then everything else that's kept for an identity, but not the files that were saved.
     pub fn clear(&mut self) -> Done {
         let store = self.store.as_ref().map(Arc::downgrade);
-        (self.keys, self.joining, self.store, self.transfers, self.identity) = (None, None, None, None, None);
+        self.close();
         // Connections that were just ended let go of it on other threads, and Windows renames no folder before that.
         for _ in 0..100 {
             if store.as_ref().is_none_or(|store| store.strong_count() == 0) {

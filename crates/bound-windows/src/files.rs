@@ -152,6 +152,11 @@ impl Files {
         self.previews.clear();
         self.picked = None;
     }
+    /// Also what jobs are doing.
+    pub fn forget_all(&mut self) {
+        self.forget();
+        self.jobs = 0;
+    }
     /// The folder is there, or is made when a file comes.
     pub fn folder_changed(&mut self, has_folder: bool) {
         self.has_folder = has_folder;
