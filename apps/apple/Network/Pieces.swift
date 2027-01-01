@@ -69,7 +69,7 @@ final class PiecePipe {
     var handle: ((Event) -> Void)?
     let stream: UInt8
     /// Whether this device connected, so that it begins.
-    private let begins: Bool
+    let begins: Bool
     private let radio: Radio
     private var isOpen = false
     private var isFinishing = false
@@ -177,7 +177,7 @@ final class PiecePipe {
     }
 }
 
-/// The streams that other devices opened to this one, which shows a code. Anyone nearby can write anything.
+/// The streams that other devices opened to this one. Anyone nearby can write anything.
 @MainActor
 final class PieceDoor {
     private let size: (UUID) -> Int

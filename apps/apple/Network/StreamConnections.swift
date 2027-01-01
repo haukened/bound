@@ -9,8 +9,9 @@ final class StreamConnections {
     /// `Connections` counts from 1 and never gets this far, so both can serve one session.
     static let firstNumber: UInt64 = 1 << 32
     static func isOne(_ number: UInt64) -> Bool { number >= firstNumber }
-    /// Fewer than the core takes, so that strangers on Bluetooth leave room for Wi-Fi.
-    static let most = 4
+    /// In each direction, so that strangers who connect to this device leave room for the one that it connects to.
+    /// Both are fewer than the core takes, which leaves room for Wi-Fi.
+    static let most = 3
     /// What Bound itself has to say and the other side hasn't taken. The core's longest message is 8 MiB. What
     /// others send isn't kept here.
     static let mostUnsent = 9 << 20
@@ -41,7 +42,7 @@ final class StreamConnections {
     /// Uses this from now on. Returns `false` and closes it if there are too many.
     @discardableResult
     func start(_ pipe: PiecePipe, as number: UInt64? = nil) -> Bool {
-        guard open.count < Self.most else {
+        guard open.values.count(where: { $0.pipe.begins == pipe.begins }) < Self.most else {
             pipe.close()
             return false
         }

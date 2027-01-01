@@ -338,10 +338,15 @@ impl Pairing {
         self.lock().session.may_be_other(service_name)
     }
 
-    /// The 16 bytes of the UUID of the Bluetooth service to advertise while showing a code, and to
-    /// look for otherwise.
+    /// The 16 bytes of the UUID of the Bluetooth service that both devices advertise or look for.
     pub fn bluetooth_service(&self) -> Vec<u8> {
         self.lock().session.bluetooth_service().into()
+    }
+
+    /// Whether the other device is connected now and has proved itself. Until then, a device that scanned or typed a
+    /// code should let the other find it too.
+    pub fn is_connected(&self) -> bool {
+        self.lock().session.is_connected()
     }
 
     /// The addresses in the scanned code that are on one of these networks. Connect to no others.

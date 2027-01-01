@@ -239,7 +239,9 @@ final class PairingModel {
             log.debug("Connected", .number(Int(connection)))
             run(StreamConnections.isOne(connection) ? pairing.openedOverBluetooth(connection: connection) : pairing.opened(connection: connection), of: pairing)
         case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes), of: pairing)
-        case .connection(.closed(let connection)): pairing.closed(connection: connection)
+        case .connection(.closed(let connection)):
+            pairing.closed(connection: connection)
+            link?.isConnected(pairing.isConnected())
         // `checkReach` sees to this.
         case .connection(.notAllowed): break
         }
@@ -247,6 +249,7 @@ final class PairingModel {
 
     private func run(_ steps: [PairingStep], of pairing: Pairing) {
         guard self.pairing === pairing else { return }
+        link?.isConnected(pairing.isConnected())
         for step in steps {
             switch step {
             case .send(let connection, let bytes): link?.send(bytes, on: connection)

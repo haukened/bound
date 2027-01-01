@@ -6,7 +6,7 @@ mod common;
 use bound_client::*;
 use bound_domain::*;
 use bound_wire::{read_device_code, write_frame};
-use common::{at, device, hex, name, public, rng, sign};
+use common::{Dice, at, device, hex, name, public, rng, sign};
 
 const PHONE: usize = 0;
 const MAC: usize = 1;
@@ -34,11 +34,13 @@ struct World {
     open: Vec<ConnectionId>,
     connections: ConnectionId,
     now: u64,
+    /// How many answers to a typed code were checked.
+    checks: usize,
 }
 
 impl World {
     fn new(phone: PairingSession, mac: PairingSession) -> Self {
-        Self { devices: [phone, mac], seen: Default::default(), logs: [None, None], wire: vec![], open: vec![], connections: 0, now: 1 }
+        Self { devices: [phone, mac], seen: Default::default(), logs: [None, None], wire: vec![], open: vec![], connections: 0, now: 1, checks: 0 }
     }
     /// The Mac shows a QR code and the phone scans it.
     fn scan() -> Self {
@@ -56,8 +58,9 @@ impl World {
         self.connections += 1;
         let id = self.connections;
         self.open.push(id);
+        let carrier = if id % 2 == 0 { Carrier::Bluetooth } else { Carrier::Network };
         for side in [PHONE, MAC] {
-            let steps = self.devices[side].opened(id, Carrier::Network, at(1));
+            let steps = self.devices[side].opened(id, carrier, at(self.now));
             self.carry_out(side, steps);
         }
         id
@@ -84,6 +87,7 @@ impl World {
                     self.carry_out(side, more);
                 }
                 Step::CheckAnswer => {
+                    self.checks += 1;
                     let more = self.devices[side].check_answer();
                     self.carry_out(side, more);
                 }
@@ -97,10 +101,10 @@ impl World {
     }
     /// Moves the next bytes, in pieces of this size. An empty message closes the connection.
     fn deliver_one(&mut self, size: usize) -> bool {
-        if self.wire.is_empty() {
-            return false;
-        }
-        let (from, id, bytes) = self.wire.remove(0);
+        !self.wire.is_empty() && self.deliver(0, size)
+    }
+    fn deliver(&mut self, number: usize, size: usize) -> bool {
+        let (from, id, bytes) = self.wire.remove(number);
         if bytes.is_empty() {
             self.drop_connection(id);
         } else if self.open.contains(&id) {
@@ -115,6 +119,22 @@ impl World {
         self.open.retain(|other| *other != id);
         self.wire.retain(|(_, other, _)| *other != id);
         self.devices.iter_mut().for_each(|device| device.closed(id));
+    }
+    /// The device that scanned or typed the code.
+    fn entering(&self) -> usize {
+        self.devices.iter().position(|device| device.service_name().is_none()).unwrap()
+    }
+    fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            self.now += 1;
+            for side in [PHONE, MAC] {
+                let steps = self.devices[side].tick(at(self.now));
+                self.carry_out(side, steps);
+            }
+        }
+    }
+    fn has_finished(&self) -> bool {
+        self.seen.iter().all(|seen| seen.last().is_some_and(|last| last == "finished"))
     }
     fn run(&mut self) {
         for _ in 0..1000 {
@@ -369,6 +389,164 @@ fn wifi_and_bluetooth_can_connect_at_once() {
             world.assert_added();
         }
     }
+}
+
+/// Strangers connect to the device that scanned or typed the code, before the right one does. Some say nothing, one says
+/// a little at a time, and some write junk.
+#[test]
+fn strangers_can_connect_to_the_device_that_entered_the_code() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        for (carrier, patience) in [(Carrier::Network, 5), (Carrier::Bluetooth, 10)] {
+            let mut world = make();
+            let entering = world.entering();
+            let is_scanned = entering == PHONE;
+            let me = &mut world.devices[entering];
+            for id in 100..103 {
+                // After typing, it says nothing that gives the digits away.
+                assert!(matches!((is_scanned, &me.opened(id, carrier, at(1))[..]), (true, [Step::Send(..)]) | (false, [])));
+            }
+            for (number, junk) in [
+                write_frame(16, &[1; 100]),
+                write_frame(18, &[4; 65]),
+                write_frame(19, &[4; 97]),
+                write_frame(20, &[0; 32]),
+                write_frame(21, &[0; 40]),
+                write_frame(22, &[]),
+                write_frame(99, &[]),
+                // Longer than anybody may say before the proof.
+                vec![21, 0, 0, 16, 1],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = 200 + number as u64;
+                me.opened(id, carrier, at(1));
+                assert_eq!(me.received(id, &junk, &mut rng(), at(1)), [Step::Close(id)], "{number}");
+            }
+            assert!(!me.is_connected());
+            // The right device doesn't have to wait.
+            world.now = 2;
+            world.connect();
+            world.run();
+            world.assert_added();
+            assert!(world.checks <= 1);
+
+            // Without it, they're gone after a while.
+            let mut world = make();
+            let me = &mut world.devices[entering];
+            for id in 100..103 {
+                me.opened(id, carrier, at(1));
+            }
+            for (second, byte) in (2..).zip([21, 0, 0, 15]) {
+                assert_eq!(me.received(102, &[byte], &mut rng(), at(second)), []);
+            }
+            assert_eq!(me.tick(at(patience)), []);
+            assert_eq!(me.tick(at(patience + 1)), [100, 101, 102].map(Step::Close));
+            world.connect();
+            world.run();
+            world.assert_added();
+        }
+    }
+}
+
+/// Two devices that find each other open connections from both sides, which carry things at any speed, break, and are
+/// opened again, in 300 random orders. One is left, and a typed code is checked once.
+#[test]
+fn connections_from_both_sides_settle_on_one() {
+    let mut dice = Dice(0xb07);
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        for order in 0..300 {
+            let mut world = make();
+            let mut breaks = dice.roll(4);
+            world.connect();
+            for event in 0.. {
+                if world.has_finished() {
+                    break;
+                }
+                assert!(event < 2_000, "{order}: {:?}", world.seen);
+                match dice.roll(20) {
+                    0 if world.open.len() < 3 => _ = world.connect(),
+                    1 if breaks > 0 && !world.open.is_empty() => {
+                        breaks -= 1;
+                        let id = world.open[dice.roll(world.open.len() as u64) as usize];
+                        world.drop_connection(id);
+                    }
+                    2 if event % 7 == 0 => world.wait(1),
+                    _ if !world.wire.is_empty() => {
+                        // Any connection, but in order on each.
+                        let (from, id, _) = world.wire[dice.roll(world.wire.len() as u64) as usize];
+                        let first = world.wire.iter().position(|(side, on, _)| (*side, *on) == (from, id)).unwrap();
+                        world.deliver(first, usize::MAX);
+                    }
+                    _ if world.open.is_empty() => _ = world.connect(),
+                    _ => world.wait(1),
+                }
+            }
+            world.assert_added();
+            assert!(world.checks <= 1);
+        }
+    }
+}
+
+/// On both devices, also next to a connection that has proved itself.
+#[test]
+fn nobody_can_say_much_before_the_proof() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        for side in [PHONE, MAC] {
+            for carrier in [Carrier::Network, Carrier::Bluetooth] {
+                let mut world = make();
+                // One is there first. The devices then find each other, and the right connection is in use.
+                world.devices[side].opened(100, carrier, at(1));
+                let right = world.connect();
+                while !world.devices[side].is_connected() {
+                    assert!(world.deliver_one(usize::MAX));
+                }
+                // Both begin a message of 4,097 bytes, which is one too many.
+                let begins = [21, 0, 0, 16, 1];
+                // After typing, all others are closed at once.
+                let closed = if side == world.entering() && side == MAC { vec![] } else { vec![Step::Close(100)] };
+                let me = &mut world.devices[side];
+                assert_eq!(me.received(100, &begins, &mut rng(), at(1)), closed);
+                assert_eq!(me.received(right, &begins, &mut rng(), at(1)), []);
+                assert!(me.is_connected());
+            }
+        }
+    }
+}
+
+#[test]
+fn it_says_whether_the_other_device_is_there() {
+    for make in [World::scan, || World::digits(Clone::clone)] {
+        let mut world = make();
+        let entering = world.entering();
+        let id = world.connect();
+        assert!(!world.devices[entering].is_connected());
+        while world.seen[entering].is_empty() {
+            assert!(world.deliver_one(usize::MAX));
+        }
+        assert!(world.devices[entering].is_connected());
+        world.drop_connection(id);
+        assert!(!world.devices[entering].is_connected());
+    }
+}
+
+/// Every connection to a device with another code ends with that one guess.
+#[test]
+fn wrong_digits_are_one_guess_on_any_connections() {
+    let mut world = World::digits(|code| {
+        let mut digits = *code.digits();
+        digits[7] = if digits[7] == b'0' { b'1' } else { b'0' };
+        TypedCode::parse(core::str::from_utf8(&digits).unwrap()).unwrap()
+    });
+    for _ in 0..3 {
+        world.connect();
+    }
+    world.run();
+    assert_eq!((world.checks, &world.seen), (1, &[vec!["WrongCode".to_string()], vec!["WrongCode".to_string()]]));
+    world.connect();
+    world.run();
+    assert_eq!(world.checks, 1);
+    world.assert_nothing_added();
 }
 
 #[test]
