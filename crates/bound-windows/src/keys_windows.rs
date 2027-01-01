@@ -1,6 +1,7 @@
 //! Keys that Windows holds. The post-quantum ones are isolated from Windows itself where the PC can do that.
 //! The P-256 one can't be, because an isolated key doesn't give the shared secret that Bound needs. Whoever
 //! opens something needs both, so taking that one alone is of no use.
+#![allow(unsafe_code)]
 use std::{
     path::Path,
     ptr::{null, null_mut},

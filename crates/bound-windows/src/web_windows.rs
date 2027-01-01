@@ -25,6 +25,14 @@ fn check(result: BOOL) -> io::Result<()> {
     if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
+/// What [`told`] has to hear.
+const EVENTS: u32 = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+    | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
+    | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
+    | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+
 struct Handle(*mut c_void);
 
 // SAFETY: WinHTTP's handles can be used from any thread, also from several at a time.
@@ -88,9 +96,8 @@ impl Carrier {
         }
 
         let shared = Arc::new(Shared { told: Mutex::default(), changed: Condvar::new(), body, piece: UnsafeCell::default() });
-        let events = WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES;
         // SAFETY: `told` is there for as long as the program. Without a context it does nothing.
-        let before = unsafe { WinHttpSetStatusCallback(request.0, Some(told), events, 0) };
+        let before = unsafe { WinHttpSetStatusCallback(request.0, Some(told), EVENTS, 0) };
         if before.is_some_and(|before| before as usize == usize::MAX) {
             return Err(io::Error::last_os_error());
         }

@@ -62,3 +62,21 @@ jobs:
           cargo build --locked --release -p bound-windows
           ls -l target/release/bound-engine.exe target/release/bound_windows.dll
           grep -c BOUND_TEST_RELAY target/release/bound-engine.exe target/release/bound_windows.dll || true
+      - run: |
+          cat >> crates/bound-windows/src/lib.rs <<'END'
+          #[allow(missing_docs, clippy::unwrap_used)]
+          pub fn try_web(r: bound_ffi::RelayRequest, u: bound_ffi::RelayUpload) {
+              let (w, c) = (web::Web::new().unwrap(), web::Cancel::default());
+              let d = c.clone();
+              std::thread::spawn(move || d.cancel());
+              println!("{:?}", w.receive(&r, r.number.into(), &c, |b| println!("{}", b.len())));
+              println!("{:?} {:?}", w.send(r, &c), w.upload(&u, &c, |b| println!("{b}")));
+          }
+          END
+          cat >> crates/bound-windows/src/main.rs <<'END'
+          #[used]
+          static KEEP: fn(bound_ffi::RelayRequest, bound_ffi::RelayUpload) = bound_windows::try_web;
+          END
+          cargo build --locked --release -p bound-windows
+          ls -l target/release/bound-engine.exe target/release/bound_windows.dll
+          grep -c BOUND_TEST_RELAY target/release/bound-engine.exe || true
