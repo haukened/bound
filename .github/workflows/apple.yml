@@ -4,6 +4,7 @@ name: Apple
 on:
   pull_request:
     paths:
+      - .cargo/**
       - apps/apple/**
       - crates/**
       - test-vectors/**
