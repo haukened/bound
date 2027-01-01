@@ -196,7 +196,7 @@ class Picker {
                 val (name, size) = about(source.uri)
                 val file = File(to, named(name, kind))
                 val hasPicture = kind?.startsWith("image/") == true || kind?.startsWith("video/") == true
-                Found(Picked(file.path, if (hasPicture) thumbnail(source.uri) else null), listOf(Part(source.uri, file, size)))
+                Found(Picked(file.path, if (hasPicture) thumbnail(source.uri) else null), listOf(Part(source.uri, file, if (size > 0) size else measure(source.uri))))
             }
             is Folder -> {
                 val id = DocumentsContract.getTreeDocumentId(source.uri)
@@ -246,6 +246,14 @@ class Picker {
         return resolver.query(uri, null, null, null, null)?.use {
             if (it.moveToFirst()) it.at(OpenableColumns.DISPLAY_NAME, it::getString) to (it.at(OpenableColumns.SIZE, it::getLong) ?: 0L) else null
         } ?: (null to 0L)
+    }
+
+    /** The photo library says 0 for what it hasn't looked at yet. */
+    private fun measure(uri: Uri): Long = try {
+        resolver.openFileDescriptor(uri, "r")?.use { it.statSize.coerceAtLeast(0) } ?: 0
+    } catch (error: IOException) {
+        // Copying will say so too.
+        0
     }
 
     /** The name comes from another app, so it must not lead to another folder. */
