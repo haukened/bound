@@ -334,6 +334,18 @@ try {
     if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
     if ($Installed -and $parts -notmatch 'turned on Enabled, turned off Disabled') { throw "Windows doesn't start Bound." }
     if ($parts -notmatch 'picture: \d+ bytes' -or $parts -match ': failed') { throw 'One of the parts failed.' }
+    # Where Windows' own programs have administrator rights, they don't look at what's only registered for the user.
+    # A Bound that isn't installed is, so this does it for everyone there.
+    $isElevated = [Look]::IsElevated((Get-Process explorer | Select-Object -First 1).Handle)
+    Write-Host "Explorer has administrator rights: $isElevated."
+    if ($isElevated -and -not $Installed) {
+        foreach ($one in Get-ChildItem 'HKCU:\Software\Classes\CLSID') {
+            $starts = Get-ItemPropertyValue "$($one.PSPath)\LocalServer32" '(default)' -ErrorAction Ignore
+            if ($starts -notlike "*$App*") { continue }
+            Write-Host "  $($one.PSChildName): $starts"
+            $null = New-Item -Force "HKLM:\Software\Classes\CLSID\$($one.PSChildName)\LocalServer32" -Value $starts
+        }
+    }
     Press-Notice
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
