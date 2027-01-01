@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.UI.ViewManagement;
+using WinRT;
 
 namespace Bound;
 
@@ -15,7 +16,11 @@ internal static class Part
     /// <summary>Whether text is so large that things go below each other instead of side by side.</summary>
     public static bool HasLargeText => Windows.TextScaleFactor >= 1.5;
 
+    [DynamicWindowsRuntimeCast(typeof(Style))]
     public static Style Style(string name) => (Style)Application.Current.Resources[name];
+
+    [DynamicWindowsRuntimeCast(typeof(DataTemplate))]
+    public static DataTemplate Template(string name) => (DataTemplate)Application.Current.Resources[name];
 
     public static TextBlock Text(string text, string style = "Text") => new() { Text = text, Style = Style(style) };
 
@@ -85,7 +90,10 @@ internal sealed class Row
     private readonly TextBlock title, detail = Part.Text("", "Secondary"), value;
     private readonly Button? button;
 
-    public FrameworkElement Root { get; }
+    /// <summary>What's in the row, and the row itself unless it's a button.</summary>
+    public Grid Line { get; } = new() { ColumnSpacing = 16 };
+
+    public FrameworkElement Root => button ?? (FrameworkElement)Line;
 
     /// <param name="pressed">Makes the whole row a button.</param>
     /// <param name="end">Goes at the end of the line.</param>
@@ -96,12 +104,11 @@ internal sealed class Row
         value = Part.Text("", valueStyle);
         var texts = Part.Stack(2, this.title, detail);
         texts.VerticalAlignment = VerticalAlignment.Center;
-        var line = new Grid { ColumnSpacing = 16 };
         void Add(FrameworkElement part, GridLength width)
         {
-            line.ColumnDefinitions.Add(new() { Width = width });
-            Grid.SetColumn(part, line.ColumnDefinitions.Count - 1);
-            line.Children.Add(part);
+            Line.ColumnDefinitions.Add(new() { Width = width });
+            Grid.SetColumn(part, Line.ColumnDefinitions.Count - 1);
+            Line.Children.Add(part);
         }
         if (glyph is not null) Add(Part.Icon(glyph), GridLength.Auto);
         Add(texts, new(1, GridUnitType.Star));
@@ -110,21 +117,22 @@ internal sealed class Row
         if (end is not null) Add(end, GridLength.Auto);
         if (pressed is null)
         {
-            line.Padding = new(16, 8, 16, 8);
-            line.MinHeight = 40;
-            Root = line;
+            Line.Padding = new(16, 8, 16, 8);
+            Line.MinHeight = 40;
         }
         else
         {
             button = Part.Button("", pressed, "RowButton");
-            button.Content = line;
-            Root = button;
+            button.Content = Line;
         }
         Show();
     }
 
     /// <summary>A row that opens something.</summary>
     public static Row Opening(string title, Action pressed, string? glyph = null) => new(title, glyph, pressed, Part.Icon(Glyph.Go, "SmallIcon"));
+
+    /// <summary>Has the row open this menu.</summary>
+    public MenuFlyout Menu { set => button!.Flyout = value; }
 
     public void Show(string? detail = null, string? value = null)
     {

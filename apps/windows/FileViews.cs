@@ -23,7 +23,7 @@ internal sealed class HomeView : View
         pausedCard = Part.Card(paused.Root);
         waitingGroup = Part.Group("Waiting", Part.Card(waiting.Root));
         devicesGroup = Part.Stack(8, devicesTitle, Part.Card(devices.Root));
-        clear = new() { Style = Part.Style("IconButton"), ContentTemplate = (DataTemplate)Application.Current.Resources["Sweep"], HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, -8, 0, -8) };
+        clear = new() { Style = Part.Style("IconButton"), ContentTemplate = Part.Template("Sweep"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, -8, 0, -8) };
         clear.Click += (_, _) => window.Do(new Act.Clear());
         clear.SpokenName = "Clear";
         ToolTipService.SetToolTip(clear, "Clear");
@@ -104,6 +104,7 @@ internal sealed class FileRow
     private readonly TextBlock name = Part.Text("", "Strong"), status = Part.Text("", "Secondary"), other = Part.Text("", "Secondary");
     private readonly Progress progress = new();
     private readonly FrameworkElement root;
+    private readonly Button? button;
     private ShownFile file;
 
     private enum Kind { Plain, Asks, NeedsFolder, Opens, InFolder }
@@ -146,7 +147,7 @@ internal sealed class FileRow
         var kind = KindOf(file);
         if (kind is Kind.Opens or Kind.InFolder)
         {
-            var button = Part.Button("", kind == Kind.Opens ? () => window.Go(new Place.File(MainWindow.IdOf(this.file), true)) : () => Folder.Show(this.file.Place!), "RowButton");
+            button = Part.Button("", kind == Kind.Opens ? () => window.Go(new Place.File(MainWindow.IdOf(this.file), true)) : () => Folder.Show(this.file.Place!), "RowButton");
             button.Content = line;
             if (kind == Kind.InFolder) ToolTipService.SetToolTip(button, "Show in folder");
             root = button;
@@ -185,7 +186,7 @@ internal sealed class FileRow
         status.Show(file.IsSending || file.Detail is null ? file.Status : $"{file.Status}\n{file.Detail}");
         other.Show(file.Other);
         progress.Show(file.Moved?.Part, file.Status);
-        if (root is Button) root.SpokenName = $"{file.Name}, {file.Status}, {file.Other}";
+        if (button is not null) button.SpokenName = $"{file.Name}, {file.Status}, {file.Other}";
     }
 }
 

@@ -3,6 +3,8 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>Bound</AssemblyName>
     <RootNamespace>Bound</RootNamespace>
+    <!-- The one that comes with .NET can't keep what casts need when C# is compiled ahead. -->
+    <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
@@ -28,6 +30,9 @@
     <PublishTrimmed>true</PublishTrimmed>
     <!-- C# is compiled ahead, and Rust is part of the same program. -->
     <PublishAot>true</PublishAot>
+    <!-- A cast to one of Windows' classes fails then, unless its method says so. -->
+    <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);CsWinRT1034;CsWinRT1035</WarningsAsErrors>
     <OptimizationPreference>Size</OptimizationPreference>
     <SatelliteResourceLanguages>en-US</SatelliteResourceLanguages>
     <!-- The generated code calls the engine through pointers. -->

@@ -39,8 +39,8 @@ internal sealed class SendView : View
     {
         var row = new Row(receiver.Name, receiver.Kind switch { ReceiverKind.Any => Glyph.Devices, ReceiverKind.Person => Glyph.Person, _ => Glyph.Phone });
         // The choice around it has the space already.
-        ((Grid)row.Root).Padding = new(0);
-        ((Grid)row.Root).MinHeight = 24;
+        row.Line.Padding = new(0);
+        row.Line.MinHeight = 24;
         var choice = new RadioButton { GroupName = "receivers", Content = row.Root, Style = Part.Style("ChoiceRow"), IsChecked = IsChosen(receiver) };
         choice.Checked += (_, _) =>
         {

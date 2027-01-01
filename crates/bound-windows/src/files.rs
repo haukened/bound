@@ -172,7 +172,7 @@ impl Work {
         // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so it isn't
         // asked about more than once a minute.
         let now = now();
-        if now % 60 == 0 && self.files.all.iter().any(|file| !is_over(file) && file.expires_at + 5 * 60 < now) {
+        if now.is_multiple_of(60) && self.files.all.iter().any(|file| !is_over(file) && file.expires_at + 5 * 60 < now) {
             self.refresh_files();
         }
     }

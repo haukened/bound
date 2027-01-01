@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
 using uniffi.bound_windows;
 using Windows.Storage;
+using WinRT;
 using WinRT.Interop;
 using VirtualKey = Windows.System.VirtualKey;
 
@@ -93,6 +94,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens in the middle of the screen, and never larger than it. Windows counts the screen's own dots here.</summary>
+    [DynamicWindowsRuntimeCast(typeof(OverlappedPresenter))]
     private void Arrange()
     {
         var room = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
@@ -103,6 +105,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>The title bar has the color of the rest. In a contrast theme, Windows decides.</summary>
+    [DynamicWindowsRuntimeCast(typeof(SolidColorBrush))]
     private void ColorTitleBar()
     {
         var bar = AppWindow.TitleBar;

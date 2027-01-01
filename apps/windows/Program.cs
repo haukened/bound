@@ -33,6 +33,7 @@ internal static class Program
         });
     }
 
+    [WinRT.DynamicWindowsRuntimeCast(typeof(ShareTargetActivatedEventArgs))]
     private static async Task AskWindows()
     {
         var why = AppInstance.GetActivatedEventArgs();

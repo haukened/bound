@@ -24,6 +24,7 @@ internal sealed class MovingCode
     private readonly Image image = new() { Width = Size, Height = Size };
     private readonly Compositor compositor;
     private readonly ShapeVisual visual;
+    private readonly CompositionContainerShape all;
     private readonly CompositionPropertySet clock;
     private readonly CompositionColorBrush ink;
     private readonly Dictionary<(Change, int), CompositionEllipseGeometry> sizes = [];
@@ -43,6 +44,8 @@ internal sealed class MovingCode
         compositor = ElementCompositionPreview.GetElementVisual(image).Compositor;
         visual = compositor.CreateShapeVisual();
         visual.Size = new(Size);
+        all = compositor.CreateContainerShape();
+        visual.Shapes.Add(all);
         ink = compositor.CreateColorBrush(Ink);
         clock = compositor.CreatePropertySet();
         clock.InsertScalar("Time", 0);
@@ -70,7 +73,6 @@ internal sealed class MovingCode
         (this.text, dots) = (text, next);
         var count = (int)next.Count;
         if (old is null) Start(count);
-        var shapes = ((CompositionContainerShape)visual.Shapes[0]).Shapes;
         for (var at = 0; at < next.Dark.Length; at++)
         {
             bool isOn = next.Dark[at] != 0, wasOn = old is null ? isOn : old.Dark[at] != 0;
@@ -83,7 +85,7 @@ internal sealed class MovingCode
                 place.FillBrush = ink;
                 place.Offset = new(x + 0.5f, y + 0.5f);
                 places.Add(at, place);
-                shapes.Add(place);
+                all.Shapes.Add(place);
             }
             place.Geometry = size;
         }
@@ -95,11 +97,9 @@ internal sealed class MovingCode
     {
         sizes.Clear();
         places.Clear();
-        visual.Shapes.Clear();
+        all.Shapes.Clear();
         var unit = Size / (count + 2 * Quiet);
-        var all = compositor.CreateContainerShape();
         (all.Scale, all.Offset) = (new(unit), new(Quiet * unit));
-        visual.Shapes.Add(all);
         foreach (var corner in new Vector2[] { new(0, 0), new(count - 7, 0), new(0, count - 7) })
         {
             // Rounder outer corners stop some readers from finding the code.

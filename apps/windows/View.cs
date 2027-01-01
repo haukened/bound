@@ -10,6 +10,7 @@ namespace Bound;
 internal abstract class View
 {
     private readonly TextBlock title = Part.Text("", "ScreenTitle"), subtitle = Part.Text("", "Subtitle");
+    private readonly List<Button> all = [];
     private readonly StackPanel buttons = new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly ScrollViewer scroller;
     private readonly Grid footer;
@@ -23,7 +24,7 @@ internal abstract class View
     protected StackPanel Column { get; } = new() { Spacing = 24, MaxWidth = 560, Padding = new(32, 8, 32, 16) };
 
     /// <summary>What gets the keyboard first. Otherwise the main button does.</summary>
-    protected Control? First { get; init; }
+    protected TextBox? First { get; init; }
 
     /// <summary>What Escape does, unless it goes back.</summary>
     public Action? Cancel { get; protected set; }
@@ -74,6 +75,7 @@ internal abstract class View
         var button = Part.Button(title, pressed, style);
         if (style == "MainButton") main = button;
         buttons.Children.Insert(0, button);
+        all.Insert(0, button);
         return button;
     }
 
@@ -107,15 +109,15 @@ internal abstract class View
 
     public void TakeKeyboard()
     {
-        var last = buttons.Children.OfType<Button>().LastOrDefault(button => button.IsShown && button.IsEnabled);
-        (First ?? last)?.Focus(FocusState.Programmatic);
-        if (First is TextBox field) field.SelectAll();
+        var last = all.LastOrDefault(button => button.IsShown && button.IsEnabled);
+        ((Control?)First ?? last)?.Focus(FocusState.Programmatic);
+        First?.SelectAll();
     }
 
     /// <summary>Puts the buttons below each other if there's no room for a line.</summary>
     public void Arrange()
     {
-        var shown = buttons.Children.OfType<Button>().Where(button => button.IsShown).ToList();
+        var shown = all.Where(button => button.IsShown).ToList();
         foreach (var button in shown) button.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         var fits = shown.Sum(button => button.DesiredSize.Width + 8) - 8 <= footer.ActualWidth - 64;
         buttons.Orientation = fits ? Orientation.Horizontal : Orientation.Vertical;

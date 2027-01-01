@@ -79,7 +79,7 @@ internal sealed class FolderRow
         if (row is null || name != (title ?? own))
         {
             name = title ?? own;
-            if (row is not null) ((Panel)change.Parent).Children.Remove(change);
+            row?.Line.Children.Remove(change);
             row = new(name, title is null ? Glyph.Folder : null, end: change);
             root.Child = row.Root;
         }
@@ -113,7 +113,7 @@ internal sealed class ExpiryRow
                 menu.Items.Add(item);
             }
         };
-        ((Button)row.Root).Flyout = menu;
+        row.Menu = menu;
     }
 
     public void Show(uint hours)
