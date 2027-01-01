@@ -2,6 +2,8 @@
 [bindings.csharp.rename.bound_ffi]
 "People.people" = "all"
 
+# Nor the name of another case of the same enum.
 [bindings.csharp.rename.bound_windows]
 "Act.Days.days" = "count"
-"AddingStep.Digits.digits" = "code"
+"Act.Send.days" = "for_days"
+"AddingStep.Digits.digits" = "number"
