@@ -52,8 +52,7 @@ internal sealed class MovingCode
         clock.InsertScalar("Sweep", 1);
         if (moves) clock.StartAnimation("Time", Run(3.27f, 3.27f, AnimationIterationBehavior.Forever));
         ElementCompositionPreview.SetElementChildVisual(image, visual);
-        // Otherwise it would go on until .NET cleans up, which can take long while Bound has nothing to do. The thousands
-        // of dots take much memory.
+        // Otherwise it would go on moving until .NET cleans up, which can take long while Bound has nothing to do.
         image.Unloaded += (_, _) =>
         {
             ElementCompositionPreview.SetElementChildVisual(image, null);

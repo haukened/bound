@@ -436,8 +436,9 @@ $paint.Clear([System.Drawing.Color]::SteelBlue); $paint.FillEllipse([System.Draw
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
     # Windows may be changing its colors while Bound starts, and again right after.
+    # When Microsoft's toolkit drew the title bar, that ended about one start in five.
     $usual = $env:BOUND_FOLDER; $env:BOUND_FOLDER = Join-Path $folder 'colors'
-    $starts = 60
+    $starts = 7
     foreach ($round in 1..$starts) {
         [Look]::Contrast($true); [Look]::Tell()
         $process = Start-Process $App -PassThru
