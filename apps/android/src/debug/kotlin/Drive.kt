@@ -67,6 +67,7 @@ class Drive : Instrumentation() {
             }))
             "photo" -> done(makePhoto(asked.getString("text")))
             "saves" -> JSONObject().put("text", saves())
+            "secret" -> JSONObject().put("done", true).also { Bound.isSecret = asked.getString("text") == "on" }
             "pretend" -> done(Pretend.start(asked.getString("text")))
             else -> done(false)
         }

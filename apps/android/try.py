@@ -2,6 +2,7 @@
 """Uses the app on two phones as people with TalkBack would: it finds everything by what it says. Takes pictures.
 
     try.py FIRST SECOND PICTURES [part ...]     FIRST and SECOND as in `adb devices`
+    try.py looks FIRST SECOND PICTURES          pictures of every screen in every way that people can set up a phone
     try.py release PHONE                        starts the release build, as shrinking it can break what debug builds do
 
 Needs a debug build on both, or the release build on one, and a screen lock with the PIN 1234. It deletes the app's data
@@ -391,7 +392,7 @@ def add_relay(one, two):
     one.tap("Enter code")
     one.fill("Code from your relay", "Hello")
     one.tap("Continue")
-    one.wait("Code from your relay, Not a code from a relay")
+    one.wait("Not a code from a relay")
     one.shot("relay-code"), one.check("relay-code")
     if Camera.PORT:
         one.tap("Skip")
@@ -588,19 +589,84 @@ def settings(one, two):
     one.wait("Your name")
 
 
-PRETENDED = ["failed", "removed", "words", "code", "digits", "typing", "connecting", "ask-device", "ask-person", "approve", "ended", "warning", "added", "many", "problem",
-             "relay-wrong", "relay-state", "people-many", "person-news", "approve-people", "person-replaces", "conflict", "conflict-stuck", "forgotten", "deleting", "not-deleted", "lock-none", "lock-lost", "lock-others", "lock-key", "lock-over"]
+# Screens as src/debug/kotlin/Pretend.kt makes them.
+EARLY = ["setup", "name", "recover", "recover-address", "lost-devices", "failed", "removed"]
+PRETENDED = [
+    "home", "many", "history", "history-none", "you", "device", "settings", "own-name", "replace-key", "words", "check-words", "code", "digits", "typing", "scan", "connecting",
+    "ask-device", "ask-person", "approve", "ended", "warning", "added", "problem", "send", "send-waits", "file-asks", "file-moving", "file-waits", "file-failed",
+    "relay-code", "relay-wrong", "relay-use", "relay-added", "relay-state", "forgotten", "people", "people-none", "person-news", "person-devices", "rename",
+    "approve-people", "check-people", "person-replaces", "recovered", "conflict", "conflict-stuck", "settle", "delete", "deleting", "not-deleted",
+    "lock-none", "lock-lost", "lock-others", "lock-key", "lock-over"]
 
 
-def screens(one, two):
+def screens(phone, prefix, names):
     """Pictures of what's hard to bring about."""
-    for name in PRETENDED:
-        assert one.ask(do="pretend", text=name)["done"], name
-        time.sleep(0.5)
-        one.shot("screen-" + name), one.check(name)
+    for name in names:
+        assert phone.ask(do="pretend", text=name)["done"], name
+        time.sleep(0.6)
+        phone.shot(prefix + name), phone.check(prefix + name)
         if name == "problem":
-            one.tap("OK")
-    one.ask(do="pretend", text="")
+            phone.tap("OK")
+    phone.ask(do="pretend", text="")
+
+
+SECRET = ["words", "check-words", "replace-key", "recover", "settle"]
+
+
+def is_black(phone):
+    """Whether a picture of the screen shows nothing, apart from Android's own bars."""
+    taken = phone.adb("exec-out", "screencap")
+    width, height = struct.unpack("<II", taken[:8])
+    dots = taken[len(taken) - width * height * 4:]
+    middle = dots[width * 4 * (height // 10):width * 4 * (height * 9 // 10)]
+    return not any(middle[0::4]) and not any(middle[1::4]) and not any(middle[2::4])
+
+
+def secrets(phone):
+    """Nobody gets a picture of a screen with recovery words."""
+    phone.ask(do="secret", text="on")
+    for name in SECRET + ["home"]:
+        assert phone.ask(do="pretend", text=name)["done"], name
+        time.sleep(0.6)
+        assert is_black(phone) == (name != "home"), f"a picture of {name} is {'' if name == 'home' else 'not '}black"
+    phone.ask(do="secret", text="off")
+    phone.ask(do="pretend", text="")
+
+
+LOOKS = {
+    "light": ("", ""),
+    "dark": ("cmd uimode night yes", "cmd uimode night no"),
+    "large": ("settings put system font_scale 2.0", "settings put system font_scale 1.0"),
+    "contrast": ("settings put secure high_text_contrast_enabled 1", "settings put secure high_text_contrast_enabled 0"),
+    "wide": ("settings put system accelerometer_rotation 0; settings put system user_rotation 1", "settings put system user_rotation 0"),
+    "narrow": ("wm density 540", "wm density reset"),
+    "tablet": ("wm size 1600x2560; wm density 320", "wm size reset; wm density reset"),
+    "rtl": ("settings put global debug.force_rtl 1", "settings put global debug.force_rtl 0"),
+}
+
+
+def looks(one, two):
+    """Each phone takes the next way that nobody has yet."""
+    left = dict(LOOKS)
+
+    def run(phone):
+        while left:
+            name, (on, off) = left.popitem()
+            phone.shell(on)
+            try:
+                # Some of it only counts from the start.
+                phone.shell(f"am force-stop {APP}")
+                phone.driver.wait(20)
+                phone.start(clear=False)
+                phone.wait("Set up", 20)
+                time.sleep(1)
+                screens(phone, f"{name}-", EARLY + PRETENDED)
+                say(name)
+            finally:
+                phone.shell(off)
+    secrets(one)
+    say("secrets")
+    together(lambda: run(one), lambda: run(two))
 
 
 def touched(one, two):
@@ -717,72 +783,6 @@ def moving(one, two):
     one.shell("rm /sdcard/Documents/Large.bin")
 
 
-def share(phone, name):
-    """What another app does when somebody chooses Bound in its list for sharing."""
-    found = phone.shell(f"content query --uri content://media/external/file --projection _id --where \"_display_name='{name}'\"")
-    place = "content://media/external/file/" + re.findall(r"_id=(\d+)", found)[-1]
-    phone.shell(f"am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM {place} -d {place} --grant-read-uri-permission -n {APP}/us.hauken.bound.Window")
-
-
-def pick(phone, *names, isFolder=False):
-    """Opens these in Android's picker for files, one inside the other, from the top. The one for folders starts there."""
-    if not isFolder:
-        phone.tap("Show roots", wait=20)
-        phone.tap("sdk_gphone")
-    for name in names:
-        # Its title may say the same, above the list.
-        phone.touch(name, -1, wait=20)
-
-
-def photo(phone):
-    """Takes the newest in Android's picker for photos."""
-    phone.tap("Photo taken", wait=20)
-    phone.tap("Done")
-
-
-def permission(one, two):
-    """Without the local network, Bound says so."""
-    one.shell(f"pm revoke {APP} android.permission.ACCESS_LOCAL_NETWORK")
-    one.driver.wait(20)
-    one.start(clear=False)
-    one.wait("Allow", 20)
-    one.shot("network-asks")
-    one.tap(next(text for text in one.words() if re.match("Don.t allow", text)))
-    one.wait('"Nearby devices" is off')
-    one.shot("network-off"), one.check("network-off")
-    one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
-
-
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, copies, settings, permission, devices, people, recover, ending]
-NAMES = ["setup", "join", "relay", "touched", "files", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending"]
-
-
-def release(serial):
-    """The release build has nothing for tests, so Android's own tool looks at the screen."""
-    import xml.etree.ElementTree as Tree
-    app = "us.hauken.bound"
-    phone = Phone(serial, "release", 0, "/tmp")
-
-    def find(what, seconds=30):
-        end = time.time() + seconds
-        while time.time() < end:
-            text = phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
-            if "<" in text:
-                for one in Tree.fromstring(text[:text.rfind(">") + 1]).iter("node"):
-                    if what in (one.get("text"), one.get("content-desc")):
-                        return [int(number) for number in re.findall(r"\d+", one.get("bounds"))]
-        raise AssertionError(f"nothing says {what!r}: {text[-3000:]}\n{phone.log()[-3000:]}")
-
-    def tap(what):
-        left, top, right, bottom = find(what)
-        phone.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
-
-    def is_secret():
-        found = re.search(rf"Window #\d+ Window{{\S+ \S+ {app}/\S+}}:.*?(?=Window #|\Z)", phone.shell("dumpsys window windows"), re.S)
-        return "SECURE" in re.search(r"fl=.*", found[0])[0]
-
-    phone.shell(f"pm clear {app}; logcat -c; am start -W -n {app}/us.hauken.bound.Window")
-    tap("Set up")
 def copies(one, two):
     """Android only lends files, so Bound copies them. No copy stays, whatever becomes of the file."""
     def left(phone):
@@ -869,6 +869,88 @@ def copies(one, two):
     two.wait("Home", 20)
 
 
+def share(phone, name):
+    """What another app does when somebody chooses Bound in its list for sharing."""
+    found = phone.shell(f"content query --uri content://media/external/file --projection _id --where \"_display_name='{name}'\"")
+    place = "content://media/external/file/" + re.findall(r"_id=(\d+)", found)[-1]
+    phone.shell(f"am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM {place} -d {place} --grant-read-uri-permission -n {APP}/us.hauken.bound.Window")
+
+
+def pick(phone, *names, isFolder=False):
+    """Opens these in Android's picker for files, one inside the other, from the top. The one for folders starts there."""
+    if not isFolder:
+        phone.tap("Show roots", wait=20)
+        phone.tap("sdk_gphone")
+    for name in names:
+        # Its title may say the same, above the list.
+        phone.touch(name, -1, wait=20)
+
+
+def photo(phone):
+    """Takes the newest in Android's picker for photos."""
+    phone.tap("Photo taken", wait=20)
+    phone.tap("Done")
+
+
+def permission(one, two):
+    """Without the local network, Bound says so."""
+    one.shell(f"pm revoke {APP} android.permission.ACCESS_LOCAL_NETWORK")
+    one.driver.wait(20)
+    one.start(clear=False)
+    one.wait("Allow", 20)
+    one.shot("network-asks")
+    one.tap(next(text for text in one.words() if re.match("Don.t allow", text)))
+    one.wait('"Nearby devices" is off')
+    one.shot("network-off"), one.check("network-off")
+    one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
+
+
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, copies, settings, permission, devices, people, recover, ending]
+NAMES = ["setup", "join", "relay", "touched", "files", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending"]
+
+
+def release(serial):
+    """The release build has nothing for tests, so Android's own tool looks at the screen."""
+    import xml.etree.ElementTree as Tree
+    app = "us.hauken.bound"
+    phone = Phone(serial, "release", 0, "/tmp")
+
+    def find(what, seconds=30):
+        end = time.time() + seconds
+        while time.time() < end:
+            text = phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
+            if "<" in text:
+                for one in Tree.fromstring(text[:text.rfind(">") + 1]).iter("node"):
+                    if what in (one.get("text"), one.get("content-desc")):
+                        return [int(number) for number in re.findall(r"\d+", one.get("bounds"))]
+        raise AssertionError(f"nothing says {what!r}: {text[-3000:]}\n{phone.log()[-3000:]}")
+
+    def tap(what):
+        left, top, right, bottom = find(what)
+        phone.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+    def is_secret():
+        found = re.search(rf"Window #\d+ Window{{\S+ \S+ {app}/\S+}}:.*?(?=Window #|\Z)", phone.shell("dumpsys window windows"), re.S)
+        return "SECURE" in re.search(r"fl=.*", found[0])[0]
+
+    def is_hidden():
+        time.sleep(1)
+        return is_secret() and is_black(phone)
+
+    def told():
+        """What a service that fills in forms was told."""
+        return phone.shell("logcat -d -s Filler:I | grep Filler")
+
+    phone.shell(f"pm clear {app}; logcat -c; am start -W -n {app}/us.hauken.bound.Window")
+    phone.shell(f"settings put secure autofill_service {APP}/us.hauken.bound.Filler")
+    tap("Use recovery key")
+    find("Enter your 24 words")
+    phone.shell("input text abandon%sability%sable")
+    assert is_hidden(), "anybody can take pictures of the words that are typed"
+    assert "abandon" in phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(), "nothing was typed"
+    assert told() == "", told()
+    phone.shell("input keyevent BACK"), phone.shell("input keyevent BACK")
+    tap("Set up")
     find("Name this phone")
     assert not is_secret()
     tap("Continue")
@@ -877,17 +959,20 @@ def copies(one, two):
     for key in "1", "2", "3", "4", "Enter":
         tap(key)
     find("Recovery key")
-    assert is_secret(), "anybody can take pictures of the recovery words"
-    # One color compresses to next to nothing.
-    print(f"a picture of the recovery words has {len(phone.adb('exec-out', 'screencap', '-p'))} bytes")
+    assert is_hidden(), "anybody can take pictures of the recovery words"
     tap("Continue")
     find("Continue")
-    time.sleep(1)
-    assert is_secret(), "anybody can take pictures of the words that are asked"
+    assert is_hidden(), "anybody can take pictures of the words that are asked"
+    assert told() == "", told()
     typing = phone.shell("dumpsys input_method")
     kind, more = (int(re.search(rf"{name}=0x([0-9a-f]+)", typing)[1], 16) for name in ("inputType", "imeOptions"))
     assert kind & 0x80090 == 0x80090 and more & 0x1000000, f"the keyboard suggests or learns: {kind:x}, {more:x}"
     phone.shell(f"am force-stop {app}")
+    # Another app shows that the service would have been told.
+    phone.shell("am start -W -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact")
+    time.sleep(3)
+    print("another app's fields:", len(told().splitlines()))
+    phone.shell("settings delete secure autofill_service")
     assert "AndroidRuntime" not in phone.log(), phone.log()
     say("release build")
 
@@ -895,15 +980,18 @@ def copies(one, two):
 def main():
     if sys.argv[1] == "release":
         return release(sys.argv[2])
-    first, second, pictures, *wanted = sys.argv[1:]
+    hasLooks = sys.argv[1] == "looks"
+    first, second, pictures, *wanted = sys.argv[1 + hasLooks:]
     os.makedirs(pictures, exist_ok=True)
     one, two = Phone(first, "first", 7601, pictures), Phone(second, "second", 7602, pictures)
     wanted = wanted or NAMES
-    one.relay = Relay()
-    together(*(lambda phone=phone: phone.start("setup" in wanted) for phone in (one, two)))
+    one.relay = None if hasLooks else Relay()
+    together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in (one, two)))
     say("started")
     try:
-        for name, part in zip(NAMES, PARTS):
+        if hasLooks:
+            looks(one, two)
+        for name, part in [] if hasLooks else zip(NAMES, PARTS):
             if name in wanted:
                 part(one, two)
                 say(name)
@@ -923,7 +1011,8 @@ def main():
             phone.shell(f"am force-stop {APP}")
             phone.driver.terminate()
             phone.adb("forward", "--remove", f"tcp:{phone.port}")
-        one.relay.stop()
+        if one.relay:
+            one.relay.stop()
 
 
 if __name__ == "__main__":

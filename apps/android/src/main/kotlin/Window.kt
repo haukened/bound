@@ -251,7 +251,7 @@ class Window : Activity() {
             below = null
             made.root.reset()
             content.addView(made.root, FrameLayout.LayoutParams(FILL, FILL))
-            if (made.isSecret && !BuildConfig.DEBUG) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
+            if (made.isSecret && (!BuildConfig.DEBUG || Bound.isSecret)) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
             color(made.isLoud)
             closeKeyboard()
             made.root.post { if (page === made) made.takeKeyboard() }

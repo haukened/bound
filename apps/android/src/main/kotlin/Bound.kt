@@ -61,6 +61,8 @@ object Bound : Screen {
         private set
     /** Tests can show something else than how things are. */
     var pretends: ((Shown) -> Shown)? = null
+    /** Debug builds allow pictures of recovery words, unless a test wants to see that there are none. */
+    var isSecret = false
 
     fun start() = work.execute {
         if (engine != null) return@execute

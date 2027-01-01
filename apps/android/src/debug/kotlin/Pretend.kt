@@ -7,21 +7,29 @@ import us.hauken.bound.engine.AddingStep
 import us.hauken.bound.engine.Dated
 import us.hauken.bound.engine.Deletion
 import us.hauken.bound.engine.Entry
+import us.hauken.bound.engine.FoundDevice
 import us.hauken.bound.engine.Home
 import us.hauken.bound.engine.JustAdded
+import us.hauken.bound.engine.Menu
+import us.hauken.bound.engine.Moved
 import us.hauken.bound.engine.Problem
 import us.hauken.bound.engine.Purpose
+import us.hauken.bound.engine.Receiver
+import us.hauken.bound.engine.ReceiverKind
+import us.hauken.bound.engine.RecoveryStep
 import us.hauken.bound.engine.RelayLeft
 import us.hauken.bound.engine.RelayState
 import us.hauken.bound.engine.Shown
 import us.hauken.bound.engine.ShownConflict
 import us.hauken.bound.engine.ShownDevice
+import us.hauken.bound.engine.ShownFile
 import us.hauken.bound.engine.ShownListChange
 import us.hauken.bound.engine.ShownPeople
 import us.hauken.bound.engine.ShownPerson
 import us.hauken.bound.engine.ShownRelay
 import us.hauken.bound.engine.ShownVersion
 import us.hauken.bound.engine.Stage
+import us.hauken.bound.engine.ToSend
 
 /** Shows screens that are hard to bring about, for pictures of them. */
 object Pretend {
@@ -29,24 +37,40 @@ object Pretend {
 
     /** @param name of the screen, or empty for how things are. */
     fun start(name: String): Boolean {
-        val (place, change) = if (name == "") null to null else screens[name] ?: return false
         val window = window ?: return false
-        Bound.platform = locks[name]?.let { lock -> object : Platform by PlainPlatform { override val lock = lock } } ?: PlainPlatform
-        window.runOnUiThread {
-            window.path.clear()
-            if (name == "people-many") window.path.tab = Tab.PEOPLE
-            place?.let { window.path.places += it }
-            Bound.pretends = change
-            Bound.changed()
+        if (name == "") {
+            Bound.platform = PlainPlatform
+            show(window, null, null)
+            return true
         }
+        val (place, change) = screens[name] ?: early[name] ?: return false
+        Bound.platform = locks[name]?.let { lock -> object : Platform by PlainPlatform { override val lock = lock } } ?: PlainPlatform
+        val base = if (name in early) Shown::asNew else Shown::asReady
+        val wanted = { now: Shown -> change(base(now)) }
+        // A window forgets where it was once it's at another stage.
+        if (Bound.shown?.stage != Bound.shown?.let(wanted)?.stage) {
+            show(window, null, wanted)
+            Thread.sleep(300)
+        }
+        show(window, place, wanted, tabs[name] ?: Tab.HOME)
         return true
     }
+
+    private fun show(window: Window, place: Place?, change: ((Shown) -> Shown)?, tab: Tab = Tab.HOME) = window.runOnUiThread {
+        window.path.clear()
+        window.path.tab = tab
+        place?.let { window.path.places += it }
+        Bound.pretends = change
+        Bound.changed()
+    }
+
+    private val tabs = mapOf("people" to Tab.PEOPLE, "people-none" to Tab.PEOPLE, "history" to Tab.HISTORY, "history-none" to Tab.HISTORY, "you" to Tab.YOU)
 
     private val id = byteArrayOf(1)
 
     private val locks = mapOf("lock-none" to Lock.NONE, "lock-lost" to Lock.LOST, "lock-others" to Lock.LOST, "lock-key" to Lock.LOST, "lock-over" to Lock.LOST)
 
-    /** Changes what belongs to the owner, and nothing if there's no owner. */
+    /** Changes what belongs to the owner. */
     private fun with(change: (Home) -> Home): (Shown) -> Shown = { it.copy(home = it.home?.let(change)) }
 
     private fun relay(state: RelayState) = ShownRelay(
@@ -87,9 +111,7 @@ object Pretend {
         null to { it.copy(adding = Adding(purpose, entry, step)) }
 
     private val screens: Map<String, Pair<Place?, (Shown) -> Shown>> = mapOf(
-        "failed" to (null to { it.copy(stage = Stage.FAILED) }),
-        "loading" to (null to { it.copy(stage = Stage.LOADING) }),
-        "removed" to (null to { it.copy(stage = Stage.REMOVED) }),
+        "check-words" to (Place(Where.CHECK_WORDS) to { it.copy(words = List(23) { "abandon" } + "art") }),
         "words" to (null to { it.copy(words = List(23) { "abandon" } + "art") }),
         "code" to adding(Purpose.OWN_DEVICE, AddingStep.Code("bound:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0"), Entry.SHOW_CODE),
         "digits" to adding(Purpose.OWN_DEVICE, AddingStep.Digits("40718265"), Entry.SHOW_DIGITS),
@@ -104,7 +126,7 @@ object Pretend {
         "relay-wrong" to (null to { it.copy(addingRelay = AddingRelay(false, AddingRelayStep.Wrong("This code isn't for a relay"))) }),
         "relay-state" to (Place(Where.RELAY) to with { it.copy(relay = relay(RelayState.UNKNOWN)) }),
         "forgotten" to (null to with { it.copy(relay = relay(RelayState.UNKNOWN)) }),
-        "people-many" to (null to with { it.copy(people = people.copy(toApprove = "Keep these people?")) }),
+        "people" to (null to with { it.copy(people = people.copy(toApprove = "Keep these people?")) }),
         "person-news" to (Place(Where.PERSON, "02") to with { it.copy(people = people) }),
         "approve-people" to (Place(Where.APPROVE_PEOPLE) to with { it.copy(people = people.copy(toApprove = "Keep these people?")) }),
         "person-replaces" to (null to with { it.copy(people = people.copy(justAdded = JustAdded(byteArrayOf(1), "Anna", listOf(byteArrayOf(3))))) }),
@@ -118,8 +140,85 @@ object Pretend {
         "deleting" to (null to { it.copy(deletion = Deletion.Running) }),
         "not-deleted" to (null to { it.copy(deletion = Deletion.Stopped(listOf(RelayLeft("relay.example", "Offline")))) }),
         "problem" to (null to { it.copy(problem = Problem("Not sent, names too long", "Use shorter names or fewer folders inside each other.")) }),
+        "home" to (null to { it }),
+        "people-none" to (null to with { it.copy(people = people.copy(all = listOf())) }),
+        "history" to (null to { it }),
+        "history-none" to (null to with { it.copy(files = listOf()) }),
+        "you" to (null to with { it.copy(relay = relay(RelayState.ONLINE).copy(status = "Online")) }),
+        "device" to (Place(Where.DEVICE, "01") to { it }),
+        "settings" to (Place(Where.SETTINGS) to { it }),
+        "delete" to (Place(Where.DELETE_IDENTITY) to with { it.copy(relay = relay(RelayState.ONLINE)) }),
+        "replace-key" to (Place(Where.REPLACE_KEY) to { it }),
+        "settle" to (Place(Where.SETTLE) to with { it.copy(isInConflict = true, conflict = conflict(true)) }),
+        "own-name" to (Place(Where.OWN_NAME) to { it }),
+        "rename" to (Place(Where.RENAME_PERSON, "02") to { it }),
+        "person-devices" to (Place(Where.PERSON_DEVICES, "02") to { it }),
+        "check-people" to (null to with { it.copy(people = people.copy(needsCheck = true)) }),
+        "recovered" to (null to { it.copy(recovery = RecoveryStep.Recovered) }),
+        "scan" to adding(Purpose.PERSON, AddingStep.Scanning, Entry.SCAN),
+        "relay-code" to (null to { it.copy(addingRelay = AddingRelay(true, AddingRelayStep.Code("Not a code from a relay"))) }),
+        "relay-use" to (null to { it.copy(addingRelay = AddingRelay(true, AddingRelayStep.Asking("Use relay.example?", "It keeps files until your devices get them. It can't read them."))) }),
+        "relay-added" to (null to { it.copy(addingRelay = AddingRelay(true, AddingRelayStep.Added("relay.example", "If you lose all your devices, you need this address and your recovery key."))) }),
+        "file-asks" to (Place(Where.FILE, "01") to { it }),
+        "file-moving" to (Place(Where.FILE, "02", true) to { it }),
+        "file-waits" to (Place(Where.FILE, "03", true) to { it }),
+        "file-failed" to (Place(Where.FILE, "04", true) to { it }),
+        "send" to (null to { it.copy(toSend = toSend) }),
+        "send-waits" to (null to { it.copy(toSend = toSend.copy(waits = Problem("Not sent, waiting for Anna's devices", "Open Bound near each other, with its latest version on both. Leave this open until then."))) }),
         "many" to (null to { shown -> shown.copy(home = shown.home?.let { home ->
             home.copy(recoveryKeySaved = false, devices = home.devices + device("My Mac", true) + device("The old tablet in the kitchen that nobody has used for years", true).copy(id = byteArrayOf(2), inHardware = false))
         }) }),
     )
+
+    private val lost = { shown: Shown -> shown.copy(recovery = RecoveryStep.Found(listOf(FoundDevice(byteArrayOf(1), "My old phone"), FoundDevice(byteArrayOf(2), "The old tablet in the kitchen that nobody has used for years")))) }
+
+    /** Without an identity. */
+    private val early: Map<String, Pair<Place?, (Shown) -> Shown>> = mapOf(
+        "failed" to (null to { it.copy(stage = Stage.FAILED) }),
+        "loading" to (null to { it.copy(stage = Stage.LOADING) }),
+        "removed" to (null to { it.copy(stage = Stage.REMOVED) }),
+        "setup" to (null to { it }),
+        "name" to (Place(Where.NAME_THIS) to { it }),
+        "recover" to (Place(Where.RECOVER) to { it }),
+        "recover-address" to (Place(Where.FIND_DEVICES) to { it.copy(recovery = RecoveryStep.Asking("Not an address")) }),
+        "lost-devices" to (Place(Where.LOST_DEVICES) to lost),
+    )
+
+    private fun file(id: Int, isSending: Boolean, name: String, other: String, status: String) = ShownFile(
+        id = byteArrayOf(id.toByte()), isSending = isSending, name = name, other = other, way = (if (isSending) "To " else "From ") + other, status = status, detail = null,
+        size = "3.2 MB", moved = null, sent = 1_795_000_000u, thumbnail = null, place = null, isInPhotos = false, isFolder = false, hasFailed = false, asks = false,
+        canCancel = false, canRetry = false, canGoNow = false, sendAgainTo = null, needsFolder = false, isOver = true, isCleared = false, person = null,
+        hasPreview = false, preview = null,
+    )
+
+    private val files = listOf(
+        file(1, false, "A long name for a picture of everybody in the garden.jpg", "Anna", "Waiting").copy(asks = true, hasPreview = true, isOver = false, person = id),
+        file(2, true, "Video.mp4", "My Mac", "Sending").copy(moved = Moved(0.4, "1.2 MB of 3.2 MB"), canCancel = true, isOver = false),
+        file(3, true, "Backup.zip", "The old tablet in the kitchen", "Waiting for Wi-Fi").copy(canGoNow = true, canCancel = true, isOver = false),
+        file(4, true, "Report.pdf", "Anna", "Not sent, sending paused").copy(detail = "Open Anna in People.", hasFailed = true, canRetry = true, canCancel = true, isOver = false),
+        file(5, true, "Trip", "My Mac", "Delivered").copy(isFolder = true),
+    )
+
+    private fun receiver(id: Int, name: String, detail: String, kind: ReceiverKind) = Receiver(byteArrayOf(id.toByte()), name, detail, kind, null, null, null)
+
+    private val toSend = ToSend(
+        title = "3 files", detail = "12.4 MB", thumbnail = null, leftOut = null, hasFolder = false, receiver = byteArrayOf(1), onlyOwnDevices = null, waits = null,
+        receivers = listOf(
+            receiver(9, "Any of my devices", "Whichever you save it on", ReceiverKind.ANY),
+            receiver(1, "My Mac", "Nearby", ReceiverKind.DEVICE),
+            receiver(3, "Anna", "Nearby", ReceiverKind.PERSON),
+            receiver(4, "Christopher Montgomery-Featherstonehaugh", "", ReceiverKind.PERSON).copy(problem = "Sending paused, needs your approval"),
+        ),
+    )
+
+    internal val home = Home(
+        id = "1234 5678 9012", recoveryKeySaved = true, canChangeDevices = true, canSend = true, isInConflict = false, keyPlace = "",
+        devices = listOf(device("My phone").copy(id = byteArrayOf(7), isThisDevice = true), device("My Mac", true)),
+        files = files, menu = Menu(null, listOf()), people = people, conflict = null, relay = null,
+    )
 }
+
+private val Shown.asBare get() = copy(
+    problem = null, asksOwner = null, words = null, adding = null, toSend = null, addingRelay = null, recovery = null, deletion = null, isBusy = false)
+private fun Shown.asNew() = asBare.copy(stage = Stage.NEW, home = null)
+private fun Shown.asReady() = asBare.copy(stage = Stage.READY, home = Pretend.home)
