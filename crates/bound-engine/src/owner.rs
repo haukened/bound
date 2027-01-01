@@ -81,6 +81,7 @@ impl Work {
             work.forget_people()?;
             work.vault.clear()?;
             work.forget_saved_places()?;
+            work.forget_exceptions()?;
             work.is_outdated = true;
             Ok(())
         });

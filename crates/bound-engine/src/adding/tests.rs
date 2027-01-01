@@ -15,7 +15,7 @@ use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
     platform::{Phone, Platform},
-    shown::AddingRelayStep,
+    shown::{AddingRelayStep, Cellular, RelayState},
     tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -300,7 +300,7 @@ fn adds_nothing_if_the_key_was_not_open() {
 const A_RELAY: &str = "BOUND2R:DPG-$EMWEW9E0G7-:5: CNEC.%5$9FQ$DTVDB5ACY0CY0CY0CY0CY0CY0CY060";
 
 fn phone() -> Option<Phone> {
-    Some(Phone { scans: true })
+    Some(Phone { scans: true, is_metered: false })
 }
 
 fn step_of(shown: Shown) -> AddingStep {
@@ -310,7 +310,12 @@ fn step_of(shown: Shown) -> AddingStep {
 #[test]
 fn a_phone_scans_first_and_ignores_other_codes() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let (pc, phone) = (Pc::set_up("shows"), Pc::with("scans", phone()));
+    a_pc_and_a_phone("scans");
+}
+
+/// Adds them to each other.
+fn a_pc_and_a_phone(name: &str) -> (Pc, Pc) {
+    let (pc, phone) = (Pc::set_up(&format!("pc-{name}")), Pc::with(name, phone()));
     phone.engine.act(Act::Join { name: "scans".into() });
     wait(&[&phone], || phone.step() == Some(AddingStep::Scanning));
     for other in ["", "https://example.com", "WIFI:S:Home;;", A_RELAY] {
@@ -324,6 +329,71 @@ fn a_phone_scans_first_and_ignores_other_codes() {
     phone.engine.act(Act::TakeScanned { text: code });
     let has_both = |pc: &Pc| pc.step().is_none() && pc.home().is_some_and(|home| home.devices.len() == 2);
     wait(&[&pc, &phone], || has_both(&pc) && has_both(&phone));
+    (pc, phone)
+}
+
+/// What the owner reads about a file at a relay, and whether it can go now.
+type About = (String, bool);
+
+#[test]
+fn large_files_wait_for_wifi_on_a_phone() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pc, phone) = a_pc_and_a_phone("cellular");
+    let look = |pc: &Pc, act: fn(&mut Work) -> Done| -> [About; 3] {
+        let (tell, told) = channel();
+        let look = move |work: &mut Work| {
+            work.near.forget_all();
+            (work.relay.address, work.relay.state) = (Some("relay.example".into()), RelayState::Online);
+            let identity = work.vault.identity()?;
+            let other = identity.devices().into_iter().find(|device| !device.is_this_device).unwrap().id;
+            let file = |number, is_sending, size, status| TransferInfo {
+                id: vec![number; 16],
+                device: other.clone(),
+                size,
+                relay_copy: RelayCopy::Something,
+                ..crate::files::tests::file(is_sending, 2, None, status)
+            };
+            work.files.all = vec![
+                file(1, true, 200_000_001, TransferStatus::Waiting),
+                file(2, true, 200_000_000, TransferStatus::Waiting),
+                file(3, false, 300_000_000, TransferStatus::Accepted),
+            ];
+            act(work)?;
+            let shown = work.shown_files(&identity).into_iter().map(|file| (file.status, file.can_go_now)).collect::<Vec<_>>();
+            let _ = tell.send(shown.try_into().unwrap());
+            Ok(())
+        };
+        assert!(pc.engine.events.send(Event::Own(Own::Then(Box::new(look)))).is_ok());
+        told.recv().unwrap()
+    };
+    let waits = |can_go: bool| ("Waiting for Wi-Fi".to_owned(), can_go);
+    let (sending, receiving) = (("Sending".to_owned(), false), ("Receiving".to_owned(), false));
+    let all_go = [sending.clone(), sending.clone(), receiving.clone()];
+    assert_eq!(phone.now().choices.cellular, Some(Cellular::UpTo200MB));
+    assert_eq!(look(&phone, |_| Ok(())), all_go);
+    phone.engine.act(Act::Metered { on: true });
+    assert_eq!(look(&phone, |_| Ok(())), [waits(true), sending.clone(), waits(true)]);
+    assert_eq!(look(&phone, |work| work.go_now(&[1; 16])), [sending.clone(), sending.clone(), waits(true)]);
+    assert_eq!(look(&phone, |work| work.go_now(&[3; 16])), all_go);
+    // Off is off, also for those.
+    phone.engine.act(Act::UseCellular { most: Cellular::Off });
+    assert_eq!(look(&phone, |work| work.go_now(&[2; 16])), [waits(false), waits(false), waits(false)]);
+    phone.engine.act(Act::UseCellular { most: Cellular::UpTo50MB });
+    assert_eq!(look(&phone, |_| Ok(())), [sending.clone(), waits(true), receiving]);
+    for most in [Cellular::UpTo1GB, Cellular::AnySize] {
+        phone.engine.act(Act::UseCellular { most });
+        assert_eq!(look(&phone, |_| Ok(())), all_go);
+        assert_eq!(phone.now().choices.cellular, Some(most));
+    }
+    phone.engine.act(Act::UseCellular { most: Cellular::Off });
+    phone.engine.act(Act::Metered { on: false });
+    assert_eq!(look(&phone, |_| Ok(())), all_go);
+
+    // A PC has none of that.
+    pc.engine.act(Act::UseCellular { most: Cellular::Off });
+    pc.engine.act(Act::Metered { on: true });
+    assert_eq!(look(&pc, |work| work.go_now(&[1; 16])), all_go);
+    assert_eq!(pc.now().choices.cellular, None);
 }
 
 #[test]
@@ -364,7 +434,7 @@ fn a_scanned_code_for_something_else_ends_it() {
 #[test]
 fn a_phone_without_a_camera_types_and_a_pc_shows() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let pcs = [(None, Entry::ShowCode), (Some(Phone { scans: false }), Entry::Type)];
+    let pcs = [(None, Entry::ShowCode), (Some(Phone { scans: false, is_metered: false }), Entry::Type)];
     for (phone, entry) in pcs {
         let pc = Pc::with("first", phone).ready("first");
         pc.engine.act(Act::AddDevice);

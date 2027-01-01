@@ -83,6 +83,7 @@ impl Work {
     /// Begins to talk to a relay, and returns the number of the connection.
     pub fn open_link(&mut self, whose: Whose, connection: Arc<RelayConnection>) -> Done<u64> {
         let web = self.links.web()?;
+        self.limit_relays()?;
         self.links.last += 1;
         let link = self.links.last;
         self.links.all.insert(link, Link { whose, connection, web, requests: BTreeMap::new() });

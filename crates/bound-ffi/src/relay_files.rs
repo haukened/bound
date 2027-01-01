@@ -121,10 +121,10 @@ impl Files {
         self.transfers.store.lock().note_at_relay(Direction::Sending, id, at_relay).map_err(stored)
     }
 
-    /// Whether a file still waits, and isn't going directly to one of several devices.
+    /// Whether a file still waits to go to the relay. It doesn't while it goes directly to one of several devices.
     fn is_waiting(&self, transfer: &Transfer) -> bool {
         let is_given = || transfer.other.has_several() && self.transfers.given().is_given(transfer.id, Instant::now());
-        transfer.direction == Direction::Sending && transfer.state == TransferState::Waiting && !is_given()
+        transfer.direction == Direction::Sending && transfer.state == TransferState::Waiting && !is_given() && !self.transfers.is_held(transfer)
     }
 
     /// From when on the relay should have more of this file, as far as the owner's rules go. `is_ready` is
@@ -226,6 +226,7 @@ impl Running {
             self.files.uploading = None;
             // Its answer no longer counts, so what the relay lacks isn't known.
             self.files.missing.remove(&id);
+            self.files.asked_about.remove(&id);
             self.asked.remove(&number);
             steps.push(RelayStep::Stop { number });
         }

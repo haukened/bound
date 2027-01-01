@@ -115,6 +115,8 @@ enum Reach {
     Unknown,
     /// The clocks of this device and the person's relay differ.
     WrongTime,
+    /// It's too large for a network that costs something.
+    NeedsWifi,
 }
 
 impl Files {
@@ -249,6 +251,7 @@ impl Work {
             notifies: self.notifies(),
             is_logging: self.log.is_on(),
             log: self.log.file().map(|file| text(&file)),
+            cellular: self.cellular(),
         }
     }
 
@@ -668,7 +671,7 @@ impl Work {
     pub fn shown_files(&self, identity: &Identity) -> Vec<ShownFile> {
         let (near, devices) = (self.near.devices(), identity.devices());
         let cleared: BTreeSet<_> = self.vault.settings.get(CLEARED).unwrap_or_default().split(' ').collect();
-        let (near_people, rules) = (self.near.people(), self.own_rules());
+        let (near_people, rules, limit) = (self.near.people(), self.own_rules(), self.relay_limit());
         let show = |file: &TransferInfo| {
             let person = file.person.as_ref().map(|id| (self.people.find(id), near_people.contains(id)));
             let reach = match &person {
@@ -679,6 +682,8 @@ impl Work {
                 None => reach(file, &devices, &near, &self.relay),
             };
             let reach = if reach == Reach::Away && !self.files.has_network { Reach::NoNetwork } else { reach };
+            let is_held = reach == Reach::Relay && limit.as_ref().is_some_and(|limit| limit.holds(&file.id, file.size));
+            let reach = if is_held { Reach::NeedsWifi } else { reach };
             let elsewhere = file.elsewhere.as_ref().map(|elsewhere| name_of(identity, &elsewhere.device));
             let other = self.other_name(file, identity);
             let moved = self
@@ -710,6 +715,7 @@ impl Work {
                 can_cancel: file.is_sending && file.status == TransferStatus::Waiting,
                 can_retry: file.is_sending && file.status == (TransferStatus::Failed { problem: TransferProblem::NoSpace })
                     || waits_for_person(file) && reach == Reach::RelayFull,
+                can_go_now: is_held && self.can_go_now(file),
                 needs_folder: self.needs_folder(file),
                 is_over: is_over(file),
                 is_cleared: cleared.contains(key(file).as_str()),
@@ -772,7 +778,7 @@ impl Work {
             Reach::Away => Some(self.near_advice("")),
             Reach::TurnedOff => Some("Change it on another of your devices.".into()),
             Reach::Paused => Some(format!("Open {} in People.", person.name)),
-            Reach::Nearby | Reach::Removed | Reach::Relay | Reach::RelayOffline | Reach::RelayFull | Reach::Gone => None,
+            Reach::Nearby | Reach::Removed | Reach::Relay | Reach::RelayOffline | Reach::RelayFull | Reach::Gone | Reach::NeedsWifi => None,
         }
     }
 
@@ -800,6 +806,7 @@ impl Work {
         match (&file.status, reach) {
             _ if is_sent(file) => "Sent".into(),
             (TransferStatus::Waiting, Reach::Nearby | Reach::Relay) if file.is_sending => "Sending".into(),
+            (TransferStatus::Waiting, Reach::NeedsWifi) if file.is_sending => "Waiting for Wi-Fi".into(),
             (TransferStatus::Waiting, Reach::RelayOffline) if file.is_sending && file.person.is_some() => {
                 format!("Not sent, {name}'s relay is offline")
             }
@@ -826,6 +833,7 @@ impl Work {
             (TransferStatus::Accepted, Reach::Removed) => "Not received, no longer available".into(),
             (TransferStatus::Accepted, _) if is_over_at_relay => "Not received, no longer available".into(),
             (TransferStatus::Accepted, Reach::Nearby | Reach::Relay) => "Receiving".into(),
+            (TransferStatus::Accepted, Reach::NeedsWifi) => "Waiting for Wi-Fi".into(),
             (TransferStatus::Accepted, Reach::NoNetwork) => "Not received, no network".into(),
             (TransferStatus::Accepted, Reach::RelayOffline) => "Not received, relay offline".into(),
             (TransferStatus::Accepted, Reach::TurnedOff) => format!("Not received, turned off for {name}"),

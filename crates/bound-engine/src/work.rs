@@ -84,6 +84,8 @@ pub struct Work {
     pub their_relays: TheirRelays,
     /// Connections to relays.
     pub links: Links,
+    /// The device is on a network that costs something.
+    pub is_metered: bool,
     pub recovering: Recovering,
     pub around: Around,
     pub adding: Option<Visit>,
@@ -131,6 +133,7 @@ impl Work {
             relay: Relay::default(),
             their_relays: TheirRelays::default(),
             links: Links::new(platform.carrier.clone()),
+            is_metered: platform.phone.as_ref().is_some_and(|phone| phone.is_metered),
             recovering: Recovering::default(),
             around: Around::default(),
             adding: None,
@@ -438,6 +441,9 @@ impl Work {
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
             Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
+            Act::UseCellular { most } => self.attempt("Not changed", |work| work.use_cellular(most)),
+            Act::GoNow { file } => self.attempt("Not changed", |work| work.go_now(&file)),
+            Act::Metered { on } => self.note_metered(on),
             Act::Notify { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::notices::IS_QUIET, !on)),
             Act::See { sight } => {
                 let (before, now) = (self.notices.sight == Sight::Closed, sight == Sight::Closed);

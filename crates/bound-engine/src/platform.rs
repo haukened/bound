@@ -34,6 +34,8 @@ pub struct Platform {
 pub struct Phone {
     /// Whether it has a camera for codes. If so, that's the first way to enter one.
     pub scans: bool,
+    /// Whether it's on a cellular network now. Later, [`crate::Act::Metered`] says so.
+    pub is_metered: bool,
 }
 
 /// Gets ready to make requests.

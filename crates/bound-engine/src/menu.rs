@@ -49,6 +49,7 @@ mod tests {
             asks: files::asks(&info),
             can_cancel: false,
             can_retry: false,
+            can_go_now: false,
             send_again_to: None,
             needs_folder: false,
             is_over: false,

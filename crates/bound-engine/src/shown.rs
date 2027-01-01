@@ -430,6 +430,8 @@ pub struct ShownFile {
     pub can_cancel: bool,
     /// Whether `Act::Retry` can send it again.
     pub can_retry: bool,
+    /// Whether it waits for Wi-Fi, and `Act::GoNow` sends or gets it all the same: "Send now" or "Receive now".
+    pub can_go_now: bool,
     /// Who can get it again once it was picked again, if this one is of no use any more.
     pub send_again_to: Option<Vec<u8>>,
     /// Whether it waits for another folder to be chosen: `Act::UseFolder`.
@@ -635,6 +637,24 @@ pub struct Choices {
     pub is_logging: bool,
     /// That log's file, if there's one. It has no names, files or addresses.
     pub log: Option<String>,
+    /// How large files may be that go through a relay over a cellular network. Nothing on a PC, which has no such
+    /// choice.
+    pub cellular: Option<Cellular>,
+}
+
+/// How large a file may be to go to or come from a relay over a cellular network without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Cellular {
+    /// Every file waits for Wi-Fi.
+    Off,
+    /// Larger ones wait.
+    UpTo50MB,
+    /// The same. This is what it is until the owner chooses.
+    UpTo200MB,
+    /// The same.
+    UpTo1GB,
+    /// None waits.
+    AnySize,
 }
 
 /// Something that the system tells the owner while they don't look at Bound.
@@ -812,6 +832,22 @@ pub enum Act {
     ExpireAfter {
         /// How many.
         hours: u32,
+    },
+
+    /// How large files may be that go over a cellular network.
+    UseCellular {
+        /// The largest.
+        most: Cellular,
+    },
+    /// Send or get a file now that waits for Wi-Fi.
+    GoNow {
+        /// Which.
+        file: Vec<u8>,
+    },
+    /// The device went to a cellular network, or left it.
+    Metered {
+        /// Whether it's on one.
+        on: bool,
     },
 
     /// Have the system tell the owner about files, or not.

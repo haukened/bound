@@ -11,6 +11,7 @@ extern crate self as bound_engine;
 mod adding;
 mod bluetooth;
 mod carrier;
+mod cellular;
 mod code;
 mod conflict;
 mod deletion;
