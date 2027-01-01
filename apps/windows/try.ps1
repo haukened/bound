@@ -22,9 +22,9 @@ public static class Look {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr one, IntPtr two);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
-    [DllImport("user32.dll")] static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
     [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Id; public uint Kind; }
     [StructLayout(LayoutKind.Sequential)] struct Start { public int Size; IntPtr a, b, c; int d, e, f, g, h, i, j; int k; IntPtr l, m, n, o; }
     [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
@@ -68,7 +68,7 @@ public static class Look {
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr one, IntPtr two, uint how, uint wait, out IntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr menu, uint item, System.Text.StringBuilder text, int size, uint how);
     [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
@@ -177,13 +177,18 @@ function Press-Notice {
     foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
     Start-Sleep 3; Screen '9-notice'
     $all = [System.Windows.Automation.Condition]::TrueCondition
-    $list = $automation::RootElement.FindAll($scope::Children, $all) | Where-Object { $_.Current.Name -match 'otification' } | Select-Object -First 1
-    if (-not $list) { throw "Windows' list of notifications isn't there." }
+    # It's in front, but it isn't among the windows that programs find.
+    $list = $automation::FromHandle([Look]::GetForegroundWindow())
+    Write-Host "In front: $($list.Current.Name)"
     $area = (Find $list 'Photo.heic' 'Text' 5).Current.BoundingRectangle
     [Look]::Point([int]($area.X + 20), [int]($area.Y + $area.Height / 2)); Start-Sleep 1
     Write-Host "In the list of notifications:"
     foreach ($one in $list.FindAll($scope::Descendants, $all)) { if ($one.Current.Name) { Write-Host "  $($one.Current.ControlType.ProgrammaticName) $($one.Current.AutomationId) '$($one.Current.Name)'" } }
-    $more = $list.FindAll($scope::Descendants, $all) | Where-Object { $_.Current.Name -match '^(Expand|Show more|See more)|expand' -or $_.Current.AutomationId -match 'Expand' } | Select-Object -First 1
+    # What opens it up is just above its text.
+    $more = $list.FindAll($scope::Descendants, $all) | Where-Object {
+        $other = $_.Current.BoundingRectangle
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $other.Bottom -le $area.Top -and $other.Top -gt $area.Top - 90
+    } | Select-Object -Last 1
     if ($more) { $area = $more.Current.BoundingRectangle; [Look]::Point([int]($area.X + $area.Width / 2), [int]($area.Y + $area.Height / 2)); [Look]::Press(); Start-Sleep 1 }
     Screen '9-notice-open'
     $save = $list.FindFirst($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'))
@@ -195,41 +200,37 @@ function Press-Notice {
     if (-not $heard) { Screen 'problem'; throw "Bound didn't hear about the notification." }
     Write-Host "Bound heard from the notification. $heard"
 }
-# Holds a file with the mouse, and lets go of it in the middle of Bound's window. It's a program of its own, as it
-# needs the same rights as Bound.
+# Holds a file with the mouse, and lets go of it in the middle of Bound's window. What holds it is a program of its
+# own, as it needs the same rights as Bound. It notes how far it came.
 $dragging = @'
-param([string]$Path, [int]$X, [int]$Y, [string]$Picture)
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-$mouse = Add-Type -PassThru -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);'
+param([string]$Path)
+Add-Type -AssemblyName System.Windows.Forms
+function Note($what) { if ($what -ne $script:last) { $script:last = $what; Add-Content "$Path.log" $what } }
 $form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
-$form.add_MouseDown({ $script:taken = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($Path)), 'Copy') })
-$script:tick = 0; $script:taken = 'not held'
-$timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
-$timer.add_Tick({
-    $script:tick++
-    switch ($script:tick) {
-        2 { $null = $mouse::SetCursorPos(15, 40) }
-        3 { $mouse::mouse_event(2, 0, 0, 0, 0) }
-        { $_ -in 4..9 } { $null = $mouse::SetCursorPos($X, $Y - 40 + 4 * $script:tick); $mouse::mouse_event(1, 1, 0, 0, 0) }
-        10 {
-            $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $image = [System.Drawing.Bitmap]::new($all.Width, $all.Height)
-            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size); $image.Save($Picture)
-        }
-        11 { $mouse::mouse_event(4, 0, 0, 0, 0) }
-        15 { $timer.Stop(); $form.Close() }
-    }
+$form.add_Shown({ Note 'ready' })
+$form.add_GiveFeedback({ Note "over something that says: $($_.Effect)" })
+$form.add_MouseDown({
+    Note 'held'
+    Note "ended with: $($form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($Path)), 'Copy'))"
+    $form.Close()
 })
-$timer.Start(); $null = $form.ShowDialog()
-Set-Content "$Path.log" "Dropping: $script:taken"
+$null = $form.ShowDialog()
 '@
-function Drop-File($path, [bool]$plain) {
+function Drop-File($path) {
     $script = Join-Path $folder 'drag.ps1'; Set-Content $script $dragging
-    $area = $window.Current.BoundingRectangle
-    $words = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Path `"$path`" -X $([int]($area.X + $area.Width / 2)) -Y $([int]($area.Y + $area.Height / 2)) -Picture `"$(Join-Path $Pictures "files-3-drag-$(if ($plain) { 'plain' } else { 'elevated' }).png")`""
-    $shell = (Get-Process -Id $PID).Path
-    $drag = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$shell`" $words")) } else { Start-Process $shell $words -PassThru -WindowStyle Hidden }
-    if (-not $drag.WaitForExit(60000)) { Screen 'problem'; throw "It's still dragging." }
+    $drag = Get-Process -Id ([Look]::StartPlain("`"$((Get-Process -Id $PID).Path)`" -NoProfile -ExecutionPolicy Bypass -File `"$script`" -Path `"$path`""))
+    try {
+        for ($tries = 0; "$(Get-Content "$path.log" -ErrorAction Ignore)" -notmatch 'ready'; $tries++) { if ($tries -eq 150) { throw 'Nothing holds the file.' }; Start-Sleep -Milliseconds 200 }
+        $area = $window.Current.BoundingRectangle
+        $x = [int]($area.X + $area.Width / 2); $y = [int]($area.Y + $area.Height / 2)
+        $null = [Look]::SetCursorPos(15, 40); Start-Sleep -Milliseconds 300; [Look]::mouse_event(2, 0, 0, 0, 0)
+        foreach ($step in 1..8) { Start-Sleep -Milliseconds 200; $null = [Look]::SetCursorPos($x, $y - 40 + 5 * $step); [Look]::mouse_event(1, 1, 0, 0, 0) }
+        Start-Sleep -Milliseconds 500; Screen 'files-3-drag'
+    } finally { [Look]::mouse_event(4, 0, 0, 0, 0) }
+    if (-not $drag.WaitForExit(15000)) {
+        Write-Host "Bound answers: $((Get-Process -Id $process.Id).Responding)."
+        Screen 'files-3-stuck'; Stop-Process $drag; throw "It's still dragging."
+    }
 }
 function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
@@ -338,13 +339,14 @@ try {
     $parts = Get-Content $env:BOUND_TRY -Raw
     if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
     if ($Installed -and $parts -notmatch 'turned on Enabled, turned off Disabled') { throw "Windows doesn't start Bound." }
+    if ($parts -notmatch 'picture: \d+ bytes' -or $parts -match ': failed') { throw 'One of the parts failed.' }
     Press-Notice
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
     $null = Find $window 'Started plain.txt'
     if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
     $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
-    Drop-File $file $true
+    Drop-File $file
     $null = Find $window 'Dropped.txt'; Picture '9-dropped'
     Quit
 } finally {
