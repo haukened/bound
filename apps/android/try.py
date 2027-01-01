@@ -125,6 +125,12 @@ class Phone:
                 raise Wrong(self, f"still says {what!r}")
             time.sleep(0.1)
 
+    def is_dark(self):
+        """Whether the left edge of the screen, where there's only background, is dark."""
+        taken = self.adb("exec-out", "screencap")
+        wide, high = struct.unpack("<2I", taken[:8])
+        return max(taken[len(taken) - wide * (high - high // 2) * 4 + 16:][:3]) < 100
+
     def turn(self, on):
         """Puts the phone on its side, or back, and waits until the app fills the screen that way."""
         self.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {int(on)}")
@@ -239,15 +245,20 @@ class Camera:
         """Sees the code on the other phone's screen as it changes."""
         start, count = time.time(), 0
         while not until():
-            left, top, right, bottom = other.all[other.find("Pairing code")]["box"]
+            if time.time() > start + 60:
+                raise Wrong(self.phone, "the camera doesn't find the code")
+            shown = [one for one in other.see() if words(one).startswith("Pairing code")]
+            if not shown:
+                # It was found just now.
+                time.sleep(0.1)
+                continue
+            left, top, right, bottom = shown[0]["box"]
             all = other.adb("exec-out", "screencap")
             wide, high = struct.unpack("<2I", all[:8])
             pixels = all[len(all) - wide * high * 4:]
             self.see([pixels[(y * wide + left) * 4:(y * wide + right) * 4:4] for y in range(top, bottom)])
             count += 1
             time.sleep(0.5)
-            if time.time() > start + 60:
-                raise Wrong(self.phone, "the camera doesn't find the code")
         say(f"  the camera found it after {time.time() - start:.1f} s and {count} pictures")
 
 
@@ -355,11 +366,11 @@ def name_second(one, two):
     two.tap("Add this phone")
     two.fill("Name", "Second phone")
     two.shell("cmd uimode night yes")
-    time.sleep(1)
+    until(two, two.is_dark, "the dark look")
     two.wait("Second phone")
     two.shot("name-dark")
     two.shell("cmd uimode night no")
-    time.sleep(1)
+    until(two, lambda: not two.is_dark(), "the light look")
     two.turn(True)
     two.wait("Second phone")
     two.shot("name-wide"), two.check("name-wide")
@@ -672,6 +683,7 @@ def looks(one, two):
                 phone.start(clear=False)
                 phone.wait("Set up", 20)
                 time.sleep(1)
+                assert phone.is_dark() == (name == "dark"), f"it isn't {name}"
                 screens(phone, f"{name}-", EARLY + PRETENDED)
                 say(name)
             finally:
@@ -738,7 +750,7 @@ def files(one, two):
     one.tap("Send")
     two.wait("Waiting", 20)
     two.tap("Save ")
-    found = until(two, lambda: [text for text in two.words() if re.search(r"jpg, Received", text)], "the photo")
+    found = until(two, lambda: [text for text in two.words() if re.search(r"jpg, Received, First", text)], "the photo")
     two.tap(found[0])
     two.wait("Saved in Photos")
     time.sleep(0.5)
@@ -800,7 +812,7 @@ def moving(one, two):
 def copies(one, two):
     """Android only lends files, so Bound copies them. No copy stays, whatever becomes of the file."""
     def left(phone):
-        return phone.shell(f"run-as {APP} find . -type f -size +1000k -not -name 'bound.sqlite*'").split()
+        return phone.shell(f"su 0 find /data/data/{APP} -type f -size +1000k -not -name 'bound.sqlite*'").split()
 
     def none(phone, when):
         until(phone, lambda: not left(phone), f"no copy {when}, and there's {left(phone)}")
@@ -955,8 +967,8 @@ def release(serial):
         return is_secret() and is_black(phone)
 
     def told():
-        """What a service that fills in forms was told."""
-        return phone.shell("logcat -d -s Filler:I | grep Filler")
+        """What a service that fills in forms was told. Android always tells it that there are fields, but not what's in them or what they're for."""
+        return [line for line in phone.shell("logcat -d -s Filler:I | grep Filler").splitlines() if re.search(r"\|\w", line)]
 
     phone.shell(f"pm clear {app}; logcat -c; am start -W -n {app}/us.hauken.bound.Window")
     phone.shell(f"settings put secure autofill_service {APP}/us.hauken.bound.Filler")
@@ -965,8 +977,12 @@ def release(serial):
     phone.shell("input text abandon%sability%sable")
     assert is_hidden(), "anybody can take pictures of the words that are typed"
     assert "abandon" in phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(), "nothing was typed"
-    assert told() == "", told()
+    assert not told(), told()
     phone.shell("input keyevent BACK"), phone.shell("input keyevent BACK")
+    find("Set up")
+    time.sleep(1)
+    asked = phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode()
+    assert "autofill" not in asked, f"Android offers to save what was typed: {asked}"
     tap("Set up")
     find("Name this phone")
     assert not is_secret()
@@ -980,15 +996,19 @@ def release(serial):
     tap("Continue")
     find("Continue")
     assert is_hidden(), "anybody can take pictures of the words that are asked"
-    assert told() == "", told()
+    assert not told(), told()
     typing = phone.shell("dumpsys input_method")
     kind, more = (int(re.search(rf"{name}=0x([0-9a-f]+)", typing)[1], 16) for name in ("inputType", "imeOptions"))
     assert kind & 0x80090 == 0x80090 and more & 0x1000000, f"the keyboard suggests or learns: {kind:x}, {more:x}"
     phone.shell(f"am force-stop {app}")
-    # Another app shows that the service would have been told.
-    phone.shell("am start -W -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact")
-    time.sleep(3)
-    print("another app's fields:", len(told().splitlines()))
+    phone.shell(f"am start -W -n {APP}/us.hauken.bound.PlainField")
+    find("Plain")
+    phone.shell("input tap 500 400"), time.sleep(1)
+    phone.shell("input text abandon"), time.sleep(0.5)
+    phone.shell("input keyevent BACK"), phone.shell("input keyevent BACK")
+    time.sleep(1.5)
+    asked = phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode()
+    assert told() and "autofill" in asked, f"the service doesn't work: {told()} {asked}"
     phone.shell("settings delete secure autofill_service")
     assert "AndroidRuntime" not in phone.log(), phone.log()
     say("release build")

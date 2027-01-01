@@ -16,7 +16,16 @@ android {
     }
     buildFeatures { buildConfig = true }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            applicationIdSuffix = ".debug"
+            // With what the tests need, but otherwise as people get it.
+            if (hasProperty("shrunk")) {
+                isDebuggable = false
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

@@ -3,16 +3,18 @@
 #   build.sh phone            for a phone, as people get it
 #   build.sh emulator         the same for the emulator
 #   build.sh emulator debug   for the emulator, with what the tests need
+#   build.sh emulator shrunk  the same, but shrunk as for people, which can break what debug builds do
 # Needs Rust with both Android targets, NDK 30, the Android SDK 37.2, JDK 21 and Gradle 9.9.
 # APP=only leaves the engine as it was built last.
 set -euo pipefail
 cd "$(dirname "$0")"; here=$PWD
-kind=${2:-release} crate=bound-android-try
+kind=${2:-release} more=() crate=bound-android-try
 case ${1:-} in
   phone) target=aarch64-linux-android abi=arm64-v8a ;;
   emulator) target=x86_64-linux-android abi=x86_64 ;;
-  *) sed -n 2,7p "$0"; exit 1 ;;
+  *) sed -n 2,8p "$0"; exit 1 ;;
 esac
+[ $kind = shrunk ] && { kind=debug; more=(-Pshrunk); }
 command -v gradle > /dev/null || { echo "Gradle is missing"; exit 1; }
 
 if [ "${APP:-}" != only ]; then
@@ -31,5 +33,5 @@ if [ "${APP:-}" != only ]; then
   "$tools/llvm-strip" -o "$here/src/main/jniLibs/$abi/$file" "$library"
   cd "$here"
 fi
-gradle -q -Pabi=$abi "assemble${kind^}"
+gradle -q -Pabi=$abi "${more[@]}" "assemble${kind^}"
 find build/outputs/apk -name '*.apk' -path "*$kind*" -exec ls -l {} +
