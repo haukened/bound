@@ -37,14 +37,23 @@ public partial class App : Application
             window.AppWindow.Hide();
         };
         hidden = new HiddenWindow();
-        tray = new Tray(hidden, () => Open([]), Quit);
-        OnlyOne.Listen(hidden, Open);
-        Power.Listen(hidden, window.Woke, Quit);
+        tray = new Tray(hidden, () => Soon(() => Open([])), () => Soon(Quit));
+        OnlyOne.Listen(hidden, files => Soon(() => Open(files)));
+        Power.Listen(hidden, () => Soon(window.Woke), () =>
+        {
+            // Windows ends Bound once it has its answer.
+            var isDone = new ManualResetEventSlim();
+            Soon(() => { Quit(); isDone.Set(); });
+            isDone.Wait(3000);
+        });
         if (!Program.IsQuiet) Open(Program.Files);
 #if TESTING
         _ = Try.All(Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
 #endif
     }
+
+    /// <summary>The hidden window has its own thread, and only this one may use Bound's window.</summary>
+    private void Soon(Action act) => window!.DispatcherQueue.TryEnqueue(() => act());
 
     /// <summary>Brings the window forward, with these files to send.</summary>
     private void Open(string[] files)
