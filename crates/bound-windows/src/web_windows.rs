@@ -13,7 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::{Win32::Networking::WinHttp::*, core::BOOL};
+use windows_sys::{
+    Win32::{Foundation::ERROR_IO_PENDING, Networking::WinHttp::*},
+    core::BOOL,
+};
 
 use super::{Head, PIECE, TESTS};
 
@@ -280,7 +283,8 @@ impl Exchange {
         let (mut piece, count) = self.ask(vec![0; PIECE], |request, bytes, length| {
             // SAFETY: the request is open, and the bytes stay until Windows has finished.
             match unsafe { WinHttpReadDataEx(request, bytes, length, null_mut(), 0, 0, null()) } {
-                0 => Ok(()),
+                // Unlike the other calls, this one says so if it goes on in the background.
+                0 | ERROR_IO_PENDING => Ok(()),
                 error => Err(io::Error::from_raw_os_error(error as i32)),
             }
         })?;

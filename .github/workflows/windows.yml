@@ -44,6 +44,7 @@ jobs:
           packages=(); for one in ${{ matrix.part }}; do if [[ $one == bound-* ]]; then packages+=(-p); fi; packages+=("$one"); done
           cargo test --locked --no-fail-fast "${packages[@]}" -- --nocapture
       - run: cargo test --locked -p bound-windows --lib -- --nocapture --ignored
+        if: always()
 
   # What's only built on Windows isn't checked elsewhere.
   lint:
