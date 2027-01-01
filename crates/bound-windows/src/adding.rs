@@ -89,6 +89,7 @@ impl Work {
             return;
         }
         self.attempt("Not added", |work| {
+            work.relay.note_adding_device(&identity);
             work.begin_adding(Purpose::OwnDevice, PairingParty::existing(identity)?);
             Ok(())
         });
@@ -474,6 +475,9 @@ impl Work {
             Ok(())
         });
         self.is_outdated = true;
+        if visit.purpose == Purpose::OwnDevice {
+            self.offer_relay();
+        }
     }
 
     fn adding_ended(&mut self, ending: PairingEnding) {

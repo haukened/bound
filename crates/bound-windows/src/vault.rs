@@ -1,6 +1,7 @@
 //! Everything Bound keeps on this PC: keys with Windows, secrets sealed by it, and the rest in SQLite.
 //! `Vault.swift` does the same on Apple's devices.
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -42,6 +43,7 @@ const SECRET: &str = "owner-secret-";
 const WORDS: &str = "recovery-words-";
 const PREKEYS: &str = "prekeys-";
 const FALLBACK: &str = "fallback";
+const FAREWELLS: &str = "farewells";
 /// The note that the identity is being erased. Bound goes on with that if it was stopped.
 const ERASING: &str = "erasing";
 
@@ -193,7 +195,6 @@ impl Vault {
 
     /// Adds this device to an identity that the recovery key found, and removes the devices that are lost.
     /// Returns whether all of them could be removed.
-    #[expect(dead_code, reason = "nothing uses it before the relay, people and conflicts are here")]
     pub fn rejoin(&mut self, found: &FoundIdentity, name: &str, lost: Vec<Vec<u8>>) -> Done<bool> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
@@ -324,6 +325,33 @@ impl Vault {
         self.open()?.map(|_| ()).ok_or(Failure::Bound(BoundError::Damaged))
     }
 
+    // MARK: The relay
+
+    /// Tells all the owner's devices to use a relay that already let the owner in.
+    pub fn use_relay(&mut self, code: &RelayCode) -> Done {
+        let change = code.use_relay(&*self.identity()?, now())?;
+        self.change(&change)
+    }
+
+    /// Tells all the owner's devices to stop using the relay.
+    pub fn stop_using_relay(&mut self) -> Done {
+        let change = self.identity()?.stop_using_relay(now())?;
+        self.change(&change)
+    }
+
+    /// When to tell each relay that the owner left it, in seconds since 1970. Each is named by its address and
+    /// that of the one that's used instead, so they're sealed.
+    pub fn farewells(&self) -> Done<BTreeMap<String, u64>> {
+        let text = self.secrets.read(FAREWELLS)?.unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        Ok(text.lines().filter_map(|line| line.split_once('\t')).filter_map(|(mark, due)| Some((mark.into(), due.parse().ok()?))).collect())
+    }
+
+    pub fn keep_farewells(&self, due: &BTreeMap<String, u64>) -> Done {
+        let text: String = due.iter().map(|(mark, due)| format!("{mark}\t{due}\n")).collect();
+        self.secrets.save(FAREWELLS, text.as_bytes())
+    }
+
     // MARK: Secrets
 
     fn keep_secret(&self, secret: &NewSecret) -> Done {
@@ -376,7 +404,6 @@ impl Vault {
 
     /// For devices nearby there's always room. A relay says how many are left, and it could lie.
     pub const MOST_NEARBY: usize = MOST_BATCHES;
-    #[expect(dead_code, reason = "nothing uses it before the relay, people and conflicts are here")]
     pub const MOST_THROUGH_RELAY: usize = MOST_BATCHES - 20;
 
     /// Returns nothing if the prekey is gone. Fails if Windows refuses, and the file must wait.
@@ -400,7 +427,6 @@ impl Vault {
 
     /// Opens the key of a note that a person's device left. It's sealed for each of the owner's devices, and the
     /// others can't be told apart from it. Returns nothing if none is for this one.
-    #[expect(dead_code, reason = "nothing uses it before the relay, people and conflicts are here")]
     pub fn open_note_key(&self, keys: &[SealedNoteKey], context: &[u8]) -> Done<Option<Vec<u8>>> {
         for key in keys {
             if let Some(opened) = self.unseal(SealedFor::NoteKey, &key.encapsulated_key, &key.ciphertext, context)? {

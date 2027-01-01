@@ -12,11 +12,14 @@ use bound_ffi::*;
 use crate::{
     Screen,
     adding::{Around, Visit},
+    carrier::Links,
     failure::{Done, Failure},
     files::Files,
     log::Log,
     near::Near,
     net::{Event, Net},
+    recover::Recovering,
+    relay::Relay,
     shown::*,
     vault::Vault,
 };
@@ -51,6 +54,11 @@ pub struct Work {
     pub identity: Option<Arc<Identity>>,
     pub near: Near,
     pub files: Files,
+    /// The owner's relay.
+    pub relay: Relay,
+    /// Connections to relays.
+    pub links: Links,
+    pub recovering: Recovering,
     pub around: Around,
     pub adding: Option<Visit>,
     pub problem: Option<Problem>,
@@ -83,6 +91,9 @@ impl Work {
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),
+            relay: Relay::default(),
+            links: Links::default(),
+            recovering: Recovering::default(),
             around: Around::default(),
             adding: None,
             problem: None,
@@ -134,6 +145,7 @@ impl Work {
         }
         self.stop_adding();
         self.stop_near();
+        self.stop_relay();
         self.net.stop();
         // What was sent last needs a moment to leave.
         thread::sleep(Duration::from_millis(500));
@@ -144,6 +156,7 @@ impl Work {
             self.tick_adding();
         }
         self.tick_near();
+        self.tick_relay();
         self.tick_files();
         Ok(())
     }
@@ -284,9 +297,19 @@ impl Work {
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
             Act::Days { days } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::DAYS, Some(&days.to_string()))),
+            Act::AddRelay => self.add_relay(),
+            Act::TakeRelayCode { text } => self.take_relay_code(&text),
+            Act::AnswerRelay { yes } => self.answer_relay(yes),
+            Act::StopAddingRelay => self.stop_adding_relay(),
+            Act::RemoveRelay => self.remove_relay(),
+            Act::AskRelayUsage => self.ask_relay_usage(),
+            Act::FindDevices { words, address } => self.find_devices(&words, &address),
+            Act::Recover { name, lost } => self.recover(name, lost),
+            Act::StopRecovering => self.stop_recovering(),
             Act::Woke => {
                 self.is_outdated = true;
                 self.stop_near();
+                self.rest_relay();
             }
         }
     }
@@ -298,6 +321,7 @@ impl Work {
         match self.vault.open() {
             Ok(None) => {
                 self.stop_near();
+                self.forget_relay();
                 (self.stage, self.identity) = (Stage::New, None);
                 self.files.forget();
             }
@@ -309,17 +333,20 @@ impl Work {
                 self.identity = Some(identity);
                 if is_removed {
                     self.stop_near();
+                    self.forget_relay();
                     self.stop_adding();
                     self.stage = Stage::Removed;
                     return;
                 }
                 self.stage = Stage::Ready;
                 self.refresh_files();
+                self.note(Self::use_relay);
                 self.note(Self::use_near);
             }
             Err(error) => {
                 self.log.note("Not opened", &error);
                 self.stop_near();
+                self.stop_relay();
                 self.stage = Stage::Failed;
             }
         }
@@ -340,7 +367,7 @@ impl Work {
     fn now_shown(&self) -> Shown {
         Shown {
             stage: self.stage,
-            is_busy: self.pending.is_some() || self.files.is_busy(),
+            is_busy: self.pending.is_some() || self.files.is_busy() || self.relay.is_registering || self.recovering.is_busy(),
             problem: self.problem.clone(),
             asks_owner: self.pending.as_ref().map(|pending| pending.asks.clone()),
             words: self.words.clone(),
@@ -348,6 +375,8 @@ impl Work {
             to_send: self.shown_to_send(),
             home: self.identity.as_ref().filter(|_| self.stage == Stage::Ready).map(|identity| self.shown_home(identity)),
             choices: self.choices(),
+            adding_relay: self.relay.adding.clone(),
+            recovery: self.recovering.shown.clone(),
         }
     }
 
@@ -363,6 +392,7 @@ impl Work {
             key_place: self.vault.key_place().into(),
             devices,
             files: self.shown_files(identity),
+            relay: self.shown_relay(),
         }
     }
 }

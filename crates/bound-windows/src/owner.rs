@@ -72,6 +72,7 @@ impl Work {
         }
         self.confirm("set up this PC again", "Not changed", |work| {
             work.stop_near();
+            work.forget_relay();
             work.vault.clear()?;
             work.forget_saved_places()?;
             work.is_outdated = true;

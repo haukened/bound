@@ -14,6 +14,7 @@ use bound_ffi::*;
 
 use crate::{
     failure::Done,
+    relay::{Relay, too_large},
     settings::Settings,
     shown::*,
     system,
@@ -67,6 +68,15 @@ struct ToGo {
 enum Reach {
     Nearby,
     Away,
+    /// Through the owner's relay.
+    Relay,
+    RelayOffline,
+    RelayFull,
+    RelayTooOld,
+    /// The relay doesn't take files of this size, and this is the most, if that's known.
+    TooLarge(Option<u64>),
+    /// The owner keeps one of the two away from the relay.
+    OnlyNearby,
     /// The owner turned this direction off.
     TurnedOff,
     /// The device was removed.
@@ -94,6 +104,11 @@ impl Files {
         self.moved.insert(transfer, bytes);
     }
 
+    /// How many files for the owner's devices wait at the relay.
+    pub fn count_sent(&self) -> usize {
+        self.all.iter().filter(|file| is_sent(file) && file.person.is_none()).count()
+    }
+
     /// Whether this device has something to send to another one, or wants something from it.
     pub fn has_work_with(&self, device: &[u8]) -> bool {
         self.all.iter().any(|file| {
@@ -108,6 +123,16 @@ impl Files {
 
 fn is_over(file: &TransferInfo) -> bool {
     !matches!(file.status, TransferStatus::Waiting | TransferStatus::Accepted)
+}
+
+/// The relay has all of it, so this device can go offline.
+fn is_sent(file: &TransferInfo) -> bool {
+    file.is_sending && file.status == TransferStatus::Waiting && file.relay_copy == RelayCopy::Everything
+}
+
+/// The relay hasn't heard yet that it was cancelled.
+fn is_cancelling(file: &TransferInfo) -> bool {
+    file.is_sending && file.status == TransferStatus::Cancelled && matches!(file.relay_copy, RelayCopy::Something | RelayCopy::Everything)
 }
 
 /// Tells a file from one that another device happened to name the same.
@@ -153,10 +178,10 @@ impl Work {
         self.note(|work| {
             let (transfers, identity) = (work.vault.transfers()?, work.vault.identity()?);
             work.files.all = transfers.list(&identity, now())?;
-            let over: BTreeSet<_> = work.files.all.iter().filter(|file| is_over(file)).map(|file| file.id.clone()).collect();
+            let over: BTreeSet<_> = work.files.all.iter().filter(|file| is_over(file) || is_sent(file)).map(|file| file.id.clone()).collect();
             work.files.moved.retain(|transfer, _| !over.contains(transfer));
             // With no relay, nothing waits anywhere that this device doesn't know of.
-            work.vault.destroy_spent_prekeys(true)
+            work.vault.destroy_spent_prekeys(identity.relay().is_none() || work.relay.has_checked_inbox())
         });
     }
 
@@ -427,14 +452,18 @@ impl Work {
         let (near, devices) = (self.near.devices(), identity.devices());
         let cleared: BTreeSet<_> = self.vault.settings.get(CLEARED).unwrap_or_default().split(' ').collect();
         let show = |file: &TransferInfo| {
-            let reach = reach(file, &devices, &near);
+            let reach = reach(file, &devices, &near, &self.relay);
             let elsewhere = file.elsewhere.as_ref().map(|elsewhere| name_of(identity, &elsewhere.device));
             let other = if file.is_for_any && file.is_sending {
                 elsewhere.clone().filter(|_| is_over(file)).unwrap_or_else(|| "Any of my devices".into())
             } else {
                 name_of(identity, &file.device)
             };
-            let moved = self.files.moved.get(&file.id).filter(|_| reach == Reach::Nearby && !is_over(file) && file.size > 0);
+            let moved = self
+                .files
+                .moved
+                .get(&file.id)
+                .filter(|_| matches!(reach, Reach::Nearby | Reach::Relay) && !is_over(file) && !is_sent(file) && file.size > 0);
             let place = self.vault.settings.get(&format!("{SAVED}{}", hex(&file.id)));
             ShownFile {
                 status: self.status(file, &other, elsewhere.as_deref(), reach),
@@ -469,22 +498,32 @@ impl Work {
         if let Some(text) = status_elsewhere(file, elsewhere) {
             return text;
         }
+        let is_over_at_relay = !file.is_sending && file.relay_copy == RelayCopy::Over && reach != Reach::Nearby;
         let way = |yes: &str, no: &str| (if file.is_sending { yes } else { no }).to_owned();
         match (&file.status, reach) {
-            (TransferStatus::Waiting, Reach::Nearby) if file.is_sending => "Sending".into(),
+            _ if is_sent(file) => "Sent".into(),
+            (TransferStatus::Waiting, Reach::Nearby | Reach::Relay) if file.is_sending => "Sending".into(),
+            (TransferStatus::Waiting, Reach::RelayOffline) if file.is_sending => "Not sent, relay offline".into(),
+            (TransferStatus::Waiting, Reach::RelayFull) if file.is_sending => "Not sent, relay full".into(),
+            (TransferStatus::Waiting, Reach::RelayTooOld) if file.is_sending => "Not sent, update your relay".into(),
+            (TransferStatus::Waiting, Reach::TooLarge(limit)) if file.is_sending => too_large(limit),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending && file.is_for_any => "Not sent, sending is turned off".into(),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending => format!("Not sent, turned off for {name}"),
             (TransferStatus::Waiting, _) if file.is_sending && file.is_for_any => "Not sent, no device nearby".into(),
             (TransferStatus::Waiting, _) if file.is_sending => format!("Not sent, {name} not nearby"),
             (TransferStatus::Waiting, Reach::Removed) => "No longer available".into(),
+            (TransferStatus::Waiting, _) if is_over_at_relay => "No longer available".into(),
             (TransferStatus::Waiting, _) => format!("{}, {}", kind(file), shown_size(file.size)),
-            (TransferStatus::Accepted, Reach::Nearby) => "Receiving".into(),
             (TransferStatus::Accepted, Reach::Removed) => "Not received, no longer available".into(),
+            (TransferStatus::Accepted, _) if is_over_at_relay => "Not received, no longer available".into(),
+            (TransferStatus::Accepted, Reach::Nearby | Reach::Relay) => "Receiving".into(),
+            (TransferStatus::Accepted, Reach::RelayOffline) => "Not received, relay offline".into(),
             (TransferStatus::Accepted, Reach::TurnedOff) => format!("Not received, turned off for {name}"),
-            (TransferStatus::Accepted, Reach::Away) => format!("Not received, {name} not nearby"),
+            (TransferStatus::Accepted, _) => format!("Not received, {name} not nearby"),
             (TransferStatus::Delivered, _) => way("Delivered", "Received"),
             (TransferStatus::Declined, _) => way("Not delivered, declined", "Declined"),
             (TransferStatus::Expired, _) => way("Not delivered, expired", "Not received, expired"),
+            (TransferStatus::Cancelled, _) if is_cancelling(file) => "Cancelling".into(),
             (TransferStatus::Cancelled, _) => "Cancelled".into(),
             (TransferStatus::Failed { problem: TransferProblem::CannotOpen }, _) => {
                 way("Not delivered, can't be opened", "Not received, can't be opened")
@@ -506,16 +545,20 @@ fn name_of(identity: &Identity, device: &[u8]) -> String {
     identity.devices().iter().find(|one| one.id == device).map_or_else(|| "Removed device".into(), shown_name)
 }
 
-fn reach(file: &TransferInfo, devices: &[DeviceInfo], near: &BTreeSet<Vec<u8>>) -> Reach {
+fn reach(file: &TransferInfo, devices: &[DeviceInfo], near: &BTreeSet<Vec<u8>>, relay: &Relay) -> Reach {
     let Some(me) = devices.iter().find(|device| device.is_this_device) else { return Reach::Away };
     if file.is_for_any && file.is_sending {
-        let can_take = |device: &DeviceInfo| device.rules.receives && file.openers.contains(&device.id) && near.contains(&device.id);
+        // Another one that's near, or that uses the relay, doesn't help.
+        let others: Vec<_> =
+            devices.iter().filter(|device| !device.is_this_device && device.rules.receives && file.openers.contains(&device.id)).collect();
         return if !me.rules.sends {
             Reach::TurnedOff
-        } else if devices.iter().any(can_take) {
+        } else if others.is_empty() {
+            Reach::Away
+        } else if others.iter().any(|device| near.contains(&device.id)) {
             Reach::Nearby
         } else {
-            Reach::Away
+            reach_through_relay(file, me.rules.uses_relay && others.iter().any(|device| device.rules.uses_relay), relay)
         };
     }
     let Some(other) = devices.iter().find(|device| device.id == file.device) else {
@@ -527,7 +570,30 @@ fn reach(file: &TransferInfo, devices: &[DeviceInfo], near: &BTreeSet<Vec<u8>>) 
     } else if near.contains(&other.id) {
         Reach::Nearby
     } else {
-        Reach::Away
+        reach_through_relay(file, me.rules.uses_relay && other.rules.uses_relay, relay)
+    }
+}
+
+fn reach_through_relay(file: &TransferInfo, is_allowed: bool, relay: &Relay) -> Reach {
+    if relay.address.is_some() && !is_allowed {
+        return Reach::OnlyNearby;
+    }
+    // What this device receives has to be on the relay already.
+    let can_use_relay = if file.is_sending { file.relay_copy != RelayCopy::Over } else { file.relay_copy == RelayCopy::Something };
+    if relay.address.is_none() || !can_use_relay {
+        return Reach::Away;
+    }
+    // The core forgets what a relay said once that one was updated.
+    let refusal = if file.is_for_any { file.refusal } else { relay.not_taken.get(&file.id).copied() };
+    match (refusal, relay.state) {
+        (Some(RelayRefusal::Full), _) => Reach::RelayFull,
+        (Some(RelayRefusal::TooLarge), _) => Reach::TooLarge(relay.largest_file()),
+        // Only other people's relays say so.
+        (Some(RelayRefusal::Gone), _) => Reach::Away,
+        (None, RelayState::Online | RelayState::Connecting) => Reach::Relay,
+        (None, RelayState::Offline) => Reach::RelayOffline,
+        (None, RelayState::TooOld) => Reach::RelayTooOld,
+        (None, RelayState::Refused | RelayState::Unknown | RelayState::WrongTime | RelayState::TurnedOff) => Reach::Away,
     }
 }
 
@@ -553,9 +619,10 @@ fn status_elsewhere(file: &TransferInfo, place: Option<&str>) -> Option<String> 
 
 /// Only where there's something to do, or more to know.
 fn advice(file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
-    if !file.is_sending {
+    if !file.is_sending || is_sent(file) {
         return None;
     }
+    let other = if file.is_for_any { "another of your devices" } else { name };
     match (&file.status, reach) {
         (TransferStatus::Delivered, _) if file.is_for_any => elsewhere.map(|place| format!("Saved on {place}")),
         (TransferStatus::Expired | TransferStatus::Failed { problem: TransferProblem::Damaged | TransferProblem::CannotOpen }, _) => {
@@ -563,10 +630,12 @@ fn advice(file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach
         }
         (TransferStatus::Waiting, Reach::TurnedOff) if file.is_for_any => Some("Change it on another of your devices.".into()),
         (TransferStatus::Waiting, Reach::TurnedOff) => Some(format!("Change it in {name}, under Devices.")),
-        (TransferStatus::Waiting, Reach::Away | Reach::Removed) => {
-            let name = if file.is_for_any { "another of your devices" } else { name };
-            Some(format!("Open Bound on {name} near this PC. It will be sent then."))
+        (TransferStatus::Waiting, Reach::Away | Reach::RelayTooOld) => Some(format!("Open Bound on {other} near this PC. It will be sent then.")),
+        (TransferStatus::Waiting, Reach::OnlyNearby) => {
+            let which = if file.is_for_any { "some" } else { "one" };
+            Some(format!("The relay is off for {which} of your devices. Open Bound on {other} near this PC."))
         }
+        (TransferStatus::Waiting, Reach::TooLarge(_)) => Some(format!("Send it when {other} is nearby.")),
         _ => None,
     }
 }
@@ -583,13 +652,22 @@ fn kind(file: &TransferInfo) -> String {
 
 /// As Windows counts, with 1,024 bytes to a KB.
 pub fn shown_size(bytes: u64) -> String {
+    size_in(bytes, 1024.0)
+}
+
+/// As the relay counts, and whoever set it up, with 1,000 bytes to a KB.
+pub fn decimal_size(bytes: u64) -> String {
+    size_in(bytes, 1000.0)
+}
+
+fn size_in(bytes: u64, step: f64) -> String {
     let (mut size, mut unit) = (bytes as f64, "bytes");
     for next in ["KB", "MB", "GB", "TB"] {
         // So that nothing is "1,024 KB".
         if size < 999.5 {
             break;
         }
-        (size, unit) = (size / 1024.0, next);
+        (size, unit) = (size / step, next);
     }
     match unit {
         "bytes" if bytes == 1 => "1 byte".into(),
