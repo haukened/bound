@@ -16,6 +16,7 @@ mod shown;
 #[allow(missing_docs)]
 mod system;
 mod vault;
+mod web;
 mod work;
 
 use std::{
