@@ -15,7 +15,7 @@ use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
     platform::{Phone, Platform},
-    shown::{AddingRelayStep, Cellular, RelayState},
+    shown::{AddingRelayStep, Cellular, RelayState, Sight},
     tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -330,6 +330,54 @@ fn a_pc_and_a_phone(name: &str) -> (Pc, Pc) {
     let has_both = |pc: &Pc| pc.step().is_none() && pc.home().is_some_and(|home| home.devices.len() == 2);
     wait(&[&pc, &phone], || has_both(&pc) && has_both(&phone));
     (pc, phone)
+}
+
+#[test]
+fn leaving_a_phone_ends_adding_but_not_what_came_of_it() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let leave = |pc: &Pc| {
+        for sight in [Sight::InFront, Sight::Open, Sight::Closed] {
+            assert!(pc.now().adding.is_some());
+            pc.engine.act(Act::See { sight });
+        }
+        pc.now().adding.map(|adding| adding.step)
+    };
+    let phone = Pc::with("leaves", phone()).ready("leaves");
+    for entry in [Entry::Scan, Entry::Type, Entry::ShowCode] {
+        phone.engine.act(Act::AddDevice);
+        phone.engine.act(Act::ChooseEntry { entry });
+        assert_eq!(leave(&phone), None, "{entry:?}");
+    }
+    phone.engine.act(Act::AddDevice);
+    let code = phone.code();
+    phone.engine.act(Act::ChooseEntry { entry: Entry::Scan });
+    let damaged = step_of(phone.scan(code.get(..code.len() - 8).unwrap()));
+    assert!(matches!(damaged, AddingStep::Ended { .. }));
+    assert_eq!(leave(&phone), Some(damaged));
+
+    // The window of a PC can be closed meanwhile.
+    let pc = Pc::set_up("stays");
+    pc.engine.act(Act::AddDevice);
+    pc.code();
+    assert!(matches!(leave(&pc), Some(AddingStep::Code { .. })));
+
+    // The system's own screen for the fingerprint or PIN is in front of Bound.
+    phone.engine.act(Act::AddDevice);
+    let (tell, told) = channel();
+    let ask = move |work: &mut Work| {
+        work.confirm_adding("add PC".into(), move |_, _| {
+            let _ = tell.send(());
+            Ok(())
+        });
+        Ok(())
+    };
+    assert!(phone.engine.events.send(Event::Own(Own::Then(Box::new(ask)))).is_ok());
+    let number = phone.now().asks_owner.unwrap().number;
+    phone.asked.fetch_add(1, SeqCst);
+    assert_eq!(leave(&phone), Some(AddingStep::Scanning));
+    phone.engine.act(Act::Confirm { number, presence: Presence::Confirmed });
+    told.recv().unwrap();
+    assert_eq!(leave(&phone), None);
 }
 
 /// What the owner reads about a file at a relay, and whether it can go now.

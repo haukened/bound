@@ -345,6 +345,14 @@ impl Work {
         self.is_outdated = true;
     }
 
+    /// A phone's app that isn't on screen can't answer the other device. What came of it stays to be read.
+    pub fn left_adding(&mut self) {
+        let is_over = |step: &AddingStep| matches!(step, AddingStep::Added { .. } | AddingStep::Warning { .. } | AddingStep::Ended { .. });
+        if self.adding.as_ref().is_some_and(|visit| !is_over(&visit.step)) {
+            self.stop_adding();
+        }
+    }
+
     /// The owner didn't confirm.
     pub fn cancel_adding(&mut self) {
         if let Some(pairing) = self.adding.as_ref().and_then(|visit| visit.pairing.clone()) {

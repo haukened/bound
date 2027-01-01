@@ -451,6 +451,10 @@ impl Work {
                     self.log.add("app", if now { "Left the screen" } else { "On screen" }, &[]);
                 }
                 self.notices.sight = sight;
+                // While the system asks the owner to confirm something, Bound isn't on screen either.
+                if now && self.platform.phone.is_some() && self.pending.is_none() {
+                    self.left_adding();
+                }
             }
             Act::StartLog { version } => self.attempt("Not changed", |work| work.log.start(&version)),
             Act::StopLog => self.attempt("Not changed", |work| work.log.stop()),

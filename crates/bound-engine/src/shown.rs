@@ -862,7 +862,8 @@ pub enum Act {
     },
     /// Turn the log off. It's still there to be shared.
     StopLog,
-    /// The owner sees more or less of the window now.
+    /// The owner sees more or less of the window now. On a phone, `Closed` also ends adding a device or a person, so
+    /// don't say that while a screen of the system is in front that Bound opened itself.
     See {
         /// How much.
         sight: Sight,
