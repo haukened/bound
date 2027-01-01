@@ -90,7 +90,8 @@ final class FilesModel {
             for file in all where file.status.isOver || file.isSent { moved[file.id] = nil }
             refreshed()
             waitForExpiry()
-            try await vault.destroySpentPrekeys(alsoFallbacks: relay?.hasCheckedInbox ?? true)
+            // This also runs before the relay was asked for the first time.
+            try await vault.destroySpentPrekeys(alsoFallbacks: identity.relay() == nil || relay?.hasCheckedInbox == true)
         } catch {
             log.error("Files not listed", .error(error))
         }
