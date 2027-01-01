@@ -21,13 +21,15 @@ class AppTestCase: XCTestCase {
         isDescribing = true
         defer { isDescribing = false }
         var issue = issue
-        let texts = app.state == .runningForeground ? Array(Self.texts(in: try? app.snapshot()).prefix(12)) : ["(not in front)"]
+        let texts = app.state == .runningForeground ? Array(shownTexts().prefix(12)) : ["(not in front)"]
         let alerts = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.allElementsBoundByIndex.map { $0.label }
         issue.compactDescription += " | On screen: \(texts.joined(separator: " / ")) | Alerts: \(alerts.joined(separator: " / "))"
         super.record(issue)
     }
 
     /// From one picture of the screen. To look for each text again fails once one of them is gone.
+    private func shownTexts() -> [String] { Self.texts(in: try? app.snapshot()) }
+
     private static func texts(in part: (any XCUIElementSnapshot)?) -> [String] {
         guard let part else { return [] }
         return (part.elementType == .staticText ? [part.label] : []) + part.children.flatMap { texts(in: $0) }
