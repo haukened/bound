@@ -89,7 +89,6 @@ jobs:
           if ($LASTEXITCODE) { throw "It can't be signed." }
           $shared = Get-ChildItem "$env:USERPROFILE\.nuget\packages\microsoft.windowsappsdk.runtime\*\tools\MSIX\win10-x64\Microsoft.WindowsAppRuntime.2.msix"
           Add-AppxPackage $package -DependencyPath $shared.FullName
-          foreach ($one in Get-AppxPackage Placeholder.Bound, Microsoft.WindowsAppRuntime.2) { $one | Out-String }
           foreach ($one in 'Placeholder.Bound', 'Microsoft.WindowsAppRuntime.2') {
             $place = (Get-AppxPackage $one | Where-Object Architecture -eq X64).InstallLocation
             "$one installed: $([int]((Get-ChildItem -Recurse -File $place | Measure-Object Length -Sum).Sum / 1KB)) KB in $place"
