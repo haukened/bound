@@ -41,7 +41,8 @@ impl Secrets {
         Ok(Some(self.safe.open(name, &fs::read(file)?)?))
     }
 
-    /// Also replaces one. It keeps its name from then on, as that's sealed with it. Wherever this is stopped, the file has the old secret or the new one.
+    /// Also replaces one. It keeps its name from then on, as that's sealed with it. Wherever this is stopped, the file
+    /// has the old secret or the new one.
     pub fn save(&self, name: &str, secret: &[u8]) -> Done {
         fs::create_dir_all(&self.folder)?;
         let unfinished = self.folder.join(format!("{name}{UNFINISHED}"));
