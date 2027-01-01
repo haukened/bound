@@ -1,6 +1,8 @@
 import Foundation
 import Network
 
+private let log = Log("adding")
+
 /// What was seen of other devices, some of which may be showing a code.
 struct Surroundings: Sendable {
     /// The names of services for adding a device or a person.
@@ -19,8 +21,11 @@ protocol PairingCarrier: AnyObject {
     /// Waits for the other device. Uses Bluetooth too if given its service.
     func listen(as name: String, bluetooth service: Data?) throws
     /// Looks for the other device, and keeps connecting to it until stopped. Uses Bluetooth too if
-    /// given its service.
+    /// given its service, and then the other device can also find this one.
     func find(at addresses: [PairingAddress], bluetooth service: Data?, isOther: @escaping @MainActor (String) -> Bool)
+    /// Says whether the other device is connected and has proved itself, after looking for it. Meanwhile nobody has
+    /// to find this one.
+    func isConnected(_ isConnected: Bool)
     func send(_ bytes: Data, on number: UInt64)
     /// Closes a connection once everything is sent.
     func close(_ number: UInt64)
@@ -43,6 +48,15 @@ final class PairingLink: PairingCarrier {
     private enum Place: Hashable {
         case network(NWEndpoint)
         case bluetooth(UUID)
+    }
+
+    /// What the log says about a connection.
+    private struct Figures {
+        let opened = ContinuousClock.now
+        /// When bytes last came or went.
+        var last = ContinuousClock.now
+        var sent = 0
+        var received = 0
     }
 
     private static let service = "_bound-pair._tcp"
@@ -70,6 +84,7 @@ final class PairingLink: PairingCarrier {
     private var answered: Set<UInt64> = []
     /// Connections given up because nothing came.
     private var silent: Set<UInt64> = []
+    private var figures: [UInt64: Figures] = [:]
     private var isNetworkRefused = false
     private var stopped = false
 
@@ -163,11 +178,16 @@ final class PairingLink: PairingCarrier {
         connect()
     }
 
+    func isConnected(_ isConnected: Bool) { bluetooth?.isConnected = isConnected }
+
     func send(_ bytes: Data, on number: UInt64) {
+        figures[number]?.sent += bytes.count
+        figures[number]?.last = .now
         if isBluetooth(number) { bluetooth?.send(bytes, on: number) } else { connections.send(bytes, on: number) }
     }
 
     func close(_ number: UInt64) {
+        logFigures(of: number)
         if isBluetooth(number) { bluetooth?.close(number) } else { connections.close(number) }
         // `Pairing` is done with this connection, but the device may still be the right one.
         guard let place = trying[number] else { return }
@@ -181,6 +201,7 @@ final class PairingLink: PairingCarrier {
 
     func stop() {
         stopped = true
+        figures.keys.forEach(logFigures)
         listener?.cancel()
         browser?.cancel()
         bluetooth?.stop()
@@ -214,9 +235,15 @@ final class PairingLink: PairingCarrier {
 
     private func happened(_ event: Connections.Event) {
         switch event {
-        case .opened(let number): expectAnswer(on: number)
-        case .received(let number, _): answered.insert(number)
+        case .opened(let number):
+            figures[number] = Figures()
+            expectAnswer(on: number)
+        case .received(let number, let bytes):
+            figures[number]?.received += bytes.count
+            figures[number]?.last = .now
+            answered.insert(number)
         case .closed(let number):
+            logFigures(of: number)
             // A device that's still there is found again.
             if case .bluetooth = trying[number], let place = trying[number] { candidates.remove(place) }
             let wasSilent = silent.remove(number) != nil
@@ -237,6 +264,18 @@ final class PairingLink: PairingCarrier {
             return
         }
         handle(.connection(event))
+    }
+
+    /// How it went, in bytes and milliseconds, without the time in which nothing came or went at the end.
+    private func logFigures(of number: UInt64) {
+        guard let one = figures.removeValue(forKey: number) else { return }
+        let time = Int((one.last - one.opened) / .milliseconds(1))
+        let details = [one.sent, one.received, time].map(LogDetail.number)
+        if isBluetooth(number) {
+            log.debug("Used Bluetooth: bytes sent, received, ms", details[0], details[1], details[2])
+        } else {
+            log.debug("Used the network: bytes sent, received, ms", details[0], details[1], details[2])
+        }
     }
 
     /// Something else may be at an old address. If it says nothing, try the others.

@@ -135,7 +135,7 @@ final class OtherDevice {
     var ownerID: Data { identity!.id() }
 
     /// Each attempt needs a new one.
-    private func person() throws -> PairingParty { try .person(identity: identity!, store: store, signer: OwnSigner(keys)) }
+    func person() throws -> PairingParty { try .person(identity: identity!, store: store, signer: OwnSigner(keys)) }
 
     private func listen(for pairing: Pairing) throws {
         let link = start(pairing)
@@ -437,7 +437,7 @@ final class OtherDevice {
         case .listening, .connection(.notAllowed): break
         case .connection(.opened(let connection)):
             connections += 1
-            run(pairing.opened(connection: connection))
+            run(StreamConnections.isOne(connection) ? pairing.openedOverBluetooth(connection: connection) : pairing.opened(connection: connection))
         case .connection(.received) where isSilent: break
         case .connection(.received(let connection, let bytes)): run(pairing.received(connection: connection, bytes: bytes))
         case .connection(.closed(let connection)): pairing.closed(connection: connection)

@@ -2,8 +2,8 @@ import CryptoKit
 import XCTest
 @testable import Bound
 
-/// The device's own key is used in Swift, so Swift must open what the core seals for it. The rest of
-/// `test-vectors` is checked in the core. `with-relay.sh` passes the files on.
+/// The device's own key is used in Swift, so Swift must open what the core seals for it. Bluetooth is in
+/// Swift too. The rest of `test-vectors` is checked in the core. `with-relay.sh` passes the files on.
 final class VectorTests: XCTestCase {
     func testOpensWrappedFileKeys() throws {
         let cases = try cases("TRANSFER_VECTORS").filter { $0["valid"] as? Bool == true }
@@ -35,6 +35,27 @@ final class VectorTests: XCTestCase {
         damaged = secret
         damaged.encapsulatedKey = Data(count: shareLength)
         XCTAssertNil(try keys.open(damaged))
+    }
+
+    func testReadsPiecesOfAStream() throws {
+        let kinds: [String: Piece.Kind] = ["begin": .begin, "bytes": .bytes, "end": .end, "room": .room]
+        let cases = try cases("PIECE_VECTORS")
+        XCTAssertFalse(cases.isEmpty)
+        for one in cases {
+            let value = try bytes(one, "value")
+            // Part of other data, whose first index isn't 0.
+            let piece = Piece((Data([9]) + value).dropFirst())
+            guard one["valid"] as? Bool == true else {
+                XCTAssertNil(piece, "\(one)")
+                continue
+            }
+            let expected = try Piece(
+                kind: XCTUnwrap(kinds[one["kind"] as? String ?? ""]), stream: XCTUnwrap(one["stream"] as? UInt8),
+                number: XCTUnwrap(one["number"] as? UInt8), bytes: bytes(one, "bytes")
+            )
+            XCTAssertEqual(piece, expected)
+            XCTAssertEqual(expected.value, value)
+        }
     }
 
     private func cases(_ name: String) throws -> [[String: Any]] {

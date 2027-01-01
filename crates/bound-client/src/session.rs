@@ -196,11 +196,20 @@ pub struct PairingSession {
     /// The other device's name.
     other: Option<DeviceName>,
     channel: Option<Channel>,
-    /// The connection to the other device, once it has proved itself or this device chose it.
+    /// The connection to the other device, once it has proved itself there.
     live: Option<ConnectionId>,
-    connections: Vec<(ConnectionId, FrameReader)>,
+    connections: Vec<Connection>,
     ends: Duration,
     over: bool,
+}
+
+struct Connection {
+    id: ConnectionId,
+    reader: FrameReader,
+    /// When it has to have proved itself, after scanning a code.
+    until: Duration,
+    /// Whether anything came that only the other device can send.
+    is_proved: bool,
 }
 
 /// How the two devices find out that they saw the same code.
@@ -338,8 +347,9 @@ impl PairingSession {
         }
     }
 
-    /// The Bluetooth service that the showing device advertises, and that the other looks for. Like
-    /// [`Self::service_name`], it proves nothing.
+    /// The Bluetooth service of this session. The showing device advertises it, and so does the other until it's
+    /// connected, if its system can without naming it. Both may look for it. Like [`Self::service_name`], it proves
+    /// nothing.
     pub fn bluetooth_service(&self) -> [u8; 16] {
         match &self.code {
             Code::Shown(shown) => shown.session().0,
@@ -351,8 +361,11 @@ impl PairingSession {
 
     /// Call every second or so, so that the session ends on time and nobody holds up the others.
     pub fn tick(&mut self, now: Duration) -> Vec<Step> {
-        if self.over || self.is_final() {
+        if self.over {
             return Vec::new();
+        }
+        if self.is_final() {
+            return self.settle(now);
         }
         if now < self.ends {
             return self.look(now);
@@ -361,20 +374,19 @@ impl PairingSession {
         self.end(if only_others { Ending::AnotherAnswered } else { Ending::Expired })
     }
 
-    /// A connection opened, in either direction. After typing a code, open one to every device that may be
-    /// the other. They take turns.
+    /// A connection opened, in either direction. After scanning or typing a code, open one to every device that may
+    /// be the other, and tell of those that others opened. After typing, they take turns.
     pub fn opened(&mut self, id: ConnectionId, carrier: Carrier, now: Duration) -> Vec<Step> {
         if self.over || self.connections.len() >= MAX_CONNECTIONS || (self.live.is_some() && !self.showing()) {
             return vec![Step::Close(id)];
         }
-        self.connections.push((id, FrameReader::default()));
+        let until = now.saturating_add(carrier.patience());
+        self.connections.push(Connection { id, reader: FrameReader::default(), until, is_proved: false });
         match &mut self.code {
             Code::Shown(_) => Vec::new(),
             Code::ShownDigits { shown, .. } => vec![send(id, kind::SESSION, &shown.session().0)],
-            Code::Scanned { first, .. } => {
-                let first = send(id, kind::FIRST, first);
-                self.take(id, vec![first])
-            }
+            // Anybody can connect or be connected to, so this says it to all, and waits for the one that understands.
+            Code::Scanned { first, .. } => vec![send(id, kind::FIRST, first)],
             Code::Typed(looking) => {
                 looking.opened(id, carrier, now);
                 Vec::new()
@@ -384,7 +396,7 @@ impl PairingSession {
 
     /// A connection closed, or couldn't be used. Open another if the session isn't over.
     pub fn closed(&mut self, id: ConnectionId) {
-        self.connections.retain(|(other, _)| *other != id);
+        self.connections.retain(|other| other.id != id);
         if self.live == Some(id) {
             self.live = None;
         }
@@ -396,10 +408,10 @@ impl PairingSession {
     /// Bytes arrived.
     pub fn received(&mut self, id: ConnectionId, bytes: &[u8], rng: &mut impl CryptoRng, now: Duration) -> Vec<Step> {
         let mut steps = self.tick(now);
-        if let Some((_, reader)) = self.connections.iter_mut().find(|(other, _)| *other == id) {
-            reader.push(bytes);
+        if let Some(connection) = self.connections.iter_mut().find(|other| other.id == id) {
+            connection.reader.push(bytes);
         }
-        while let Some((_, reader)) = self.connections.iter_mut().find(|(other, _)| *other == id) {
+        while let Some(Connection { reader, .. }) = self.connections.iter_mut().find(|other| other.id == id) {
             let trusted = self.channel.is_some() && self.live == Some(id);
             let result = match reader.next(if trusted { MAX_SEALED_BYTES } else { MAX_FIRST_BYTES }) {
                 Ok(None) => break,
@@ -428,7 +440,7 @@ impl PairingSession {
         }
         let Some(checked) = looking.check() else { return Vec::new() };
         let (Checked::Right { id, .. } | Checked::Wrong { id, .. }) = checked;
-        let is_open = self.connections.iter().any(|(other, _)| *other == id);
+        let is_open = self.connections.iter().any(|other| other.id == id);
         let tell = |proof: &[u8]| is_open.then(|| send(id, kind::PROOF, proof)).into_iter().collect::<Vec<_>>();
         match checked {
             Checked::Right { channel, proof, .. } => {
@@ -447,9 +459,9 @@ impl PairingSession {
         }
     }
 
-    /// Whether the other device has proved that it saw the same code.
-    pub fn has_joined(&self) -> bool {
-        self.channel.is_some()
+    /// Whether there's a connection now on which the other device has proved that it saw the same code.
+    pub fn is_connected(&self) -> bool {
+        self.live.is_some()
     }
 
     /// The user agreed to what [`Step::AskToAdd`], [`Step::AskToJoin`] or [`Step::AskToAddPerson`] asked.
@@ -532,15 +544,21 @@ impl PairingSession {
     fn handle(&mut self, id: ConnectionId, frame: &Frame, rng: &mut impl CryptoRng, now: Duration) -> Result<Vec<Step>, Refused> {
         let is_live = self.live == Some(id);
         match (&mut self.code, frame.kind) {
-            (_, kind::SEALED) if is_live => {
+            (code, kind::SEALED) if is_live || matches!(code, Code::Scanned { .. }) => {
                 let channel = self.channel.as_mut().ok_or(Refused)?;
                 let was_ready = channel.is_ready();
-                match channel.open(&frame.body)? {
-                    Some(message) => Ok(self.enroll(&message, rng)),
+                let message = channel.open(&frame.body)?;
+                self.connections.iter_mut().filter(|other| other.id == id).for_each(|other| other.is_proved = true);
+                // The showing device chooses among several. Something new comes only where it is now.
+                let is_repeated = message.is_none() && was_ready;
+                let mut steps = if is_live || (is_repeated && self.live.is_some()) { Vec::new() } else { self.take(id, Vec::new()) };
+                match message {
+                    Some(message) => steps.extend(self.enroll(&message, rng)),
                     // Nothing that names this device goes out any sooner.
-                    None if !was_ready => Ok(self.say_hello()),
-                    None => Ok(Vec::new()),
+                    None if !was_ready => steps.extend(self.say_hello()),
+                    None => {}
                 }
+                Ok(steps)
             }
             // Whoever has finished doesn't need the other any more.
             (_, kind::OVER) if is_live => Ok(if self.is_final() { Vec::new() } else { self.end(Ending::Failed) }),
@@ -592,7 +610,7 @@ impl PairingSession {
 
     /// Lets the devices that may show the typed code take their turns, until one has proved that it does.
     fn look(&mut self, now: Duration) -> Vec<Step> {
-        let Code::Typed(looking) = &mut self.code else { return Vec::new() };
+        let Code::Typed(looking) = &mut self.code else { return self.settle(now) };
         if self.over || self.live.is_some() {
             return Vec::new();
         }
@@ -601,15 +619,28 @@ impl PairingSession {
             Move::Ask(id, share) => send(id, kind::SHARE, &share),
             Move::Check => Step::CheckAnswer,
             Move::Close(id) => {
-                self.connections.retain(|(other, _)| *other != id);
+                self.connections.retain(|other| other.id != id);
                 Step::Close(id)
             }
         };
         moves.into_iter().map(step).collect()
     }
 
+    /// After scanning, goes on over another connection if the one in use closed, and closes those that proved nothing
+    /// in time or aren't needed.
+    fn settle(&mut self, now: Duration) -> Vec<Step> {
+        if self.over || !matches!(self.code, Code::Scanned { .. }) {
+            return Vec::new();
+        }
+        let next = self.connections.iter().find(|other| self.live.is_none() && other.is_proved).map(|other| other.id);
+        let mut steps = next.map(|id| self.take(id, Vec::new())).unwrap_or_default();
+        let late: Vec<_> = self.connections.iter().filter(|other| now >= other.until && self.live != Some(other.id)).map(|other| other.id).collect();
+        steps.extend(late.into_iter().map(|id| (self.closed(id), Step::Close(id)).1));
+        steps
+    }
+
     fn close_others(&mut self, id: ConnectionId) -> Vec<Step> {
-        let others: Vec<_> = self.connections.iter().map(|(other, _)| *other).filter(|other| *other != id).collect();
+        let others: Vec<_> = self.connections.iter().map(|other| other.id).filter(|other| *other != id).collect();
         others.into_iter().map(|other| (self.closed(other), Step::Close(other)).1).collect()
     }
 
@@ -630,7 +661,7 @@ impl PairingSession {
     /// Uses this connection from now on, and repeats everything already said.
     fn take(&mut self, id: ConnectionId, mut steps: Vec<Step>) -> Vec<Step> {
         if let Some(old) = self.live.replace(id).filter(|old| *old != id) {
-            self.connections.retain(|(other, _)| *other != old);
+            self.connections.retain(|other| other.id != old);
             steps.push(Step::Close(old));
         }
         steps.extend(self.channel.iter().flat_map(Channel::sent).map(|frame| send(id, kind::SEALED, frame)));
@@ -757,7 +788,7 @@ impl PairingSession {
     fn close(&mut self, mut steps: Vec<Step>) -> Vec<Step> {
         self.over = true;
         self.live = None;
-        steps.extend(self.connections.drain(..).map(|(id, _)| Step::Close(id)));
+        steps.extend(self.connections.drain(..).map(|other| Step::Close(other.id)));
         steps
     }
 }

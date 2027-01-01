@@ -14,6 +14,7 @@ Each file has a `format`, a `version` and a list of `cases`. Bytes are in hexade
 | `pairing-code.json` | QR codes |
 | `pairing-channel.json` | The channel after a QR code. `first_message` has the sealed `ml_kem_private_key`'s public half, and `answer` is message 0 of the side that shows the code. `binding` is only for people |
 | `typed-code.json` | The channel after a typed code. `proof` goes on with the sealed public half of `ml_kem_private_key`, and `ml_kem_answer` is message 0 of the side that shows the code. `binding` is only for people |
+| `bluetooth-pieces.json` | One `value` of the characteristic that carries a stream over Bluetooth, and what it says |
 | `person-adding.json` | Messages for adding a person, and proofs over `signed` in the channel "adding a person" of `pairing-channel.json` |
 | `person-note.json` | A drop's ID, fallbacks, notes and sealed notes. See below |
 | `person-list.json` | The list of people. See below |

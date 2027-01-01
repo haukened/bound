@@ -1,29 +1,25 @@
 import Foundation
 
-/// Open connections made of two streams, which is what Bluetooth gives. Like `Connections`, it
-/// carries bytes and understands none of them.
+/// Open connections over Bluetooth. Like `Connections`, it carries bytes and understands none of them.
 ///
 /// Anyone nearby can open one and send anything, so there's a limit to what each can use. Messages
 /// are told apart, and limited, by the core.
 @MainActor
-final class StreamConnections: NSObject {
+final class StreamConnections {
     /// `Connections` counts from 1 and never gets this far, so both can serve one session.
     static let firstNumber: UInt64 = 1 << 32
     static func isOne(_ number: UInt64) -> Bool { number >= firstNumber }
-    /// Fewer than the core takes, so that strangers on Bluetooth leave room for Wi-Fi.
-    static let most = 4
-    static let mostRead = 4096
-    /// More than one session ever says.
-    static let mostUnsent = 2 << 20
+    /// In each direction, so that strangers who connect to this device leave room for the one that it connects to.
+    /// Both are fewer than the core takes, which leaves room for Wi-Fi.
+    static let most = 3
+    /// What Bound itself has to say and the other side hasn't taken. The core's longest message is 8 MiB. What
+    /// others send isn't kept here.
+    static let mostUnsent = 9 << 20
 
     private struct Connection {
-        let input: InputStream
-        let output: OutputStream
-        /// Whatever ends the streams when it's gone.
-        let owner: AnyObject?
+        let pipe: PiecePipe
         var unsent = Data()
-        /// How many of its streams are open.
-        var opened = 0
+        var isOpen = false
         var isClosing = false
     }
 
@@ -43,22 +39,18 @@ final class StreamConnections: NSObject {
         return lastNumber
     }
 
-    /// Uses these streams from now on. Returns `false` and closes them if there are too many.
+    /// Uses this from now on. Returns `false` and closes it if there are too many.
     @discardableResult
-    func start(_ input: InputStream, _ output: OutputStream, owner: AnyObject? = nil, as number: UInt64? = nil) -> Bool {
-        guard open.count < Self.most else {
-            input.close()
-            output.close()
+    func start(_ pipe: PiecePipe, as number: UInt64? = nil) -> Bool {
+        guard open.values.count(where: { $0.pipe.begins == pipe.begins }) < Self.most else {
+            pipe.close()
             return false
         }
         let number = number ?? newNumber()
-        open[number] = Connection(input: input, output: output, owner: owner)
-        for stream in [input, output] {
-            stream.delegate = self
-            stream.schedule(in: .main, forMode: .common)
-            stream.open()
-        }
-        after(.seconds(10), number) { if $1.opened < 2 { $0.lost(number) } }
+        open[number] = Connection(pipe: pipe)
+        pipe.handle = { [weak self] in self?.happened($0, on: number) }
+        after(.seconds(10), number) { if !$1.isOpen { $0.lost(number) } }
+        pipe.open()
         return true
     }
 
@@ -88,54 +80,42 @@ final class StreamConnections: NSObject {
         if !connection.isClosing { handle(.closed(number)) }
     }
 
-    private func happened(_ event: Stream.Event, to stream: Stream) {
-        guard let number = open.first(where: { $1.input === stream || $1.output === stream })?.key else { return }
+    private func happened(_ event: PiecePipe.Event, on number: UInt64) {
+        guard let connection = open[number] else { return }
         switch event {
-        case .openCompleted:
-            open[number]?.opened += 1
-            guard open[number]?.opened == 2 else { return }
+        case .opened:
+            open[number]?.isOpen = true
             handle(.opened(number))
             write(number)
-            read(number)
-        case .hasBytesAvailable: read(number)
-        case .hasSpaceAvailable: write(number)
-        case .endEncountered, .errorOccurred: lost(number)
-        default: break
+        case .received(let bytes): if !connection.isClosing { handle(.received(number, bytes)) }
+        case .hasSpace: write(number)
+        case .ended: lost(number)
         }
     }
 
-    /// Reads a little. If there's more, the stream says so again, and others get their turn first.
-    private func read(_ number: UInt64) {
-        guard let connection = open[number], connection.opened == 2, !connection.isClosing, connection.input.hasBytesAvailable else { return }
-        var bytes = [UInt8](repeating: 0, count: Self.mostRead)
-        let count = connection.input.read(&bytes, maxLength: bytes.count)
-        if count > 0 { handle(.received(number, Data(bytes.prefix(count)))) } else { lost(number) }
-    }
-
-    /// Writes as much as the stream takes now. It says when it takes more.
+    /// Writes as much as there's room for now. `hasSpace` says when there's more.
     private func write(_ number: UInt64) {
-        guard var connection = open[number], connection.opened == 2, !connection.unsent.isEmpty else { return }
-        while !connection.unsent.isEmpty, connection.output.hasSpaceAvailable {
-            let count = connection.unsent.withUnsafeBytes { connection.output.write($0.baseAddress!, maxLength: $0.count) }
-            guard count > 0 else { return lost(number) }
-            connection.unsent = Data(connection.unsent.dropFirst(count))
+        guard let connection = open[number], connection.isOpen, !connection.unsent.isEmpty else { return }
+        var unsent = connection.unsent
+        while !unsent.isEmpty {
+            guard let count = connection.pipe.write(unsent) else { return lost(number) }
+            if count == 0 { break }
+            unsent = unsent.dropFirst(count)
         }
-        open[number]?.unsent = connection.unsent
-        if connection.isClosing, connection.unsent.isEmpty { closeSoon(number) }
+        open[number]?.unsent = unsent.isEmpty ? Data() : unsent
+        if connection.isClosing, unsent.isEmpty { closeSoon(number) }
     }
 
     /// Gives the last bytes time to leave.
     private func closeSoon(_ number: UInt64) {
+        open[number]?.pipe.finish()
         after(.seconds(1), number) { link, _ in link.forget(number) }
     }
 
     private func forget(_ number: UInt64) {
-        guard let connection = open.removeValue(forKey: number) else { return }
-        for stream in [connection.input, connection.output] {
-            stream.delegate = nil
-            stream.close()
-            stream.remove(from: .main, forMode: .common)
-        }
+        guard let pipe = open.removeValue(forKey: number)?.pipe else { return }
+        pipe.handle = nil
+        pipe.close()
     }
 
     private func after(_ time: Duration, _ number: UInt64, _ act: @escaping @MainActor (StreamConnections, Connection) -> Void) {
@@ -144,26 +124,4 @@ final class StreamConnections: NSObject {
             if let self, let connection = self.open[number] { act(self, connection) }
         }
     }
-}
-
-extension StreamConnections: @preconcurrency StreamDelegate {
-    // The streams are on the main run loop, so this is always called there.
-    func stream(_ stream: Stream, handle event: Stream.Event) { happened(event, to: stream) }
-}
-
-/// The number that a showing device's Bluetooth channel has, as the other device reads it. Apple's
-/// format: two bytes, the lowest first.
-struct ChannelNumber: Equatable {
-    let value: UInt16
-
-    init(_ value: UInt16) { self.value = value }
-
-    /// Refuses anything that a system wouldn't hand out for an app's channel.
-    init?(_ bytes: Data) {
-        guard bytes.count == 2, let low = bytes.first, let high = bytes.last else { return nil }
-        value = UInt16(high) << 8 | UInt16(low)
-        guard (0x80...0xFF).contains(value) else { return nil }
-    }
-
-    var bytes: Data { Data([UInt8(value & 0xFF), UInt8(value >> 8)]) }
 }
