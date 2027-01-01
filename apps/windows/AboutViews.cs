@@ -23,12 +23,18 @@ internal sealed class LicensesView : View
 
     private async void Read()
     {
-        // Names, then a text, and so on.
-        var texts = await Task.Run(() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Licenses.txt")).ReplaceLineEndings("\n")
-            .Split("\n" + new string('-', 40) + "\n\n")
-            .SelectMany(part => part.Split("\n\n", 2))
-            .ToList());
-        Add(LongList.Make(texts, 8, place => place % 2 == 0 ? "GroupTitle" : "Secondary"));
+        var (texts, names) = (new List<string>(), new HashSet<int>());
+        await Task.Run(() =>
+        {
+            var all = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Licenses.txt")).ReplaceLineEndings("\n");
+            foreach (var license in all.Split("\n" + new string('-', 40) + "\n\n"))
+            {
+                // Its first paragraph names what it's for. One part for all of a long license would take much memory.
+                names.Add(texts.Count);
+                texts.AddRange(license.Split("\n\n", StringSplitOptions.RemoveEmptyEntries).Select(paragraph => paragraph.Trim('\n')));
+            }
+        });
+        Add(LongList.Make(texts, 8, place => names.Contains(place) ? "GroupTitle" : "Secondary"));
     }
 }
 

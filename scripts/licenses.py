@@ -7,6 +7,7 @@ With --nuget and the folder that has NuGet's packages, only the Windows app's fi
 parts from there are written or checked too. Only a build of the app gets those packages.
 """
 import argparse
+import difflib
 import json
 import pathlib
 import re
@@ -43,10 +44,15 @@ def packages(crate, targets):
 def texts(package):
     """Its license files. Where there's a choice with MIT, only that one, as it names the authors."""
     folder = pathlib.Path(package["manifest_path"]).parent
-    files = sorted(f for f in folder.iterdir() if f.is_file() and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", f.name))
+    files = sorted((f for f in folder.iterdir() if f.is_file() and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", f.name)), key=by_name)
     if re.search(r"(?i)\bOR\b|/", package["license"] or "") and " AND " not in package["license"]:
         files = [f for f in files if "mit" in f.name.lower()] or files
     return [read(f) for f in files]
+
+
+def by_name(file):
+    """Windows would sort paths without regard to case."""
+    return file.name
 
 
 def read(file):
@@ -70,7 +76,7 @@ def nuget(folder):
             notices = read(place / "THIRD-PARTY-NOTICES.TXT")
             parts = [".NET\n\nThe MIT License (MIT)\n\nCopyright (c) .NET Foundation and Contributors\n\nAll rights reserved.\n\n" + MIT + "\n\n" + notices]
             continue
-        found = [f for f in sorted(place.iterdir()) if f.name.lower() in ("license.txt", "notice.txt")]
+        found = [f for f in sorted(place.iterdir(), key=by_name) if f.name.lower() in ("license.txt", "notice.txt")]
         if not found:
             sys.exit(f"{name} {version} has no license. Look at what it is, and add it to scripts/licenses.py.")
         for file in found:
@@ -142,6 +148,9 @@ for file, made in [(WINDOWS, windows(options.nuget))] + ([] if options.nuget els
         file.write_text(made, "utf-8", newline="\n")
         print(f"{name}: {made.count(LINE)} texts, {len(made) // 1024} KB")
     elif not file.exists() or file.read_text("utf-8") != made:
+        before = file.read_text("utf-8") if file.exists() else ""
+        for line in list(difflib.unified_diff(before.splitlines(), made.splitlines(), "now", "should be", n=1, lineterm=""))[:40]:
+            print(ascii(line[:200]))
         sys.exit(f"{name} is out of date. Run scripts/licenses.py.")
     else:
         print(f"{name} is up to date.")
