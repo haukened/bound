@@ -574,7 +574,7 @@ impl Work {
         let saved = self.vault.settings.get(&format!("{SAVED}{}", hex(&transfer))).map(PathBuf::from);
         // Bound may have stopped after saving it, but before the core knew.
         let is_saved = saved.is_some_and(|saved| saved.exists());
-        let known = self.vault.transfers().ok().and_then(|transfers| transfers.received(transfer.clone()).ok().flatten());
+        let known = self.vault.transfers().and_then(|transfers| Ok(transfers.received(transfer.clone())?));
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
         let id = transfer.clone();
@@ -585,7 +585,7 @@ impl Work {
             if is_usual {
                 fs::create_dir_all(&folder)?;
             }
-            match known.filter(|file| file.is_folder) {
+            match known?.filter(|file| file.is_folder) {
                 Some(file) => save_folder(&id, &path, &file.name, &folder).map(Some),
                 None => save_file(&path, &name, &folder).map(Some),
             }
@@ -593,7 +593,8 @@ impl Work {
         self.job(save, move |work, saved| {
             let result = match saved {
                 Ok(place) => {
-                    if let Some(place) = place {
+                    // Nothing about the owner's files may come back once their identity was deleted.
+                    if let Some(place) = place.filter(|_| work.vault.identity().is_ok()) {
                         work.remember(&transfer, &place)?;
                     }
                     let _ = fs::remove_dir_all(unpacking_place(&transfer, &work.folder()));

@@ -89,6 +89,7 @@ impl Vault {
     /// Uses this folder, and makes it.
     pub fn new(folder: &Path) -> Done<Self> {
         fs::create_dir_all(folder)?;
+        delete_old(folder)?;
         Ok(Self {
             folder: folder.into(),
             log: Log::new(folder.join("debug-log")),
@@ -565,16 +566,11 @@ impl Vault {
         }
         self.secrets.delete_all()?;
         // Something may still have a file open, and Windows doesn't delete those. Under another name, nothing new
-        // gets in, and the next time takes the rest.
+        // gets in, and the next start takes the rest.
         if self.data().exists() {
             fs::rename(self.data(), self.folder.join(format!("{OLD}{}", random_name()?)))?;
         }
-        for entry in fs::read_dir(&self.folder)?.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(OLD) {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-        Ok(())
+        delete_old(&self.folder)
     }
 
     /// Deletes everything about the owner on this PC, but not the files that were saved.
@@ -593,6 +589,16 @@ impl Vault {
 const MADE: &str = "made-";
 const OLD: &str = "before-";
 
+/// Deletes what couldn't be deleted before because something had it open.
+fn delete_old(folder: &Path) -> Done {
+    for entry in fs::read_dir(folder)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(OLD) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}
+
 pub fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -601,4 +607,21 @@ fn public(keys: &Keys) -> Done<DeviceKeys> {
     let agreement = [keys.ml_kem_public()?, keys.point()?].concat();
     // Isolated from Windows is less than secure hardware, so others are told that it's software.
     Ok(DeviceKeys { signing: keys.signing_public()?, agreement, admin: keys.admin_public()?, in_hardware: false })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_could_not_be_deleted_goes_at_the_next_start() {
+        let folder = std::env::temp_dir().join(format!("bound-vault-{}", std::process::id()));
+        fs::create_dir_all(folder.join("before-1/files")).unwrap();
+        fs::write(folder.join("before-1/files/a"), "a").unwrap();
+        fs::create_dir_all(folder.join("data")).unwrap();
+        let _vault = Vault::new(&folder).unwrap();
+        assert!(!folder.join("before-1").exists() && folder.join("data").exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
