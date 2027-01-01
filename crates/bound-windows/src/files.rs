@@ -790,6 +790,91 @@ mod tests {
         assert_eq!(sizes.map(shown_size), ["0 bytes", "1 byte", "999 bytes", "1 KB", "1 KB", "1 MB", "3.2 MB", "999 MB", "1 GB", "5 TB"]);
     }
 
+    fn device(number: u8, uses_relay: bool) -> DeviceInfo {
+        DeviceInfo {
+            id: vec![number],
+            name: None,
+            added: 0,
+            in_hardware: true,
+            is_this_device: number == 1,
+            last_contact: None,
+            may_miss_a_removal: false,
+            rules: DeviceRules { sends: true, receives: true, uses_relay },
+        }
+    }
+
+    /// Between this device, which is 1, and device 2.
+    fn file(is_sending: bool, relay_copy: RelayCopy) -> TransferInfo {
+        TransferInfo {
+            id: vec![9],
+            is_sending,
+            device: vec![2],
+            name: "a.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: 1,
+            created_at: 0,
+            expires_at: 0,
+            status: if is_sending { TransferStatus::Waiting } else { TransferStatus::Accepted },
+            relay_copy,
+            thumbnail: None,
+            person: None,
+            preview: None,
+            is_taken: false,
+            elsewhere: None,
+            refusal: None,
+            is_folder: false,
+            is_for_any: false,
+            openers: vec![],
+        }
+    }
+
+    fn relay(state: RelayState) -> Relay {
+        let mut relay = Relay::default();
+        (relay.address, relay.state) = (Some("relay.example".into()), state);
+        relay
+    }
+
+    #[test]
+    fn a_direct_connection_comes_before_the_relay() {
+        let (devices, file) = ([device(1, true), device(2, true)], file(true, RelayCopy::Nothing));
+        let (near, nobody) = (BTreeSet::from([vec![2]]), BTreeSet::new());
+        for state in [RelayState::Online, RelayState::Offline, RelayState::TooOld] {
+            assert!(reach(&file, &devices, &near, &relay(state)) == Reach::Nearby);
+        }
+        assert!(reach(&file, &devices, &nobody, &Relay::default()) == Reach::Away);
+        assert!(reach(&file, &devices, &nobody, &relay(RelayState::Online)) == Reach::Relay);
+        assert!(reach(&file, &devices, &nobody, &relay(RelayState::Offline)) == Reach::RelayOffline);
+        assert!(reach(&file, &devices, &nobody, &relay(RelayState::TooOld)) == Reach::RelayTooOld);
+        assert!(reach(&file, &devices, &nobody, &relay(RelayState::Refused)) == Reach::Away);
+        for devices in [[device(1, false), device(2, true)], [device(1, true), device(2, false)]] {
+            assert!(reach(&file, &devices, &near, &relay(RelayState::Online)) == Reach::Nearby);
+            assert!(reach(&file, &devices, &nobody, &relay(RelayState::Online)) == Reach::OnlyNearby);
+        }
+    }
+
+    #[test]
+    fn a_file_comes_through_the_relay_only_once_it_is_there() {
+        let (devices, nobody, relay) = ([device(1, true), device(2, true)], BTreeSet::new(), relay(RelayState::Online));
+        for (copy, expected) in [(RelayCopy::Nothing, Reach::Away), (RelayCopy::Something, Reach::Relay), (RelayCopy::Over, Reach::Away)] {
+            assert!(reach(&file(false, copy), &devices, &nobody, &relay) == expected);
+        }
+    }
+
+    #[test]
+    fn says_why_the_relay_does_not_have_a_file() {
+        let (devices, nobody, mut relay) = ([device(1, true), device(2, true)], BTreeSet::new(), relay(RelayState::Online));
+        let mut file = file(true, RelayCopy::Nothing);
+        relay.not_taken.insert(file.id.clone(), RelayRefusal::Full);
+        assert!(reach(&file, &devices, &nobody, &relay) == Reach::RelayFull);
+        relay.not_taken.insert(file.id.clone(), RelayRefusal::TooLarge);
+        assert!(reach(&file, &devices, &nobody, &relay) == Reach::TooLarge(None));
+        assert_eq!(advice(&file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
+        assert_eq!(advice(&file, "My Mac", None, Reach::RelayOffline), None);
+        // Nothing is left to do once the relay has it.
+        file.relay_copy = RelayCopy::Everything;
+        assert!(is_sent(&file) && advice(&file, "My Mac", None, Reach::Away).is_none());
+    }
+
     #[test]
     fn says_how_much_is_missing() {
         assert_eq!(missing(1000, 0, Some(1001)), None);
