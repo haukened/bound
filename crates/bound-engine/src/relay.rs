@@ -412,7 +412,9 @@ impl Work {
             self.problem = Some(Problem::new("Save your recovery key first"));
             return;
         }
-        self.ask_for_code(false);
+        if self.can_confirm() {
+            self.ask_for_code(false);
+        }
     }
 
     fn ask_for_code(&mut self, is_offered: bool) {
@@ -460,6 +462,10 @@ impl Work {
     pub fn answer_relay(&mut self, yes: bool) {
         let Some(is_offered) = self.relay.adding.as_ref().filter(|_| !self.relay.is_registering).map(|adding| adding.is_offered) else { return };
         let Some(code) = self.relay.code.clone().filter(|_| yes) else { return self.ask_for_code(is_offered) };
+        // The relay takes each code only once.
+        if !self.can_confirm() {
+            return;
+        }
         self.attempt("Not added", |work| {
             let (identity, signer, web) = (work.vault.identity()?, work.vault.signer()?, work.links.web()?);
             let request = code.registration(&identity, signer)?;

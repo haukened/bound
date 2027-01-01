@@ -155,7 +155,10 @@ impl Work {
 
     /// Starts adding a person. The first time, it asks what to call the owner.
     pub fn add_person(&mut self) {
-        let Some(identity) = self.identity.as_ref().filter(|identity| identity.can_change_devices()) else { return };
+        let Some(identity) = self.identity.clone().filter(|identity| identity.can_change_devices()) else { return };
+        if !self.can_confirm() {
+            return;
+        }
         if identity.conflict().is_some() {
             self.problem = Some(Problem::new("Sending paused, devices changed twice"));
             return;

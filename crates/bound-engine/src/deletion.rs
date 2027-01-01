@@ -56,7 +56,8 @@ impl Work {
                         Ok(left) => work.deletion = Some(Deletion::Stopped { left }),
                         Err(error) => {
                             work.deletion = Some(Deletion::Stopped { left: vec![] });
-                            if !matches!(error, Failure::NotConfirmed) {
+                            work.look_at_owners_key();
+                            if work.can_confirm() && !matches!(error, Failure::NotConfirmed) {
                                 work.fail("Not deleted", &error);
                             }
                         }
@@ -68,10 +69,10 @@ impl Work {
         });
     }
 
-    /// Doesn't wait for relays that can't be asked.
+    /// Doesn't wait for relays that can't be asked. This signs nothing.
     pub fn delete_only_here(&mut self) {
         if matches!(self.deletion, Some(Deletion::Stopped { .. })) {
-            self.confirm("delete your identity", "Not deleted", |work, _| work.erase());
+            self.confirm_presence("delete your identity", "Not deleted", |work, _| work.erase());
         }
     }
 

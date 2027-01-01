@@ -96,6 +96,9 @@ pub struct AsksOwner {
     pub number: u32,
     /// What it's for, to go after "Confirm to".
     pub what: String,
+    /// Whether their yes has to open their key. If not, nothing is signed, and it's enough that the system says that
+    /// they're there.
+    pub opens_key: bool,
 }
 
 /// What the system said about the owner.

@@ -6,7 +6,7 @@ use crate::{
     Engine, Notice,
     photos::Arrived,
     platform::Phone,
-    tests::{Opening, Trouble, platform},
+    tests::{Opening, Trouble, phone, platform},
 };
 
 struct Nobody;
@@ -536,4 +536,187 @@ fn a_pc_has_no_photo_library() {
     assert!(!pc.1.shown().choices.has_chosen_folder);
     let place = pc.0.join("Received").join("a.jpg").to_string_lossy().into_owned();
     assert_eq!(save_photo(&pc, 1), (PlaceResult::Done, Some((place, false))));
+}
+
+fn a_phone(name: &str) -> Pc {
+    let phone = Pc::with(name, Some(phone(true).0)).ready();
+    phone.1.act(Act::WordsSaved);
+    phone.until(|shown| shown.words.is_none());
+    phone
+}
+
+const NO_LOCK: &str = "No screen lock";
+const LOST: &str = "This PC can't confirm changes anymore";
+
+impl Pc {
+    /// The owner comes back to Bound, and their key is like this now.
+    fn comes_back(&self, key: OwnersKeyState) {
+        self.2.counts().key = key;
+        for sight in [Sight::Closed, Sight::InFront] {
+            self.1.act(Act::See { sight });
+        }
+    }
+
+    /// What's wrong after this. It's said before anything is asked or opened.
+    fn why_not(&self, act: Act) -> String {
+        self.1.act(act);
+        self.until(|shown| shown.problem.is_some());
+        let shown = self.1.shown();
+        assert!(shown.asks_owner.is_none() && shown.adding.is_none() && shown.adding_relay.is_none(), "{shown:?}");
+        self.1.act(Act::SawProblem);
+        self.until(|shown| shown.problem.is_none());
+        shown.problem.unwrap().title
+    }
+
+    fn stop_deleting_halfway(&self) {
+        self.has(|work| {
+            work.deletion = Some(Deletion::Stopped { left: vec![] });
+            Ok(())
+        });
+        self.until(|shown| shown.deletion.is_some());
+    }
+
+    fn answer(&self, number: u32, presence: Presence) {
+        self.is_asked(number);
+        self.1.act(Act::Confirm { number, presence });
+    }
+}
+
+#[test]
+fn a_phone_that_cannot_confirm_says_so_at_once() {
+    let phone = a_phone("says-so");
+    let acts = || {
+        let words = String::new();
+        [Act::AddDevice, Act::AddPerson, Act::AddRelay, Act::RemoveRelay, Act::ReplaceRecoveryKey { words }, Act::ApprovePeople, Act::DeleteIdentity]
+    };
+    for (key, title) in [(OwnersKeyState::NoScreenLock, NO_LOCK), (OwnersKeyState::Lost, LOST), (OwnersKeyState::Unknown, LOST)] {
+        phone.comes_back(key);
+        for act in acts() {
+            assert_eq!(phone.why_not(act), title, "{key:?}");
+        }
+    }
+    // They have a new screen lock, and the key was there all along. That the safe can't tell for a moment changes nothing.
+    for key in [OwnersKeyState::There, OwnersKeyState::Unknown] {
+        phone.comes_back(key);
+        phone.1.act(Act::AddDevice);
+        phone.until(|shown| shown.adding.is_some() && shown.problem.is_none());
+        phone.1.act(Act::StopAdding);
+        phone.until(|shown| shown.adding.is_none());
+    }
+    assert_eq!(phone.2.counts().ends, 1, "nobody was asked anything");
+}
+
+#[test]
+fn a_new_phone_without_a_screen_lock_says_so_at_once() {
+    let phone = Pc::with("no-lock", Some(phone(true).0));
+    phone.until(|shown| shown.stage == Stage::New);
+    phone.comes_back(OwnersKeyState::NoScreenLock);
+    let name = || "Phone".to_owned();
+    for act in [Act::SetUp { name: name() }, Act::Join { name: name() }, Act::FindDevices { words: name(), address: name() }] {
+        assert_eq!(phone.why_not(act), NO_LOCK);
+    }
+    phone.comes_back(OwnersKeyState::There);
+    phone.ready();
+}
+
+#[test]
+fn the_safe_is_asked_again_after_a_confirmation_that_failed() {
+    let phone = a_phone("again");
+    let replace = || phone.1.act(Act::ReplaceRecoveryKey { words: String::new() });
+    // Something that passes. They can try again.
+    for number in [2, 3] {
+        replace();
+        phone.2.counts().key = OwnersKeyState::Unknown;
+        phone.answer(number, if number == 2 { Presence::Refused } else { Presence::NoPin });
+        phone.ended(number);
+    }
+    phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == "Not replaced, no PIN"));
+    phone.1.act(Act::SawProblem);
+    for (number, presence, key, title) in
+        [(4, Presence::Refused, OwnersKeyState::Lost, LOST), (5, Presence::NoPin, OwnersKeyState::NoScreenLock, NO_LOCK)]
+    {
+        phone.comes_back(OwnersKeyState::There);
+        replace();
+        phone.is_asked(number);
+        phone.2.counts().key = key;
+        phone.answer(number, presence);
+        phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == title));
+        phone.1.act(Act::SawProblem);
+    }
+    // They said yes, and the key didn't open.
+    phone.comes_back(OwnersKeyState::There);
+    phone.has(|work| {
+        work.confirm("sign", "Not signed", |work, asking| work.vault.sign_change(asking, b"one").map(|_| ()));
+        Ok(())
+    });
+    phone.is_asked(6);
+    phone.2.counts().key = OwnersKeyState::Lost;
+    phone.answer(6, Presence::Confirmed);
+    phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == LOST));
+    assert_eq!(phone.ended(6), 1);
+}
+
+#[test]
+fn a_phone_that_lost_the_key_can_start_again() {
+    for (name, presence) in [("with-lock", Presence::Confirmed), ("without", Presence::NoPin)] {
+        let phone = a_phone(name);
+        phone.1.act(Act::StartAgain);
+        phone.comes_back(OwnersKeyState::NoScreenLock);
+        phone.1.act(Act::StartAgain);
+        phone.comes_back(OwnersKeyState::Lost);
+        phone.1.act(Act::StartAgain);
+        // Only the last one counted, and it's enough that they're there.
+        phone.is_asked(2);
+        assert!(!phone.1.shown().asks_owner.unwrap().opens_key);
+        phone.answer(2, Presence::Refused);
+        phone.until(|shown| shown.asks_owner.is_none());
+        assert!(phone.1.shown().stage == Stage::Ready && phone.1.shown().problem.is_none());
+        phone.1.act(Act::StartAgain);
+        phone.answer(3, presence);
+        phone.until(|shown| shown.stage == Stage::New);
+        assert_eq!(phone.ended(3), 1, "only setting up signed");
+        assert_eq!(phone.2.counts().refused, 0);
+        // The new key isn't lost, whatever the safe says of the one before.
+        phone.comes_back(OwnersKeyState::Lost);
+        phone.1.act(Act::SetUp { name: "Phone".into() });
+        phone.say_yes(4);
+        phone.2.counts().key = OwnersKeyState::There;
+        phone.until(|shown| shown.stage == Stage::Ready);
+    }
+}
+
+#[test]
+fn a_phone_without_a_screen_lock_can_delete_what_only_it_has() {
+    let phone = a_phone("only-here");
+    phone.stop_deleting_halfway();
+    // There's a lock, so somebody has to say yes.
+    phone.1.act(Act::DeleteOnlyHere);
+    phone.answer(2, Presence::NoPin);
+    phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == "Not deleted, no PIN"));
+    phone.1.act(Act::SawProblem);
+    assert!(phone.1.shown().deletion.is_some());
+
+    phone.2.counts().key = OwnersKeyState::NoScreenLock;
+    // What signs never goes ahead like that.
+    phone.1.act(Act::ReplaceRecoveryKey { words: String::new() });
+    phone.answer(3, Presence::NoPin);
+    phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == NO_LOCK));
+    phone.1.act(Act::DeleteOnlyHere);
+    phone.answer(4, Presence::NoPin);
+    phone.until(|shown| shown.stage == Stage::New && shown.deletion.is_none());
+    assert_eq!(phone.ended(4), 1);
+}
+
+#[test]
+fn a_pc_never_asks_for_the_state_of_the_key() {
+    let pc = Pc::set_up("pc");
+    pc.comes_back(OwnersKeyState::Lost);
+    pc.1.act(Act::StartAgain);
+    pc.stop_deleting_halfway();
+    pc.1.act(Act::DeleteOnlyHere);
+    pc.is_asked(2);
+    assert_eq!(pc.1.shown().asks_owner.unwrap().what, "delete your identity");
+    pc.answer(2, Presence::NoPin);
+    pc.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == "Not deleted, no PIN"));
+    assert!(pc.1.shown().stage == Stage::Ready && pc.1.shown().deletion.is_some());
 }

@@ -12,7 +12,7 @@ use std::{
 
 use bound_ffi::BoundError;
 
-use crate::platform::{Done, Failure, Kept, Keys, Phone, Photos, Platform, Safe};
+use crate::platform::{Done, Failure, Kept, Keys, OwnersKeyState, Phone, Photos, Platform, Safe};
 
 pub fn platform() -> Platform {
     let platform = stand_ins::platform();
@@ -24,7 +24,7 @@ pub fn platform() -> Platform {
 /// What a phone has, and its photo library.
 pub fn phone(scans: bool) -> (Phone, Arc<Library>) {
     let library = Arc::new(Library::default());
-    (Phone { scans, is_metered: false, cellular: Arc::new(Vec::new), photos: library.clone() }, library)
+    (Phone { scans, is_metered: false, cellular: Arc::new(Vec::new), how_key_was_lost: "Its lock is gone.", photos: library.clone() }, library)
 }
 
 /// A photo library that only remembers.
@@ -105,7 +105,7 @@ impl Photos for Library {
     }
 }
 
-/// A safe as on a phone, where the owner's yes opens their key for one thing. It counts what happens with it.
+/// A safe as on a phone, where the owner's yes opens their key for one thing, and that key can get lost. It counts what happens with it.
 #[derive(Clone)]
 pub struct Opening(Arc<dyn Safe>, Arc<Mutex<Counts>>);
 
@@ -119,6 +119,8 @@ pub struct Counts {
     /// How often the key signed, and how often it should have while it wasn't open.
     pub signed: u32,
     pub refused: u32,
+    /// How the owner's key is.
+    pub key: OwnersKeyState,
 }
 
 impl Opening {
@@ -161,6 +163,9 @@ impl Safe for Opening {
         let mut counts = self.counts();
         counts.order.push(None);
         (counts.is_open, counts.ends) = (false, counts.ends + 1);
+    }
+    fn owners_key(&self) -> OwnersKeyState {
+        self.counts().key
     }
 }
 

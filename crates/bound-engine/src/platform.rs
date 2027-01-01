@@ -39,6 +39,9 @@ pub struct Phone {
     /// The names of the network interfaces that are cellular now, such as "rmnet_data0". No other device is found there.
     /// It's asked every time, also by the thread that decides, so it answers at once.
     pub cellular: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// How its owner's key can get lost for good, such as "Its screen lock was removed, and the system then deleted the key
+    /// for that."
+    pub how_key_was_lost: &'static str,
     /// Where photos and videos go. Everything else goes to the folder for files, which the owner doesn't choose on a
     /// phone.
     pub photos: Arc<dyn Photos>,
@@ -118,6 +121,25 @@ pub trait Safe: Send + Sync {
     /// This comes exactly once after each time they're asked, and before they're asked again. [`Keys::sign_as_admin`]
     /// is only called in between. If their yes opened the key, this has to close it. It can come on any thread.
     fn admin_done(&self) {}
+    /// How the owner's key is, out of the keys that were made or opened last. This never asks the owner. Only say that it's
+    /// lost if that's certain: they're told to set up this device again. Nobody asks on a PC.
+    fn owners_key(&self) -> OwnersKeyState {
+        OwnersKeyState::There
+    }
+}
+
+/// What a safe knows of the owner's key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnersKeyState {
+    /// It's there, and the owner can open it. Also if there's none yet and one can be made.
+    #[default]
+    There,
+    /// The phone has no screen lock now, so the owner can't open it, and none can be made.
+    NoScreenLock,
+    /// It's gone for good, or nothing can ever open it again.
+    Lost,
+    /// The safe can't tell now. What it said before still counts.
+    Unknown,
 }
 
 /// This device's keys.

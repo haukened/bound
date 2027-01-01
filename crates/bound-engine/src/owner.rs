@@ -3,6 +3,7 @@ use bound_ffi::{BoundError, DeviceRules};
 
 use crate::{
     failure::{Done, Failure},
+    platform::OwnersKeyState,
     shown::{AddingStep, Problem, Stage},
     work::{Work, shown_name},
 };
@@ -69,12 +70,14 @@ impl Work {
         });
     }
 
-    /// Leaves the identity that another device removed this one from, or that the owner can't settle.
+    /// Leaves the identity that another device removed this one from, that the owner can't settle, or that this device can't
+    /// change because it lost the owner's key. This signs nothing.
     pub fn start_again(&mut self) {
-        if self.stage != Stage::Removed && !self.is_in_conflict_for_good() {
+        let has_lost_key = self.owners_key == OwnersKeyState::Lost && self.deletion.is_none();
+        if self.stage != Stage::Removed && !self.is_in_conflict_for_good() && !has_lost_key {
             return;
         }
-        self.confirm(format!("set up this {} again", self.platform.wording.device), "Not changed", |work, _| {
+        self.confirm_presence(format!("set up this {} again", self.platform.wording.device), "Not changed", |work, _| {
             work.stop_near();
             work.forget_relay();
             work.stop_their_relays();

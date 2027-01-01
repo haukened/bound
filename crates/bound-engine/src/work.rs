@@ -26,7 +26,7 @@ use crate::{
     net::{Event, Net, on_a_thread},
     notices::Notices,
     people::OwnersPeople,
-    platform::Platform,
+    platform::{OwnersKeyState, Platform},
     recover::Recovering,
     relay::Relay,
     shown::*,
@@ -96,6 +96,8 @@ pub struct Work {
     /// The recovery words, while they're on screen.
     pub words: Option<Vec<String>>,
     pub is_recovery_key_saved: bool,
+    /// What the safe said last.
+    pub owners_key: OwnersKeyState,
     /// Something was saved, so it has to be read again.
     pub is_outdated: bool,
     pending: Option<Pending>,
@@ -140,6 +142,7 @@ impl Work {
             problem: None,
             words: None,
             is_recovery_key_saved: true,
+            owners_key: OwnersKeyState::There,
             is_outdated: true,
             pending: None,
             asked: 0,
@@ -194,7 +197,11 @@ impl Work {
         let (mut ticked, mut shown, mut has_news) = (Instant::now(), None::<Instant>, true);
         loop {
             if std::mem::take(&mut self.is_outdated) {
+                let before = self.stage;
                 self.load();
+                if self.stage != before {
+                    self.look_at_owners_key();
+                }
             }
             let now = Instant::now();
             let look = has_news.then(|| shown.map_or(now, |shown| shown + SHORTEST_LOOK));
@@ -309,19 +316,35 @@ impl Work {
 
     /// Has the screen check that the owner is there, and then does this.
     pub fn confirm(&mut self, what: impl Into<String>, failure: &'static str, act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static) {
-        self.ask_owner(what.into(), failure, false, Box::new(act));
+        if self.can_confirm() {
+            self.ask_owner(what.into(), true, failure, false, Box::new(act));
+        }
+    }
+
+    /// The same for something that signs nothing. On a phone whose owner's key can't be used, it goes on without asking if
+    /// there's nothing to ask for.
+    pub fn confirm_presence(
+        &mut self,
+        what: impl Into<String>,
+        failure: &'static str,
+        act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static,
+    ) {
+        self.ask_owner(what.into(), false, failure, false, Box::new(act));
     }
 
     /// The same for adding a device. If the owner isn't there, nothing is added.
     pub fn confirm_adding(&mut self, what: String, act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static) {
         self.pending = None;
-        if !self.ask_owner(what, "Not added", true, Box::new(act)) {
+        if let Some(problem) = self.why_not_confirmed() {
+            return self.give_up_adding(problem);
+        }
+        if !self.ask_owner(what, true, "Not added", true, Box::new(act)) {
             self.cancel_adding();
         }
     }
 
     /// Returns whether they're asked.
-    fn ask_owner(&mut self, what: String, failure: &'static str, is_for_adding: bool, act: Confirmed) -> bool {
+    fn ask_owner(&mut self, what: String, opens_key: bool, failure: &'static str, is_for_adding: bool, act: Confirmed) -> bool {
         // One thing at a time. What was confirmed before may still go on, and its yes isn't for this.
         if self.pending.is_some() || !self.is_asking_over.load(Ordering::Acquire) {
             return false;
@@ -329,7 +352,7 @@ impl Work {
         self.asked += 1;
         let asking = self.vault.asking(self.asked);
         self.is_asking_over = asking.is_over();
-        self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what }, failure, is_for_adding, act, asking });
+        self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what, opens_key }, failure, is_for_adding, act, asking });
         true
     }
 
@@ -340,13 +363,24 @@ impl Work {
 
     fn confirmed(&mut self, number: u32, presence: Presence) {
         let Some(pending) = self.pending.take_if(|pending| pending.asks.number == number) else { return };
+        let opens_key = pending.asks.opens_key;
+        if presence != Presence::Confirmed {
+            self.look_at_owners_key();
+        }
+        // Without a screen lock, nobody could ever say yes. This signs nothing.
+        let can_do_without = presence == Presence::NoPin && !opens_key && self.why_not_confirmed().is_some();
+        let presence = if can_do_without { Presence::Confirmed } else { presence };
         match presence {
             Presence::Confirmed => {
                 let result = (pending.act)(self, &pending.asking);
                 // Only now, or later if a job has it too.
                 drop(pending.asking);
+                if result.is_err() {
+                    self.look_at_owners_key();
+                }
                 match result {
                     Ok(()) => {}
+                    Err(_) if opens_key && self.why_not_confirmed().is_some() => self.cannot_confirm(pending.is_for_adding),
                     Err(Failure::NotConfirmed) if pending.is_for_adding => self.cancel_adding(),
                     Err(Failure::NotConfirmed) => {}
                     Err(error) if pending.is_for_adding => {
@@ -356,6 +390,7 @@ impl Work {
                     Err(error) => self.fail(pending.failure, &error),
                 }
             }
+            Presence::Refused | Presence::NoPin if opens_key && self.why_not_confirmed().is_some() => self.cannot_confirm(pending.is_for_adding),
             // The owner cancelled, so there's nothing to tell them.
             Presence::Refused if pending.is_for_adding => self.cancel_adding(),
             Presence::Refused => {}
@@ -364,6 +399,14 @@ impl Work {
                 let problem = Problem::with(format!("{}, {}", pending.failure, wording.nothing_to_confirm_with), wording.how_to_confirm);
                 if pending.is_for_adding { self.give_up_adding(problem) } else { self.problem = Some(problem) }
             }
+        }
+    }
+
+    /// What they were asked for needs their key, and that can't be used.
+    fn cannot_confirm(&mut self, is_for_adding: bool) {
+        match self.why_not_confirmed() {
+            Some(problem) if is_for_adding => self.give_up_adding(problem),
+            problem => self.problem = problem,
         }
     }
 
@@ -451,6 +494,9 @@ impl Work {
                     self.log.add("app", if now { "Left the screen" } else { "On screen" }, &[]);
                 }
                 self.notices.sight = sight;
+                if before && !now {
+                    self.look_at_owners_key();
+                }
                 // While the system asks the owner to confirm something, Bound isn't on screen either.
                 if now && self.platform.phone.is_some() && self.pending.is_none() {
                     self.left_adding();

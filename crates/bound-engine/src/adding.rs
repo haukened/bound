@@ -130,7 +130,7 @@ fn not_usable(why: CodeError, this: &str) -> AddingStep {
 impl Work {
     /// Adds another device to this one's identity.
     pub fn add_device(&mut self) {
-        let Some(identity) = self.identity.clone() else { return };
+        let Some(identity) = self.identity.clone().filter(|_| self.can_confirm()) else { return };
         let most = most_devices();
         if identity.devices().len() >= most as usize {
             self.problem = Some(Problem::with(format!("Not added, {most} devices at most"), "Remove one that you no longer use."));
@@ -145,6 +145,9 @@ impl Work {
 
     /// Adds this device to an identity on another one.
     pub fn join(&mut self, name: String) {
+        if !self.can_confirm() {
+            return;
+        }
         self.attempt("Not added", |work| {
             let party = work.vault.prepare_to_join(&name)?;
             work.begin_adding(Purpose::ThisDevice, party);
