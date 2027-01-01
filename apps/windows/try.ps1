@@ -247,7 +247,9 @@ function Look-Around($look) {
         $script:wrong += "$look`: the code's field doesn't have the keyboard, but $($has.ControlType.ProgrammaticName) '$($has.Name)'. In front: $([Look]::Front())."
     }
     Fill-In 'Code, 8 digits' '123'; Keep '8-typing'; Press 'Cancel'; $null = Find $window 'This PC' 'Text'; Press 'Back'
-    Press 'Settings'; $null = Find-Like '^Files expire after'; Keep '9-settings'; Press 'Back'
+    Press 'Settings'; $null = Find-Like '^Files expire after'; Keep '9-settings'
+    Press 'Licenses'; $null = Find $window '.NET' 'Text'; Keep '13-licenses'; Press 'Back'
+    Press 'Share log'; $null = Find-Like 'Bound \d' 'Text'; Keep '14-log'; Press 'Back'; Press 'Back'
     Start-Process $App -ArgumentList "`"$toShow`""; $null = Find $window 'Send to' 'Text'; Keep '10-send'; Press 'Cancel'
     Press 'People'; $null = Find $window 'People' 'Text'; Keep '11-people'; Use (Find-Like '^Kim'); $null = Find $window 'Sends through' 'Text'; Keep '12-person'; Press 'Back'; Press 'Back'
 }
@@ -272,6 +274,16 @@ function Open-Menu {
     $names = 0, 1 | ForEach-Object { [Look]::Words($menu, $_) }
     if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw "The menu has other things: $names" }
     $menu
+}
+# Presses what opens one of Windows' own windows, which is in front then, and closes that again.
+function Look-At-Theirs($button, $name) {
+    $ours = [Look]::GetForegroundWindow(); Press $button
+    for ($tries = 0; [Look]::GetForegroundWindow() -eq $ours -and $tries -lt 75; $tries++) { Start-Sleep -Milliseconds 200 }
+    # It fills itself bit by bit.
+    Start-Sleep 5; Screen $name; Write-Host "$name, in front: $([Look]::Front())"
+    if ([Look]::GetForegroundWindow() -eq $ours) { $script:wrong += "'$button' opened nothing."; Show-All; return }
+    for ($tries = 0; [Look]::GetForegroundWindow() -ne $ours -and $tries -lt 5; $tries++) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1 }
+    if ([Look]::GetForegroundWindow() -ne $ours) { Screen 'problem'; throw "$name stays. In front: $([Look]::Front())." }
 }
 # What happens in Bound's window meanwhile mustn't close the menu.
 function Hold-Menu {
@@ -417,6 +429,8 @@ try {
     $null = Find $window 'Code from your relay, Not a code from a relay' 'Edit'; Picture 'relay-1-code'; Show-All; Press 'Skip'
     $null = Find-Like '^Second PC'; Wait-For $join
 
+    Press 'Settings'; Switch-To 'Debug logging' $true; $null = Find $window 'Off after 24 hours' 'Text'; Press 'Back'
+
     # From the other device to this one, which asks first. Then the reverse, picking in Windows' own windows.
     $there = Join-Path $folder 'From there.bin'; [IO.File]::WriteAllBytes($there, [byte[]]::new(30000000))
     $send = Run @($other, 'send', $there) 'send.log'
@@ -484,6 +498,15 @@ try {
     $null = Find $window 'Save From Kim.txt' 'Button'; Picture 'people-8-asks'; Press 'Save From Kim.txt'
     $null = Find-Like '^From Kim.txt, Received, Kim'; Wait-For $give
 
+    # The log has what happened, and nothing that says with whom or what.
+    Press 'Settings'; Switch-To 'Debug logging' $false; Press 'Share log'; $null = Find-Like 'Bound \d' 'Text'; Picture 'log'; Press 'Back'
+    Memory 'before the licenses'; Press 'Licenses'; $null = Find $window '.NET' 'Text'; Start-Sleep 1; Memory 'with the licenses'; Press 'Back'; Press 'Back'
+    $lines = Get-Content (Join-Path $env:BOUND_FOLDER 'debug-log\Bound log.txt'); Write-Host "The log has $($lines.Count) lines:"; $lines | ForEach-Object { Write-Host "  $_" }
+    if ($lines.Count -lt 20) { $wrong += 'The log has too little.' }
+    foreach ($bad in 'Second PC', 'Work PC', 'Kim', 'Sam', '.txt', '.bin', 'Many', 'Received', '127.0', '::', '\', '/') {
+        if ("$($lines | Select-Object -Skip 1)".Contains($bad)) { $wrong += "The log has '$bad' in it." }
+    }
+
     # Closed, it's still there, and gets files. That also works after the PC woke.
     $handle = $window.Current.NativeWindowHandle
     $null = $process.CloseMainWindow(); Start-Sleep 2
@@ -535,6 +558,7 @@ try {
         if (-not $screen) { continue }
         Picture "other-$screen"; Write-Host "$screen`:"; Show-All
         if ($screen -eq 'problem') { Use (Find-Id 'CloseButton') }
+        if ($screen -in 'words', 'relay-added') { Look-At-Theirs 'Print' "print-$screen"; Memory "after printing $screen" }
         Remove-Item "$($env:BOUND_TRY).screen"
     }
     if ($tries -eq 300) { throw "The parts weren't done." }
@@ -548,7 +572,7 @@ try {
     Press 'Settings'; Switch-To 'Save automatically' $false
     if (-not (Is-On 'Notifications')) { throw 'Notifications are off.' }
     if ($Installed) { Switch-To 'Start with Windows' $true; Picture 'settings-installed'; Switch-To 'Start with Windows' $false }
-    Press 'Back'
+    Press 'Share log'; Look-At-Theirs 'Share' 'share'; Press 'Back'; Press 'Back'
     $handle = $window.Current.NativeWindowHandle; $null = $process.CloseMainWindow(); Start-Sleep 2
     $file = Join-Path $folder 'Noticed.txt'; Set-Content $file 'Hello'
     $send = Run @($other, 'send', $file) 'send-noticed.log'; Start-Sleep 5

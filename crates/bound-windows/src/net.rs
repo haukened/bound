@@ -10,7 +10,10 @@ use std::{
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperties, TxtProperty};
 
-use crate::hellos::Tags;
+use crate::{
+    failure::{Done, Failure},
+    hellos::Tags,
+};
 
 /// What a device advertises itself as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +74,11 @@ pub fn attached_networks() -> Vec<IpAddr> {
     addresses
 }
 
+/// Whether there's any network that another device could be on. Two PCs on one cable are enough.
+pub fn has_network() -> bool {
+    if_addrs::get_if_addrs().unwrap_or_default().iter().any(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback())
+}
+
 /// The first part of a service's full name.
 fn name(full: &str) -> String {
     full.split('.').next().unwrap_or_default().to_owned()
@@ -92,11 +100,11 @@ impl<C: Send + 'static> Net<C> {
         Self { daemon: None, events, arriving, writers: BTreeMap::new(), last: 0 }
     }
 
-    fn daemon(&mut self) -> Result<&ServiceDaemon, String> {
+    fn daemon(&mut self) -> Done<&ServiceDaemon> {
         if self.daemon.is_none() {
-            self.daemon = Some(ServiceDaemon::new().map_err(|error| error.to_string())?);
+            self.daemon = Some(ServiceDaemon::new()?);
         }
-        self.daemon.as_ref().ok_or_else(String::new)
+        self.daemon.as_ref().ok_or(Failure::Other("mdns", None))
     }
 
     pub fn events(&self) -> SyncSender<Event<C>> {
@@ -104,9 +112,9 @@ impl<C: Send + 'static> Net<C> {
     }
 
     /// Listens on any free port, and returns it.
-    pub fn listen(&self, service: Service) -> Result<u16, String> {
-        let listener = TcpListener::bind("[::]:0").or_else(|_| TcpListener::bind("0.0.0.0:0")).map_err(|error| error.to_string())?;
-        let port = listener.local_addr().map_err(|error| error.to_string())?.port();
+    pub fn listen(&self, service: Service) -> Done<u16> {
+        let listener = TcpListener::bind("[::]:0").or_else(|_| TcpListener::bind("0.0.0.0:0"))?;
+        let port = listener.local_addr()?.port();
         // On Windows, one for IPv6 doesn't take IPv4 as well.
         let also = if cfg!(windows) { TcpListener::bind(("0.0.0.0", port)).ok() } else { None };
         for listener in [Some(listener), also].into_iter().flatten() {
@@ -121,13 +129,13 @@ impl<C: Send + 'static> Net<C> {
     }
 
     /// Also gives a name that's there already other tags.
-    pub fn advertise(&mut self, service: Service, name: &str, port: u16, tags: &Tags) -> Result<(), String> {
+    pub fn advertise(&mut self, service: Service, name: &str, port: u16, tags: &Tags) -> Done {
         // Two PCs mustn't have the same.
         let mut host = [0; 8];
-        getrandom::fill(&mut host).map_err(|error| error.to_string())?;
+        getrandom::fill(&mut host)?;
         let host = format!("bound-{:016x}.local.", u64::from_le_bytes(host));
-        let info = ServiceInfo::new(service.domain(), name, &host, "", port, record(tags)).map_err(|error| error.to_string())?;
-        self.daemon()?.register(info.enable_addr_auto()).map_err(|error| error.to_string())
+        let info = ServiceInfo::new(service.domain(), name, &host, "", port, record(tags))?;
+        Ok(self.daemon()?.register(info.enable_addr_auto())?)
     }
 
     pub fn stop_advertising(&self, service: Service, name: &str) {
@@ -136,8 +144,8 @@ impl<C: Send + 'static> Net<C> {
         }
     }
 
-    pub fn browse(&mut self, service: Service) -> Result<(), String> {
-        let (events, found) = (self.events.clone(), self.daemon()?.browse(service.domain()).map_err(|error| error.to_string())?);
+    pub fn browse(&mut self, service: Service) -> Done {
+        let (events, found) = (self.events.clone(), self.daemon()?.browse(service.domain())?);
         thread::spawn(move || {
             while let Ok(event) = found.recv() {
                 let event = match event {

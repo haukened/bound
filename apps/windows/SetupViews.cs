@@ -107,7 +107,7 @@ internal sealed class WordsView : View
 
     public override bool IsSecret => true;
 
-    public WordsView(MainWindow window, string[] words) : base(window, "Recovery key")
+    public WordsView(MainWindow window, string[] words, string identity) : base(window, "Recovery key")
     {
         this.words = words;
         var card = Part.Card(grid);
@@ -115,6 +115,7 @@ internal sealed class WordsView : View
         card.SizeChanged += (_, _) => Arrange(card.ActualWidth / Part.Windows.TextScaleFactor);
         ScrollByKeyboard();
         AddButton("Continue", () => window.Go(new Place.CheckWords()), "MainButton");
+        AddButton("Print", () => Paper.PrintKey(window, words, identity));
         AddButton("Later", () => window.Do(new Act.WordsLater()));
     }
 

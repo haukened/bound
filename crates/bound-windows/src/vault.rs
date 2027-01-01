@@ -6,28 +6,38 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bound_ffi::*;
 
 use crate::{
     failure::{Done, Failure},
+    log::{Detail, Log},
     secrets::Secrets,
     settings::Settings,
     system::{self, Keys},
 };
 
 /// Lets the core prove to the owner's other devices that it runs on this one.
-struct Signer(Arc<Keys>);
+struct Signer(Arc<Keys>, Log);
 impl DeviceSigner for Signer {
     fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
-        self.0.sign(&message).ok()
+        timed(&self.1, "Signed, in ms", || self.0.sign(&message)).ok()
     }
+}
+
+/// How long this takes differs between PCs.
+fn timed<T>(log: &Log, what: &'static str, work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = work();
+    log.add("keys", what, &[Detail::Number(start.elapsed().as_millis() as u64)]);
+    result
 }
 
 pub struct Vault {
     folder: PathBuf,
+    pub log: Log,
     secrets: Secrets,
     pub settings: Settings,
     keys: Option<Arc<Keys>>,
@@ -65,7 +75,7 @@ pub fn unhex(digits: &str) -> Option<Vec<u8>> {
 
 pub fn random_name() -> Done<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
+    getrandom::fill(&mut bytes)?;
     Ok(hex(&bytes))
 }
 
@@ -81,6 +91,7 @@ impl Vault {
         fs::create_dir_all(folder)?;
         Ok(Self {
             folder: folder.into(),
+            log: Log::new(folder.join("debug-log")),
             secrets: Secrets::new(folder.join("secrets")),
             settings: Settings::open(folder.join("settings")),
             keys: None,
@@ -131,7 +142,7 @@ impl Vault {
     }
 
     pub fn signer(&self) -> Done<Arc<dyn DeviceSigner>> {
-        Ok(Arc::new(Signer(self.own_keys()?)))
+        Ok(Arc::new(Signer(self.own_keys()?, self.log.clone())))
     }
 
     /// Where the keys are, for the owner to read.
@@ -173,7 +184,7 @@ impl Vault {
     pub fn create(&mut self, name: &str) -> Done<Vec<String>> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
-        let new = new_identity(public(&keys)?, name.into(), now(), Arc::new(Signer(keys.clone())))?;
+        let new = new_identity(public(&keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
         let signature = keys.sign_as_admin(&new.change.to_sign())?;
         // The log comes last. If anything before it fails, this device isn't set up.
         self.keep_keys(&key_name, keys)?;
@@ -189,7 +200,7 @@ impl Vault {
     pub fn prepare_to_join(&mut self, name: &str) -> Done<Arc<PairingParty>> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
-        let party = PairingParty::new_device(public(&keys)?, name.into(), Arc::new(Signer(keys.clone())))?;
+        let party = PairingParty::new_device(public(&keys)?, name.into(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
         self.joining = Some((key_name, keys));
         Ok(party)
     }
@@ -199,7 +210,7 @@ impl Vault {
     pub fn rejoin(&mut self, found: &FoundIdentity, name: &str, lost: Vec<Vec<u8>>) -> Done<bool> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
-        let new = found.join(public(&keys)?, name.into(), now(), Arc::new(Signer(keys.clone())))?;
+        let new = found.join(public(&keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
         let signature = keys.sign_as_admin(&new.change.to_sign())?;
         self.keep_keys(&key_name, keys)?;
         for secret in &new.secrets {
@@ -208,7 +219,10 @@ impl Vault {
         self.identity = Some(new.change.finish(&*self.store()?, signature)?);
         let mut all = true;
         for device in lost {
-            all &= self.remove(device).is_ok();
+            if let Err(error) = self.remove(device) {
+                self.log.add("storage", "Not removed", &[Detail::Error(&error)]);
+                all = false;
+            }
         }
         Ok(all)
     }
@@ -242,13 +256,13 @@ impl Vault {
     /// Signs a change to the owner's devices. Only call it once the owner has confirmed the change.
     pub fn sign_change(&self, bytes: &[u8]) -> Done<Vec<u8>> {
         let keys = self.joining.as_ref().map(|(_, keys)| keys.clone()).or(self.keys.clone()).ok_or(NOT_SET_UP)?;
-        Ok(keys.sign_as_admin(bytes)?)
+        keys.sign_as_admin(bytes)
     }
 
     /// Signs the same way on another thread. Only use it once the owner has confirmed what it's for.
     pub fn admin_signer(&self) -> Done<impl Fn(&[u8]) -> Done<Vec<u8>> + Send + 'static> {
         let keys = self.own_keys()?;
-        Ok(move |bytes: &[u8]| Ok(keys.sign_as_admin(bytes)?))
+        Ok(move |bytes: &[u8]| keys.sign_as_admin(bytes))
     }
 
     // MARK: Changing the owner's devices
@@ -269,7 +283,7 @@ impl Vault {
         let change = self.identity()?.remove_device(device, now())?;
         self.change(&change)?;
         // If this fails, the list of people offers it again.
-        let _ = self.approve_people();
+        self.keep_people();
         Ok(())
     }
 
@@ -277,7 +291,7 @@ impl Vault {
     pub fn limit(&mut self, device: Vec<u8>, rules: DeviceRules) -> Done {
         let change = self.identity()?.set_rules(device, rules, now())?;
         self.change(&change)?;
-        let _ = self.approve_people();
+        self.keep_people();
         Ok(())
     }
 
@@ -295,6 +309,14 @@ impl Vault {
     /// Whether the owner has to confirm somebody again.
     pub fn needs_approval(&mut self) -> Done<bool> {
         self.with_people(|identity, store, signer| Ok(identity.approve_people(store, signer)?.is_some()))
+    }
+
+    /// Whoever a device had added stays, since the owner is confirming anyway.
+    fn keep_people(&mut self) {
+        if let Err(error) = self.approve_people() {
+            // The list of people offers it again.
+            self.log.add("storage", "People not approved", &[Detail::Error(&error)]);
+        }
     }
 
     /// Confirms everybody who was added by a device that's removed or has a limit now.
@@ -390,7 +412,7 @@ impl Vault {
             let mut bytes = opened.filter(|bytes| bytes.len() == 32).unwrap_or_default();
             if bytes.is_empty() {
                 bytes = vec![0; 32];
-                getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
+                getrandom::fill(&mut bytes)?;
             }
             self.keep_secret(&NewSecret { number: secret.number, bytes })?;
         }
@@ -402,8 +424,11 @@ impl Vault {
     fn unseal(&self, purpose: SealedFor, share: &[u8], ciphertext: &[u8], context: &[u8]) -> Done<Option<Vec<u8>>> {
         let keys = self.own_keys()?;
         let Some((for_ml_kem, for_p256)) = share.split_at_checked(1088) else { return Ok(None) };
-        let Some(other) = keys.agree(for_p256)? else { return Ok(None) };
-        let one = keys.decapsulate(for_ml_kem)?;
+        let parts = || -> Done<_> {
+            let Some(other) = keys.agree(for_p256)? else { return Ok(None) };
+            Ok(Some((keys.decapsulate(for_ml_kem)?, other)))
+        };
+        let Some((one, other)) = timed(&self.log, "Opened, in ms", parts)? else { return Ok(None) };
         Ok(open_sealed(purpose, share.into(), ciphertext.into(), context.into(), one, other, keys.point()?))
     }
 

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using uniffi.bound_windows;
@@ -12,7 +13,8 @@ internal sealed class SettingsView : View
     private readonly SwitchRow saves, notifies;
     private readonly ExpiryRow expiry;
     private readonly Row key, ownName = new("Your name"), changeOwnName;
-    private readonly SwitchRow shownToPeople;
+    private readonly SwitchRow shownToPeople, logs;
+    private readonly Row shareLog;
     private readonly TextBlock isHidden = Part.Text("People can reach you only through your relay.", "Secondary");
     private readonly RelayCard relay;
     private bool isKeySaved;
@@ -29,6 +31,8 @@ internal sealed class SettingsView : View
         });
         key = DevicesView.KeyRow(window, () => isKeySaved);
         relay = new(window);
+        logs = new("Debug logging", on => window.Do(on ? new Act.StartLog(FullVersion) : new Act.StopLog()));
+        shareLog = Row.Opening("Share log", () => window.Go(new Place.DebugLog()));
         var version = new Row("Version");
         version.Show(value: Version);
         changeOwnName = Row.Opening("Your name", () => window.Go(new Place.OwnName()));
@@ -39,19 +43,26 @@ internal sealed class SettingsView : View
             Part.Stack(8, Part.Card(shownToPeople.Root), isHidden),
             Part.Card(key.Root),
             relay.Root,
-            Part.Card(Page("Help", "help"), Page("Privacy policy", "privacy"), version.Root),
+            Part.Card(
+                Page("Help", "help"), Page("Privacy policy", "privacy"), Row.Opening("Licenses", () => window.Go(new Place.Licenses())).Root,
+                logs.Root, shareLog.Root, version.Root),
             Part.Card(Row.Opening("Delete my identity", () => window.Go(new Place.DeleteIdentity()), titleStyle: "StrongProblem").Root));
     }
 
     public static SwitchRow SavesAutomatically(MainWindow window) => new("Save automatically", on => window.Do(new Act.SaveAutomatically(on)));
 
     /// <summary>As reports need it: "Bound 0.5.0 (85), Windows 11 (26100)".</summary>
-    private static string Version
+    private static string Version => $"{OwnVersion}, Windows 11 ({Environment.OSVersion.Version.Build})";
+
+    /// <summary>What a log starts with, with all of Windows' version.</summary>
+    private static string FullVersion => $"{OwnVersion}, Windows {Environment.OSVersion.Version}, {RuntimeInformation.ProcessArchitecture}";
+
+    private static string OwnVersion
     {
         get
         {
-            var (bound, windows) = (typeof(App).Assembly.GetName().Version!, Environment.OSVersion.Version);
-            return $"Bound {bound.ToString(3)} ({bound.Revision}), Windows 11 ({windows.Build})";
+            var version = typeof(App).Assembly.GetName().Version!;
+            return $"Bound {version.ToString(3)} ({version.Revision})";
         }
     }
 
@@ -74,6 +85,8 @@ internal sealed class SettingsView : View
         isKeySaved = shown.Home?.RecoveryKeySaved == true;
         key.Show(value: isKeySaved ? "Saved" : "Not saved");
         relay.Show(shown.Home);
+        logs.Show(shown.Choices.IsLogging, shown.Choices.IsLogging ? "Off after 24 hours" : null);
+        shareLog.Root.IsShown = shown.Choices.Log is not null;
     }
 }
 

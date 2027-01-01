@@ -6,6 +6,7 @@ use bound_ffi::*;
 
 use crate::{
     failure::Done,
+    log::{Detail, Log},
     shown::{Deletion, RelayLeft},
     web::Cancel,
     work::Work,
@@ -40,13 +41,14 @@ impl Work {
                 return work.erase();
             }
             // Without this, each counts as offline, and the owner hears that it may still have them.
-            let web = work.links.web().map_err(|error| work.log.note("No relay asked", &error)).ok();
+            let web = work.links.web().map_err(|error| work.log.add("storage", "No relay asked", &[Detail::Error(&error)])).ok();
+            let log = work.log.clone();
             let ask = move |request| {
                 let answer = web.as_ref()?.send(request, &Cancel::default()).ok()?;
                 Some((answer.status, answer.body))
             };
             work.job(
-                move || delete_at_relays(&relays, sign, ask),
+                move || delete_at_relays(&relays, sign, ask, &log),
                 |work, left| {
                     match left {
                         Ok(left) if left.is_empty() => work.attempt("Not deleted", Self::erase),
@@ -114,6 +116,7 @@ fn delete_at_relays(
     relays: &[Arc<RelayDeletion>],
     sign: impl Fn(&[u8]) -> Done<Vec<u8>>,
     ask: impl Fn(RelayRequest) -> Answer,
+    log: &Log,
 ) -> Done<Vec<RelayLeft>> {
     let mut left = vec![];
     for relay in relays {
@@ -127,6 +130,7 @@ fn delete_at_relays(
                 DeletionStep::Confirm { to_sign } => relay.confirmed(sign(&to_sign)?)?,
                 DeletionStep::Gone => break,
                 DeletionStep::Failed { why } => {
+                    log.add("storage", "Not deleted at a relay", &[Detail::State(&why)]);
                     left.push(RelayLeft { name: relay.name(), why: text(why).into() });
                     break;
                 }
@@ -164,7 +168,7 @@ mod tests {
         let change = code.use_relay(&vault.identity().expect("an identity"), now()).expect("a change");
         vault.change(&change).expect("a relay");
         let delete = |answer: &dyn Fn(RelayRequest) -> Answer| {
-            let left = delete_at_relays(&relays(&vault), vault.admin_signer().expect("a key"), answer).expect("an end");
+            let left = delete_at_relays(&relays(&vault), vault.admin_signer().expect("a key"), answer, &vault.log).expect("an end");
             left.into_iter().map(|relay| relay.why).collect::<Vec<_>>()
         };
         assert_eq!(delete(&|_| None), ["Offline"]);

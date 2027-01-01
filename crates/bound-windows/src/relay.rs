@@ -12,6 +12,7 @@ use crate::{
     carrier::Whose,
     failure::Done,
     files::{decimal_size, shown_size},
+    log::Detail,
     shown::*,
     vault::{Vault, now},
     web::Cancel,
@@ -67,6 +68,8 @@ pub const MOMENT: Duration = Duration::from_secs(2);
 const INBOX: Duration = Duration::from_secs(600);
 /// How long to leave a relay alone that couldn't be told that the owner left it, in seconds.
 const FAREWELL_PAUSE: u64 = 600;
+/// For the log.
+const CONFLICT: &str = "Conflict not saved";
 /// The relay was told.
 const TOLD: u64 = u64::MAX;
 
@@ -156,6 +159,7 @@ impl Work {
 
     fn connect_to_relay(&mut self) -> Done {
         self.end_relay();
+        self.log.add("relay", "Connecting", &[]);
         let (identity, signer, transfers) = (self.vault.identity()?, self.vault.signer()?, self.vault.transfers()?);
         self.relay.has_refused_people = false;
         let Ok(connection) = RelayConnection::open(&identity, signer, transfers) else {
@@ -181,6 +185,7 @@ impl Work {
     }
 
     fn connect_again(&mut self, seconds: f64) {
+        self.log.add("relay", "Next try, in seconds", &[Detail::Number(seconds as u64)]);
         // Not all devices at the same moment.
         self.relay.retry = Some(Instant::now() + Duration::from_secs_f64(seconds * (0.8 + 0.4 * random_part())));
     }
@@ -234,6 +239,7 @@ impl Work {
     pub fn own_relay_step(&mut self, link: u64, step: RelayStep) -> Done {
         match step {
             RelayStep::Connected => {
+                self.log.add("relay", "Connected", &[]);
                 let now = Instant::now();
                 let relay = &mut self.relay;
                 (relay.state, relay.failures, relay.online_since, relay.ready_at) = (RelayState::Online, 0, Some(now), Some(now + MOMENT));
@@ -242,16 +248,15 @@ impl Work {
                 self.refresh_files();
             }
             RelayStep::Save { secrets } => {
-                let saved = self.save_from_relay(link, &secrets);
+                self.try_to("relay", "Not saved", |work| work.save_from_relay(link, &secrets));
                 // Otherwise it's read again later.
                 if self.links.is_open(link) {
                     self.relay_ended(RelayProblem::Offline);
                 }
-                return saved;
             }
             RelayStep::Conflict => {
                 let is_known = self.identity.as_ref().is_some_and(|identity| identity.conflict().is_some());
-                let noted = self.note_conflict_at_relay(link);
+                self.try_to("relay", CONFLICT, |work| work.note_conflict_at_relay(link));
                 if !is_known {
                     self.load();
                 }
@@ -261,20 +266,21 @@ impl Work {
                     self.end_relay();
                     self.connect_again(60.0);
                 }
-                return noted;
             }
             RelayStep::Usage { used, allowed, largest_file } => self.relay.usage = Some(Usage { used, allowed, largest_file }),
             RelayStep::NotTaken { transfer, refusal } => {
+                self.log.add("relay", "Not taken", &[Detail::File(&transfer), Detail::State(&refusal)]);
                 self.relay.not_taken.insert(transfer, refusal);
                 // The list says so of files for any device.
                 self.refresh_files();
                 self.ask_relay_usage();
             }
-            RelayStep::SavePrekeys { secrets } => {
-                if self.vault.keep_prekeys(&secrets, Vault::MOST_THROUGH_RELAY)? {
-                    self.ask_link(link, RelayConnection::publish_prekeys);
+            RelayStep::SavePrekeys { secrets } => self.try_to("relay", "Keys not saved", |work| {
+                if work.vault.keep_prekeys(&secrets, Vault::MOST_THROUGH_RELAY)? {
+                    work.ask_link(link, RelayConnection::publish_prekeys);
                 }
-            }
+                Ok(())
+            }),
             RelayStep::PeopleChanged => self.is_outdated = true,
             RelayStep::PeopleOff => (self.relay.has_people_off, self.relay.has_refused_people) = (true, true),
             // A device had it before the owner cancelled.
@@ -302,13 +308,11 @@ impl Work {
     }
 
     fn relay_ended(&mut self, problem: RelayProblem) {
+        self.log.add("relay", "Ended", &[Detail::State(&problem)]);
         self.end_relay();
         self.relay.failures += 1;
         let before = self.relay.state;
         let (state, wait) = after(problem, before, self.relay.failures);
-        if state != before {
-            self.log.note("Relay", &format!("{problem:?}"));
-        }
         self.relay.state = state;
         self.connect_again(wait);
     }
@@ -338,7 +342,7 @@ impl Work {
             }
             // Bound may be closed before it's done.
             due.insert(mark.clone(), time + FAREWELL_PAUSE);
-            self.note(|work| {
+            self.try_to("relay", "Not left", |work| {
                 let connection = RelayConnection::leave(&old, &identity, work.vault.signer()?, work.vault.transfers()?)?;
                 work.open_link(Whose::Left(mark), connection).map(|_| ())
             });
@@ -354,6 +358,11 @@ impl Work {
     }
 
     pub fn farewell_step(&mut self, link: u64, mark: String, step: RelayStep) -> Done {
+        match &step {
+            RelayStep::Connected => self.log.add("relay", "Left", &[]),
+            RelayStep::Ended { problem } => self.log.add("relay", "Not left", &[Detail::State(problem)]),
+            _ => {}
+        }
         let (next, has_changed) = match step {
             // If it doesn't know the owner, nobody can read it there.
             RelayStep::Connected | RelayStep::Ended { problem: RelayProblem::Unknown } => (TOLD, false),
@@ -362,12 +371,18 @@ impl Work {
             RelayStep::Save { secrets } => match self.links.connection(link) {
                 Some(connection) => {
                     let saved = self.vault.keep_sealed(&secrets).and_then(|()| Ok(connection.save(&*self.vault.store()?)?));
-                    if saved.is_ok() { (now(), true) } else { (now() + FAREWELL_PAUSE, false) }
+                    match saved {
+                        Ok(()) => (now(), true),
+                        Err(error) => {
+                            self.log.add("relay", "Not saved", &[Detail::Error(&error)]);
+                            (now() + FAREWELL_PAUSE, false)
+                        }
+                    }
                 }
                 None => return Ok(()),
             },
             RelayStep::Conflict => {
-                self.note_conflict_at_relay(link)?;
+                self.try_to("relay", CONFLICT, |work| work.note_conflict_at_relay(link));
                 (now() + FAREWELL_PAUSE, true)
             }
             _ => return Ok(()),

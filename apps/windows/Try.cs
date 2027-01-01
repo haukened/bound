@@ -161,6 +161,7 @@ internal static class Try
             ("relay-refused", Home(home => Relay(home, RelayState.Refused, "Not allowed", "Remove the relay, then add it again with a new code.", new Place.Relay()))),
             ("relay-unknown", Home(home => Relay(home, RelayState.Unknown, "Doesn't know you", null, null))),
             ("relay-settings", Home(home => Relay(home, RelayState.Offline, "Offline", null, new Place.Settings()))),
+            ("words", shown => shown with { Words = [.. Enumerable.Repeat("abandon", 23), "art"] }),
             ("relay-use", shown => shown with { AddingRelay = new(true, new AddingRelayStep.Asking("Use bound.example.com?", "It keeps files until your devices get them. It can't read them.")) }),
             ("relay-added", shown => shown with { AddingRelay = new(true, new AddingRelayStep.Added("bound.example.com", "If you lose all your devices, you need this address and your recovery key.")) }),
             ("recover-name", Lost(new Place.FindDevices(""))),

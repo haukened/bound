@@ -2,15 +2,18 @@ using System.Runtime.InteropServices;
 
 namespace Bound;
 
-/// <summary>Bound runs once. A second start tells the first one which files it got, and ends.</summary>
+/// <summary>Bound runs once. A second start tells the first one what it was started for, and ends.</summary>
 internal static unsafe class OnlyOne
 {
     private const uint CopyData = 0x4a;
+    /// <summary>Marks an answer to a notification. Without it, it's files.</summary>
+    private const nuint Answer = 1;
 
     private static Mutex? mutex;
 
-    /// <summary>Whether this is the first. If it isn't, the first one has the files now, and may come forward.</summary>
-    public static bool IsFirst(string[] files)
+    /// <summary>Whether this is the first. If it isn't, the first one has the files or the answer now.</summary>
+    /// <param name="isForNotice">Windows started it only to tell it what the owner chose in a notification.</param>
+    public static bool IsFirst(string[] files, bool isForNotice)
     {
         // Another Bound may be just starting, or just ending.
         for (var tries = 0; tries < 100; tries++)
@@ -20,7 +23,8 @@ internal static unsafe class OnlyOne
             mutex.Dispose();
             if (FindWindowW(HiddenWindow.Kind, null) is var window and not 0)
             {
-                Tell(window, files);
+                // The first one comes forward only if the answer needs that.
+                if (!isForNotice) Tell(window, 0, files); else if (Notices.Wait() is { } answer) Tell(window, Answer, answer);
                 return false;
             }
             Thread.Sleep(100);
@@ -28,25 +32,29 @@ internal static unsafe class OnlyOne
         return false;
     }
 
-    private static void Tell(nint window, string[] files)
+    private static void Tell(nint window, nuint kind, string[] texts)
     {
         GetWindowThreadProcessId(window, out var process);
         AllowSetForegroundWindow(process);
-        var text = string.Join('\0', files);
+        var text = string.Join('\0', texts);
         fixed (char* start = text)
         {
-            var data = new Data { Size = (uint)text.Length * sizeof(char), Start = start };
+            var data = new Data { Kind = kind, Size = (uint)text.Length * sizeof(char), Start = start };
             SendMessageTimeoutW(window, CopyData, 0, &data, 0, 10_000, out _);
         }
     }
 
-    /// <summary>Calls <paramref name="started"/> with the files of each later start.</summary>
-    public static void Listen(HiddenWindow window, Action<string[]> started) =>
+    /// <summary>Calls <paramref name="started"/> with the files of each later start, or <paramref name="answered"/> as in <see cref="Notices.Listen"/>.</summary>
+    public static void Listen(HiddenWindow window, Action<string[]> started, Action<string, string> answered) =>
         window.Heard += (message, _, two) =>
         {
             if (message != CopyData) return;
             var data = (Data*)two;
-            started(new string(data->Start, 0, (int)data->Size / sizeof(char)).Split('\0', StringSplitOptions.RemoveEmptyEntries));
+            var texts = new string(data->Start, 0, (int)data->Size / sizeof(char)).Split('\0');
+#if TESTING
+            Try.Say($"started again, kind {data->Kind}");
+#endif
+            if (data->Kind != Answer) started([.. texts.Where(text => text != "")]); else if (texts is [var id, var choice]) answered(id, choice);
         };
 
     [StructLayout(LayoutKind.Sequential)]

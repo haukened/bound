@@ -1,21 +1,32 @@
-//! What can go wrong below the screens.
+//! What can go wrong below the screens. None of it names a file, a device or a relay, as it can be in the log.
 use std::{fmt, io};
 
-use bound_ffi::BoundError;
+use bound_ffi::{BoundError, CodeError};
 
 #[derive(Debug)]
 pub enum Failure {
     /// The core refused.
     Bound(BoundError),
-    /// Windows or the disk refused. The text is for the log, and names no file.
-    System(String),
+    /// A code can't be used.
+    Code(CodeError),
+    /// The disk or the network refused.
+    Io(io::Error),
+    /// Another part of Windows or a library did, with its number if it gave one.
+    Other(&'static str, Option<u32>),
 }
 
 impl fmt::Display for Failure {
+    /// As the log has it. The full texts can name files and folders.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bound(error) => error.fmt(f),
-            Self::System(what) => f.write_str(what),
+            Self::Bound(error) => write!(f, "BoundError.{error:?}"),
+            Self::Code(error) => write!(f, "CodeError.{error:?}"),
+            Self::Io(error) => match error.raw_os_error() {
+                Some(code) => write!(f, "io {code}"),
+                None => write!(f, "io {:?}", error.kind()),
+            },
+            Self::Other(what, Some(code)) => write!(f, "{what} 0x{code:08X}"),
+            Self::Other(what, None) => f.write_str(what),
         }
     }
 }
@@ -26,24 +37,38 @@ impl From<BoundError> for Failure {
     }
 }
 
-impl From<io::Error> for Failure {
-    fn from(error: io::Error) -> Self {
-        if error.kind() == io::ErrorKind::StorageFull { Self::Bound(BoundError::DiskFull) } else { Self::System(error.to_string()) }
+impl From<CodeError> for Failure {
+    fn from(error: CodeError) -> Self {
+        Self::Code(error)
     }
 }
 
-impl From<String> for Failure {
-    fn from(what: String) -> Self {
-        Self::System(what)
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::StorageFull { Self::Bound(BoundError::DiskFull) } else { Self::Io(error) }
+    }
+}
+
+impl From<getrandom::Error> for Failure {
+    fn from(_: getrandom::Error) -> Self {
+        Self::Other("random", None)
+    }
+}
+
+impl From<mdns_sd::Error> for Failure {
+    /// Its texts can have names and addresses.
+    fn from(error: mdns_sd::Error) -> Self {
+        Self::Other(if matches!(error, mdns_sd::Error::Again) { "mdns busy" } else { "mdns" }, None)
     }
 }
 
 impl From<crate::web::Failure> for Failure {
-    /// It says nothing about where the relay is.
     fn from(error: crate::web::Failure) -> Self {
         match error {
-            crate::web::Failure::NoAnswer(error) => Self::System(error.to_string()),
-            other => Self::System(format!("{other:?}")),
+            crate::web::Failure::NoAnswer(error) => Self::Io(error),
+            crate::web::Failure::Cancelled => Self::Other("web cancelled", None),
+            crate::web::Failure::TooLarge => Self::Other("web too large", None),
+            crate::web::Failure::WrongPart => Self::Other("web wrong part", None),
         }
     }
 }

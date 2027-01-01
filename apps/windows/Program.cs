@@ -12,7 +12,7 @@ internal static class Program
     /// <summary>The files it was started with.</summary>
     public static string[] Files { get; private set; } = [];
 
-    /// <summary>Windows started it when its owner signed in, so nobody asked for the window.</summary>
+    /// <summary>Windows started it when its owner signed in or chose something in a notification, so nobody asked for the window.</summary>
     public static bool IsQuiet { get; private set; }
 
     /// <summary>Otherwise it runs from a folder, and some parts of Windows aren't for it.</summary>
@@ -26,7 +26,10 @@ internal static class Program
         Files = Explorer.Files(words);
         // The main thread mustn't wait for Windows, so another one does.
         if (IsInstalled) Task.Run(AskWindows).Wait();
-        if (!OnlyOne.IsFirst(Files)) return;
+        // Windows starts programs with this if one of their notifications was used and it can't reach them.
+        var isForNotice = words.Any(word => word.StartsWith("----AppNotificationActivated:"));
+        IsQuiet |= isForNotice;
+        if (!OnlyOne.IsFirst(Files, isForNotice)) return;
         Application.Start(start =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

@@ -8,13 +8,16 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use bound_ffi::*;
 
 use crate::{
     failure::Done,
+    log::Detail,
     near::OtherSide,
+    net::has_network,
     people::{other_side, why_paused},
     relay::{Relay, too_large},
     settings::Settings,
@@ -57,6 +60,9 @@ pub struct Files {
     /// Where files go until the owner chooses.
     usual: PathBuf,
     has_folder: bool,
+    /// Whether any device can be near, and when that's looked at again.
+    has_network: bool,
+    next_look: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -85,6 +91,8 @@ struct ToGo {
 enum Reach {
     Nearby,
     Away,
+    /// This PC isn't on any network, and nothing else would do.
+    NoNetwork,
     /// Through the owner's relay.
     Relay,
     RelayOffline,
@@ -120,6 +128,8 @@ impl Files {
             jobs: 0,
             usual,
             has_folder: true,
+            has_network: true,
+            next_look: None,
         };
         files.has_folder = settings.get(FOLDER).is_none_or(|folder| files.is_there(Path::new(folder)));
         files
@@ -231,6 +241,8 @@ impl Work {
             hours: self.vault.settings.get(HOURS).and_then(|hours| hours.parse().ok()).unwrap_or(7 * 24),
             shown_to_people: self.is_shown_to_people(),
             notifies: self.notifies(),
+            is_logging: self.log.is_on(),
+            log: self.log.file().map(|file| text(&file)),
         }
     }
 
@@ -248,10 +260,11 @@ impl Work {
 
     /// Reads the list again.
     pub fn refresh_files(&mut self) {
-        self.note(|work| {
+        self.try_to("files", "Files not listed", |work| {
             let (transfers, identity) = (work.vault.transfers()?, work.vault.identity()?);
             work.files.listed = now();
-            work.files.all = transfers.list(&identity, work.files.listed)?;
+            let before = std::mem::replace(&mut work.files.all, transfers.list(&identity, work.files.listed)?);
+            work.log_files(&before);
             let over: BTreeSet<_> = work.files.all.iter().filter(|file| is_over(file) || is_sent(file)).map(|file| file.id.clone()).collect();
             work.files.moved.retain(|transfer, _| !over.contains(transfer));
             // With no relay, nothing waits anywhere that this device doesn't know of.
@@ -259,7 +272,27 @@ impl Work {
         });
     }
 
+    /// Notes those that are new or further than before.
+    fn log_files(&self, before: &[TransferInfo]) {
+        if !self.log.is_on() {
+            return;
+        }
+        for file in &self.files.all {
+            let same = |one: &&TransferInfo| one.id == file.id && one.is_sending == file.is_sending;
+            if before.iter().find(same).is_none_or(|one| one.status != file.status || one.relay_copy != file.relay_copy) {
+                let what = if file.is_sending { "Sending" } else { "Receiving" };
+                let (id, device) = (Detail::File(&file.id), Detail::Device(&file.device));
+                self.log.add("files", what, &[id, device, Detail::State(&file.status), Detail::AtRelay(file.relay_copy)]);
+            }
+        }
+    }
+
     pub fn tick_files(&mut self) {
+        // It only matters for files that are on their way.
+        if self.files.next_look.is_none_or(|time| time <= Instant::now()) && self.files.all.iter().any(|file| !is_over(file)) {
+            self.files.has_network = has_network();
+            self.files.next_look = Some(Instant::now() + Duration::from_secs(5));
+        }
         // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so it isn't
         // asked about more than once a minute.
         let now = now();
@@ -497,7 +530,7 @@ impl Work {
     }
 
     /// `too_late` says what happened if the file has moved on meanwhile.
-    pub fn change_file(&mut self, too_late: &str, act: impl FnOnce(&Transfers) -> Result<(), BoundError>) {
+    pub fn change_file(&mut self, too_late: &'static str, act: impl FnOnce(&Transfers) -> Result<(), BoundError>) {
         let done = self.vault.transfers().map(|transfers| act(&transfers));
         match done {
             Ok(Err(BoundError::Changed)) => self.problem = Some(Problem::new(too_late)),
@@ -562,7 +595,7 @@ impl Work {
                     PlaceResult::Done
                 }
                 Err(error) => {
-                    work.log.note("Not saved", &error);
+                    work.log.add("storage", "Not saved", &[Detail::Error(&error)]);
                     match error {
                         crate::failure::Failure::Bound(BoundError::DiskFull) => PlaceResult::DiskFull,
                         crate::failure::Failure::Bound(BoundError::Damaged) => PlaceResult::Damaged,
@@ -621,6 +654,7 @@ impl Work {
                 },
                 None => reach(file, &devices, &near, &self.relay),
             };
+            let reach = if reach == Reach::Away && !self.files.has_network { Reach::NoNetwork } else { reach };
             let elsewhere = file.elsewhere.as_ref().map(|elsewhere| name_of(identity, &elsewhere.device));
             let other = self.other_name(file, identity);
             let moved = self
@@ -709,6 +743,7 @@ impl Work {
             Reach::Unknown => Some("Open Bound near each other.".into()),
             Reach::WrongTime => Some("Check the date and time on this PC.".into()),
             Reach::TooLarge(_) => Some(format!("Send it when {} is nearby.", person.name)),
+            Reach::NoNetwork => Some(join_network(&person.name)),
             Reach::Away if person.relay.is_none() => Some(self.near_advice(&format!("{} has no relay.", person.name))),
             Reach::Away => Some(self.near_advice("")),
             Reach::TurnedOff => Some("Change it on another of your devices.".into()),
@@ -758,6 +793,7 @@ impl Work {
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending && file.is_for_any => "Not sent, sending is turned off".into(),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending => format!("Not sent, turned off for {name}"),
             (TransferStatus::Waiting, Reach::Paused) if file.is_sending => "Not sent, sending paused".into(),
+            (TransferStatus::Waiting, Reach::NoNetwork) if file.is_sending => "Not sent, no network".into(),
             (TransferStatus::Waiting, _) if file.is_sending && file.is_for_any => "Not sent, no device nearby".into(),
             (TransferStatus::Waiting, _) if file.is_sending => format!("Not sent, {name} not nearby"),
             (TransferStatus::Waiting, Reach::Removed) => "No longer available".into(),
@@ -766,6 +802,7 @@ impl Work {
             (TransferStatus::Accepted, Reach::Removed) => "Not received, no longer available".into(),
             (TransferStatus::Accepted, _) if is_over_at_relay => "Not received, no longer available".into(),
             (TransferStatus::Accepted, Reach::Nearby | Reach::Relay) => "Receiving".into(),
+            (TransferStatus::Accepted, Reach::NoNetwork) => "Not received, no network".into(),
             (TransferStatus::Accepted, Reach::RelayOffline) => "Not received, relay offline".into(),
             (TransferStatus::Accepted, Reach::TurnedOff) => format!("Not received, turned off for {name}"),
             (TransferStatus::Accepted, Reach::Paused) => "Not received, sending paused".into(),
@@ -921,6 +958,10 @@ fn needs_another(file: &TransferInfo) -> bool {
     file.is_sending && matches!(file.status, TransferStatus::Expired | TransferStatus::Failed { problem: Damaged | CannotOpen })
 }
 
+fn join_network(name: &str) -> String {
+    format!("Connect this PC to a network. It will be sent when {name} is nearby.")
+}
+
 /// Only where there's something to do, or more to know.
 fn advice(file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
     if !file.is_sending || is_sent(file) {
@@ -932,6 +973,7 @@ fn advice(file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach
         _ if needs_another(file) => Some(format!("Choose the {} again. Bound didn't keep a copy.", if file.is_folder { "folder" } else { "file" })),
         (TransferStatus::Waiting, Reach::TurnedOff) if file.is_for_any => Some("Change it on another of your devices.".into()),
         (TransferStatus::Waiting, Reach::TurnedOff) => Some(format!("Change it in {name}, under Devices.")),
+        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(other)),
         (TransferStatus::Waiting, Reach::Away | Reach::RelayTooOld) => Some(format!("Open Bound on {other} near this PC. It will be sent then.")),
         (TransferStatus::Waiting, Reach::OnlyNearby) => {
             let which = if file.is_for_any { "some" } else { "one" };
@@ -1182,6 +1224,8 @@ pub mod tests {
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::TooLarge(None));
         assert_eq!(advice(&file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
         assert_eq!(advice(&file, "My Mac", None, Reach::RelayOffline), None);
+        let advised = advice(&file, "My Mac", None, Reach::NoNetwork);
+        assert_eq!(advised.as_deref(), Some("Connect this PC to a network. It will be sent when My Mac is nearby."));
         // Nothing is left to do once the relay has it.
         file.relay_copy = RelayCopy::Everything;
         assert!(is_sent(&file) && advice(&file, "My Mac", None, Reach::Away).is_none());

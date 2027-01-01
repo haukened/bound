@@ -15,7 +15,7 @@ use crate::{
     carrier::Links,
     failure::{Done, Failure},
     files::Files,
-    log::Log,
+    log::{Detail, Log},
     near::Near,
     net::{Event, Net},
     notices::Notices,
@@ -24,7 +24,7 @@ use crate::{
     relay::Relay,
     shown::*,
     their_relays::TheirRelays,
-    vault::Vault,
+    vault::{Vault, hex},
 };
 
 /// Something to do later, on this thread.
@@ -96,9 +96,9 @@ impl Work {
             notices: Notices::default(),
             people: OwnersPeople::new(&vault.settings),
             deletion: None,
+            log: vault.log.clone(),
             vault,
             net: Net::new(),
-            log: Log::new(folder.join("log")),
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),
@@ -193,28 +193,33 @@ impl Work {
 
     /// Nobody asked for this just now, so what goes wrong is only for the log.
     pub fn note(&mut self, act: impl FnOnce(&mut Self) -> Done) {
+        self.try_to("app", "Not done", act);
+    }
+
+    /// The same, where the log has its own words for what goes wrong.
+    pub fn try_to(&mut self, category: &'static str, failure: &'static str, act: impl FnOnce(&mut Self) -> Done) {
         if let Err(error) = act(self) {
-            self.log.note("Not done", &error);
+            self.log.add(category, failure, &[Detail::Error(&error)]);
         }
     }
 
     /// The owner asked for this, and hears if it doesn't work.
-    pub fn attempt(&mut self, failure: &str, act: impl FnOnce(&mut Self) -> Done) {
+    pub fn attempt(&mut self, failure: &'static str, act: impl FnOnce(&mut Self) -> Done) {
         if let Err(error) = act(self) {
             self.fail(failure, &error);
         }
     }
 
-    pub fn fail(&mut self, failure: &str, error: &Failure) {
+    pub fn fail(&mut self, failure: &'static str, error: &Failure) {
         self.problem = Some(self.problem_with(failure, error));
     }
 
     /// Says what failed, and what to do about it if there's anything.
-    pub fn problem_with(&self, failure: &str, error: &Failure) -> Problem {
+    pub fn problem_with(&self, failure: &'static str, error: &Failure) -> Problem {
+        self.log.add("app", failure, &[Detail::Error(error)]);
         if matches!(error, Failure::Bound(BoundError::DiskFull)) {
             return Problem::new(format!("{failure}, storage full"));
         }
-        self.log.note(failure, error);
         Problem::with(failure, "Restart this PC, then try again.")
     }
 
@@ -314,7 +319,15 @@ impl Work {
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
             Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
             Act::Notify { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::notices::IS_QUIET, !on)),
-            Act::See { sight } => self.notices.sight = sight,
+            Act::See { sight } => {
+                let (before, now) = (self.notices.sight == Sight::Closed, sight == Sight::Closed);
+                if before != now {
+                    self.log.add("app", if now { "Left the screen" } else { "On screen" }, &[]);
+                }
+                self.notices.sight = sight;
+            }
+            Act::StartLog { version } => self.attempt("Not changed", |work| work.log.start(&version)),
+            Act::StopLog => self.attempt("Not changed", |work| work.log.stop()),
             Act::AddRelay => self.add_relay(),
             Act::TakeRelayCode { text } => self.take_relay_code(&text),
             Act::AnswerRelay { yes } => self.answer_relay(yes),
@@ -355,6 +368,7 @@ impl Work {
 
     /// Reads everything again that was saved.
     pub fn load(&mut self) {
+        self.log.add("app", "Opening", &[]);
         match self.vault.open() {
             Ok(None) => {
                 self.stop_near();
@@ -387,11 +401,11 @@ impl Work {
                 if self.deletion.is_none() {
                     self.note(Self::use_relay);
                     self.note(Self::use_their_relays);
-                    self.note(Self::use_near);
+                    self.try_to("nearby", "Not looking for devices", Self::use_near);
                 }
             }
             Err(error) => {
-                self.log.note("Not opened", &error);
+                self.log.add("app", "Opening failed", &[Detail::Error(&error)]);
                 self.stop_near();
                 self.stop_relay();
                 self.stop_their_relays();
@@ -434,6 +448,7 @@ impl Work {
         let mut devices: Vec<_> = identity.devices().into_iter().map(|device| self.shown_device(device, &near)).collect();
         devices.sort_by_key(|device| !device.is_this_device);
         Home {
+            id: shown_id(&identity.id()),
             recovery_key_saved: self.is_recovery_key_saved,
             can_change_devices: identity.can_change_devices(),
             can_send: self.can_send(identity),
@@ -467,6 +482,11 @@ impl Work {
             id: device.id,
         }
     }
+}
+
+/// In groups of four, as it's printed.
+fn shown_id(id: &[u8]) -> String {
+    id.chunks(2).map(hex).collect::<Vec<_>>().join(" ")
 }
 
 pub fn shown_name(device: &DeviceInfo) -> String {

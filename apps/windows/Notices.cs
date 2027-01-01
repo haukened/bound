@@ -25,6 +25,15 @@ internal static class Notices
         isReady = true;
     }
 
+    /// <summary>What the owner chose, in a Bound that Windows started only to tell it. It should come right away.</summary>
+    public static string[]? Wait()
+    {
+        var answer = new TaskCompletionSource<string[]>();
+        // Windows can't tell the main thread while that one waits.
+        Task.Run(() => Listen((id, choice) => answer.TrySetResult([id, choice]))).Wait();
+        return isReady && answer.Task.Wait(10_000) ? answer.Task.Result : null;
+    }
+
     /// <summary>Whether the owner turned Bound's off in Windows' settings.</summary>
     public static bool AreTurnedOff => isReady && AppNotificationManager.Default.Setting != AppNotificationSetting.Enabled;
 

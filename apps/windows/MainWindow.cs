@@ -43,6 +43,8 @@ internal abstract record Place
     public record Conflict : Place;
     public record Settle(bool KeepsThis) : Place;
     public record DeleteIdentity : Place;
+    public record Licenses : Place;
+    public record DebugLog : Place;
 }
 
 /// <summary>The only window. It shows what the engine says, and tells it what the owner wants.</summary>
@@ -141,7 +143,7 @@ public sealed partial class MainWindow : Window
         bar.BackgroundColor = bar.InactiveBackgroundColor = bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = color;
     }
 
-    private nint Handle => WindowNative.GetWindowHandle(this);
+    internal nint Handle => WindowNative.GetWindowHandle(this);
 
     // The engine
 
@@ -329,6 +331,7 @@ public sealed partial class MainWindow : Window
             Place.PersonDevices(var id) => !IsThere(id),
             Place.PersonFiles(var id) => !IsThere(id),
             Place.ApprovePeople => home?.People.ToApprove is null,
+            Place.DebugLog => shown?.Choices.Log is null,
             Place.Conflict or Place.Settle => home?.Conflict is null,
             _ => false,
         };
@@ -373,7 +376,7 @@ public sealed partial class MainWindow : Window
                 };
                 return (step, () => AddingViews.Make(this, adding));
             case { Words: { } words }:
-                return path.LastOrDefault() is Place.CheckWords check ? (check, () => new CheckWordsView(this, words)) : ("words", () => new WordsView(this, words));
+                return path.LastOrDefault() is Place.CheckWords check ? (check, () => new CheckWordsView(this, words)) : ("words", () => new WordsView(this, words, shown.Home?.Id ?? ""));
             case { Stage: Stage.New }:
                 return ChooseSetup(shown.Recovery);
             case { Home.People.AsksOwnName: true }:
@@ -387,7 +390,7 @@ public sealed partial class MainWindow : Window
                 return relay.Step switch
                 {
                     AddingRelayStep.Asking asks => (asks, () => new UseRelayView(this, asks)),
-                    AddingRelayStep.Added added => (added, () => new RelayAddedView(this, added)),
+                    AddingRelayStep.Added added => (added, () => new RelayAddedView(this, added, shown.Home?.Id ?? "")),
                     _ => ("relay code", () => new RelayCodeView(this, relay.IsOffered)),
                 };
             case { Choices.HasChosenFolder: false }:
@@ -433,6 +436,8 @@ public sealed partial class MainWindow : Window
         Place.Conflict => new ConflictView(this),
         Place.Settle(var keepsThis) => new SettleView(this, keepsThis),
         Place.DeleteIdentity => new DeleteIdentityView(this),
+        Place.Licenses => new LicensesView(this),
+        Place.DebugLog => new DebugLogView(this, shown!.Choices.Log!),
         _ => new HomeView(this),
     };
 

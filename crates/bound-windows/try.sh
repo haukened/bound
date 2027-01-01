@@ -9,7 +9,7 @@ program=$(realpath "$1"); folder=$(mktemp -d); cd "$folder"
 export BOUND_MARK="${BOUND_MARK:-try-$$-}"
 stop() {
   kill $(jobs -p) 2>/dev/null || true
-  for log in *.log */log; do if [ -f "$log" ]; then echo "== $log"; cat "$log"; fi; done
+  for log in *.log */debug-log/*.txt; do if [ -f "$log" ]; then echo "== $log"; cat "$log"; fi; done
 }
 trap stop EXIT
 

@@ -14,7 +14,7 @@ ALLOWED = {
     "bound-relay-core": {"bound-domain", "bound-wire", "sha2"},
     "bound-relay": {"axum", "bound-domain", "bound-relay-core", "bound-wire", "futures-util", "getrandom", "h2", "ipnet", "jiff", "qrcode", "ring", "rusqlite", "rustix", "rustls", "serde", "serde_json", "sha2", "tokio", "tokio-rustls", "webpki-roots"},
     "bound-ffi": {"bound-client", "bound-domain", "bound-lan", "bound-store", "getrandom", "rand_core", "uniffi"},
-    "bound-windows": {"bound-ffi", "getrandom", "hpke", "if-addrs", "mdns-sd", "ml-dsa", "p256", "qrcode", "uniffi", "windows-sys"},
+    "bound-windows": {"bound-ffi", "getrandom", "hmac", "hpke", "if-addrs", "mdns-sd", "ml-dsa", "p256", "qrcode", "sha2", "uniffi", "windows-sys"},
 }
 
 metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))

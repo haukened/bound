@@ -16,6 +16,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, SetFileAttributesW},
 };
 
+use crate::failure::{Done, Failure};
+
 const SILENT: u32 = 0x40;
 
 pub struct Keys {
@@ -47,28 +49,28 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn check(what: &str, code: i32) -> Result<(), String> {
-    if code == 0 { Ok(()) } else { Err(format!("{what}: 0x{:08X}", code as u32)) }
+fn check(what: &'static str, code: i32) -> Done {
+    if code == 0 { Ok(()) } else { Err(Failure::Other(what, Some(code as u32))) }
 }
 
 struct Provider(NCRYPT_PROV_HANDLE);
 
 impl Provider {
-    fn open() -> Result<Self, String> {
+    fn open() -> Done<Self> {
         let (name, mut provider) = (wide("Microsoft Software Key Storage Provider"), 0);
         // SAFETY: the name ends with a zero.
         check("provider", unsafe { NCryptOpenStorageProvider(&mut provider, name.as_ptr(), 0) })?;
         Ok(Self(provider))
     }
 
-    fn find(&self, name: &str) -> Result<Key, String> {
+    fn find(&self, name: &str) -> Done<Key> {
         let (name, mut handle) = (wide(name), 0);
         // SAFETY: the name ends with a zero and outlives the call.
         check("open key", unsafe { NCryptOpenKey(self.0, &mut handle, name.as_ptr(), 0, SILENT) })?;
         Ok(Key(handle))
     }
 
-    fn make(&self, name: &str, algorithm: &str, parameters: Option<&str>, flags: u32) -> Result<Key, String> {
+    fn make(&self, name: &str, algorithm: &str, parameters: Option<&str>, flags: u32) -> Done<Key> {
         let (name, algorithm, mut handle) = (wide(name), wide(algorithm), 0);
         // SAFETY: the strings end with a zero and outlive the calls.
         unsafe {
@@ -96,7 +98,7 @@ fn named(name: &str, what: &str) -> String {
     format!("bound-{name}-{what}")
 }
 
-fn export(key: &Key, kind: &str) -> Result<Vec<u8>, String> {
+fn export(key: &Key, kind: &str) -> Done<Vec<u8>> {
     let (kind, mut size) = (wide(kind), 0);
     // SAFETY: the first call only asks for the size, and the second gets a buffer of that size.
     unsafe {
@@ -109,12 +111,12 @@ fn export(key: &Key, kind: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The key itself is the end of what Windows exports.
-fn ending(blob: Vec<u8>, bytes: usize) -> Result<Vec<u8>, String> {
-    let start = blob.len().checked_sub(bytes).ok_or("too short a key")?;
+fn ending(blob: Vec<u8>, bytes: usize) -> Done<Vec<u8>> {
+    let start = blob.len().checked_sub(bytes).ok_or(Failure::Other("too short a key", None))?;
     Ok(blob.get(start..).unwrap_or_default().to_vec())
 }
 
-fn sign(key: &Key, message: &[u8]) -> Result<Vec<u8>, String> {
+fn sign(key: &Key, message: &[u8]) -> Done<Vec<u8>> {
     let (mut signature, mut size) = (vec![0; 3309], 0);
     // SAFETY: the buffers have the lengths given.
     check("sign", unsafe { NCryptSignHash(key.0, null(), message.as_ptr(), message.len() as u32, signature.as_mut_ptr(), 3309, &mut size, SILENT) })?;
@@ -124,7 +126,7 @@ fn sign(key: &Key, message: &[u8]) -> Result<Vec<u8>, String> {
 
 impl Keys {
     /// Makes new keys, which belong to this name.
-    pub fn make(_: &Path, name: &str) -> Result<Self, String> {
+    pub fn make(_: &Path, name: &str) -> Done<Self> {
         let provider = Provider::open()?;
         let all = |flags| {
             provider.make(&named(name, "signing"), "ML-DSA", Some("65"), flags)?;
@@ -140,7 +142,7 @@ impl Keys {
         Self::open(Path::new(""), name)
     }
 
-    pub fn open(_: &Path, name: &str) -> Result<Self, String> {
+    pub fn open(_: &Path, name: &str) -> Done<Self> {
         let provider = Provider::open()?;
         let find = |what| provider.find(&named(name, what));
         let (signing, admin, ml_kem, p256) = (find("signing")?, find("admin")?, find("ml-kem")?, find("p256")?);
@@ -154,7 +156,7 @@ impl Keys {
     }
 
     /// Deletes them for good, whichever of them are there.
-    pub fn destroy(_: &Path, name: &str) -> Result<(), String> {
+    pub fn destroy(_: &Path, name: &str) -> Done {
         let provider = Provider::open()?;
         for what in ["signing", "admin", "ml-kem", "p256"] {
             let Ok(key) = provider.find(&named(name, what)) else { continue };
@@ -168,33 +170,33 @@ impl Keys {
     pub fn place(&self) -> &'static str {
         if self.is_isolated { "isolated from Windows" } else { "in Windows, in software" }
     }
-    pub fn signing_public(&self) -> Result<Vec<u8>, String> {
+    pub fn signing_public(&self) -> Done<Vec<u8>> {
         export(&self.signing, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952))
     }
-    pub fn admin_public(&self) -> Result<Vec<u8>, String> {
+    pub fn admin_public(&self) -> Done<Vec<u8>> {
         export(&self.admin, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952))
     }
-    pub fn ml_kem_public(&self) -> Result<Vec<u8>, String> {
+    pub fn ml_kem_public(&self) -> Done<Vec<u8>> {
         export(&self.ml_kem, "MLKEMPUBLICBLOB").and_then(|blob| ending(blob, 1184))
     }
-    pub fn point(&self) -> Result<Vec<u8>, String> {
+    pub fn point(&self) -> Done<Vec<u8>> {
         let ends = export(&self.p256, "ECCPUBLICBLOB").and_then(|blob| ending(blob, 64))?;
         Ok([vec![4], ends].concat())
     }
-    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn sign(&self, message: &[u8]) -> Done<Vec<u8>> {
         sign(&self.signing, message)
     }
-    pub fn sign_as_admin(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn sign_as_admin(&self, message: &[u8]) -> Done<Vec<u8>> {
         sign(&self.admin, message)
     }
 
-    pub fn decapsulate(&self, share: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn decapsulate(&self, share: &[u8]) -> Done<Vec<u8>> {
         let (mut secret, mut size) = (vec![0; 32], 0);
         // SAFETY: the function has these parameters in ncrypt.h, and the buffers have the lengths given.
         unsafe {
             let open = GetProcAddress(GetModuleHandleA(c"ncrypt.dll".as_ptr().cast()), c"NCryptDecapsulate".as_ptr().cast());
             if open.is_null() {
-                return Err("this Windows can't open post-quantum secrets".into());
+                return Err(Failure::Other("no post-quantum decapsulation", None));
             }
             let open: Decapsulate = std::mem::transmute(open);
             check("decapsulate", open(self.ml_kem.0, share.as_ptr(), share.len() as u32, secret.as_mut_ptr(), 32, &mut size, 0))?;
@@ -203,7 +205,7 @@ impl Keys {
     }
 
     /// Returns nothing if that isn't a point.
-    pub fn agree(&self, point: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    pub fn agree(&self, point: &[u8]) -> Done<Option<Vec<u8>>> {
         let Some((4, ends)) = point.split_first().filter(|_| point.len() == 65) else { return Ok(None) };
         let blob = [&BCRYPT_ECDH_PUBLIC_P256_MAGIC.to_le_bytes()[..], &32u32.to_le_bytes(), ends].concat();
         let (kind, raw) = (wide("ECCPUBLICBLOB"), wide("TRUNCATE"));
@@ -227,25 +229,25 @@ impl Keys {
 }
 
 /// Has Windows encrypt a secret, so that only the same user on the same PC can open it.
-pub fn seal(secret: &[u8]) -> Result<Vec<u8>, String> {
+pub fn seal(secret: &[u8]) -> Done<Vec<u8>> {
     protect(secret, |from, to| {
         // SAFETY: both point to valid blobs for the whole call.
         unsafe { CryptProtectData(from, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
     })
 }
 
-pub fn open(sealed: &[u8]) -> Result<Vec<u8>, String> {
+pub fn open(sealed: &[u8]) -> Done<Vec<u8>> {
     protect(sealed, |from, to| {
         // SAFETY: both point to valid blobs for the whole call.
         unsafe { CryptUnprotectData(from, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
     })
 }
 
-fn protect(bytes: &[u8], act: impl Fn(*const CRYPT_INTEGER_BLOB, *mut CRYPT_INTEGER_BLOB) -> i32) -> Result<Vec<u8>, String> {
+fn protect(bytes: &[u8], act: impl Fn(*const CRYPT_INTEGER_BLOB, *mut CRYPT_INTEGER_BLOB) -> i32) -> Done<Vec<u8>> {
     let from = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr().cast_mut() };
     let mut to = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
     if act(&from, &mut to) == 0 {
-        return Err(format!("secret: {}", io::Error::last_os_error()));
+        return Err(Failure::Other("secret", io::Error::last_os_error().raw_os_error().map(|code| code as u32)));
     }
     // SAFETY: Windows made this many bytes here, and leaves it to us to wipe and free them.
     unsafe {

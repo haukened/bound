@@ -52,6 +52,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\Bound.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Licenses.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\*.svg" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Store\*.png" CopyToOutputDirectory="PreserveNewest" Condition="'$(ForStore)' == 'true'" />
   </ItemGroup>

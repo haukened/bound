@@ -132,8 +132,12 @@ impl World {
     fn end(&self, device: &str, child: Child, works: bool) -> String {
         let output = child.wait_with_output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        let log = std::fs::read_to_string(self.folder.join(device).join("log")).unwrap_or_default();
+        let log = std::fs::read_to_string(self.folder.join(device).join("debug-log/Bound log.txt")).unwrap_or_default();
         println!("== {device}\n{text}{log}");
+        // It may end up in a public report.
+        for private in [" PC", ".bin", "relay.example", "Sam", "Ana", "127.0", "::1", "/", "\\"] {
+            assert!(!log.contains(private), "the log has {private}");
+        }
         assert_eq!(output.status.success(), works, "{device}: {text}");
         text
     }

@@ -110,6 +110,8 @@ pub enum Presence {
 /// What belongs to the owner.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Home {
+    /// The identity's permanent ID, in groups of four digits. Only for paper.
+    pub id: String,
     /// Whether the owner has saved the recovery words.
     pub recovery_key_saved: bool,
     /// Whether this device may change the others.
@@ -604,6 +606,10 @@ pub struct Choices {
     pub shown_to_people: bool,
     /// Whether Windows tells the owner about files.
     pub notifies: bool,
+    /// Whether the log for finding out what's wrong is on.
+    pub is_logging: bool,
+    /// That log's file, if there's one. It has no names, files or addresses.
+    pub log: Option<String>,
 }
 
 /// Something that Windows tells the owner while they don't look at Bound.
@@ -780,6 +786,13 @@ pub enum Act {
         /// Yes or no.
         on: bool,
     },
+    /// Start a new log, in place of any before. It ends after 24 hours.
+    StartLog {
+        /// Which Bound and which Windows this is, for its first line.
+        version: String,
+    },
+    /// Turn the log off. It's still there to be shared.
+    StopLog,
     /// The owner sees more or less of the window now.
     See {
         /// How much.

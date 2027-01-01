@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, sync::Arc, thread};
 use bound_ffi::*;
 
 use crate::{
-    failure::Done,
+    failure::{Done, Failure},
+    log::Detail,
     net::Event,
     web::{self, Answer, Cancel, Web},
     work::{Own, Work},
@@ -20,6 +21,13 @@ pub enum Whose {
     Theirs,
     /// One that the owner left, with the mark of its farewell.
     Left(String),
+}
+
+impl Whose {
+    /// Where the log has it.
+    fn category(&self) -> &'static str {
+        if *self == Self::Theirs { "people" } else { "relay" }
+    }
 }
 
 /// A connection to a relay. Each of its requests has a thread.
@@ -63,6 +71,7 @@ impl Links {
 }
 
 /// Hands on what the connection wants done while a request still goes on.
+const NO_ANSWER: &str = "No answer";
 type Say<'a> = &'a dyn Fn(Vec<RelayStep>);
 
 impl Work {
@@ -100,21 +109,19 @@ impl Work {
         for step in steps {
             // An earlier step may have ended it.
             let Some(whose) = self.links.all.get(&link).map(|link| link.whose.clone()) else { return };
-            if let Err(error) = self.relay_step(link, whose, step) {
-                self.log.note("Relay", &error);
-            }
+            self.try_to(whose.category(), "Not done", |work| work.relay_step(link, whose, step));
         }
     }
 
     /// Does what's the same at every relay.
     fn relay_step(&mut self, link: u64, whose: Whose, step: RelayStep) -> Done {
         match step {
-            RelayStep::Ask { request } => self.carry(link, request.number, move |web, cancel, _, _| web.send(request, cancel)),
-            RelayStep::Upload { upload } => self.carry(link, upload.number, move |web, cancel, connection, say| {
+            RelayStep::Ask { request } => self.carry(link, request.number, NO_ANSWER, move |web, cancel, _, _| web.send(request, cancel)),
+            RelayStep::Upload { upload } => self.carry(link, upload.number, NO_ANSWER, move |web, cancel, connection, say| {
                 web.upload(&upload, cancel, |gone| say(connection.uploaded(upload.number, gone)))
             }),
             // It goes on in order: what isn't written yet holds up the rest.
-            RelayStep::Download { request, from } => self.carry(link, request.number, move |web, cancel, connection, say| {
+            RelayStep::Download { request, from } => self.carry(link, request.number, "Download broke off", move |web, cancel, connection, say| {
                 web.receive(&request, from, cancel, |bytes| say(connection.arrived(request.number, &bytes)))
             }),
             RelayStep::Stop { number } => {
@@ -126,10 +133,13 @@ impl Work {
             RelayStep::TransfersChanged => self.refresh_files(),
             RelayStep::OpenNoteKey { keys, context } => {
                 // If Windows refuses now, the note waits for the next connection.
-                let opened = self.vault.open_note_key(&keys, &context)?;
-                self.ask_link(link, move |connection| connection.note_key_opened(opened));
+                self.try_to(whose.category(), "Note not opened", |work| {
+                    let opened = work.vault.open_note_key(&keys, &context)?;
+                    work.ask_link(link, move |connection| connection.note_key_opened(opened));
+                    Ok(())
+                });
             }
-            RelayStep::OpenFileKey { key } => return self.open_key_from_relay(link, key),
+            RelayStep::OpenFileKey { key } => self.try_to(whose.category(), "Not opened", |work| work.open_key_from_relay(link, key)),
             RelayStep::PlaceFile { transfer, path, name } => self.place_from_relay(link, transfer, path, name),
             step => {
                 return match whose {
@@ -147,12 +157,13 @@ impl Work {
         &mut self,
         link: u64,
         number: u32,
+        failure: &'static str,
         talk: impl FnOnce(&Web, &Cancel, &RelayConnection, Say) -> Result<Answer, web::Failure> + Send + 'static,
     ) {
         let Some(open) = self.links.all.get_mut(&link) else { return };
         let (web, connection, cancel) = (open.web.clone(), open.connection.clone(), Cancel::default());
         open.requests.insert(number, cancel.clone());
-        let events = self.net.events();
+        let (log, category, events) = (self.log.clone(), open.whose.category(), self.net.events());
         thread::spawn(move || {
             let tell = |steps: Vec<RelayStep>, is_over: bool| {
                 if steps.is_empty() && !is_over {
@@ -169,7 +180,12 @@ impl Work {
             // If it was cancelled, the connection doesn't wait for it any more, and ignores this.
             let steps = match talk(&web, &cancel, &connection, &|steps| tell(steps, false)) {
                 Ok(answer) => connection.answered(number, answer.status, &answer.body),
-                Err(_) => connection.failed(number),
+                Err(why) => {
+                    if !matches!(why, web::Failure::Cancelled) {
+                        log.add(category, failure, &[Detail::Error(&Failure::from(why))]);
+                    }
+                    connection.failed(number)
+                }
             };
             drop(connection);
             tell(steps, true);

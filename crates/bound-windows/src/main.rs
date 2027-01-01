@@ -105,6 +105,10 @@ fn main() {
     let received = Path::new(folder).join("Received").to_string_lossy().into_owned();
     let engine = Engine::start(folder.into(), received, Arc::new(Bell(bell))).unwrap_or_else(|error| fail(&error.to_string()));
     let stage = wait(&engine, &changes, 10, |shown| (shown.stage != Stage::Loading).then_some(shown.stage));
+    // Tests print it if something goes wrong.
+    if !engine.shown().choices.is_logging {
+        engine.act(Act::StartLog { version: "Bound".into() });
+    }
     if let Some(home) = engine.shown().home {
         println!("Keys are {}.", home.key_place);
     }

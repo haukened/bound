@@ -10,6 +10,7 @@ use bound_ffi::*;
 use crate::{
     carrier::Whose,
     failure::Done,
+    log::Detail,
     relay::{MOMENT, pause, random_part},
     shown::Problem,
     vault::now,
@@ -121,13 +122,20 @@ impl Work {
             return;
         }
         (self.their_relays.next_look, self.their_relays.near) = (Some(Instant::now() + LOOK), self.near.people());
-        self.note(|work| {
+        const NOT_LISTED: &str = "Relays not listed";
+        self.try_to("people", NOT_LISTED, |work| {
             let (identity, transfers) = (work.vault.identity()?, work.vault.transfers()?);
             let version = identity.version();
             work.job(
                 move || transfers.relays_to_ask(&identity, now()),
                 move |work, due| {
-                    let due = due?;
+                    let due = match due {
+                        Ok(due) => due,
+                        Err(error) => {
+                            work.log.add("people", NOT_LISTED, &[Detail::Error(&error.into())]);
+                            return Ok(());
+                        }
+                    };
                     // Otherwise they're listed again for the newer one.
                     if !work.their_relays.is_on || work.their_relays.version != version {
                         return Ok(());
@@ -174,12 +182,13 @@ impl Work {
         let now = Instant::now();
         let (visit, rest) = match opened {
             Ok(link) => {
+                self.log.add("people", "Connecting", &[Detail::Person(&to.person)]);
                 let start = self.their_relays.start.filter(|_| !is_urgent).unwrap_or(now);
                 (Some(Visit { link, start, is_ready: false, was_connected: false }), None)
             }
             Err(error) => {
                 // Something changed just now, or can't be read.
-                self.log.note("Not asked", &error);
+                self.log.add("people", "Not asked", &[Detail::Person(&to.person), Detail::Error(&error)]);
                 (None, Some(in_about(3.0)))
             }
         };
@@ -234,9 +243,15 @@ impl Work {
                 });
             }
             RelayStep::PeopleChanged => self.is_outdated = true,
-            RelayStep::NotTaken { .. } => self.refresh_files(),
+            RelayStep::NotTaken { transfer, refusal } => {
+                self.log.add("people", "Not taken", &[Detail::File(&transfer), Detail::State(&refusal)]);
+                self.refresh_files();
+            }
             // Somebody had it before the owner cancelled.
-            RelayStep::TooLate { .. } => self.problem = Some(Problem::new("Not cancelled, already received")),
+            RelayStep::TooLate { transfer } => {
+                self.log.add("people", "Too late to cancel", &[Detail::File(&transfer)]);
+                self.problem = Some(Problem::new("Not cancelled, already received"));
+            }
             RelayStep::Done => {
                 if let Some(place) = self.their_relays.at(link) {
                     place.visit = None;
@@ -251,7 +266,7 @@ impl Work {
                         place.problem = Some(problem);
                     }
                     place.rest = Some(in_about(rest_after(problem, place.failures)));
-                    self.log.note("Somebody's relay", &format!("{problem:?}"));
+                    self.log.add("people", "Ended", &[Detail::Person(&place.to.person), Detail::State(&problem)]);
                 }
                 self.end_link(link);
             }

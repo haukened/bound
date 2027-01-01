@@ -10,7 +10,8 @@ use std::{
 use bound_ffi::*;
 
 use crate::{
-    failure::{Done, Failure},
+    failure::Done,
+    log::Detail,
     net::{Event, Service, attached_networks},
     shown::{Adding, AddingStep, Entry, Problem, Purpose, ShownDevice},
     vault::now,
@@ -188,6 +189,7 @@ impl Work {
         if let (Some(name), Some(port)) = (pairing.service_name(), self.around.port) {
             let name = mark + &name;
             self.net.advertise(Service::Pairing, &name, port, &vec![])?;
+            self.log.add("pairing", "Listening", &[]);
             visit.service = Some(name);
         }
         visit.pairing = Some(pairing);
@@ -359,6 +361,7 @@ impl Work {
     fn adding_opened(&mut self, stream: std::net::TcpStream, name: Option<String>) {
         let Some((visit, pairing)) = self.adding.as_mut().and_then(|visit| visit.pairing.clone().map(|pairing| (visit, pairing))) else { return };
         let Some(number) = self.net.start(stream) else { return };
+        self.log.add("pairing", "Connected", &[Detail::Number(number)]);
         let is_other = name.is_some();
         visit.connections.insert(number, Connection { name, has_answered: false });
         self.go_on_adding(&pairing, pairing.opened(number));
@@ -491,6 +494,7 @@ impl Work {
     }
 
     fn finish_adding(&mut self) {
+        self.log.add("pairing", "Finished", &[]);
         let Some(visit) = &mut self.adding else { return };
         let (connections, others) = (std::mem::take(&mut visit.connections), std::mem::take(&mut visit.others));
         let (name, purpose) = (visit.name.clone().unwrap_or_default(), visit.purpose);
@@ -515,6 +519,7 @@ impl Work {
     }
 
     fn adding_ended(&mut self, ending: PairingEnding) {
+        self.log.add("pairing", "Ended", &[Detail::State(&ending)]);
         let Some(visit) = &self.adding else { return };
         let is_wrong = matches!(ending, PairingEnding::WrongCode | PairingEnding::WrongCodeOthersNear);
         if visit.entry == Entry::Type && is_wrong {
@@ -544,11 +549,5 @@ impl Work {
         };
         self.end_adding(step);
         self.is_outdated = true;
-    }
-}
-
-impl From<CodeError> for Failure {
-    fn from(error: CodeError) -> Self {
-        Self::System(error.to_string())
     }
 }

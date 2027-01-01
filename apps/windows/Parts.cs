@@ -156,7 +156,8 @@ internal sealed class Row
 /// <summary>A row with a switch. It shows what is, and only asks for what the owner wants.</summary>
 internal sealed class SwitchRow
 {
-    private readonly ToggleSwitch control = new() { OnContent = "", OffContent = "", MinWidth = 0 };
+    // Windows leaves 12 for the words next to a switch, which these don't have.
+    private readonly ToggleSwitch control = new() { OnContent = "", OffContent = "", MinWidth = 0, Margin = new(0, 0, -12, 0) };
     private readonly Row row;
     private bool isOn, isSetting;
 
@@ -240,6 +241,25 @@ internal sealed class Field
 
     /// <summary>Before the engine gets another text. It tells nothing new if that one has the same problem.</summary>
     public void SayAgain() => ShowProblem(said);
+}
+
+/// <summary>Many long texts below each other. Only those near what's on the screen are made.</summary>
+internal static class LongList
+{
+    /// <param name="style">How the text in each place looks.</param>
+    public static ItemsRepeater Make(List<string> texts, double space, Func<int, string> style)
+    {
+        var list = new ItemsRepeater { ItemsSource = texts, ItemTemplate = Part.Template("LongText"), Layout = new StackLayout { Spacing = space } };
+        list.ElementPrepared += (_, next) => Fill(next, texts, style);
+        return list;
+    }
+
+    [DynamicWindowsRuntimeCast(typeof(TextBlock))]
+    private static void Fill(ItemsRepeaterElementPreparedEventArgs next, List<string> texts, Func<int, string> style)
+    {
+        var block = (TextBlock)next.Element;
+        (block.Style, block.Text) = (Part.Style(style(next.Index)), texts[next.Index]);
+    }
 }
 
 /// <summary>How much of something is there.</summary>

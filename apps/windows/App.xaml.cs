@@ -38,7 +38,7 @@ public partial class App : Application
         };
         hidden = new HiddenWindow();
         tray = new Tray(hidden, () => Soon(() => Open([])), () => Soon(Quit));
-        OnlyOne.Listen(hidden, files => Soon(() => Open(files)));
+        OnlyOne.Listen(hidden, files => Soon(() => Open(files)), (id, choice) => Soon(() => Answer(id, choice)));
         Power.Listen(hidden, () => Soon(window.Woke), () =>
         {
             // Windows ends Bound once it has its answer.
@@ -70,6 +70,9 @@ public partial class App : Application
 
     private async void Answer(string id, string choice)
     {
+#if TESTING
+        Try.Say($"answer: {choice}");
+#endif
         if (await window!.Answer(id, choice)) Open([]);
     }
 

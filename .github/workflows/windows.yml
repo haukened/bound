@@ -71,6 +71,8 @@ jobs:
             rm "$RUNNER_TEMP/Bound-$test"/*.pdb; find "$RUNNER_TEMP/Bound-$test" -type d -empty -delete; du -sb "$RUNNER_TEMP/Bound-$test"
           done
         working-directory: apps/windows
+      # The app shows the licenses of what it was just made from.
+      - run: python scripts/licenses.py --check --nuget "$USERPROFILE/.nuget/packages"
       - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound-true\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
         shell: pwsh
         timeout-minutes: 15

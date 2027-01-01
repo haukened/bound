@@ -103,10 +103,11 @@ internal sealed class UseRelayView : View
 
 internal sealed class RelayAddedView : View
 {
-    public RelayAddedView(MainWindow window, AddingRelayStep.Added added) : base(window, "Relay added", added.Address)
+    public RelayAddedView(MainWindow window, AddingRelayStep.Added added, string identity) : base(window, "Relay added", added.Address)
     {
         Add(Part.Text(added.Detail));
         AddButton("Done", () => window.Do(new Act.StopAddingRelay()), "MainButton");
+        AddButton("Print", () => Paper.PrintRelay(window, added.Address, identity));
     }
 }
 
