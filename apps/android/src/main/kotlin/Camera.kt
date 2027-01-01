@@ -139,15 +139,16 @@ private class Camera(context: Context, private val found: (String) -> Unit) : Te
 }
 
 /** The camera while it's on. */
-private class Open(manager: CameraManager, private val surface: SurfaceTexture, private val found: (String) -> Unit) {
+private class Open(manager: CameraManager, texture: SurfaceTexture, private val found: (String) -> Unit) {
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val reader = QRCodeReader()
     private val images: ImageReader
+    private val surface = Surface(texture)
     private var device: CameraDevice? = null
     private var luma = ByteArray(0)
     private var isInverted = false
-    private var isClosed = false
+    @Volatile private var isClosed = false
     val size: Size
     /** Whether its pictures are on their side when the phone is upright. */
     val isSideways: Boolean
@@ -163,9 +164,10 @@ private class Open(manager: CameraManager, private val surface: SurfaceTexture, 
             val focuses = about[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES]!!.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
             images = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
             images.setOnImageAvailableListener({ it.acquireLatestImage()?.use(::look) }, handler)
-            surface.setDefaultBufferSize(size.width, size.height)
+            texture.setDefaultBufferSize(size.width, size.height)
             open(manager, id, focuses)
         } catch (error: Exception) {
+            surface.release()
             thread.quitSafely()
             throw error
         }
@@ -185,6 +187,12 @@ private class Open(manager: CameraManager, private val surface: SurfaceTexture, 
                 Bound.note("The camera doesn't start", error)
             }
         }
+        /** The last that's heard of it, also after a failure. */
+        override fun onClosed(camera: CameraDevice) {
+            images.close()
+            surface.release()
+            thread.quitSafely()
+        }
         override fun onDisconnected(camera: CameraDevice) = camera.close()
         override fun onError(camera: CameraDevice, error: Int) {
             Bound.note("The camera stopped", Exception("$error"))
@@ -193,7 +201,7 @@ private class Open(manager: CameraManager, private val surface: SurfaceTexture, 
     }, handler)
 
     private fun watch(camera: CameraDevice, focuses: Boolean) {
-        val outputs = listOf(Surface(surface), images.surface)
+        val outputs = listOf(surface, images.surface)
         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             outputs.forEach(::addTarget)
             if (focuses) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
@@ -228,11 +236,7 @@ private class Open(manager: CameraManager, private val surface: SurfaceTexture, 
     }
 
     fun close() {
-        handler.post {
-            isClosed = true
-            device?.close()
-            images.close()
-            thread.quitSafely()
-        }
+        isClosed = true
+        handler.post { device?.close() }
     }
 }
