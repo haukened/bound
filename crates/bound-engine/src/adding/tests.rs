@@ -213,7 +213,7 @@ fn adds_a_device_over_bluetooth_once_it_is_on() {
     radio::IS_OFF.store(true, SeqCst);
     two.engine.act(Act::ChooseEntry { entry: Entry::ShowDigits });
     wait(&[&two], || matches!(two.step(), Some(AddingStep::Digits { .. } | AddingStep::Ended { .. })));
-    if attached_networks().is_empty() {
+    if attached_networks(&crate::tests::platform()).is_empty() {
         let Some(AddingStep::Ended { problem, .. }) = two.step() else { panic!("{:?}", two.step()) };
         assert_eq!(problem.title, "Not added, Wi-Fi and Bluetooth off");
     } else {
@@ -251,7 +251,7 @@ fn says_that_there_was_no_network() {
         wait(&[&pc], || matches!(pc.step(), Some(AddingStep::Ended { .. })));
         let Some(AddingStep::Ended { problem, .. }) = pc.step() else { panic!() };
         // This computer may have one.
-        let is_alone = !reaches && attached_networks().is_empty();
+        let is_alone = !reaches && attached_networks(&crate::tests::platform()).is_empty();
         assert_eq!(problem.title, if is_alone { "Not added, no network" } else { "Not added, code expired" });
     }
 }

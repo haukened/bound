@@ -36,6 +36,9 @@ pub struct Phone {
     pub scans: bool,
     /// Whether it's on a cellular network now. Later, [`crate::Act::Metered`] says so.
     pub is_metered: bool,
+    /// The names of the network interfaces that are cellular now, such as "rmnet_data0". No other device is found there.
+    /// It's asked every time, also by the thread that decides, so it answers at once.
+    pub cellular: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Where photos and videos go. Everything else goes to the folder for files, which the owner doesn't choose on a
     /// phone.
     pub photos: Arc<dyn Photos>,

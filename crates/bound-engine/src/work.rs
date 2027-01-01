@@ -126,7 +126,7 @@ impl Work {
             deletion: None,
             log: vault.log.clone(),
             vault,
-            net: Net::new(platform.system.clone()),
+            net: Net::new(&platform),
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),

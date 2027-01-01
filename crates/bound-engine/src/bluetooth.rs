@@ -369,7 +369,7 @@ impl Work {
         visit.bluetooth.watch = None;
         let is_waiting = matches!(visit.step, AddingStep::Preparing | AddingStep::Code { .. } | AddingStep::Digits { .. } | AddingStep::Connecting);
         self.note_bluetooth("Not used", &why);
-        if is_waiting && attached_networks().is_empty() {
+        if is_waiting && attached_networks(&self.platform).is_empty() {
             self.end_adding(ended(Problem::with("Not added, Wi-Fi and Bluetooth off", "Turn one of them on, then try again.")));
             return Ok(());
         }

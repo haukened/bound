@@ -24,7 +24,7 @@ pub fn platform() -> Platform {
 /// What a phone has, and its photo library.
 pub fn phone(scans: bool) -> (Phone, Arc<Library>) {
     let library = Arc::new(Library::default());
-    (Phone { scans, is_metered: false, photos: library.clone() }, library)
+    (Phone { scans, is_metered: false, cellular: Arc::new(Vec::new), photos: library.clone() }, library)
 }
 
 /// A photo library that only remembers.

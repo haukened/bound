@@ -249,7 +249,7 @@ impl Work {
             visit.service = Some(name);
         }
         visit.pairing = Some(pairing);
-        visit.addresses = attached_networks();
+        visit.addresses = attached_networks(&self.platform);
         visit.has_reached = !visit.addresses.is_empty();
         self.use_bluetooth();
         self.refresh_code();
@@ -303,7 +303,7 @@ impl Work {
         match Pairing::scanned(&visit.party, text) {
             Ok(pairing) => {
                 visit.step = AddingStep::Connecting;
-                let places = pairing.nearby_addresses(networks_around()).into_iter();
+                let places = pairing.nearby_addresses(networks_around(&self.platform)).into_iter();
                 let places = places.filter_map(|place| Some(SocketAddr::new(place.ip.parse().ok()?, place.port)));
                 visit.invited = places.map(|place| (place.to_string(), vec![place])).collect();
                 self.look_for_other(pairing);
@@ -320,7 +320,7 @@ impl Work {
     fn look_for_other(&mut self, pairing: Arc<Pairing>) {
         let Some(visit) = &mut self.adding else { return };
         visit.pairing = Some(pairing);
-        visit.has_reached = !attached_networks().is_empty();
+        visit.has_reached = !attached_networks(&self.platform).is_empty();
         self.use_bluetooth();
         self.connect_to_other();
     }
@@ -667,7 +667,7 @@ impl Work {
             PairingEnding::WrongCodeOthersNear => warning("Wrong code", "Another device nearby answered. Type the code again."),
             PairingEnding::Declined => ended(Problem::new("Not added, declined")),
             // Over Bluetooth, this only finds iPhones and Macs. It can't know what the other device is.
-            PairingEnding::Expired if !visit.has_reached && attached_networks().is_empty() => {
+            PairingEnding::Expired if !visit.has_reached && attached_networks(&self.platform).is_empty() => {
                 ended(Problem::with("Not added, no network", "Connect both devices to the same network, then try again."))
             }
             PairingEnding::Expired => ended(Problem::new("Not added, code expired")),

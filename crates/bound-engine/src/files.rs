@@ -316,7 +316,7 @@ impl Work {
     pub fn tick_files(&mut self) {
         // It only matters for files that are on their way.
         if self.files.next_look.is_none_or(|time| time <= Instant::now()) && self.files.all.iter().any(|file| !is_over(file)) {
-            self.files.has_network = has_network();
+            self.files.has_network = has_network(&self.platform);
             self.files.next_look = Some(Instant::now() + Duration::from_secs(5));
         }
         // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so it isn't
