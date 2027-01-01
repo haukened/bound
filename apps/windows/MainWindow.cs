@@ -251,7 +251,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Does what the owner chose in a notification. Returns whether they want to see the window.</summary>
-    public async Task<bool> Answer(Chosen chosen)
+    internal async Task<bool> Answer(Chosen chosen)
     {
         await isLoaded.Task;
         if (shown?.Home?.Files.FirstOrDefault(file => Notices.IdOf(file.Id, file.IsSending) == chosen.Id) is not { } file) return true;
