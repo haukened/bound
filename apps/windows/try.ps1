@@ -88,7 +88,9 @@ public static class Look {
     // With the mouse.
     public static void Click(IntPtr window, uint item) {
         Area area; Check(GetMenuItemRect(IntPtr.Zero, Inside(window), item, out area));
-        Point((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2); Press();
+        Point((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2);
+        if (!IsWindowVisible(window)) throw new Exception("The menu went away before it was used. In front: " + Front());
+        Press();
     }
     public static void Point(int x, int y) { SetCursorPos(x, y); mouse_event(1, 1, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(300); }
     public static void Press() { mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); }
@@ -159,6 +161,8 @@ function Screen($name) {
 }
 # From the menu of the icon in the notification area.
 function Quit {
+    # A window that just opened still takes the keyboard, which closes menus. Nobody is that fast.
+    Start-Sleep 1
     [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
     $menu = [IntPtr]::Zero
     for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
@@ -180,23 +184,13 @@ function Press-Notice {
     # It's in front, but it isn't among the windows that programs find.
     $list = $automation::FromHandle([Look]::GetForegroundWindow())
     Write-Host "In front: $($list.Current.Name)"
-    $area = (Find $list 'Photo.heic' 'Text' 5).Current.BoundingRectangle
-    [Look]::Point([int]($area.X + 20), [int]($area.Y + $area.Height / 2)); Start-Sleep 1
-    Write-Host "In the list of notifications:"
-    foreach ($one in $list.FindAll($scope::Descendants, $all)) { if ($one.Current.Name) { Write-Host "  $($one.Current.ControlType.ProgrammaticName) $($one.Current.AutomationId) '$($one.Current.Name)'" } }
-    # What opens it up is just above its text.
-    $more = $list.FindAll($scope::Descendants, $all) | Where-Object {
-        $other = $_.Current.BoundingRectangle
-        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $other.Bottom -le $area.Top -and $other.Top -gt $area.Top - 90
-    } | Select-Object -Last 1
-    if ($more) { $area = $more.Current.BoundingRectangle; [Look]::Point([int]($area.X + $area.Width / 2), [int]($area.Y + $area.Height / 2)); [Look]::Press(); Start-Sleep 1 }
+    $null = Find $list 'Photo.heic' 'Text' 5
+    $more = $list.FindAll($scope::Descendants, $all) | Where-Object { $_.Current.Name -match 'Expand this notification' } | Select-Object -First 1
+    if (-not $more) { throw "The notification can't be opened up." }
+    $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1
     Screen '9-notice-open'
-    $save = $list.FindFirst($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'))
-    # Its button, or else the notification itself.
-    $area = $(if ($save) { $save } else { Find $list 'Photo.heic' 'Text' 5 }).Current.BoundingRectangle
-    [Look]::Point([int]($area.X + $area.Width / 2), [int]($area.Y + $area.Height / 2))
-    [Look]::Press(); Start-Sleep 3
-    $heard = [regex]::Match((Get-Content $env:BOUND_TRY -Raw), "chosen: first '.*'").Value
+    (Find $list 'Save' 'Button' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 3
+    $heard = [regex]::Match((Get-Content $env:BOUND_TRY -Raw), "chosen: first 'Save'").Value
     if (-not $heard) { Screen 'problem'; throw "Bound didn't hear about the notification." }
     Write-Host "Bound heard from the notification. $heard"
 }
