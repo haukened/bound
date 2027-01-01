@@ -13,7 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::{Win32::Networking::WinHttp::*, core::BOOL};
+use windows_sys::{
+    Win32::{Foundation::ERROR_IO_PENDING, Networking::WinHttp::*},
+    core::BOOL,
+};
 
 use super::{Head, PIECE, TESTS};
 
@@ -29,7 +32,6 @@ fn check(result: BOOL) -> io::Result<()> {
 const EVENTS: u32 = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
     | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
     | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
-    | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
     | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
     | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
     | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
@@ -188,7 +190,7 @@ unsafe extern "system" fn told(_: *mut c_void, context: usize, event: u32, about
         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Ok(0),
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => Ok(length),
         // SAFETY: with this event, it points to the number of bytes.
-        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE => Ok(unsafe { *about.cast::<u32>() }),
+        WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE => Ok(unsafe { *about.cast::<u32>() }),
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
             // SAFETY: with this event, it points to what went wrong.
             let error = unsafe { (*about.cast::<WINHTTP_ASYNC_RESULT>()).dwError };
@@ -218,7 +220,7 @@ impl Exchange {
     }
 
     /// Has Windows do something with these bytes, and waits for it. Returns them, and how many bytes it was.
-    fn ask(&mut self, piece: Vec<u8>, start: impl FnOnce(*mut c_void, *mut c_void, u32) -> BOOL) -> io::Result<(Vec<u8>, u32)> {
+    fn ask(&mut self, piece: Vec<u8>, start: impl FnOnce(*mut c_void, *mut c_void, u32) -> io::Result<()>) -> io::Result<(Vec<u8>, u32)> {
         {
             let mut told = self.shared.lock();
             // After running out of time, Windows still has the last piece.
@@ -233,7 +235,7 @@ impl Exchange {
             *place = piece;
             (place.as_mut_ptr(), place.len() as u32)
         };
-        if let Err(error) = check(start(self.request.0, bytes.cast(), length)) {
+        if let Err(error) = start(self.request.0, bytes.cast(), length) {
             self.shared.finished(Ok(0));
             return Err(error);
         }
@@ -248,20 +250,20 @@ impl Exchange {
         let (body, length) = (shared.body.as_ptr(), shared.body.len() as u32);
         let context = Arc::as_ptr(&shared) as usize;
         // SAFETY: the request is open, and Windows has a share of what the body is in.
-        self.ask(vec![], |request, _, _| unsafe { WinHttpSendRequest(request, null(), 0, body.cast(), length, all, context) })?;
+        self.ask(vec![], |request, _, _| check(unsafe { WinHttpSendRequest(request, null(), 0, body.cast(), length, all, context) }))?;
         Ok(())
     }
 
     pub fn write(&mut self, piece: Vec<u8>) -> io::Result<()> {
         // SAFETY: the request is open, and the bytes stay until Windows has finished.
-        let (piece, count) = self.ask(piece, |request, bytes, length| unsafe { WinHttpWriteData(request, bytes, length, null_mut()) })?;
+        let (piece, count) = self.ask(piece, |request, bytes, length| check(unsafe { WinHttpWriteData(request, bytes, length, null_mut()) }))?;
         if count as usize == piece.len() { Ok(()) } else { Err(io::ErrorKind::WriteZero.into()) }
     }
 
     /// The status, and how long the body is, if that's known.
     pub fn answer(&mut self) -> io::Result<(u16, Option<u64>)> {
         // SAFETY: the request is open.
-        self.ask(vec![], |request, _, _| unsafe { WinHttpReceiveResponse(request, null_mut()) })?;
+        self.ask(vec![], |request, _, _| check(unsafe { WinHttpReceiveResponse(request, null_mut()) }))?;
         let status = self.header(WINHTTP_QUERY_STATUS_CODE).and_then(|status| status.parse().ok()).ok_or(io::ErrorKind::InvalidData)?;
         Ok((status, self.header(WINHTTP_QUERY_CONTENT_LENGTH).and_then(|length| length.parse().ok())))
     }
@@ -277,8 +279,15 @@ impl Exchange {
 
     /// Some of the body. Nothing once that's over.
     pub fn read(&mut self) -> io::Result<Vec<u8>> {
-        // SAFETY: the request is open, and the bytes stay until Windows has finished.
-        let (mut piece, count) = self.ask(vec![0; PIECE], |request, bytes, length| unsafe { WinHttpReadData(request, bytes, length, null_mut()) })?;
+        // This takes what's here. `WinHttpReadData` would wait until the piece is full.
+        let (mut piece, count) = self.ask(vec![0; PIECE], |request, bytes, length| {
+            // SAFETY: the request is open, and the bytes stay until Windows has finished.
+            match unsafe { WinHttpReadDataEx(request, bytes, length, null_mut(), 0, 0, null()) } {
+                // Unlike the other calls, this one says so if it goes on in the background.
+                0 | ERROR_IO_PENDING => Ok(()),
+                error => Err(io::Error::from_raw_os_error(error as i32)),
+            }
+        })?;
         piece.truncate(count as usize);
         Ok(piece)
     }

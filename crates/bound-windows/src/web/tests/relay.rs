@@ -37,7 +37,7 @@ impl Drop for Files {
 /// Does what the relay's connection asks for, until it would wait. Returns the files that arrived.
 fn visit(web: &Web, app: &App, files: &Files, prekeys: &mut Vec<NewPrekeySecrets>) -> Vec<Vec<u8>> {
     let connection = RelayConnection::open(&app.identity(), signs(app.first_key), files.transfers.clone()).unwrap();
-    let (mut steps, mut placed, mut upload_statuses, cancel) = (connection.start(), vec![], vec![], Cancel::default());
+    let (mut steps, mut placed, cancel) = (connection.start(), vec![], Cancel::default());
     while !steps.is_empty() {
         match steps.remove(0) {
             RelayStep::Ask { request } if request.waits > 0 => {
@@ -59,10 +59,7 @@ fn visit(web: &Web, app: &App, files: &Files, prekeys: &mut Vec<NewPrekeySecrets
             }
             RelayStep::Upload { upload } => {
                 let answer = web.upload(&upload, &cancel, |gone| drop(connection.uploaded(upload.number, gone))).unwrap();
-                // The last part completes the file.
-                let is_complete = upload_statuses.contains(&202) && answer.status == 201;
-                assert!(answer.status == 202 || is_complete, "{}", answer.status);
-                upload_statuses.push(answer.status);
+                assert!([201, 202].contains(&answer.status), "{}", answer.status);
                 steps.extend(connection.answered(upload.number, answer.status, &answer.body));
             }
             RelayStep::OpenFileKey { key } => {

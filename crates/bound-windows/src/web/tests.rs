@@ -98,20 +98,20 @@ impl Drop for Part {
     }
 }
 
-/// Cancels this once the other side says so, and a moment later. Returns when that was.
-fn cancel_soon(cancel: &Cancel, when: Receiver<()>) -> thread::JoinHandle<Instant> {
+/// Cancels this a moment after the other side says so. Returns when that was, if it did.
+fn cancel_soon(cancel: &Cancel, when: Receiver<()>) -> thread::JoinHandle<Option<Instant>> {
     let cancel = cancel.clone();
     thread::spawn(move || {
-        when.recv().unwrap();
+        let told = when.recv_timeout(Duration::from_secs(10));
         sleep(Duration::from_millis(100));
         let now = Instant::now();
         cancel.cancel();
-        now
+        told.is_ok().then_some(now)
     })
 }
 
-fn is_cancelled<T>(result: &Result<T, Failure>, when: thread::JoinHandle<Instant>) -> bool {
-    when.join().unwrap().elapsed() < Duration::from_secs(1) && matches!(result, Err(Failure::Cancelled))
+fn is_cancelled<T>(result: &Result<T, Failure>, when: thread::JoinHandle<Option<Instant>>) -> bool {
+    when.join().unwrap().is_some_and(|when| when.elapsed() < Duration::from_secs(1)) && matches!(result, Err(Failure::Cancelled))
 }
 
 #[test]
@@ -212,11 +212,14 @@ fn a_relay_has_only_so_much_time() {
     // Something has to move, but all of it may take longer.
     let web = relay(|mut asked| {
         asked.answer("200 OK\r\nContent-Length: 6", b"");
-        for _ in 0..if asked.head.starts_with("GET") { 6 } else { 3 } {
+        let is_whole = asked.head.starts_with("GET");
+        for _ in 0..if is_whole { 6 } else { 3 } {
             sleep(Duration::from_millis(300));
             asked.stream.write_all(b"a").unwrap();
         }
-        sleep(Duration::from_secs(5));
+        if !is_whole {
+            sleep(Duration::from_secs(5));
+        }
     });
     let ask = |method| web.send_within(Duration::from_millis(1000), request(method, b""), &Cancel::default());
     assert_eq!(ask("GET").unwrap().body, b"aaaaaa");
