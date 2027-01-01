@@ -122,7 +122,10 @@ impl<C: Send + 'static> Net<C> {
 
     /// Also gives a name that's there already other tags.
     pub fn advertise(&mut self, service: Service, name: &str, port: u16, tags: &Tags) -> Result<(), String> {
-        let host = format!("bound-{}.local.", std::process::id());
+        // Two PCs mustn't have the same.
+        let mut host = [0; 8];
+        getrandom::fill(&mut host).map_err(|error| error.to_string())?;
+        let host = format!("bound-{:016x}.local.", u64::from_le_bytes(host));
         let info = ServiceInfo::new(service.domain(), name, &host, "", port, record(tags)).map_err(|error| error.to_string())?;
         self.daemon()?.register(info.enable_addr_auto()).map_err(|error| error.to_string())
     }
