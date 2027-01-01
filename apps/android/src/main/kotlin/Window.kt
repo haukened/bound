@@ -397,6 +397,8 @@ class Window : Activity() {
             show()
             // Its parts can scroll, and would be gray while the keyboard is used.
             (this.window!!.decorView as ViewGroup).calm()
+            // On the same side as the title.
+            findViewById<android.widget.TextView>(android.R.id.message)?.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             if (yes != null) getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color(Tint.RED))
         }
         return question
@@ -594,9 +596,15 @@ class TabBar(private val window: Window, private val chosen: (Tab) -> Unit) : Li
     fun layOut(atSide: Boolean) {
         isAtSide = atSide
         orientation = if (atSide) VERTICAL else HORIZONTAL
-        gravity = Gravity.CENTER
+        gravity = if (atSide) Gravity.TOP else Gravity.CENTER
         removeAllViews()
         for (tab in all.values) addView(tab, if (atSide) LayoutParams(context.dp(80), 0, 1f) else LayoutParams(0, WRAP, 1f))
+    }
+
+    /** At the side, they stay together at the top where there's more room than they need. */
+    override fun onMeasure(width: Int, height: Int) {
+        weightSum = if (isAtSide) maxOf(all.size.toFloat(), (MeasureSpec.getSize(height) - paddingBottom) / context.dp(88f)) else 0f
+        super.onMeasure(width, height)
     }
 
     fun show(chosen: Tab) {

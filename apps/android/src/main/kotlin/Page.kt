@@ -17,6 +17,7 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
     private val titles = window.stack(Space.TINY, this.title, this.subtitle)
     private val column = window.stack(Space.GROUP, titles)
     private val buttons = window.stack(Space.SMALL)
+    private val inOrder = mutableListOf<View>()
     private val footer = Narrow(window, buttons)
     private val scroller = ScrollView(window)
     private val fields = mutableListOf<Field>()
@@ -100,7 +101,10 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
         return button
     }
 
-    protected fun addButtons(buttons: View) = this.buttons.addView(buttons, LayoutParams(FILL, WRAP))
+    protected fun addButtons(buttons: View) {
+        inOrder += buttons
+        this.buttons.addView(buttons, LayoutParams(FILL, WRAP))
+    }
 
     /** A field in which the keyboard's button presses the main one. */
     protected fun addField(label: String, entry: Typed = Typed.PLAIN, changed: () -> Unit = {}): Field {
@@ -130,9 +134,22 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
         window.getSystemService(InputMethodManager::class.java).showSoftInput(box, InputMethodManager.SHOW_IMPLICIT)
     }
 
+    /** On a phone on its side, two buttons are beside each other, the main one at the end. That leaves more of the screen. */
+    private fun place(width: Int) {
+        val shown = inOrder.filter { it.isThere }
+        val room = (minOf(width, window.dp(Space.COLUMN)) - 2 * window.dp(Space.EDGE) - window.dp(Space.SMALL)) / 2
+        val isBeside = window.resources.configuration.screenHeightDp < 480 && shown.size == 2 &&
+            shown.all { it is Button && it.run { paint.measureText(text.toString()) + paddingLeft + paddingRight <= room } }
+        if (isBeside == (buttons.orientation == LinearLayout.HORIZONTAL)) return
+        buttons.orientation = if (isBeside) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        buttons.removeAllViews()
+        for (button in if (isBeside) inOrder.reversed() else inOrder) buttons.addView(button, if (isBeside) LayoutParams(0, FILL, 1f) else LayoutParams(FILL, WRAP))
+    }
+
     /** Where there's little room, such as on a phone on its side, the buttons are at the end of the column. */
     open fun arrange(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
+        place(width)
         footer.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), 0)
         val isInside = footer.measuredHeight > height * 0.45
         val side = if (isInside) 0 else window.dp(Space.EDGE)

@@ -726,9 +726,9 @@ LOOKS = {
 }
 
 
-def looks(one, two):
+def looks(one, two, wanted):
     """Each phone takes the next way that nobody has yet."""
-    left = dict(LOOKS)
+    left = {name: LOOKS[name] for name in wanted or LOOKS}
     for phone in (one, two):
         # Otherwise Android asks as soon as there's a file.
         phone.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
@@ -1083,14 +1083,14 @@ def main():
     first, second, pictures, *wanted = sys.argv[1 + hasLooks:]
     os.makedirs(pictures, exist_ok=True)
     one, two = Phone(first, "first", 7601, pictures), Phone(second, "second", 7602, pictures)
-    wanted = wanted or NAMES
+    wanted = wanted or ([] if hasLooks else NAMES)
     one.relay = None if hasLooks else Relay()
     one.camera = Camera(one) if Camera.PORT else None
     together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in (one, two)))
     say("started")
     try:
         if hasLooks:
-            looks(one, two)
+            looks(one, two, wanted)
         for name, part in [] if hasLooks else zip(NAMES, PARTS):
             if name in wanted:
                 part(one, two)
