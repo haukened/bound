@@ -51,7 +51,7 @@ pub use conflict::{can_keep, settle};
 pub use discovery::{Advertisement, Greeting, MAX_RECORDS, MAX_TAG_ENTRIES, PERIOD_SECONDS, recognize, recognize_person};
 pub use enrollment::{Approval, ApprovalStep, Failed, Joining, JoiningStep};
 pub use envelope::Envelope;
-pub use file_names::{numbered_file_name, safe_file_name};
+pub use file_names::{is_windows_device, numbered_file_name, safe_file_name};
 pub use hybrid::{Halves, ML_KEM_SHARE_BYTES, P256_SHARE_BYTES, SHARE_BYTES, Sealed, open_with_halves, seal_to, shares};
 pub use identity::{NewIdentity, PendingChange, recover, recovered_secrets, remove_device, replace_recovery_key, set_policy, set_relay};
 pub use notes::{DropKey, NOTE_INFO, NewFallback, Note, new_drop_seed, open_note, read_note, seal_note};

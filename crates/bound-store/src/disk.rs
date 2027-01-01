@@ -94,10 +94,7 @@ mod system {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn windows_takes(name: &str) -> bool {
     let means_something = |c: char| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
-    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
-    let is_port = |kind| stem.strip_prefix(kind).is_some_and(|number: &str| matches!(number.as_bytes(), [b'0'..=b'9'] | [0xC2, 0xB9 | 0xB2 | 0xB3]));
-    let is_device = matches!(&*stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$") || is_port("com") || is_port("lpt");
-    !name.is_empty() && !name.contains(means_something) && !name.ends_with(['.', ' ']) && !is_device
+    !name.is_empty() && !name.contains(means_something) && !name.ends_with(['.', ' ']) && !bound_client::is_windows_device(name)
 }
 
 #[cfg(test)]
