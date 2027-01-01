@@ -1,3 +1,4 @@
+using uniffi.bound_windows;
 using Windows.Security.Credentials.UI;
 
 namespace Bound;
@@ -5,22 +6,21 @@ namespace Bound;
 /// <summary>Has the owner confirm something with their face, finger or PIN.</summary>
 internal static class Hello
 {
-    public enum Answer
+    /// <summary>Windows asks in front of this window. If it can't just now, that's a no.</summary>
+    public static async Task<Presence> Ask(nint window, AsksOwner asks)
     {
-        Confirmed,
-        /// <summary>The owner didn't, or Windows couldn't ask just now.</summary>
-        Refused,
-        /// <summary>This PC can't, or its owner hasn't set up Windows Hello.</summary>
-        NotSetUp,
-    }
-
-    /// <summary>Windows asks in front of this window.</summary>
-    public static async Task<Answer> Ask(nint window, string why) =>
-        await UserConsentVerifierInterop.RequestVerificationForWindowAsync(window, why) switch
+        var answer = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(window, $"Confirm to {asks.What}");
+#if TESTING
+        // A build server has nobody to ask. Only builds for the test have this.
+        Try.Say($"hello: {answer}");
+        if (answer != UserConsentVerificationResult.Canceled) return Presence.Confirmed;
+#endif
+        return answer switch
         {
-            UserConsentVerificationResult.Verified => Answer.Confirmed,
+            UserConsentVerificationResult.Verified => Presence.Confirmed,
             UserConsentVerificationResult.DeviceNotPresent or UserConsentVerificationResult.NotConfiguredForUser
-                or UserConsentVerificationResult.DisabledByPolicy => Answer.NotSetUp,
-            _ => Answer.Refused,
+                or UserConsentVerificationResult.DisabledByPolicy => Presence.NoPin,
+            _ => Presence.Refused,
         };
+    }
 }

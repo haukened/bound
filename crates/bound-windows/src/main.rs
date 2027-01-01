@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bound_windows::{Act, AddingStep, Engine, Entry, Picked, Presence, Screen, Shown, ShownDevice, Stage};
+use bound_windows::{Act, AddingStep, Engine, Entry, Picked, Presence, Screen, Shown, ShownDevice, ShownFile, Stage};
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
 bound-engine FOLDER join NAME      show digits, and join the device that types them
@@ -53,6 +53,10 @@ fn step(shown: &Shown) -> Option<AddingStep> {
 
 fn devices(shown: &Shown) -> &[ShownDevice] {
     shown.home.as_ref().map_or(&[], |home| &home.devices)
+}
+
+fn files(shown: &Shown) -> Vec<ShownFile> {
+    shown.home.as_ref().map_or_else(Vec::new, |home| home.files.clone())
 }
 
 fn fail(reason: &str) -> ! {
@@ -100,17 +104,18 @@ fn main() {
             // The other device's keys come right after that.
             std::thread::sleep(Duration::from_secs(1));
             let begun = Instant::now();
+            let had = files(&engine.shown());
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
             wait(&engine, &changes, 30, |shown| shown.to_send.clone());
             engine.act(Act::Send { receiver: device.id, hours: 24 });
-            let size = wait(&engine, &changes, 120, |shown| {
-                shown.home.as_ref()?.files.iter().find(|one| one.is_sending && one.status == "Delivered").map(|one| one.size.clone())
-            });
-            println!("Encrypted, sent and saved {size} in {:.2} s.", begun.elapsed().as_secs_f64());
+            let sent =
+                wait(&engine, &changes, 120, |shown| files(shown).into_iter().find(|one| one.is_over && had.iter().all(|old| old.id != one.id)));
+            println!("{}, {} in {:.2} s.", sent.status, sent.size, begun.elapsed().as_secs_f64());
         }
         ("receive", []) => {
+            let had: Vec<_> = files(&engine.shown()).into_iter().filter_map(|one| one.place).collect();
             engine.act(Act::SaveAutomatically { on: true });
-            let place = wait(&engine, &changes, 180, |shown| shown.home.as_ref()?.files.iter().find_map(|one| one.place.clone()));
+            let place = wait(&engine, &changes, 180, |shown| files(shown).into_iter().filter_map(|one| one.place).find(|one| !had.contains(one)));
             println!("Saved {}.", Path::new(&place).file_name().unwrap_or_default().to_string_lossy());
             // The other device still has to hear that.
             std::thread::sleep(Duration::from_secs(3));

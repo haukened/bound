@@ -151,12 +151,26 @@ public sealed partial class MainWindow : Window
         if (!started.Task.IsCompletedSuccessfully) return;
         var before = shown;
         shown = started.Task.Result.Shown();
+#if TESTING
+        if (pretends is not null) shown = pretends(shown);
+#endif
         if (before?.Stage != shown.Stage) path.Clear();
         Show();
         SayNews(before);
         if (shown.AsksOwner is { } asks && asks.Number != confirmed) _ = Confirm(asks);
         if (shown.Problem != seen) _ = ShowProblem(shown.Problem);
     }
+
+#if TESTING
+    private Func<Shown, Shown>? pretends;
+
+    /// <summary>Shows something else than how things are, or stops that.</summary>
+    internal void Pretend(Func<Shown, Shown>? pretends)
+    {
+        this.pretends = pretends;
+        Look();
+    }
+#endif
 
     internal void Do(Act act)
     {
@@ -175,18 +189,7 @@ public sealed partial class MainWindow : Window
     private async Task Confirm(AsksOwner asks)
     {
         confirmed = asks.Number;
-#if FOR_TESTS
-        // A build server has nobody to ask. Only the program that it tries has this.
-        var answer = await Task.FromResult(Hello.Answer.Confirmed);
-#else
-        var answer = await Hello.Ask(Handle, $"Confirm to {asks.What}");
-#endif
-        Do(new Act.Confirm(asks.Number, answer switch
-        {
-            Hello.Answer.Confirmed => Presence.Confirmed,
-            Hello.Answer.NotSetUp => Presence.NoPin,
-            _ => Presence.Refused,
-        }));
+        Do(new Act.Confirm(asks.Number, await Hello.Ask(Handle, asks)));
     }
 
     // What's on the screen
@@ -222,7 +225,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Recovery words stay out of pictures of the screen.</summary>
     private static bool IsHidden(View view) =>
-#if FOR_TESTS
+#if TESTING
         // The test takes pictures.
         false;
 #else
@@ -364,21 +367,19 @@ public sealed partial class MainWindow : Window
     /// <summary>Files from Explorer, or dropped on the window.</summary>
     public void Take(string[] files) => Pick(files, null);
 
-    private async void Pick(IReadOnlyList<string> files, byte[]? receiver)
+    private async void Pick(string[] files, byte[]? receiver)
     {
-        if (files.Count == 0) return;
+        if (files is []) return;
         // Files can be what opened Bound.
         await started.Task;
-        var picked = new List<Picked>();
-        foreach (var file in files) picked.Add(new(file, await Pictures.Make(file)));
-        Do(new Act.Pick([.. picked], receiver));
+        Do(await Explorer.Pick(files, receiver));
     }
 
     /// <summary>A button that picks files or a folder, as Windows has no window for both.</summary>
     internal void MakeSend(Button button, Func<byte[]?> receiver)
     {
         var menu = new MenuFlyout();
-        void Add(string title, Func<Task<IReadOnlyList<string>>> choose)
+        void Add(string title, Func<Task<string[]>> choose)
         {
             var item = new MenuFlyoutItem { Text = title };
             item.Click += async (_, _) => Pick(await choose(), receiver());

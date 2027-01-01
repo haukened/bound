@@ -42,7 +42,9 @@ public partial class App : Application
         OnlyOne.Listen(hidden, Open);
         Power.Listen(hidden, window.Woke, Quit);
         if (!Program.IsQuiet) Open(Program.Files);
-        _ = Try.All(WindowNative.GetWindowHandle(window));
+#if TESTING
+        _ = Try.All(window, Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
+#endif
     }
 
     /// <summary>Brings the window forward, with these files to send.</summary>
