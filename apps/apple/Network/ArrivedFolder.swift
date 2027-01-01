@@ -20,13 +20,19 @@ func unpackingPlace(of transfer: Data, in folder: URL) -> URL {
     folder.appending(path: unpackingPrefix + transfer.map { String(format: "%02x", $0) }.joined())
 }
 
-/// Deletes the private folders in `place` that Bound left when it was stopped. `note` hears where a folder
-/// is if it was in `folder` already.
+/// Deletes the private folder that Bound left in `place` when it was stopped. `note` hears where the folder is
+/// if it was in `folder` already.
+func settleUnpacking(of transfer: Data, in place: URL, for folder: URL, note: (SavedFolder, _ transfer: Data) -> Void) {
+    let hidden = unpackingPlace(of: transfer, in: place)
+    if let saved = settlePrivate(private: hidden.path, folder: folder.path) { note(saved, transfer) }
+    try? FileManager.default.removeItem(at: hidden)
+}
+
+/// The same for all that are in `place`, which has to be Bound's own.
 func settleUnpacking(in place: URL, for folder: URL, note: (SavedFolder, _ transfer: Data) -> Void) {
     for name in (try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? [] where name.hasPrefix(unpackingPrefix) {
-        let (hidden, digits) = (place.appending(path: name), Array(name.dropFirst(unpackingPrefix.count)))
+        let digits = Array(name.dropFirst(unpackingPrefix.count))
         let transfer = Data(stride(from: 0, to: digits.count - 1, by: 2).compactMap { UInt8(String(digits[$0...$0 + 1]), radix: 16) })
-        if let saved = settlePrivate(private: hidden.path, folder: folder.path) { note(saved, transfer) }
-        try? FileManager.default.removeItem(at: hidden)
+        settleUnpacking(of: transfer, in: place, for: folder, note: note)
     }
 }

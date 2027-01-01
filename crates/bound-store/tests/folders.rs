@@ -388,6 +388,26 @@ fn a_zip_is_there_only_once_too() {
 }
 
 #[test]
+fn a_note_only_names_what_is_in_the_folder() {
+    let disk = Disk::new();
+    fs::write(disk.at("outside/empty"), "").unwrap();
+    for name in ["../outside/empty", "/etc", "..", ".", "", "a/b", "a/"] {
+        // As if its content had left, and as if it was stopped before.
+        for is_there in [false, true] {
+            fs::create_dir_all(disk.private()).unwrap();
+            for what in ["folder", "zip"] {
+                fs::write(disk.private().join(format!("{what}.name")), name).unwrap();
+                if is_there {
+                    fs::write(disk.private().join(what), "").unwrap();
+                }
+            }
+            assert_eq!(settle_private(&disk.private(), &disk.inbox()), None, "{name}");
+            assert!(disk.at("outside/empty").exists() && !disk.private().exists());
+        }
+    }
+}
+
+#[test]
 fn deleting_does_not_follow_links() {
     let disk = Disk::new();
     fs::create_dir_all(disk.private().join("folder")).unwrap();
