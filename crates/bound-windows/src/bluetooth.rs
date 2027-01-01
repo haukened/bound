@@ -14,7 +14,7 @@ use crate::{
     adding::{Link, Visit, ended},
     failure::{Done, Failure},
     log::Detail,
-    net::{Event, attached_networks},
+    net::{Event, attached_networks, on_a_thread},
     radio::{self, Place},
     shown::{AddingStep, Problem},
     work::{Own, Then, Work},
@@ -222,6 +222,11 @@ impl Stream {
         Ok(Self::new(line, inbox, arriving))
     }
 
+    /// Ending this ends the stream for both threads.
+    pub fn inbox(&self) -> Arc<Inbox> {
+        self.reader.inbox.clone()
+    }
+
     /// The other end of one, and where what's sent to it arrives. A PC has that only without a real radio.
     #[cfg(any(not(windows), test))]
     pub fn answer(inbox: &Inbox, line: Box<dyn Line>) -> (Arc<Inbox>, Self) {
@@ -396,7 +401,8 @@ impl Work {
             move || Stream::begin(number, |inbox| radio::connect(&place, service, inbox)),
             move |work, stream| {
                 if work.bluetooth_now(now).is_none() {
-                    return Ok(());
+                    // Hanging up can wait for the other device.
+                    return on_a_thread(move || drop(stream));
                 }
                 match stream {
                     Ok(stream) => work.adding_opened(Link::Bluetooth(stream), Some(name)),

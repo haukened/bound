@@ -264,3 +264,16 @@ fn gives_up_on_a_device_that_takes_nothing() {
     assert_eq!(sent.iter().filter(|value| value.first() == Some(&BYTES)).count(), 8);
     assert_eq!(sent.last(), Some(&vec![END, 5, 8]));
 }
+
+#[test]
+fn a_closed_stream_ends_soon_whatever_the_other_device_does() {
+    // It takes nothing.
+    let (stream, _, _) = alone();
+    let mut net = crate::net::Net::<()>::new();
+    let number = net.start_bluetooth(stream).unwrap();
+    net.send(number, vec![1; 100_000]);
+    net.close(number);
+    let begun = Instant::now();
+    while !matches!(net.next(STALLED * 3).unwrap(), Event::Closed(_)) {}
+    assert!(begun.elapsed() < STALLED - Duration::from_secs(2));
+}

@@ -137,7 +137,7 @@ impl Work {
             let tick = ticked + if self.adding.is_some() { SECOND / 4 } else { SECOND };
             let next = [Some(tick), look.filter(|_| has_news), self.timers.iter().map(|(time, _)| *time).min()];
             let wait = next.into_iter().flatten().min().unwrap_or(tick).saturating_duration_since(now);
-            match self.net.arriving.recv_timeout(wait) {
+            match self.net.next(wait) {
                 Ok(Event::Own(Own::Stop)) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(Event::Own(Own::Act(act))) => self.act(act),
                 Ok(Event::Own(Own::Then(then))) => self.note(|work| then(work)),

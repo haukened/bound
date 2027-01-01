@@ -2,7 +2,11 @@
 //! sealed. Nobody gets this as an app.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    net::{Shutdown, TcpStream},
+    path::Path,
+};
 
 use hpke::{Deserializable, Kem, Serializable, kem::MlKem768};
 use ml_dsa::{
@@ -96,3 +100,8 @@ pub fn mark_as_downloaded(_: &Path) -> std::io::Result<()> {
 }
 
 pub fn hide(_: &Path) {}
+
+/// Ends a connection at once, also for threads that wait for it.
+pub fn cut_off(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+}

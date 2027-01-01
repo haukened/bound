@@ -5,15 +5,17 @@
 
 use std::{
     fs, io,
-    os::windows::ffi::OsStrExt,
+    net::{Shutdown, TcpStream},
+    os::windows::{ffi::OsStrExt, io::AsRawSocket},
     path::Path,
     ptr::{null, null_mut},
 };
 
 use windows_sys::Win32::{
-    Foundation::LocalFree,
+    Foundation::{HANDLE, LocalFree},
     Security::Cryptography::*,
     Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, SetFileAttributesW},
+    System::IO::CancelIoEx,
 };
 
 use crate::failure::{Done, Failure};
@@ -283,4 +285,11 @@ pub fn hide(folder: &Path) {
     let folder: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: the path ends with a zero.
     unsafe { SetFileAttributesW(folder.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+}
+
+/// Ends a connection at once, also for threads that wait for it.
+pub fn cut_off(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    // SAFETY: the socket stays open for the whole call, and null stands for everything that waits for it.
+    unsafe { CancelIoEx(stream.as_raw_socket() as HANDLE, null()) };
 }
