@@ -304,6 +304,7 @@ public sealed partial class MainWindow : Window
                     AddingStep.Preparing => adding.Entry,
                     AddingStep.Code => Entry.ShowCode,
                     AddingStep.Digits => Entry.ShowDigits,
+                    AddingStep.Typing => Entry.Type,
                     // Making a signature takes no time, so there's nothing else to say for it.
                     AddingStep.Working => new AddingStep.Connecting(),
                     var other => other,

@@ -69,13 +69,20 @@ internal static class Pictures
         {
             var file = await StorageFile.GetFileFromPathAsync(path);
             using var found = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 320);
+#if TESTING
+            Try.Say($"Windows' picture of {Path.GetFileName(path)}: {found?.Type}, {found?.Size} bytes");
+#endif
             if (found is not { Type: ThumbnailType.Image }) return null;
             var pixels = await (await BitmapDecoder.CreateAsync(found)).GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore);
             foreach (var quality in new[] { 0.7f, 0.4f, 0.1f })
                 if (await Encode(pixels, quality) is { Length: <= 64 * 1024 } jpeg) return jpeg;
         }
         // A file can go without one.
+#if TESTING
+        catch (Exception error) { Try.Say($"no picture: {error}"); }
+#else
         catch (Exception) { }
+#endif
         return null;
     }
 

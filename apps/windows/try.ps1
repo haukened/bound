@@ -243,6 +243,8 @@ function Screen($name) {
 }
 # From the menu of the icon in the notification area.
 function Quit {
+    # A new screen takes the keyboard once it's there, which would close the menu.
+    Start-Sleep 1
     [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
     $menu = [IntPtr]::Zero
     for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
@@ -312,6 +314,12 @@ function Run([string[]]$words, $log) {
 
 Get-ChildItem (Split-Path $App) | Where-Object Name -match '^Bound|\.pri$|\.xbf$' | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 $script:unnamed = $false
+# What went wrong without keeping the rest from being tried.
+$wrong = @()
+# Windows Server shows only icons unless it's told otherwise. Other Windows show small pictures of files.
+$explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+Write-Host "Explorer shows only icons: $((Get-ItemProperty $explorer).IconsOnly)"
+Set-ItemProperty $explorer IconsOnly 0 -Type DWord
 $toShow = Join-Path $folder 'Picture.png'
 $image = [System.Drawing.Bitmap]::new(900, 600); $paint = [System.Drawing.Graphics]::FromImage($image)
 $paint.Clear([System.Drawing.Color]::SteelBlue); $paint.FillEllipse([System.Drawing.Brushes]::Gold, 300, 150, 300, 300); $image.Save($toShow)
@@ -485,6 +493,7 @@ try {
     if ($tries -eq 300) { throw "The parts weren't done." }
     Screen 'parts'
     if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
+    if ((Get-Content $env:BOUND_TRY -Raw) -notmatch 'picture: \d+ bytes') { $wrong += "There's no small picture of a file." }
     Press-Notice
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
@@ -493,9 +502,8 @@ try {
     Press 'Cancel'; $null = Find $window 'Home' 'Text'
     $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
     # If that fails, the rest is still worth seeing before this test ends.
-    $notDropped = $null
     try { Drop-File $file; $null = Find $window 'Dropped.txt'; Picture 'files-3-dropped'; Press 'Cancel' }
-    catch { $notDropped = $_; Write-Host "The drop failed: $_" }
+    catch { $wrong += "The drop failed: $_" }
     $env:BOUND_TRY = $null
 
     # Removing a device asks first.
@@ -511,9 +519,10 @@ try {
     Press 'Settings'; Use (Find-Like '^Delete my identity'); $null = Find $window 'Delete your identity?'; Picture 'delete'; Show-All; Press 'Delete'
     $null = Find $window 'Set up' 'Button'
     Quit
-    if ($notDropped) { throw $notDropped }
-    if ($script:unnamed) { throw 'Something that can be used has no name.' }
+    if ($script:unnamed) { $wrong += 'Something that can be used has no name.' }
+    if ($wrong) { throw ($wrong -join ' ') }
 } finally {
+    $wrong | ForEach-Object { Write-Host "WRONG: $_" }
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }
     if (-not $process.HasExited) { Stop-Process $process }
 }
