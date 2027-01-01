@@ -73,10 +73,48 @@ jobs:
       - run: |
           uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
           mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
+          for test in true false; do
+            dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:ForTest=$test -p:AppxPackageDir="$RUNNER_TEMP\\Store-$test\\" -o "$RUNNER_TEMP/out-$test"
+          done
+          find "$RUNNER_TEMP"/Store-* -name 'Bound*.msix' -print0 | xargs -0 ls -l
+        working-directory: apps/windows
+      # The certificate is only for this computer, and goes with it.
+      - run: |
+          $ErrorActionPreference = 'Stop'
+          $publisher = ([xml](Get-Content Package.appxmanifest)).Package.Identity.Publisher
+          $own = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
+          Export-Certificate $own "$env:RUNNER_TEMP\own.cer" | Import-Certificate -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $package = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\Store-true" -Filter Bound*.msix).FullName
+          & (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1) sign /fd SHA256 /sha1 $own.Thumbprint $package
+          if ($LASTEXITCODE) { throw "It can't be signed." }
+          $shared = Get-ChildItem "$env:USERPROFILE\.nuget\packages\microsoft.windowsappsdk.runtime\*\tools\MSIX\win10-x64\Microsoft.WindowsAppRuntime.2.msix"
+          Add-AppxPackage $package -DependencyPath $shared.FullName
+          foreach ($one in Get-AppxPackage Placeholder.Bound, Microsoft.WindowsAppRuntime.2) { $one | Out-String }
+          foreach ($one in 'Placeholder.Bound', 'Microsoft.WindowsAppRuntime.2') {
+            $place = (Get-AppxPackage $one | Where-Object Architecture -eq X64).InstallLocation
+            "$one installed: $([int]((Get-ChildItem -Recurse -File $place | Measure-Object Length -Sum).Sum / 1KB)) KB in $place"
+          }
+          Get-ChildItem -Recurse -File (Get-AppxPackage Placeholder.Bound).InstallLocation | ForEach-Object { "$($_.Length) $($_.Name)" }
+          Get-NetFirewallRule | Where-Object { $_.DisplayName -like '*Bound*' -or $_.Name -like '*Bound*' } | Format-List Name, DisplayName, Direction, Profile, Enabled, Action
+        shell: powershell
+        working-directory: apps/windows
+      - run: ./try.ps1 -App "$((Get-AppxPackage Placeholder.Bound).InstallLocation)\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
+        shell: pwsh
+        timeout-minutes: 6
+        working-directory: apps/windows
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures of the installed app
+          path: ${{ runner.temp }}/pictures
+      - if: always()
+        continue-on-error: true
+        run: |
           set +e
-          dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false -p:AppxPackageDir="$RUNNER_TEMP\\tool\\" -o "$RUNNER_TEMP/Store"
-          echo ==; (cd "$RUNNER_TEMP/Store" && find . -type f -print0 | xargs -0 ls -lS); echo ==; find "$RUNNER_TEMP/tool" -type f -print0 | xargs -0 ls -l
-          one=$(find "$RUNNER_TEMP/tool" -name 'Bound*.msix' | head -1); mkdir "$RUNNER_TEMP/open"; tar.exe -xf "$(cygpath -w "$one")" -C "$RUNNER_TEMP/open" || /c/Windows/System32/tar.exe -xf "$(cygpath -w "$one")" -C "$(cygpath -w "$RUNNER_TEMP/open")"; (cd "$RUNNER_TEMP/open"; find . -type f -print0 | xargs -0 ls -lS; cat AppxManifest.xml)
-          find ~/.nuget/packages/microsoft.windowsappsdk.* -iname '*.msix' -print0 | xargs -0 ls -l
-          exit 0
+          dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:WindowsAppSDKSelfContained=true -p:AppxPackageDir="$RUNNER_TEMP\\whole\\" -o "$RUNNER_TEMP/out-whole"
+          one=$(find "$RUNNER_TEMP/whole" -name 'Bound*.msix' | head -1); ls -l "$one"; mkdir "$RUNNER_TEMP/open"; /c/Windows/System32/tar.exe -xf "$(cygpath -w "$one")" -C "$(cygpath -w "$RUNNER_TEMP/open")"; du -sb "$RUNNER_TEMP/open"
+          rustup target add aarch64-pc-windows-msvc
+          (cd ../..; cargo build --locked --release -p bound-windows --lib --target aarch64-pc-windows-msvc) &&
+          dotnet publish -c Release -r win-arm64 -p:Platform=ARM64 -p:ForStore=true -p:RustTarget=aarch64-pc-windows-msvc -p:AppxPackageDir="$RUNNER_TEMP\\arm\\" -o "$RUNNER_TEMP/out-arm"
+          find "$RUNNER_TEMP/arm" -name '*.msix' -print0 | xargs -0 ls -l
         working-directory: apps/windows

@@ -40,6 +40,8 @@ public sealed partial class MainWindow : Window
     private TextBox? typing;
     private string? cannotStart;
     private uint asked;
+    /// <summary>Who gets what was picked, once the engine has looked at it.</summary>
+    private byte[]? sendTo;
 
     public MainWindow()
     {
@@ -91,6 +93,11 @@ public sealed partial class MainWindow : Window
     private async void Look()
     {
         if (shown?.Words is not null) engine?.Act(new Act.WordsSaved());
+        if (shown?.ToSend is not null && sendTo is { } receiver)
+        {
+            sendTo = null;
+            engine?.Act(new Act.Send(receiver, 1));
+        }
         if (shown?.AsksOwner is not { } asks || asks.Number == asked) return;
         asked = asks.Number;
         engine?.Act(new Act.Confirm(asks.Number, await Hello.Ask(WinRT.Interop.WindowNative.GetWindowHandle(this), asks)));
@@ -273,6 +280,7 @@ public sealed partial class MainWindow : Window
             if (await new FileOpenPicker(AppWindow.Id).PickSingleFileAsync() is not { } file) return;
             engine?.Act(await Explorer.Pick([file.Path]));
         }
-        engine?.Act(new Act.Send(Convert.FromHexString(device.Id), 1));
+        sendTo = Convert.FromHexString(device.Id);
+        Look();
     }
 }

@@ -8,7 +8,7 @@
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
     IgnorableNamespaces="uap desktop desktop2 com rescap">
   <!-- Placeholders. The Store gives Bound its real name, publisher and publisher's name. They're only here.
-       pack.ps1 puts in the version, the processor, and which of Microsoft's packages it needs. -->
+       It doesn't take a version that starts with 0. The build adds which of Microsoft's packages it needs. -->
   <Identity Name="Placeholder.Bound" Publisher="CN=Placeholder" Version="0.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Bound</DisplayName>

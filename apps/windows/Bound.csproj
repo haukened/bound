@@ -18,6 +18,11 @@
     <!-- In the Store's package, Windows brings Microsoft's toolkit, which apps share. A folder has its own copy. -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsPackageType Condition="'$(ForStore)' == 'true'">MSIX</WindowsPackageType>
+    <GenerateAppxPackageOnBuild Condition="'$(ForStore)' == 'true'">true</GenerateAppxPackageOnBuild>
+    <!-- The Store signs it. -->
+    <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
+    <AppxSymbolPackageEnabled>false</AppxSymbolPackageEnabled>
+    <AppxBundle>Never</AppxBundle>
     <!-- Without this, publishing leaves out the compiled screens. -->
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained Condition="'$(ForStore)' != 'true'">true</WindowsAppSDKSelfContained>
@@ -45,7 +50,7 @@
   </ItemGroup>
   <ItemGroup>
     <DirectPInvoke Include="bound_windows" />
-    <NativeLibrary Include="..\..\target\release\bound_windows.lib" />
+    <NativeLibrary Include="..\..\target\$(RustTarget)\release\bound_windows.lib" />
     <LinkerArg Include="ntdll.lib userenv.lib dbghelp.lib" />
   </ItemGroup>
   <!-- Microsoft's toolkit comes whole. This leaves out web pages, 3D scenes, push, what only design tools and
@@ -56,5 +61,11 @@
       <Unused Include="$(PublishDir)*\*.mui" Exclude="$(PublishDir)en-us\*.mui" />
     </ItemGroup>
     <Delete Files="@(Unused)" />
+  </Target>
+  <!-- The same for the Store's package, where most of it isn't anyway. -->
+  <Target Name="LeaveOutUnusedInPackage" AfterTargets="GetPackagingOutputs">
+    <ItemGroup>
+      <PackagingOutputs Remove="@(PackagingOutputs)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)%(Extension)', 'WebView2|UniversalBGTask|Bootstrap\.dll$|\.pdb$|^Bound\..*json$'))" />
+    </ItemGroup>
   </Target>
 </Project>
