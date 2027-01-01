@@ -212,11 +212,14 @@ fn a_relay_has_only_so_much_time() {
     // Something has to move, but all of it may take longer.
     let web = relay(|mut asked| {
         asked.answer("200 OK\r\nContent-Length: 6", b"");
-        for _ in 0..if asked.head.starts_with("GET") { 6 } else { 3 } {
+        let is_whole = asked.head.starts_with("GET");
+        for _ in 0..if is_whole { 6 } else { 3 } {
             sleep(Duration::from_millis(300));
             asked.stream.write_all(b"a").unwrap();
         }
-        sleep(Duration::from_secs(5));
+        if !is_whole {
+            sleep(Duration::from_secs(5));
+        }
     });
     let ask = |method| web.send_within(Duration::from_millis(1000), request(method, b""), &Cancel::default());
     assert_eq!(ask("GET").unwrap().body, b"aaaaaa");

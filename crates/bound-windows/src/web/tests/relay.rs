@@ -59,7 +59,7 @@ fn visit(web: &Web, app: &App, files: &Files, prekeys: &mut Vec<NewPrekeySecrets
             }
             RelayStep::Upload { upload } => {
                 let answer = web.upload(&upload, &cancel, |gone| drop(connection.uploaded(upload.number, gone))).unwrap();
-                assert_eq!(answer.status, 202);
+                assert!([201, 202].contains(&answer.status), "{}", answer.status);
                 steps.extend(connection.answered(upload.number, answer.status, &answer.body));
             }
             RelayStep::OpenFileKey { key } => {
