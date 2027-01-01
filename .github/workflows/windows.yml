@@ -1,0 +1,129 @@
+# Tests the core on Windows, and builds and tries the Windows app.
+name: Windows
+
+on:
+  push:
+    branches: ['feature/windows*']
+  pull_request:
+    paths:
+      - .cargo/**
+      - apps/windows/**
+      - crates/**
+      - Cargo.*
+      - .github/workflows/windows.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REF: ${{ github.ref }}
+  REPO: ${{ github.server_url }}/${{ github.repository }}
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [bound-domain bound-wire bound-client, bound-lan, bound-store, bound-windows, bound-ffi --lib, bound-ffi --test ffi, bound-ffi --test people, bound-ffi --test people_nearby, bound-ffi --test relay]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      # Test files have to stay as they are, byte by byte.
+      - run: git config --global core.autocrlf false && git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: |
+          packages=(); for one in ${{ matrix.part }}; do if [[ $one == bound-* ]]; then packages+=(-p); fi; packages+=("$one"); done
+          cargo test --locked --no-fail-fast "${packages[@]}"
+
+  # What's only built on Windows isn't checked elsewhere.
+  lint:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: cargo clippy --locked -p bound-windows -p bound-store --all-targets -- -D warnings
+
+  # Two devices on one PC: they find each other, and a file goes each way. Without a window, then with one.
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      # The app shows the licenses of what it's made from. That's quick to check, so it's first.
+      - run: |
+          dotnet restore apps/windows -r win-x64 -p:Platform=x64
+          python scripts/licenses.py --check --nuget "$USERPROFILE/.nuget/packages"
+      - run: cargo build --locked --release -p bound-windows
+      - run: crates/bound-windows/try.sh target/release/bound-engine.exe
+        timeout-minutes: 5
+      - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
+      - run: |
+          uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
+          mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
+          # One for the test, which nobody else gets, and one without what only the test needs.
+          for test in true false; do
+            dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForTest=$test -o "$RUNNER_TEMP/Bound-$test"
+            rm "$RUNNER_TEMP/Bound-$test"/*.pdb; find "$RUNNER_TEMP/Bound-$test" -type d -empty -delete; du -sb "$RUNNER_TEMP/Bound-$test"
+          done
+        working-directory: apps/windows
+      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound-true\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
+        shell: pwsh
+        timeout-minutes: 15
+        working-directory: apps/windows
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bound for Windows (x64)
+          path: ${{ runner.temp }}/Bound-false
+
+  # The same for the package that goes to the Store, installed.
+  store:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: cargo build --locked --release -p bound-windows
+      - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
+      - run: |
+          uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
+          mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
+          for test in true false; do
+            dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:ForTest=$test -p:AppxPackageDir="$RUNNER_TEMP\\Store-$test\\" -o "$RUNNER_TEMP/out-$test"
+          done
+          find "$RUNNER_TEMP"/Store-* -name 'Bound*.msix' -print0 | xargs -0 ls -l
+        working-directory: apps/windows
+      - run: |
+          $shared = (Get-ChildItem "$env:USERPROFILE\.nuget\packages\microsoft.windowsappsdk.runtime\*\tools\MSIX\win10-x64\Microsoft.WindowsAppRuntime.2.msix").FullName
+          $app = .\install.ps1 -Package (Get-ChildItem -Recurse "$env:RUNNER_TEMP\Store-true" -Filter Bound*.msix).FullName -Shared $shared
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "APP=$app`n")
+        shell: powershell
+        working-directory: apps/windows
+      - run: ./try.ps1 -Installed -App $env:APP -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
+        shell: pwsh
+        timeout-minutes: 15
+        working-directory: apps/windows
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures of the installed app
+          path: ${{ runner.temp }}/pictures
+      # Nothing here can start it, so this only shows that it can be built.
+      - run: |
+          rustup target add aarch64-pc-windows-msvc
+          (cd ../..; cargo build --locked --release -p bound-windows --lib --target aarch64-pc-windows-msvc)
+          dotnet publish -c Release -r win-arm64 -p:Platform=ARM64 -p:ForStore=true -p:RustTarget=aarch64-pc-windows-msvc -p:AppxPackageDir="$RUNNER_TEMP\\Store-arm64\\" -o "$RUNNER_TEMP/out-arm64"
+          find "$RUNNER_TEMP/Store-arm64" -name 'Bound*.msix' -print0 | xargs -0 ls -l
+        working-directory: apps/windows

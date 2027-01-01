@@ -1,0 +1,329 @@
+<Application x:Class="Bound.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+      </ResourceDictionary.MergedDictionaries>
+      <!-- Bound's colors. With a contrast theme, Windows' own are used instead. -->
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="BoundWarning" Color="#C4282D" />
+          <SolidColorBrush x:Key="BoundOnWarning" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="BoundFieldBorder" Color="#8A92B2" />
+          <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+          <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+          <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+          <SolidColorBrush x:Key="TextControlBorderBrush" Color="#8A92B2" />
+          <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#8A92B2" />
+          <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#1D3FE0" />
+          <SolidColorBrush x:Key="ContentDialogBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="BoundOutline" Color="Transparent" />
+          <SolidColorBrush x:Key="BoundBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="BoundCard" Color="#F1F3FA" />
+          <SolidColorBrush x:Key="BoundText" Color="#0A1440" />
+          <SolidColorBrush x:Key="BoundTextSecondary" Color="#4A5273" />
+          <SolidColorBrush x:Key="BoundLink" Color="#1D3FE0" />
+          <SolidColorBrush x:Key="BoundSoft" Color="#E6EAFB" />
+          <SolidColorBrush x:Key="BoundRed" Color="#C4282D" />
+          <SolidColorBrush x:Key="BoundCobalt" Color="#1D3FE0" />
+          <SolidColorBrush x:Key="BoundOnCobalt" Color="#FFFFFF" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="BoundWarning" Color="#C4282D" />
+          <SolidColorBrush x:Key="BoundOnWarning" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="BoundFieldBorder" Color="#68708F" />
+          <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+          <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+          <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+          <SolidColorBrush x:Key="TextControlBorderBrush" Color="#68708F" />
+          <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#68708F" />
+          <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#93AAFF" />
+          <SolidColorBrush x:Key="ContentDialogBackground" Color="#161B2E" />
+          <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#161B2E" />
+          <SolidColorBrush x:Key="BoundOutline" Color="Transparent" />
+          <SolidColorBrush x:Key="BoundBackground" Color="#0A0E1D" />
+          <SolidColorBrush x:Key="BoundCard" Color="#161B2E" />
+          <SolidColorBrush x:Key="BoundText" Color="#EBEFFF" />
+          <SolidColorBrush x:Key="BoundTextSecondary" Color="#A7AECA" />
+          <SolidColorBrush x:Key="BoundLink" Color="#93AAFF" />
+          <SolidColorBrush x:Key="BoundSoft" Color="#1C2547" />
+          <SolidColorBrush x:Key="BoundRed" Color="#FF8A84" />
+          <SolidColorBrush x:Key="BoundCobalt" Color="#2F50F0" />
+          <SolidColorBrush x:Key="BoundOnCobalt" Color="#FFFFFF" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+          <SolidColorBrush x:Key="BoundWarning" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="BoundOnWarning" Color="{ThemeResource SystemColorHighlightTextColor}" />
+          <SolidColorBrush x:Key="BoundFieldBorder" Color="{ThemeResource SystemColorButtonTextColor}" />
+          <SolidColorBrush x:Key="BoundOutline" Color="{ThemeResource SystemColorButtonTextColor}" />
+          <SolidColorBrush x:Key="BoundBackground" Color="{ThemeResource SystemColorWindowColor}" />
+          <SolidColorBrush x:Key="BoundCard" Color="{ThemeResource SystemColorWindowColor}" />
+          <SolidColorBrush x:Key="BoundText" Color="{ThemeResource SystemColorWindowTextColor}" />
+          <SolidColorBrush x:Key="BoundTextSecondary" Color="{ThemeResource SystemColorWindowTextColor}" />
+          <SolidColorBrush x:Key="BoundLink" Color="{ThemeResource SystemColorHotlightColor}" />
+          <SolidColorBrush x:Key="BoundSoft" Color="{ThemeResource SystemColorButtonFaceColor}" />
+          <SolidColorBrush x:Key="BoundRed" Color="{ThemeResource SystemColorWindowTextColor}" />
+          <SolidColorBrush x:Key="BoundCobalt" Color="{ThemeResource SystemColorHighlightColor}" />
+          <SolidColorBrush x:Key="BoundOnCobalt" Color="{ThemeResource SystemColorHighlightTextColor}" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <!-- What Windows draws itself, such as a field that has the keyboard, is in Bound's blue too. -->
+      <Color x:Key="SystemAccentColor">#1D3FE0</Color>
+      <Color x:Key="SystemAccentColorLight1">#5B76F0</Color>
+      <Color x:Key="SystemAccentColorLight2">#93AAFF</Color>
+      <Color x:Key="SystemAccentColorLight3">#C4D0FF</Color>
+      <Color x:Key="SystemAccentColorDark1">#1D3FE0</Color>
+      <Color x:Key="SystemAccentColorDark2">#1733B8</Color>
+      <Color x:Key="SystemAccentColorDark3">#102590</Color>
+      <!-- The whole border of a field is thicker while it has the keyboard, not only the line below. -->
+      <Thickness x:Key="TextControlBorderThemeThicknessFocused">2</Thickness>
+      <x:Double x:Key="ProgressBarTrackHeight">6</x:Double>
+      <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+
+      <!-- Every button, round or a whole row: paler while it's pressed or off, and a little darker below the mouse. -->
+      <ControlTemplate x:Key="ButtonShape" TargetType="Button">
+        <Grid x:Name="All" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}">
+          <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal" />
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="Veil.Opacity" Value="0.06" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="All.Opacity" Value="0.7" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled">
+                <VisualState.Setters>
+                  <Setter Target="All.Opacity" Value="0.4" />
+                </VisualState.Setters>
+              </VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          <Border x:Name="Veil" Background="{ThemeResource BoundText}" Opacity="0" />
+          <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" Padding="{TemplateBinding Padding}" HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="Center" TextWrapping="Wrap" />
+        </Grid>
+      </ControlTemplate>
+      <Style x:Key="SoftButton" TargetType="Button">
+        <Setter Property="Template" Value="{StaticResource ButtonShape}" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualMargin" Value="-3" />
+        <Setter Property="CornerRadius" Value="16" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="16,4" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderBrush" Value="{ThemeResource BoundOutline}" />
+        <Setter Property="Background" Value="{ThemeResource BoundSoft}" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundLink}" />
+      </Style>
+      <Style x:Key="MainButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Background" Value="{ThemeResource BoundCobalt}" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundOnCobalt}" />
+      </Style>
+      <Style x:Key="RemoveButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundRed}" />
+      </Style>
+      <Style x:Key="WarningButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="Background" Value="{ThemeResource BoundOnWarning}" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundWarning}" />
+      </Style>
+      <Style x:Key="RowButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="Padding" Value="16,8" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FocusVisualMargin" Value="0" />
+      </Style>
+      <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource SoftButton}">
+        <Setter Property="MinWidth" Value="40" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="Padding" Value="8" />
+        <Setter Property="CornerRadius" Value="20" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="FocusVisualMargin" Value="0" />
+      </Style>
+
+      <!-- One of several rows, of which one can be chosen. -->
+      <Style x:Key="ChoiceRow" TargetType="RadioButton">
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="Padding" Value="16,8" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="RadioButton">
+              <Grid x:Name="All" Background="Transparent" CornerRadius="12">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <VisualStateManager.VisualStateGroups>
+                  <VisualStateGroup x:Name="CommonStates">
+                    <VisualState x:Name="Normal" />
+                    <VisualState x:Name="PointerOver">
+                      <VisualState.Setters>
+                        <Setter Target="Veil.Opacity" Value="0.06" />
+                      </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="Pressed">
+                      <VisualState.Setters>
+                        <Setter Target="All.Opacity" Value="0.7" />
+                      </VisualState.Setters>
+                    </VisualState>
+                    <VisualState x:Name="Disabled">
+                      <VisualState.Setters>
+                        <Setter Target="All.Opacity" Value="0.4" />
+                      </VisualState.Setters>
+                    </VisualState>
+                  </VisualStateGroup>
+                  <VisualStateGroup x:Name="CheckStates">
+                    <VisualState x:Name="Unchecked" />
+                    <VisualState x:Name="Indeterminate" />
+                    <VisualState x:Name="Checked">
+                      <VisualState.Setters>
+                        <Setter Target="Empty.Visibility" Value="Collapsed" />
+                        <Setter Target="Chosen.Visibility" Value="Visible" />
+                      </VisualState.Setters>
+                    </VisualState>
+                  </VisualStateGroup>
+                </VisualStateManager.VisualStateGroups>
+                <Border x:Name="Veil" Grid.ColumnSpan="2" Background="{ThemeResource BoundText}" Opacity="0" />
+                <ContentPresenter Content="{TemplateBinding Content}" Padding="{TemplateBinding Padding}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" />
+                <Grid Grid.Column="1" Width="22" Height="22" Margin="0,0,16,0">
+                  <Ellipse x:Name="Empty" Stroke="{ThemeResource BoundTextSecondary}" StrokeThickness="1.5" />
+                  <Grid x:Name="Chosen" Visibility="Collapsed">
+                    <Ellipse Fill="{ThemeResource BoundCobalt}" />
+                    <FontIcon Glyph="&#xE73E;" FontSize="12" IsTextScaleFactorEnabled="False" Foreground="{ThemeResource BoundOnCobalt}" />
+                  </Grid>
+                </Grid>
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+
+      <Style x:Key="Text" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundText}" />
+      </Style>
+      <Style x:Key="Strong" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+      </Style>
+      <Style x:Key="Subtitle" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundTextSecondary}" />
+      </Style>
+      <Style x:Key="Secondary" TargetType="TextBlock" BasedOn="{StaticResource Subtitle}">
+        <Setter Property="FontSize" Value="12" />
+      </Style>
+      <Style x:Key="LogLine" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontFamily" Value="Consolas" />
+      </Style>
+      <Style x:Key="Problem" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundRed}" />
+      </Style>
+      <Style x:Key="StrongProblem" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundRed}" />
+      </Style>
+      <Style x:Key="Link" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundLink}" />
+      </Style>
+      <Style x:Key="ScreenTitle" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="FontSize" Value="28" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
+      </Style>
+      <Style x:Key="GroupTitle" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+      </Style>
+      <Style x:Key="Digits" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="FontSize" Value="64" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+      </Style>
+      <Style x:Key="Icon" TargetType="FontIcon">
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundText}" />
+      </Style>
+      <Style x:Key="SmallIcon" TargetType="FontIcon">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundTextSecondary}" />
+      </Style>
+
+      <Style x:Key="WarningIcon" TargetType="FontIcon">
+        <Setter Property="FontSize" Value="56" />
+        <Setter Property="IsTextScaleFactorEnabled" Value="False" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundOnWarning}" />
+      </Style>
+
+      <Style x:Key="WarningTitle" TargetType="TextBlock" BasedOn="{StaticResource ScreenTitle}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundOnWarning}" />
+      </Style>
+      <Style x:Key="WarningText" TargetType="TextBlock" BasedOn="{StaticResource Text}">
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="Foreground" Value="{ThemeResource BoundOnWarning}" />
+      </Style>
+
+      <Style x:Key="Background" TargetType="Grid">
+        <Setter Property="Background" Value="{ThemeResource BoundBackground}" />
+      </Style>
+      <Style x:Key="Warning" TargetType="Grid">
+        <Setter Property="Background" Value="{ThemeResource BoundWarning}" />
+      </Style>
+      <Style x:Key="Card" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource BoundCard}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource BoundOutline}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+      </Style>
+      <Style x:Key="Soft" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource BoundSoft}" />
+        <Setter Property="CornerRadius" Value="12" />
+      </Style>
+      <Style x:Key="DigitBox" TargetType="Border">
+        <Setter Property="BorderBrush" Value="{ThemeResource BoundFieldBorder}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+      </Style>
+      <Style x:Key="NextDigitBox" TargetType="Border" BasedOn="{StaticResource DigitBox}">
+        <Setter Property="BorderBrush" Value="{ThemeResource BoundLink}" />
+        <Setter Property="BorderThickness" Value="2" />
+      </Style>
+      <Style x:Key="Progress" TargetType="ProgressBar">
+        <Setter Property="Foreground" Value="{ThemeResource BoundCobalt}" />
+        <Setter Property="Background" Value="{ThemeResource BoundSoft}" />
+        <Setter Property="MinHeight" Value="6" />
+        <Setter Property="CornerRadius" Value="3" />
+      </Style>
+
+      <!-- One of many, whose text and style come from code. -->
+      <DataTemplate x:Key="LongText">
+        <TextBlock />
+      </DataTemplate>
+      <!-- The broom that clears a list. -->
+      <DataTemplate x:Key="Sweep">
+        <Viewbox Width="22" Height="22">
+          <Path Width="24" Height="24" Stroke="{ThemeResource BoundLink}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+              Data="M20.5,3.5 L13,11 M10.5,8.5 L15.5,13.5 C15.1,16.8 13.7,19.4 11.5,21 L3,12.5 C4.6,10.3 7.2,8.9 10.5,8.5 Z M5.8,15.3 L8.4,12.7 M8.7,18.2 L11.3,15.6" />
+        </Viewbox>
+      </DataTemplate>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

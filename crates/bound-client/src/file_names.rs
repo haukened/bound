@@ -7,8 +7,14 @@ use bound_domain::without_invisible;
 const LONGEST: usize = 200;
 /// Longer than this, what follows the last dot isn't a kind of file.
 const LONGEST_EXTENSION: usize = 16;
-/// Windows gives these a meaning, with any extension.
-const RESERVED: &[&str] = &["con", "prn", "aux", "nul", "com", "lpt"];
+
+/// Whether Windows takes this name for a device, such as a port. It does with any extension.
+pub fn is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let is_number = |number: &str| matches!(number, "\u{b9}" | "\u{b2}" | "\u{b3}") || matches!(number.as_bytes(), [b'0'..=b'9']);
+    let is_port = ["com", "lpt"].into_iter().filter_map(|kind| stem.strip_prefix(kind)).any(is_number);
+    is_port || matches!(&*stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$")
+}
 
 /// Turns a sender's name into one that's safe on every platform: it can't lead out of the folder,
 /// hide the file, or look like another name than it is.
@@ -23,9 +29,7 @@ pub fn safe_file_name(name: &str) -> String {
     let trimmed = replaced.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     let (stem, extension) = split(trimmed);
     let mut stem = String::from(cut(stem, LONGEST - extension.len()).trim_end());
-    let first = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
-    let is_port = first.len() == 4 && first.ends_with(|c: char| c.is_ascii_digit());
-    if RESERVED.contains(&if is_port { first.get(..3).unwrap_or_default() } else { &first }) {
+    if is_windows_device(&stem) {
         stem.insert(0, '_');
     }
     if stem.is_empty() { format!("File{extension}") } else { format!("{stem}{extension}") }

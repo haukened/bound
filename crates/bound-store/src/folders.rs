@@ -2,16 +2,15 @@
 //! owner keeps it.
 use std::{
     collections::HashMap,
-    fs::{self, DirBuilder, File, Metadata, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
 };
 
 use bound_client::{FolderChanged, FolderPacker, PackStep, PackedFolder, Sealing, numbered_file_name, read_folder, safe_file_name};
 use bound_domain::{CHUNK_BYTES, Folder, FolderItem, ItemKind, MAX_FOLDER_ITEMS, RefusedFolder};
 
-use crate::{FileError, files::Parts};
+use crate::{FileError, disk, files::Parts};
 
 impl From<RefusedFolder> for FileError {
     fn from(_: RefusedFolder) -> Self {
@@ -62,8 +61,8 @@ struct Stamp {
 
 impl Stamp {
     fn of(about: &Metadata) -> Option<Self> {
-        let stamp = Self { place: (about.dev(), about.ino()), bytes: about.len(), modified: (about.mtime(), about.mtime_nsec()) };
-        about.is_file().then_some(stamp)
+        let (place, modified) = disk::stamp(about);
+        about.is_file().then_some(Self { place, bytes: about.len(), modified })
     }
 }
 
@@ -94,15 +93,14 @@ impl FoundFolder {
                     folders.push((entry.path(), path.clone()));
                     ItemKind::Folder
                 } else if about.is_symlink() {
-                    let target = fs::read_link(entry.path())?.into_os_string().into_string();
-                    let Ok(target) = target else {
+                    let Some(target) = disk::link_target(fs::read_link(entry.path())?) else {
                         left_out += 1;
                         continue;
                     };
                     ItemKind::Link { target }
                 } else if let Some(stamp) = Stamp::of(&about) {
                     files.insert(path.clone(), stamp);
-                    ItemKind::File { bytes: stamp.bytes, program: about.mode() & 0o100 != 0 }
+                    ItemKind::File { bytes: stamp.bytes, program: disk::is_program(&about) }
                 } else {
                     // Such as a socket of a running program.
                     left_out += 1;
@@ -282,7 +280,7 @@ pub fn unpack_folder(packed: &Path, name: &str, private: &Path, mut made: impl F
     if safe_file_name(found.folder().name()) != name {
         return Err(FileError::Damaged);
     }
-    DirBuilder::new().mode(0o700).create(private)?;
+    disk::private_folder(private)?;
     let top = SavedAs::Folder.content(private);
     let unpacked = unpack(&mut zip, &found, &top, &mut made);
     if unpacked.is_err() && fs::remove_dir_all(&top).is_err() {
@@ -302,14 +300,17 @@ pub fn unpack_folder(packed: &Path, name: &str, private: &Path, mut made: impl F
 /// Paths are safe here, although others chose the names: they were judged, everything is made new, and
 /// there's no link to follow until nothing more is written.
 fn unpack(zip: &mut File, found: &PackedFolder, top: &Path, made: &mut impl FnMut(&Path) -> bool) -> Result<(), Stopped> {
+    // Before any path is made of them. The first name is the top folder's, which isn't used here.
+    if !found.folder().items().iter().all(|item| item.path.split('/').skip(1).all(disk::takes)) {
+        return Err(Stopped::CannotHold);
+    }
     let mut go_on = |path: &Path| if made(path) { Ok(()) } else { Err(FileError::Unavailable) };
     for (index, item) in found.folder().items().iter().enumerate() {
         let path = place_in(top, item);
         match item.kind {
             ItemKind::Folder => fs::create_dir(&path).map_err(Stopped::by_name)?,
             ItemKind::File { program, .. } => {
-                let mode = if program { 0o755 } else { 0o644 };
-                let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&path).map_err(Stopped::by_name)?;
+                let mut file = disk::new_file(program).open(&path).map_err(Stopped::by_name)?;
                 let mut packed = found.file(index).ok_or(FileError::Damaged)?;
                 zip.seek(SeekFrom::Start(packed.at))?;
                 let mut content = Read::by_ref(zip).take(packed.bytes);
@@ -331,7 +332,7 @@ fn unpack(zip: &mut File, found: &PackedFolder, top: &Path, made: &mut impl FnMu
     }
     for item in found.folder().items() {
         if let ItemKind::Link { target } = &item.kind {
-            symlink(target, place_in(top, item)).map_err(Stopped::by_link)?;
+            disk::symlink(target, place_in(top, item)).map_err(Stopped::by_link)?;
         }
     }
     if holds(top, found.folder()) { Ok(()) } else { Err(Stopped::CannotHold) }

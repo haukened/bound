@@ -26,7 +26,7 @@ Each entry holds a sequence number and the hash of the previous entry. A log has
 
 A device with any restriction can't sign changes to devices, policy or the relay. Otherwise it could lift its own restriction, or move the owner's files to another relay.
 
-Changes signed by a device use its admin key, which requires user presence (biometric or passcode) every time. A new device also signs with its signing key, to prove that it has it ([why](protocol.md#what-a-new-device-proves)).
+Changes signed by a device use its admin key, which requires user presence (biometric or passcode) every time. On Windows, Bound asks for Windows Hello each time, but [the key itself doesn't need it](threat-model.md#known-limits). A new device also signs with its signing key, to prove that it has it ([why](protocol.md#what-a-new-device-proves)).
 
 Device names and relay details are stored in the log encrypted with a secret that only the owner's devices share. The recovery key can open that secret too, so names can be shown during recovery ([protocol.md](protocol.md#identity-log)).
 
@@ -73,7 +73,7 @@ The recovery key can enroll a replacement device and revoke lost ones. It **cann
 
 ## Deleting an identity
 
-From v0.3, the owner can end the identity, from any device without limits. It takes Face ID, Touch ID or the passcode, and nobody can undo it, not even with the recovery key.
+From v0.3, the owner can end the identity, from any device without limits. It takes Face ID, Touch ID or the passcode, or Windows Hello on a PC, and nobody can undo it, not even with the recovery key.
 
 1. **At the relays,** the one in use and all before it, everything about the identity is deleted ([request](protocol.md#deleting-the-identity)). This comes first, as it takes the device's keys.
 2. **On this device,** the keys go first, then everything else: the database, files on their way, previews, the debug log, settings, and notifications that are still shown. Bound then opens as if new.
@@ -138,7 +138,7 @@ The other side hears of any of this only from the person's devices, directly or 
 
 **Losing every device.** With a relay, the recovery key brings the people back. From v0.3.1, the owner looks through them first, and removes anyone who shouldn't be there. Nothing goes to them or comes from them until then. The new device makes new keys for each of them, and their apps hear about it as above. Without a relay, everybody has to be added again.
 
-**A thief with an unlocked device** can send to the owner's people as the owner, until the device is removed and they've heard of it. Adding a person needs Face ID, Touch ID or the passcode.
+**A thief with an unlocked device** can send to the owner's people as the owner, until the device is removed and they've heard of it. Adding a person needs Face ID, Touch ID or the passcode, or Windows Hello on a PC, where [Bound itself asks](threat-model.md#known-limits).
 
 ## Open questions
 

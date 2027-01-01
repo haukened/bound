@@ -1,6 +1,7 @@
 //! A real relay, without a network.
 use std::{
     cell::RefCell,
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -14,7 +15,7 @@ use bound_ffi::*;
 use bound_relay::{apns::Apple, config::Config, http, parts::DiskParts, store::SqliteStore};
 use bound_relay_core::{RelayStore as _, hash_invite};
 use bound_wire::{Invite, write_relay_code};
-use tokio::runtime::Runtime;
+use tokio::{net::TcpListener, runtime::Runtime};
 use tower::ServiceExt as _;
 
 use super::{
@@ -80,6 +81,15 @@ impl TestRelay {
         }
         let (inside, router) = (http::internal(app.clone()), http::public(app));
         Self { router, inside, runtime, folder, address, is_old: false, asked: RefCell::default(), apple }
+    }
+    /// Has it answer on a real connection too, without TLS. Returns where.
+    #[allow(dead_code)]
+    pub fn serve(&self) -> String {
+        let listener = self.runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let service = self.router.clone().into_make_service_with_connect_info::<SocketAddr>();
+        self.runtime.spawn(async move { axum::serve(listener, service).await });
+        address
     }
     /// What the relay answers.
     fn send(&self, (method, path): (&str, &str), headers: &[(&str, &str)], body: Vec<u8>) -> (u16, Vec<u8>) {

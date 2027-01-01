@@ -77,7 +77,7 @@ impl DiskParts {
         on_disk(move || {
             match fs::create_dir(&folder) {
                 // Without this, a power loss could take the whole folder with it.
-                Ok(()) => fs::File::open(&all)?.sync_all()?,
+                Ok(()) => sync_folder(&all)?,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
@@ -93,6 +93,11 @@ impl DiskParts {
         // If the transfer ended meanwhile, its folder is empty. Otherwise this does nothing.
         let _ = fs::remove_dir(self.of(ticket.transfer));
     }
+}
+
+/// Makes sure that the names in a folder are on the disk. Windows doesn't do that for folders.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    if cfg!(unix) { fs::File::open(folder)?.sync_all() } else { Ok(()) }
 }
 
 /// Works on the disk to the end, even if nobody waits for it anymore.
@@ -134,7 +139,7 @@ impl NewPart {
             file.sync_all()?;
             fs::rename(&self.path, &self.place)?;
             // Without this, the file could be there under neither name.
-            Ok(fs::File::open(&self.folder)?.sync_all()?)
+            Ok(sync_folder(&self.folder)?)
         })
         .await
     }
@@ -149,8 +154,14 @@ impl Drop for NewPart {
 
 impl PartStore for DiskParts {
     fn free_bytes(&self) -> Result<u64, StoreError> {
-        let about = rustix::fs::statvfs(&self.folder).map_err(|error| failed(&error.into()))?;
-        Ok(about.f_bavail.saturating_mul(about.f_frsize))
+        #[cfg(unix)]
+        {
+            let about = rustix::fs::statvfs(&self.folder).map_err(|error| failed(&error.into()))?;
+            Ok(about.f_bavail.saturating_mul(about.f_frsize))
+        }
+        // The relay doesn't run on Windows. Only the client's tests use it there.
+        #[cfg(not(unix))]
+        Ok(u64::MAX)
     }
 
     fn has(&self, transfer: TransferId, part: &Part) -> Result<bool, StoreError> {

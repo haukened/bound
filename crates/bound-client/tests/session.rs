@@ -514,6 +514,43 @@ fn nobody_can_say_much_before_the_proof() {
     }
 }
 
+/// The showing device goes on over a second connection and repeats a long message there, before the other has noticed
+/// that the first one closed. Somebody who plays back what was said can't have as much on further connections.
+#[test]
+fn a_long_message_can_be_repeated_on_one_more_connection() {
+    let mut world = World::scan();
+    world.devices[PHONE].opened(100, Carrier::Network, at(1));
+    let first = world.connect();
+    let second = world.connect();
+    let late = world.wire.iter().position(|(from, id, _)| (*from, *id) == (PHONE, second)).unwrap();
+    let late = world.wire.remove(late);
+    while !world.devices[PHONE].is_connected() {
+        assert!(world.deliver_one(usize::MAX));
+    }
+    // Nothing else arrives on the first.
+    world.wire.clear();
+    world.wire.push(late);
+    assert!(world.deliver_one(usize::MAX));
+    let (closes, repeated): (Vec<_>, Vec<_>) = world.wire.drain(..).partition(|(_, _, bytes)| bytes.is_empty());
+    assert_eq!(closes, [(MAC, first, vec![])]);
+    assert!(repeated.iter().all(|(from, id, _)| (*from, *id) == (MAC, second)));
+    assert!(repeated.iter().any(|(_, _, bytes)| bytes.len() > 4101));
+
+    let phone = &mut world.devices[PHONE];
+    let mut said = repeated.iter().map(|(_, _, bytes)| bytes);
+    let played = said.next().unwrap();
+    assert_eq!(phone.received(second, played, &mut rng(), at(1)), []);
+    assert_eq!(phone.received(100, played, &mut rng(), at(1)), [Step::Close(100)]);
+    for bytes in said {
+        let steps = world.devices[PHONE].received(second, bytes, &mut rng(), at(1));
+        assert!(!steps.contains(&Step::Close(second)), "{} bytes", bytes.len());
+        world.carry_out(PHONE, steps);
+    }
+    world.drop_connection(first);
+    world.run();
+    world.assert_added();
+}
+
 #[test]
 fn it_says_whether_the_other_device_is_there() {
     for make in [World::scan, || World::digits(Clone::clone)] {

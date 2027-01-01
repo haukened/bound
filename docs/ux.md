@@ -156,6 +156,16 @@ From v0.4, from an own device. It waits as "Folder, 1.2 GB" and is saved like a 
 | **Update** was chosen while a file is moving or "Send to" is open | Bound 0.2.1 (63), "Installs when your files are done" | |
 | Failed | "Not checked, offline", "Not checked, try again later" or "Not checked, file damaged". The same with "Not updated", which can also say "macOS too old" or "move Bound to Applications" | **Check for updates** |
 
+## Windows
+
+The Windows app has the Mac app's screens and texts, with "PC" for "Mac". These differ:
+
+- **Start with Windows** takes the place of "Open at login". The Microsoft Store updates Bound, so there's nothing about updates.
+- The icon in the notification area has a menu of lines: "From My iPhone" with the file, **Save** and **Decline** while one waits, otherwise "Recent" with three files. One that was sent opens its screen, and one that was saved its folder. **Open Bound** and **Quit** are always there, and a person's preview only in the window.
+- Windows keeps what the window needed until the program ends. So 20 seconds after the window was closed and nothing happens any more, Bound starts itself again without it. It doesn't while something waits for the owner.
+- Files that were saved are shown in their folder, with **Show in folder** in the notification.
+- **Share** opens Windows' Share window, and **Print** the one for printing. If that fails, it's "Not shared" or "Not printed".
+
 ## Adding a relay
 
 The row says "Add a relay" while there's none. Until the recovery key is saved, it's off and says "Save your recovery key first".
@@ -217,6 +227,7 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
 | Wrong code typed | [Full-screen warning](#codes-that-are-wrong-or-used-twice). The next typed code is tried 10 seconds later at the earliest, and until then it says "Connecting" | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
+| The same on a PC that had no network and reached nothing. Over Bluetooth it finds iPhones and Macs, but [no other PC](protocol.md#wi-fi-and-bluetooth) | Not added, no network, then "Connect both devices to the same network, then try again." | **Start again** |
 | Digits typed, others answered, and none gave an answer that could be checked | Not added, another device answered, then "Show a new code, or scan it instead." On a Mac: "Show a new code, or a QR code on this Mac." | **Start again** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
@@ -230,6 +241,7 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Relay from before v0.5 | Not sent, update your relay, or Not sent, Ana's relay is too old | |
 | For any device, without a relay | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
 | No relay, and Wi-Fi is off on this device | Not sent, Wi-Fi off, then "Turn on Wi-Fi. It will be sent when My Mac is nearby." | |
+| The same on a PC, which may use a cable | Not sent, no network, then "Connect this PC to a network. It will be sent when My Mac is nearby." | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
 | Relay can't be reached while a file waits there | Not received, relay offline | |
