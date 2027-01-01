@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use bound_client::{FolderChanged, FolderPacker, PackStep, PackedFolder, Sealing, numbered_file_name, read_folder, safe_file_name};
@@ -408,10 +408,10 @@ fn leave(private: &Path, folder: &Path, name: &str) -> Result<(String, SavedAs),
 
 /// Looks at the private folder of a Bound that was stopped. If the content had left already, returns its
 /// name there, and the private folder stays until the caller has noted that. Otherwise everything goes,
-/// and the work begins again.
+/// and the work begins again. A note with anything but a plain name isn't Bound's, and doesn't count.
 pub fn settle_private(private: &Path, folder: &Path) -> Option<(String, SavedAs)> {
     for what in SavedAs::ALL {
-        let Ok(name) = fs::read_to_string(what.note(private)) else { continue };
+        let Some(name) = fs::read_to_string(what.note(private)).ok().filter(|name| is_plain(name)) else { continue };
         if !what.is_in(private) {
             return Some((name, what));
         }
@@ -423,6 +423,12 @@ pub fn settle_private(private: &Path, folder: &Path) -> Option<(String, SavedAs)
     }
     discard(private);
     None
+}
+
+/// Whether it names something right in a folder.
+fn is_plain(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(only)), None) if only == name)
 }
 
 /// Deletes a private folder, without following links.

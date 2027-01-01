@@ -21,10 +21,18 @@ class AppTestCase: XCTestCase {
         isDescribing = true
         defer { isDescribing = false }
         var issue = issue
-        let texts = app.state == .runningForeground ? app.staticTexts.allElementsBoundByIndex.prefix(12).map { $0.label } : ["(not in front)"]
+        let texts = app.state == .runningForeground ? Array(shownTexts().prefix(12)) : ["(not in front)"]
         let alerts = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.allElementsBoundByIndex.map { $0.label }
         issue.compactDescription += " | On screen: \(texts.joined(separator: " / ")) | Alerts: \(alerts.joined(separator: " / "))"
         super.record(issue)
+    }
+
+    /// From one picture of the screen. To look for each text again fails once one of them is gone.
+    private func shownTexts() -> [String] { Self.texts(in: try? app.snapshot()) }
+
+    private static func texts(in part: (any XCUIElementSnapshot)?) -> [String] {
+        guard let part else { return [] }
+        return (part.elementType == .staticText ? [part.label] : []) + part.children.flatMap { texts(in: $0) }
     }
 
     func createIdentity() {
@@ -296,7 +304,12 @@ class AppTestCase: XCTestCase {
 extension AppTestCase {
     /// A folder in Files with a tool, a link to it, and a link that leads outside.
     func makeFolder() throws -> URL {
-        let files = FileManager.default, folder = try onMyiPhone().appending(path: "Trip \(UUID().uuidString.prefix(6))")
+        let files = FileManager.default, place = try onMyiPhone()
+        // A test that was stopped leaves its own, and with several the new one is below the screen.
+        for old in try files.contentsOfDirectory(atPath: place.path) where old.hasPrefix("Trip ") {
+            try files.removeItem(at: place.appending(path: old))
+        }
+        let folder = place.appending(path: "Trip \(UUID().uuidString.prefix(6))")
         let tool = folder.appending(path: "Parts/tool").path
         try files.createDirectory(at: folder.appending(path: "Parts"), withIntermediateDirectories: true)
         try Data("#!/bin/sh".utf8).write(to: URL(filePath: tool))

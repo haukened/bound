@@ -1,14 +1,14 @@
 import AppKit
 import Synchronization
 
-/// Saves files in a folder of the owner's choice, at first `Bound` in Downloads.
+/// Saves files in a folder of the owner's choice, at first Downloads.
 struct FolderInbox: Inbox {
     enum Failure: Error { case missing }
 
     nonisolated(unsafe) static let settings = profile.map { UserDefaults(suiteName: "us.hauken.bound.\($0)")! } ?? .standard
 
     /// Where files go until the owner chooses. Tests stay out of Downloads.
-    static let usual = profile.map { URL.temporaryDirectory.appending(path: "\($0)/Downloads/Bound") } ?? .downloadsDirectory.appending(path: "Bound")
+    static let usual = profile.map { URL.temporaryDirectory.appending(path: "\($0)/Downloads") } ?? .downloadsDirectory
 
     enum Setting {
         static let folder = "inboxFolder"
@@ -16,6 +16,8 @@ struct FolderInbox: Inbox {
         static let isChosen = "inboxIsChosen"
         static let saved = "savedFiles"
         static let zips = "savedAsZip"
+        /// Which folder each transfer is unpacked in now.
+        static let unpacking = "unpacking"
     }
 
     var canReceive: Bool { true }
@@ -39,8 +41,10 @@ struct FolderInbox: Inbox {
     /// Unpacks a folder under a hidden name in the inbox, which is on the same disk.
     private func saveUnpacked(_ file: ArrivedFile, in folder: URL) throws {
         let hidden = unpackingPlace(of: file.transfer, in: folder)
+        Self.noteUnpacking(file.transfer, in: folder)
         remember(try saveFolder(file, by: hidden, in: folder, marking: Marking()), in: folder, for: file.transfer)
         try? FileManager.default.removeItem(at: hidden)
+        Self.noteUnpacking(file.transfer, in: nil)
     }
 
     /// macOS marks what an app in the sandbox writes, but Bound doesn't rely on that.
@@ -48,16 +52,29 @@ struct FolderInbox: Inbox {
         func made(path: String) -> Bool { (try? quarantine(URL(filePath: path))) != nil }
     }
 
-    /// Cleans up in the inbox after a Bound that was stopped while it unpacked a folder.
+    static func noteUnpacking(_ transfer: Data, in folder: URL?) {
+        writing.withLock { _ in
+            var all = settings.dictionary(forKey: Setting.unpacking) ?? [:]
+            all[transfer.base64EncodedString()] = folder?.path
+            settings.set(all, forKey: Setting.unpacking)
+        }
+    }
+
+    /// Cleans up in the inbox after a Bound that was stopped while it unpacked a folder. It only looks where it noted
+    /// that it did: the inbox has other files too, and what looks like Bound's there may be from anybody.
     static func settleLeftovers() {
         try? deviceInbox.withFolder { folder in
-            settleUnpacking(in: folder, for: folder) { deviceInbox.remember($0, in: folder, for: $1) }
+            for (name, place) in settings.dictionary(forKey: Setting.unpacking) ?? [:] {
+                guard let transfer = Data(base64Encoded: name), place as? String == folder.path else { continue }
+                settleUnpacking(of: transfer, in: folder, for: folder) { deviceInbox.remember($0, in: folder, for: $1) }
+                noteUnpacking(transfer, in: nil)
+            }
         }
     }
 
     func forgetPlaces() {
         Self.settleLeftovers()
-        for key in [Setting.saved, Setting.zips] { Self.settings.removeObject(forKey: key) }
+        for key in [Setting.saved, Setting.zips, Setting.unpacking] { Self.settings.removeObject(forKey: key) }
     }
 
     /// Changes the folder to one that the owner picked.

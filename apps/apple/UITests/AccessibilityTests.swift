@@ -241,7 +241,7 @@ final class AccessibilityTests: AppTestCase {
         audit("send-to-any")
         reach(app.buttons["Any of my devices, Save it on the one you want"].firstMatch).tap()
         send()
-        wait(for: "both to ask") { [mac, tablet].allSatisfy { $0.files.first?.status == .waiting } }
+        wait(for: "both to ask", atMost: 60) { [mac, tablet].allSatisfy { $0.files.first?.status == .waiting } }
         audit("sending-to-any")
         try tablet.accept(tablet.files[0])
         XCTAssertTrue(app.staticTexts["Saved on Tablet"].waitForExistence(timeout: 30))

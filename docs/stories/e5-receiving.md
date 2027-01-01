@@ -5,7 +5,7 @@
 
 M2 · Size S · Depends on: E1-01 · Spec: [receiving](../ux.md#receiving-mac)
 
-- Given setup, then `~/Downloads/Bound` is suggested and I can choose another.
+- Given setup, then `~/Downloads` is suggested and I can choose another.
 - Given the folder is missing or not writable, then transfers wait, the sender isn't told "Delivered", and I'm asked to choose again.
 
 ## E5-02 Accept or decline

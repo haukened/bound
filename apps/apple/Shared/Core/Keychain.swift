@@ -82,7 +82,7 @@ struct Keychain: Sendable {
         var item = query(nil)
         if protectedOnly { item[kSecAttrLabel] = Self.protected }
         // The login keychain deletes one at a time, and can say that there are none while something else changes
-        // it. So it has to say so a few times in a row.
+        // it. So it has to say so a few times in a row, with more and more time in between.
         var empty = 0
         for _ in 0..<100 {
             var status = errSecSuccess
@@ -94,8 +94,9 @@ struct Keychain: Sendable {
                 continue
             }
             empty += 1
-            if usesDataProtection || empty == 4 { return }
-            usleep(20_000)
+            if usesDataProtection || empty == 5 { return }
+            // A busy Mac takes longer. Only builds for tests get here.
+            usleep(20_000 << empty)
         }
         throw Failure.other(errSecDuplicateItem)
     }

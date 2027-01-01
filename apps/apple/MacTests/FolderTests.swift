@@ -101,6 +101,7 @@ final class FolderTests: TwoDevicesTestCase {
         let unpack = { try unpackFolder(path: file.path, name: file.name, private: hidden.path, progress: nil) }
         try FileManager.default.createDirectory(at: FolderInbox.usual, withIntermediateDirectories: true)
 
+        FolderInbox.noteUnpacking(file.transfer, in: FolderInbox.usual)
         try unpack()
         FolderInbox.settleLeftovers()
         XCTAssertEqual(inInbox(), [])
@@ -110,6 +111,7 @@ final class FolderTests: TwoDevicesTestCase {
         XCTAssertEqual(inInbox(), ["Holiday.zip"])
 
         FolderInbox.settings.removeObject(forKey: FolderInbox.Setting.saved)
+        FolderInbox.noteUnpacking(file.transfer, in: FolderInbox.usual)
         try unpack()
         _ = try leavePrivate(private: hidden.path, folder: FolderInbox.usual.path, name: file.name)
         XCTAssertEqual(inInbox().count, 3)
@@ -118,6 +120,7 @@ final class FolderTests: TwoDevicesTestCase {
         XCTAssertEqual(inInbox(), ["Holiday (2).zip", "Holiday.zip"])
 
         // What was saved stays when the identity goes.
+        FolderInbox.noteUnpacking(Data(2...17), in: FolderInbox.usual)
         try unpackFolder(path: file.path, name: file.name, private: unpackingPlace(of: Data(2...17), in: FolderInbox.usual).path, progress: nil)
         deviceInbox.forgetPlaces()
         XCTAssertEqual(inInbox(), ["Holiday (2).zip", "Holiday.zip"])
@@ -193,6 +196,20 @@ final class FolderTests: TwoDevicesTestCase {
     }
 
     /// Why a folder isn't sent if this happens once it's picked.
+    /// The inbox can be Downloads, where anybody's files are.
+    func testOnlyOwnFoldersAreCleanedUp() throws {
+        let theirs = unpackingPlace(of: Data(1...16), in: FolderInbox.usual)
+        try FileManager.default.createDirectory(at: theirs, withIntermediateDirectories: true)
+        try Data("Lease.pdf".utf8).write(to: theirs.appending(path: "folder.name"))
+        FolderInbox.settleLeftovers()
+        XCTAssertEqual(inInbox(), [theirs.lastPathComponent])
+        XCTAssertNil(FolderInbox.settings.dictionary(forKey: FolderInbox.Setting.saved))
+        FolderInbox.noteUnpacking(Data(1...16), in: FolderInbox.usual)
+        FolderInbox.settleLeftovers()
+        XCTAssertEqual(inInbox(), [])
+        XCTAssertEqual(FolderInbox.settings.dictionary(forKey: FolderInbox.Setting.unpacking)?.count, 0)
+    }
+
     private func refusal(_ folder: URL, _ change: () throws -> Void) async throws -> String? {
         model.files.problem = nil
         let picked = try await PickedFile.chosen(folder)
