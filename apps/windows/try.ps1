@@ -189,10 +189,19 @@ function Press-Notice {
     if (-not $more) { throw "The notification can't be opened up." }
     $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1
     Screen '9-notice-open'
-    (Find $list 'Save' 'Button' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 3
-    $heard = [regex]::Match((Get-Content $env:BOUND_TRY -Raw), "chosen: first 'Save'").Value
-    if (-not $heard) { Screen 'problem'; throw "Bound didn't hear about the notification." }
-    Write-Host "Bound heard from the notification. $heard"
+    (Find $list 'Save' 'Button' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $others = @(); $heard = $false
+    for ($tries = 0; -not $heard -and $tries -lt 100; $tries++) {
+        Start-Sleep -Milliseconds 50
+        $others += (Get-Process Bound -ErrorAction Ignore).Id | Where-Object { $_ -ne $process.Id }
+        $heard = (Get-Content $env:BOUND_TRY -Raw) -match "chosen: first 'Save'"
+    }
+    if ($heard) { Write-Host "Bound heard about the notification's button."; return }
+    # Explorer has administrator rights on a build server, and Bound doesn't. Windows then starts another Bound rather
+    # than tell this one, unless it's installed. On a PC, neither has them.
+    $isElevated = [Look]::IsElevated((Get-Process explorer | Select-Object -First 1).Handle)
+    Write-Host "NOT TESTED: Bound didn't hear about the notification's button. Other Bounds started: $(@($others | Select-Object -Unique).Count). Explorer has administrator rights: $isElevated."
+    if ($Installed -or -not $isElevated) { Screen 'problem'; throw "Bound didn't hear about the notification's button." }
 }
 # Holds a file with the mouse, and lets go of it in the middle of Bound's window. What holds it is a program of its
 # own, as it needs the same rights as Bound. It notes how far it came.
@@ -334,18 +343,6 @@ try {
     if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
     if ($Installed -and $parts -notmatch 'turned on Enabled, turned off Disabled') { throw "Windows doesn't start Bound." }
     if ($parts -notmatch 'picture: \d+ bytes' -or $parts -match ': failed') { throw 'One of the parts failed.' }
-    # Where Windows' own programs have administrator rights, they don't look at what's only registered for the user.
-    # A Bound that isn't installed is, so this does it for everyone there.
-    $isElevated = [Look]::IsElevated((Get-Process explorer | Select-Object -First 1).Handle)
-    Write-Host "Explorer has administrator rights: $isElevated."
-    if ($isElevated -and -not $Installed) {
-        foreach ($one in Get-ChildItem 'HKCU:\Software\Classes\CLSID') {
-            $starts = Get-ItemPropertyValue "$($one.PSPath)\LocalServer32" '(default)' -ErrorAction Ignore
-            if ($starts -notlike "*$App*") { continue }
-            Write-Host "  $($one.PSChildName): $starts"
-            $null = New-Item -Force "HKLM:\Software\Classes\CLSID\$($one.PSChildName)\LocalServer32" -Value $starts
-        }
-    }
     Press-Notice
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
