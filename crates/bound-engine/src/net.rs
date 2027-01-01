@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bound_ffi::AttachedNetwork;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperties, TxtProperty};
 
 use crate::{
@@ -119,11 +120,24 @@ pub struct Net<C> {
     system: Arc<dyn System>,
 }
 
-/// Where another device on the same network can reach this one. Not over a VPN, or anything else with only two ends.
-pub fn attached_networks() -> Vec<IpAddr> {
+/// The networks that another device can reach this one on. Not a VPN, or anything else with only two ends.
+fn usable_networks() -> impl Iterator<Item = if_addrs::Interface> {
     let all = if_addrs::get_if_addrs().unwrap_or_default();
-    let usable = all.iter().filter(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback() && !one.is_link_local());
-    let mut addresses: Vec<_> = usable.map(|one| one.ip()).collect();
+    all.into_iter().filter(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback() && !one.is_link_local())
+}
+
+/// The same with how large they are, to find out which addresses are on them.
+pub fn networks_around() -> Vec<AttachedNetwork> {
+    let prefix = |one: &if_addrs::Interface| match &one.addr {
+        if_addrs::IfAddr::V4(address) => address.prefixlen,
+        if_addrs::IfAddr::V6(address) => address.prefixlen,
+    };
+    usable_networks().map(|one| AttachedNetwork { ip: one.ip().to_string(), prefix: prefix(&one) }).collect()
+}
+
+/// Where another device on the same network can reach this one.
+pub fn attached_networks() -> Vec<IpAddr> {
+    let mut addresses: Vec<_> = usable_networks().map(|one| one.ip()).collect();
     // A QR code has room for two.
     addresses.sort_by_key(IpAddr::is_ipv6);
     addresses

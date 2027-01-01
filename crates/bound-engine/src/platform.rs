@@ -25,6 +25,15 @@ pub struct Platform {
     pub carrier: MakesCarrier,
     /// Bluetooth.
     pub radio: Arc<dyn Radio>,
+    /// What a phone does differently. Nothing on a PC.
+    pub phone: Option<Phone>,
+}
+
+/// What a phone does differently from a PC.
+#[derive(Clone)]
+pub struct Phone {
+    /// Whether it has a camera for codes. If so, that's the first way to enter one.
+    pub scans: bool,
 }
 
 /// Gets ready to make requests.

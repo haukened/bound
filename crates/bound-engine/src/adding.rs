@@ -13,7 +13,7 @@ use crate::{
     bluetooth::{Bluetooth, Stream},
     failure::Done,
     log::{Detail, Log},
-    net::{Event, Service, attached_networks},
+    net::{Event, Service, attached_networks, networks_around},
     shown::{Adding, AddingStep, Entry, Problem, Purpose, ShownDevice},
     vault::now,
     work::{Own, Work},
@@ -44,6 +44,8 @@ pub struct Visit {
     /// What this device is found as, while it shows a code.
     service: Option<String>,
     addresses: Vec<IpAddr>,
+    /// Where the other device is, if a scanned code says so. They have names as those that are found.
+    invited: BTreeMap<String, Vec<SocketAddr>>,
     /// The last one with typed digits. If the same are typed again, the core tries another device first.
     last_typed: Option<Arc<Pairing>>,
     /// The other device.
@@ -106,6 +108,25 @@ pub fn ended(problem: Problem) -> AddingStep {
     AddingStep::Ended { problem, can_start_again: true }
 }
 
+fn warning(title: &str, detail: &str) -> AddingStep {
+    AddingStep::Warning { title: title.into(), detail: detail.into() }
+}
+
+const DAMAGED: &str = "Not added, code damaged";
+
+/// What to say about a scanned code. `this` is what the owner calls this device.
+fn not_usable(why: CodeError, this: &str) -> AddingStep {
+    ended(match why {
+        CodeError::ForPerson => return warning("This code adds a person", "Nothing was added."),
+        CodeError::ForDevice => return warning("This code adds a device", "It's only for your own devices. Nothing was added."),
+        CodeError::NewerVersion => Problem::with("Not added, Bound is out of date", format!("Update Bound on this {this}.")),
+        CodeError::OlderVersion => Problem::with("Not added, Bound is out of date on the other device", "Update Bound there."),
+        CodeError::BothSetUp => Problem::new("Not added, both already set up"),
+        CodeError::NeitherSetUp => Problem::with("Not added, neither is set up", "Choose Set up on one of them first."),
+        CodeError::Damaged | CodeError::NotBound => Problem::new(DAMAGED),
+    })
+}
+
 impl Work {
     /// Adds another device to this one's identity.
     pub fn add_device(&mut self) {
@@ -133,9 +154,14 @@ impl Work {
 
     pub fn begin_adding(&mut self, purpose: Purpose, party: Arc<PairingParty>) {
         self.stop_adding();
+        let entry = match &self.platform.phone {
+            None => Entry::ShowCode,
+            Some(phone) if phone.scans => Entry::Scan,
+            Some(_) => Entry::Type,
+        };
         self.adding = Some(Visit {
             purpose,
-            entry: Entry::ShowCode,
+            entry,
             step: AddingStep::Preparing,
             party,
             attempt: 0,
@@ -143,6 +169,7 @@ impl Work {
             bluetooth: Bluetooth::default(),
             service: None,
             addresses: vec![],
+            invited: BTreeMap::new(),
             last_typed: None,
             name: None,
             others: vec![],
@@ -152,7 +179,7 @@ impl Work {
             is_saving: false,
             has_reached: false,
         });
-        self.choose_entry(Entry::ShowCode);
+        self.choose_entry(entry);
     }
 
     /// Starts again, showing or taking this kind of code.
@@ -164,7 +191,11 @@ impl Work {
         }
         let Some(visit) = &mut self.adding else { return };
         (visit.entry, visit.name) = (entry, None);
-        visit.step = if entry == Entry::Type { AddingStep::Typing } else { AddingStep::Preparing };
+        visit.step = match entry {
+            Entry::Type => AddingStep::Typing,
+            Entry::Scan => AddingStep::Scanning,
+            Entry::ShowCode | Entry::ShowDigits => AddingStep::Preparing,
+        };
         let attempt = visit.attempt;
         let show = move |work: &mut Self| {
             if let Err(error) = work.show_code(attempt) {
@@ -174,7 +205,7 @@ impl Work {
             Ok(())
         };
         match entry {
-            Entry::Type => {}
+            Entry::Type | Entry::Scan => {}
             Entry::ShowCode => self.note(show),
             Entry::ShowDigits => {
                 self.use_bluetooth();
@@ -228,7 +259,7 @@ impl Work {
     /// The code on screen changes every few seconds.
     fn refresh_code(&mut self) {
         let Some(visit) = &mut self.adding else { return };
-        let Some(pairing) = visit.pairing.as_ref().filter(|_| visit.entry != Entry::Type) else { return };
+        let Some(pairing) = visit.pairing.as_ref().filter(|_| matches!(visit.entry, Entry::ShowCode | Entry::ShowDigits)) else { return };
         if !matches!(visit.step, AddingStep::Preparing | AddingStep::Code { .. } | AddingStep::Digits { .. }) {
             return;
         }
@@ -256,15 +287,40 @@ impl Work {
             match Pairing::typed(&visit.party, &digits, visit.last_typed.clone()) {
                 Ok(pairing) => {
                     visit.last_typed = Some(pairing.clone());
-                    visit.pairing = Some(pairing);
-                    visit.has_reached = !attached_networks().is_empty();
-                    work.use_bluetooth();
-                    work.connect_to_other();
+                    work.look_for_other(pairing);
                 }
-                Err(_) => work.end_adding(ended(Problem::new("Not added, code damaged"))),
+                Err(_) => work.end_adding(ended(Problem::new(DAMAGED))),
             }
             Ok(())
         });
+    }
+
+    /// The camera saw a code. If it isn't one of Bound's, it goes on looking.
+    pub fn take_scanned(&mut self, text: &str) {
+        let Some(visit) = self.adding.as_mut().filter(|visit| visit.step == AddingStep::Scanning) else { return };
+        match Pairing::scanned(&visit.party, text) {
+            Ok(pairing) => {
+                visit.step = AddingStep::Connecting;
+                let places = pairing.nearby_addresses(networks_around()).into_iter();
+                let places = places.filter_map(|place| Some(SocketAddr::new(place.ip.parse().ok()?, place.port)));
+                visit.invited = places.map(|place| (place.to_string(), vec![place])).collect();
+                self.look_for_other(pairing);
+            }
+            Err(CodeError::NotBound) => {}
+            Err(why) => {
+                self.log.add("pairing", "Code not used", &[Detail::State(&why)]);
+                self.end_adding(not_usable(why, self.platform.wording.device));
+            }
+        }
+    }
+
+    /// The owner entered its code.
+    fn look_for_other(&mut self, pairing: Arc<Pairing>) {
+        let Some(visit) = &mut self.adding else { return };
+        visit.pairing = Some(pairing);
+        visit.has_reached = !attached_networks().is_empty();
+        self.use_bluetooth();
+        self.connect_to_other();
     }
 
     pub fn accept_adding(&mut self) {
@@ -314,6 +370,7 @@ impl Work {
         (visit.pairing, visit.is_saving, visit.bluetooth) = (None, false, Bluetooth::default());
         visit.trying.clear();
         visit.closings.clear();
+        visit.invited.clear();
         if let Some(name) = visit.service.take() {
             self.net.stop_advertising(Service::Pairing, &name);
         }
@@ -364,13 +421,14 @@ impl Work {
         }
     }
 
-    /// Connects to every device that may have shown the typed digits.
+    /// Connects to every device that may have shown the code.
     fn connect_to_other(&mut self) {
-        let Some(visit) = self.adding.as_mut().filter(|visit| visit.entry == Entry::Type) else { return };
+        let Some(visit) = self.adding.as_mut().filter(|visit| matches!(visit.entry, Entry::Type | Entry::Scan)) else { return };
         let Some(pairing) = &visit.pairing else { return };
         let (mark, mut failed) = (mark(), vec![]);
-        for (name, places) in &self.around.names {
-            if !visit.trying.contains_key(name) && name.strip_prefix(&mark).is_some_and(|name| pairing.may_be_other(name)) {
+        let found = self.around.names.iter().filter(|(name, _)| name.strip_prefix(&mark).is_some_and(|name| pairing.may_be_other(name)));
+        for (name, places) in visit.invited.iter().chain(found) {
+            if !visit.trying.contains_key(name) {
                 visit.trying.insert(name.clone(), visit.attempt);
                 if self.net.connect(Service::Pairing, name, places).is_err() {
                     failed.push(name.clone());
@@ -593,7 +651,6 @@ impl Work {
         }
         // What is being saved stays, even if the other side left meanwhile.
         let ending = if visit.is_saving && visit.purpose != Purpose::ThisDevice { PairingEnding::Unfinished } else { ending };
-        let warning = |title: &str, detail: &str| AddingStep::Warning { title: title.into(), detail: detail.into() };
         let step = match ending {
             PairingEnding::CodeUsedTwice => warning("Someone else used this code", "Someone may be interfering. Nothing was added."),
             PairingEnding::WrongCode => warning("Wrong code", "Check that you're both adding the same thing. Nothing was added."),
@@ -613,7 +670,10 @@ impl Work {
             }
             PairingEnding::AnotherAnswered => ended(Problem::with(
                 "Not added, another device answered",
-                format!("Show a new code, or a QR code on this {}.", self.platform.wording.device),
+                match &self.platform.phone {
+                    Some(phone) if phone.scans => "Show a new code, or scan it instead.".into(),
+                    _ => format!("Show a new code, or a QR code on this {}.", self.platform.wording.device),
+                },
             )),
             PairingEnding::Yourself => ended(Problem::new("Not added, that's you")),
             PairingEnding::TooManyPeople => ended(Problem::with("Not added, 500 people at most", "Remove somebody first.")),

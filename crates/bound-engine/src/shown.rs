@@ -550,6 +550,8 @@ pub enum AddingStep {
     },
     /// The owner types the digits that the other device shows: `Act::TypeDigits`.
     Typing,
+    /// The camera looks for the code that the other device shows: `Act::TakeScanned`. Only on a phone.
+    Scanning,
     /// The other device isn't found yet.
     Connecting,
     /// Is this the right one? `Act::Answer`.
@@ -600,6 +602,8 @@ pub enum Entry {
     ShowDigits,
     /// The owner types the digits that the other device shows.
     Type,
+    /// The camera looks for the QR code that the other device shows. Only on a phone.
+    Scan,
 }
 
 /// What the owner chose on this device.
@@ -716,6 +720,12 @@ pub enum Act {
     TypeDigits {
         /// What was typed.
         digits: String,
+    },
+    /// What a QR code says that the camera saw, for a device or a person. Codes that aren't Bound's change
+    /// nothing, so scanning just goes on.
+    TakeScanned {
+        /// All of it.
+        text: String,
     },
     /// Whether the other device is the right one.
     Answer {

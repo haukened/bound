@@ -46,6 +46,7 @@ impl State for RelayProblem {}
 impl State for RelayRefusal {}
 impl State for TransferStatus {}
 impl State for PairingEnding {}
+impl State for CodeError {}
 impl State for NotDeleted {}
 
 /// Writes to the same log as its clones.

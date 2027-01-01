@@ -416,6 +416,7 @@ impl Work {
             Act::AddDevice => self.add_device(),
             Act::ChooseEntry { entry } => self.choose_entry(entry),
             Act::TypeDigits { digits } => self.type_digits(digits),
+            Act::TakeScanned { text } => self.take_scanned(&text),
             Act::Answer { yes } => {
                 if yes {
                     self.accept_adding()
@@ -546,7 +547,7 @@ impl Work {
         }
     }
 
-    fn now_shown(&self) -> Shown {
+    pub fn now_shown(&self) -> Shown {
         Shown {
             stage: self.stage,
             is_busy: self.pending.is_some() || self.files.is_busy() || self.relay.is_registering || self.recovering.is_busy(),

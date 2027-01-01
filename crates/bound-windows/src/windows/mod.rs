@@ -15,5 +15,6 @@ pub fn platform() -> Platform {
         system: Arc::new(system::WindowsSystem),
         carrier: Arc::new(|| Ok(Box::new(web::Session::new()?))),
         radio: Arc::new(radio::WindowsRadio),
+        phone: None,
     }
 }

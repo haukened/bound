@@ -14,6 +14,7 @@ use super::*;
 use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
+    platform::{Phone, Platform},
     tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -40,10 +41,14 @@ struct Pc {
 
 impl Pc {
     fn new(name: &str) -> Self {
+        Self::with(name, None)
+    }
+
+    fn with(name: &str, phone: Option<Phone>) -> Self {
         let folder = std::env::temp_dir().join(format!("bound-adding-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
-        let mut platform = platform();
+        let mut platform = Platform { phone, ..platform() };
         let safe = Opening::new(&mut platform);
         let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), platform).unwrap();
         // It believes that it listens on the network already, so it neither does nor looks there.
@@ -56,7 +61,11 @@ impl Pc {
     }
 
     fn set_up(name: &str) -> Self {
-        let pc = Self::new(name);
+        Self::new(name).ready(name)
+    }
+
+    fn ready(self, name: &str) -> Self {
+        let pc = self;
         pc.engine.act(Act::SetUp { name: name.into() });
         wait(&[&pc], || pc.shown().words.is_some());
         pc.engine.act(Act::WordsSaved);
@@ -106,6 +115,30 @@ impl Pc {
                 }
             }
         });
+    }
+
+    /// Shows a QR code, and returns what it says.
+    fn code(&self) -> String {
+        let code = || if let Some(AddingStep::Code { text }) = self.step() { Some(text) } else { None };
+        self.engine.act(Act::ChooseEntry { entry: Entry::ShowCode });
+        wait(&[self], || code().is_some());
+        code().unwrap()
+    }
+
+    /// Returns what's shown once everything asked before is done.
+    fn now(&self) -> Shown {
+        let (tell, told) = channel();
+        let look = move |work: &mut Work| {
+            let _ = tell.send(work.now_shown());
+            Ok(())
+        };
+        assert!(self.engine.events.send(Event::Own(Own::Then(Box::new(look)))).is_ok());
+        told.recv().unwrap()
+    }
+
+    fn scan(&self, text: &str) -> Shown {
+        self.engine.act(Act::TakeScanned { text: text.into() });
+        self.now()
     }
 
     fn type_digits(&self, digits: String) {
@@ -260,5 +293,80 @@ fn adds_nothing_if_the_key_was_not_open() {
         assert!(closed.shown().problem.is_none());
         assert_eq!(one.home().unwrap().devices.len(), 1);
         assert!(two.home().is_none());
+    }
+}
+
+const A_RELAY: &str = "BOUND2R:DPG-$EMWEW9E0G7-:5: CNEC.%5$9FQ$DTVDB5ACY0CY0CY0CY0CY0CY0CY060";
+
+fn phone() -> Option<Phone> {
+    Some(Phone { scans: true })
+}
+
+fn step_of(shown: Shown) -> AddingStep {
+    shown.adding.unwrap().step
+}
+
+#[test]
+fn a_phone_scans_first_and_ignores_other_codes() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pc, phone) = (Pc::set_up("shows"), Pc::with("scans", phone()));
+    phone.engine.act(Act::Join { name: "scans".into() });
+    wait(&[&phone], || phone.step() == Some(AddingStep::Scanning));
+    for other in ["", "https://example.com", "WIFI:S:Home;;", A_RELAY] {
+        assert_eq!(step_of(phone.scan(other)), AddingStep::Scanning, "{other}");
+    }
+    pc.engine.act(Act::AddDevice);
+    let code = pc.code();
+    pc.meet_between();
+    phone.engine.act(Act::TakeScanned { text: code.clone() });
+    // The camera still sees it.
+    phone.engine.act(Act::TakeScanned { text: code });
+    let has_both = |pc: &Pc| pc.step().is_none() && pc.home().is_some_and(|home| home.devices.len() == 2);
+    wait(&[&pc, &phone], || has_both(&pc) && has_both(&phone));
+}
+
+#[test]
+fn a_scanned_code_for_something_else_ends_it() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pc, other, phone) = (Pc::set_up("device"), Pc::new("new"), Pc::with("person", phone()).ready("person"));
+    for (pc, name) in [(&pc, "Ada"), (&phone, "Ben")] {
+        pc.engine.act(Act::AddPerson);
+        wait(&[pc], || pc.home().is_some_and(|home| home.people.asks_own_name));
+        pc.engine.act(Act::SetOwnName { name: name.into() });
+        wait(&[pc], || pc.step().is_some());
+    }
+    let (for_person, damaged) = (pc.code(), |code: &str| code.get(..code.len() - 8).unwrap().to_owned());
+    other.engine.act(Act::Join { name: "new".into() });
+    wait(&[&other], || other.step().is_some());
+    let from_new = other.code();
+    pc.engine.act(Act::AddDevice);
+    wait(&[&pc], || pc.shown().adding.is_some_and(|adding| adding.purpose == Purpose::OwnDevice));
+    let from_owner = pc.code();
+
+    // It adds a person now.
+    assert_eq!(phone.step(), Some(AddingStep::Scanning));
+    let warns = |step, warning: &str| assert!(matches!(&step, AddingStep::Warning { title, .. } if title == warning), "{step:?}");
+    let ends = |step, why: &str| assert!(matches!(&step, AddingStep::Ended { problem, .. } if problem.title == why), "{step:?}");
+    warns(step_of(phone.scan(&from_new)), "This code adds a device");
+    // What's seen after that changes nothing.
+    warns(step_of(phone.scan(&for_person)), "This code adds a device");
+    phone.engine.act(Act::ChooseEntry { entry: Entry::Scan });
+    ends(step_of(phone.scan(&damaged(&for_person))), "Not added, code damaged");
+
+    phone.engine.act(Act::AddDevice);
+    warns(step_of(phone.scan(&for_person)), "This code adds a person");
+    phone.engine.act(Act::ChooseEntry { entry: Entry::Scan });
+    ends(step_of(phone.scan(&from_owner)), "Not added, both already set up");
+    assert!(!phone.log().contains("BOUND"), "{}", phone.log());
+}
+
+#[test]
+fn a_phone_without_a_camera_types_and_a_pc_shows() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let pcs = [(None, Entry::ShowCode), (Some(Phone { scans: false }), Entry::Type)];
+    for (phone, entry) in pcs {
+        let pc = Pc::with("first", phone).ready("first");
+        pc.engine.act(Act::AddDevice);
+        assert_eq!(pc.now().adding.unwrap().entry, entry);
     }
 }
