@@ -38,6 +38,8 @@ public sealed partial class MainWindow : Window
     private Action? main, second, third;
     private readonly HashSet<UIElement> revealed = [];
     private TextBox? typing;
+    /// <summary>Files from Explorer. Send takes these instead of asking for one.</summary>
+    private string[] toSend = [];
 
     public MainWindow()
     {
@@ -50,6 +52,7 @@ public sealed partial class MainWindow : Window
         SetWordmark();
         AppWindow.TitleBar.PreferredTheme = Application.Current.RequestedTheme == ApplicationTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.UseDefaultAppMode;
         Show();
+        Explorer.TakeDrops(Root, Take);
         Closed += (_, _) => engine?.Stop();
         _ = Start();
     }
@@ -83,6 +86,15 @@ public sealed partial class MainWindow : Window
         }
         Show();
     }
+
+    public void Take(string[] files)
+    {
+        toSend = files;
+        Show();
+    }
+
+    /// <summary>The PC was asleep, and may be on another network now.</summary>
+    public void Woke() => engine?.Wake();
 
     /// <summary>Tells the window that something changed. The engine calls it on its own thread.</summary>
     private sealed class Bell(DispatcherQueue queue, Action act) : Screen
@@ -177,7 +189,7 @@ public sealed partial class MainWindow : Window
     private void Home(Shown shown)
     {
         var others = shown.Devices.Where(device => !device.IsThisDevice).ToList();
-        SetTitle(others.Count == 0 ? "No devices" : "Home");
+        SetTitle(others.Count == 0 ? "No devices" : "Home", string.Join(", ", toSend.Select(Path.GetFileName)));
         if (others.Count > 0) Reveal(DeviceGroup);
         Fill(DeviceList, others.Select(device => new DeviceRow(Convert.ToHexString(device.Id), device.Name, device.IsNearby ? "Nearby" : "")).ToList());
         if (DeviceList.SelectedItem is null && others.Count == 1) DeviceList.SelectedIndex = 0;
@@ -259,7 +271,9 @@ public sealed partial class MainWindow : Window
     private async Task Send()
     {
         if (DeviceList.SelectedItem is not DeviceRow device) return;
-        var file = await new FileOpenPicker(AppWindow.Id).PickSingleFileAsync();
-        if (file is not null) engine?.Send(Convert.FromHexString(device.Id), file.Path);
+        if (toSend is [] && await new FileOpenPicker(AppWindow.Id).PickSingleFileAsync() is { } file) toSend = [file.Path];
+        foreach (var path in toSend) engine?.Send(Convert.FromHexString(device.Id), path);
+        toSend = [];
+        Show();
     }
 }

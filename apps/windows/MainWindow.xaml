@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Bound"
     Title="Bound">
-  <Grid x:Name="Root" Background="{ThemeResource BoundBackground}" AllowDrop="False">
+  <Grid x:Name="Root" Background="{ThemeResource BoundBackground}">
     <Grid.RowDefinitions>
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
