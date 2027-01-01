@@ -4,7 +4,9 @@ use std::sync::mpsc::{Sender, channel};
 use super::*;
 use crate::{
     Engine, Notice,
-    tests::{Opening, platform},
+    photos::Arrived,
+    platform::Phone,
+    tests::{Opening, Trouble, platform},
 };
 
 struct Nobody;
@@ -23,17 +25,25 @@ struct Pc(PathBuf, Arc<Engine>, Opening);
 
 impl Pc {
     fn new(name: &str) -> Self {
+        Self::with(name, None)
+    }
+
+    fn with(name: &str, phone: Option<Phone>) -> Self {
         let folder = std::env::temp_dir().join(format!("bound-work-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
-        let mut platform = platform();
+        let mut platform = Platform { phone, ..platform() };
         let safe = Opening::new(&mut platform);
         let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), platform).unwrap();
         Self(folder, engine, safe)
     }
 
     fn set_up(name: &str) -> Self {
-        let pc = Self::new(name);
+        Self::new(name).ready()
+    }
+
+    fn ready(self) -> Self {
+        let pc = self;
         pc.1.act(Act::SetUp { name: "PC".into() });
         pc.say_yes(1);
         pc.until(|shown| shown.words.is_some());
@@ -375,4 +385,101 @@ fn makes_the_usual_folder_or_says_that_it_is_missing() {
     assert_eq!(place(2), (PlaceResult::Unavailable, false));
     std::fs::remove_file(&received).unwrap();
     assert_eq!(place(3), (PlaceResult::Done, true));
+}
+
+/// Saves a photo that arrived, and returns what came of it and where it's shown to be.
+fn save_photo(phone: &Pc, number: u8) -> (PlaceResult, Option<(String, bool)>) {
+    let arrived = phone.0.join("arrived");
+    std::fs::write(&arrived, "a photo").unwrap();
+    let (tell, told) = channel();
+    let path = arrived.to_string_lossy().into_owned();
+    phone.has(move |work| {
+        let status = TransferStatus::Accepted;
+        let known = TransferInfo { id: vec![number; 16], ..crate::files::tests::file(false, 2, None, status) };
+        let file = Arrived { transfer: known.id.clone(), path, name: known.name.clone() };
+        work.place_known(Ok(Some(known.clone())), file, move |work, result| {
+            work.files.all = vec![TransferInfo { status: TransferStatus::Delivered, ..known }];
+            let shown = work.shown_files(&*work.vault.identity()?).remove(0);
+            work.files.all.clear();
+            say(&tell, (result, shown.place.map(|place| (place, shown.is_in_photos))))
+        });
+        Ok(())
+    });
+    told.recv().unwrap()
+}
+
+/// The names of what Bound noted.
+fn notes(pc: &Pc, beginning: &'static str) -> Vec<String> {
+    let (tell, told) = channel();
+    pc.has(move |work| say(&tell, work.vault.settings.all(beginning).map(|(name, _)| name.to_owned()).collect()));
+    told.recv().unwrap()
+}
+
+#[test]
+fn a_photo_goes_to_the_library_of_a_phone_once() {
+    let (phone, library) = crate::tests::phone(true);
+    let phone = Pc::with("photos", Some(phone)).ready();
+    let received = phone.0.join("Received");
+    assert!(phone.1.shown().choices.has_chosen_folder);
+    phone.1.act(Act::UseFolder { folder: phone.0.to_string_lossy().into_owned() });
+    let there = |number: usize| (PlaceResult::Done, Some((format!("content://{number}"), true)));
+    let whole = Some((b"a photo".to_vec(), true));
+    assert_eq!(save_photo(&phone, 1), there(0));
+    // Bound stopped before the core knew.
+    assert_eq!(save_photo(&phone, 1), there(0));
+    library.shelf().trouble = Trouble::LosesAnswer;
+    assert_eq!(save_photo(&phone, 2), there(1));
+    assert_eq!(library.shelf().entries, [whole.clone(), whole.clone()]);
+
+    // It waits, and leaves nothing unfinished behind.
+    library.shelf().trouble = Trouble::IsLocked;
+    assert_eq!(save_photo(&phone, 3), (PlaceResult::Unavailable, None));
+    library.shelf().trouble = Trouble::IsFull;
+    assert_eq!(save_photo(&phone, 3), (PlaceResult::DiskFull, None));
+    assert_eq!(library.shelf().entries.last(), Some(&None));
+    library.shelf().trouble = Trouble::None;
+    assert_eq!(save_photo(&phone, 3), there(3));
+
+    // What the library doesn't want goes to the folder for files, also if the owner tried to choose another.
+    for (number, trouble) in [(4, Trouble::TakesNoSuchFile), (5, Trouble::CannotShowIt)] {
+        library.shelf().trouble = trouble;
+        let place = received.join(if number == 4 { "a.jpg" } else { "a (2).jpg" });
+        assert_eq!(save_photo(&phone, number), (PlaceResult::Done, Some((place.to_string_lossy().into_owned(), false))));
+        assert_eq!(std::fs::read(place).unwrap(), b"a photo");
+    }
+    assert_eq!(library.shelf().entries.get(4..), Some(&[None][..]));
+    assert_eq!(notes(&phone, "saving-"), Vec::<String>::new());
+}
+
+#[test]
+fn a_photo_is_saved_once_if_bound_is_stopped() {
+    let (phone, library) = crate::tests::phone(true);
+    let phone = Pc::with("stopped", Some(phone)).ready();
+    library.shelf().entries = vec![Some((b"a photo".to_vec(), true)), Some((b"a".to_vec(), false)), None, Some((b"a".to_vec(), false))];
+    phone.has(|work| {
+        (1..=4_u8)
+            .try_for_each(|number| work.vault.settings.set(&format!("saving-{}", hex(&[number; 16])), Some(&format!("content://{}", number - 1))))
+    });
+    for (number, place) in [(1, 0), (2, 4), (3, 5)] {
+        assert_eq!(save_photo(&phone, number), (PlaceResult::Done, Some((format!("content://{place}"), true))));
+    }
+    assert_eq!(library.shelf().entries.get(1), Some(&None));
+    // The last one doesn't come any more.
+    phone.1.act(Act::OpenAgain);
+    phone.has(|_| Ok(()));
+    let begun = Instant::now();
+    while !notes(&phone, "saving-").is_empty() {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(library.shelf().entries.get(3), Some(&None));
+    assert_eq!(library.shelf().entries.iter().flatten().filter(|entry| entry.1).count(), 3);
+}
+
+#[test]
+fn a_pc_has_no_photo_library() {
+    let pc = Pc::set_up("no-photos");
+    assert!(!pc.1.shown().choices.has_chosen_folder);
+    let place = pc.0.join("Received").join("a.jpg").to_string_lossy().into_owned();
+    assert_eq!(save_photo(&pc, 1), (PlaceResult::Done, Some((place, false))));
 }

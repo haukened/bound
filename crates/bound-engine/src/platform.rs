@@ -36,6 +36,38 @@ pub struct Phone {
     pub scans: bool,
     /// Whether it's on a cellular network now. Later, [`crate::Act::Metered`] says so.
     pub is_metered: bool,
+    /// Where photos and videos go. Everything else goes to the folder for files, which the owner doesn't choose on a
+    /// phone.
+    pub photos: Arc<dyn Photos>,
+}
+
+/// The system's photo library. These calls can take long, so they come on threads of their own. Only
+/// [`Photos::state`] and [`Photos::discard`] also come on the one that decides, after Bound was stopped.
+///
+/// An error means that the library can't be used now: the file waits, and is tried again later.
+pub trait Photos: Send + Sync {
+    /// Makes an empty entry that nobody sees yet, and returns what names it from now on. `None` if the library never
+    /// takes such a file, which then goes to the folder for files. Bound may be stopped before it notes the name, so
+    /// the system has to delete what stays unfinished.
+    fn begin(&self, name: &str, media_type: &str) -> Done<Option<String>>;
+    /// Copies a file there, makes sure that all of it is on the disk, and only then shows it. `false` if the library
+    /// can't show such a file.
+    fn finish(&self, place: &str, file: &str) -> Done<bool>;
+    /// What became of an entry.
+    fn state(&self, place: &str) -> Done<Kept>;
+    /// Deletes an entry that isn't finished. It's fine if it's gone already.
+    fn discard(&self, place: &str) -> Done;
+}
+
+/// What became of an entry in the photo library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// It isn't there, or not any more.
+    Gone,
+    /// Nobody sees it yet.
+    Unfinished,
+    /// All of it is there.
+    There,
 }
 
 /// Gets ready to make requests.

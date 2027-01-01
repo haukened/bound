@@ -11,11 +11,12 @@ use std::{
 use bound_ffi::*;
 
 use crate::{
-    failure::Done,
+    failure::{Done, Failure},
     log::Detail,
     near::OtherSide,
     net::has_network,
     people::{other_side, why_paused},
+    photos::{Arrived, is_photo},
     platform::System,
     relay::{Relay, too_large},
     settings::Settings,
@@ -30,7 +31,7 @@ pub const HOURS: &str = "hours";
 const FOLDER: &str = "folder";
 /// Where each file was saved, by its transfer.
 const SAVED: &str = "saved-";
-const MOST_SAVED: usize = 500;
+pub const MOST_SAVED: usize = 500;
 /// The files that "Clear" took off Home.
 const CLEARED: &str = "cleared";
 /// Where a folder is unpacked, by its transfer.
@@ -228,6 +229,15 @@ fn key(file: &TransferInfo) -> String {
     format!("{}{}", hex(&file.id), if file.is_sending { "s" } else { "r" })
 }
 
+/// What to tell the core about a file that couldn't be saved.
+pub fn place_result(error: &Failure) -> PlaceResult {
+    match error {
+        Failure::Bound(BoundError::DiskFull) => PlaceResult::DiskFull,
+        Failure::Bound(BoundError::Damaged) => PlaceResult::Damaged,
+        _ => PlaceResult::Unavailable,
+    }
+}
+
 struct Silent;
 impl SealingProgress for Silent {
     fn sealed(&self, _: u64) -> bool {
@@ -244,7 +254,7 @@ impl Work {
         Choices {
             folder: text(&self.folder()),
             has_folder: self.files.has_folder,
-            has_chosen_folder: self.vault.settings.get(FOLDER).is_some(),
+            has_chosen_folder: self.platform.phone.is_some() || self.vault.settings.get(FOLDER).is_some(),
             saves_automatically: self.saves_automatically(),
             hours: self.vault.settings.get(HOURS).and_then(|hours| hours.parse().ok()).unwrap_or(7 * 24),
             shown_to_people: self.is_shown_to_people(),
@@ -260,6 +270,9 @@ impl Work {
     }
 
     pub fn use_folder(&mut self, folder: &str) -> Done {
+        if self.platform.phone.is_some() {
+            return Ok(());
+        }
         self.vault.settings.set(FOLDER, Some(folder))?;
         self.files.has_folder = self.files.is_there(Path::new(folder));
         // Files that couldn't be saved can now.
@@ -580,10 +593,49 @@ impl Work {
 
     /// Puts a file that arrived where the owner keeps them. That can take a while, so `then` hears about it.
     pub fn place(&mut self, transfer: Vec<u8>, path: String, name: String, then: impl FnOnce(&mut Work, PlaceResult) -> Done + Send + 'static) {
-        let saved = self.vault.settings.get(&format!("{SAVED}{}", hex(&transfer))).map(PathBuf::from);
-        // Bound may have stopped after saving it, but before the core knew.
-        let is_saved = saved.is_some_and(|saved| saved.exists());
         let known = self.vault.transfers().and_then(|transfers| Ok(transfers.received(transfer.clone())?));
+        self.place_known(known, Arrived { transfer, path, name }, then);
+    }
+
+    pub fn place_known(
+        &mut self,
+        known: Done<Option<TransferInfo>>,
+        file: Arrived,
+        then: impl FnOnce(&mut Work, PlaceResult) -> Done + Send + 'static,
+    ) {
+        // Bound may have stopped after saving it, but before the core knew.
+        if self.photo(&file.transfer).is_some() {
+            return self.job(|| (), |work, ()| then(work, PlaceResult::Done));
+        }
+        let photos = self.platform.phone.as_ref().map(|phone| phone.photos.clone());
+        match (photos, &known) {
+            (Some(photos), Ok(Some(photo))) if is_photo(photo) && !self.is_in_folder(&file.transfer) => {
+                let media_type = photo.media_type.clone();
+                self.save_in_photos(photos, file, media_type, |work, file, result| match result {
+                    Some(result) => then(work, result),
+                    None => {
+                        work.place_in_folder(known, file, then);
+                        Ok(())
+                    }
+                });
+            }
+            _ => self.place_in_folder(known, file, then),
+        }
+    }
+
+    fn is_in_folder(&self, transfer: &[u8]) -> bool {
+        self.vault.settings.get(&format!("{SAVED}{}", hex(transfer))).is_some_and(|saved| Path::new(saved).exists())
+    }
+
+    fn place_in_folder(
+        &mut self,
+        known: Done<Option<TransferInfo>>,
+        file: Arrived,
+        then: impl FnOnce(&mut Work, PlaceResult) -> Done + Send + 'static,
+    ) {
+        let Arrived { transfer, path, name } = file;
+        // As above.
+        let is_saved = self.is_in_folder(&transfer);
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
         let unpacks = format!("{UNPACKS}{}", hex(&transfer));
@@ -617,11 +669,7 @@ impl Work {
                 }
                 Err(error) => {
                     work.log.add("storage", "Not saved", &[Detail::Error(&error)]);
-                    match error {
-                        crate::failure::Failure::Bound(BoundError::DiskFull) => PlaceResult::DiskFull,
-                        crate::failure::Failure::Bound(BoundError::Damaged) => PlaceResult::Damaged,
-                        _ => PlaceResult::Unavailable,
-                    }
+                    place_result(&error)
                 }
             };
             if is_folder {
@@ -647,6 +695,7 @@ impl Work {
     }
 
     pub fn forget_saved_places(&mut self) -> Done {
+        self.forget_photos()?;
         let all: Vec<_> = self.vault.settings.all(SAVED).map(|(name, _)| format!("{SAVED}{name}")).collect();
         all.iter().map(String::as_str).chain([CLEARED]).try_for_each(|name| self.vault.settings.set(name, None))
     }
@@ -707,6 +756,7 @@ impl Work {
                     text: format!("{} of {}", shown_size(*moved), shown_size(file.size)),
                 }),
                 place: self.place_of(file).map(Into::into),
+                is_in_photos: self.place_of(file).is_some() && self.photo(&file.id).is_some(),
                 size: shown_size(file.size),
                 has_failed: matches!(file.status, TransferStatus::Failed { .. } | TransferStatus::Expired)
                     || file.is_sending && file.status == TransferStatus::Declined,
@@ -756,7 +806,7 @@ impl Work {
     /// Where a file was saved.
     fn place_of(&self, file: &TransferInfo) -> Option<&str> {
         let is_here = !file.is_sending && file.status == TransferStatus::Delivered;
-        self.vault.settings.get(&format!("{SAVED}{}", hex(&file.id))).filter(|_| is_here)
+        self.photo(&file.id).or_else(|| self.vault.settings.get(&format!("{SAVED}{}", hex(&file.id)))).filter(|_| is_here)
     }
 
     /// A folder that couldn't be unpacked here is saved as it came. One may also be called "Old.zip".

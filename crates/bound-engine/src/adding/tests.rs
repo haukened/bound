@@ -300,7 +300,7 @@ fn adds_nothing_if_the_key_was_not_open() {
 const A_RELAY: &str = "BOUND2R:DPG-$EMWEW9E0G7-:5: CNEC.%5$9FQ$DTVDB5ACY0CY0CY0CY0CY0CY0CY060";
 
 fn phone() -> Option<Phone> {
-    Some(Phone { scans: true, is_metered: false })
+    Some(crate::tests::phone(true).0)
 }
 
 fn step_of(shown: Shown) -> AddingStep {
@@ -482,7 +482,7 @@ fn a_scanned_code_for_something_else_ends_it() {
 #[test]
 fn a_phone_without_a_camera_types_and_a_pc_shows() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let pcs = [(None, Entry::ShowCode), (Some(Phone { scans: false, is_metered: false }), Entry::Type)];
+    let pcs = [(None, Entry::ShowCode), (Some(crate::tests::phone(false).0), Entry::Type)];
     for (phone, entry) in pcs {
         let pc = Pc::with("first", phone).ready("first");
         pc.engine.act(Act::AddDevice);

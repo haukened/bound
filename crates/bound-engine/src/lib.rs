@@ -26,6 +26,7 @@ mod net;
 mod notices;
 mod owner;
 mod people;
+mod photos;
 pub mod platform;
 mod recover;
 mod relay;

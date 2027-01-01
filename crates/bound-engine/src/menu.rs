@@ -44,6 +44,7 @@ mod tests {
             sent: 0,
             thumbnail: None,
             place: None,
+            is_in_photos: false,
             is_folder: false,
             has_failed: false,
             asks: files::asks(&info),

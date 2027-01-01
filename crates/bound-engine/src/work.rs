@@ -527,6 +527,7 @@ impl Work {
                 self.stage = Stage::Ready;
                 self.resume_deleting();
                 self.refresh_files();
+                self.settle_photos();
                 self.load_people();
                 // Nothing may come or go while the owner's identity is being deleted.
                 if self.deletion.is_none() {

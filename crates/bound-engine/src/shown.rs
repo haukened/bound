@@ -420,6 +420,8 @@ pub struct ShownFile {
     pub thumbnail: Option<String>,
     /// Where it is on this device, once it was saved.
     pub place: Option<String>,
+    /// Whether that's in the phone's photo library. `place` is the library's name for it then.
+    pub is_in_photos: bool,
     /// Whether it's a folder.
     pub is_folder: bool,
     /// Whether it failed.
@@ -623,7 +625,8 @@ pub struct Choices {
     pub folder: String,
     /// Whether that folder is there.
     pub has_folder: bool,
-    /// Whether the owner has seen it, and kept or changed it. Setup ends with that.
+    /// Whether the owner has seen it, and kept or changed it. Setup ends with that. Always on a phone, where there's
+    /// nothing to choose.
     pub has_chosen_folder: bool,
     /// Whether files from the owner's devices are saved without asking.
     pub saves_automatically: bool,
@@ -818,7 +821,7 @@ pub enum Act {
     /// Take files that are over off Home.
     Clear,
 
-    /// Save files in this folder.
+    /// Save files in this folder. Not on a phone.
     UseFolder {
         /// Where it is.
         folder: String,
