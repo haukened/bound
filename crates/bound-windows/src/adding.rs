@@ -14,7 +14,7 @@ use crate::{
     net::{Event, Service, attached_networks},
     shown::{Adding, AddingStep, Entry, Problem, Purpose, ShownDevice},
     vault::now,
-    work::{Own, Work, shown_device},
+    work::{Own, Work},
 };
 
 /// What's there of other devices that add one, whether or not this one does.
@@ -105,7 +105,7 @@ impl Work {
         });
     }
 
-    fn begin_adding(&mut self, purpose: Purpose, party: Arc<PairingParty>) {
+    pub fn begin_adding(&mut self, purpose: Purpose, party: Arc<PairingParty>) {
         self.stop_adding();
         self.adding = Some(Visit {
             purpose,
@@ -130,7 +130,7 @@ impl Work {
     /// Starts again, showing or taking this kind of code.
     pub fn choose_entry(&mut self, entry: Entry) {
         self.end_attempt();
-        if let Err(error) = self.look_around() {
+        if let Err(error) = self.look_around().and_then(|()| self.renew_party()) {
             let problem = self.problem_with("Not added", &error);
             return self.end_adding(ended(problem));
         }
@@ -153,6 +153,14 @@ impl Work {
                 self.after(LOOK.saturating_sub(looked), show);
             }
         }
+    }
+
+    /// What a person gets from this device is made for one attempt only.
+    fn renew_party(&mut self) -> Done {
+        if let Some(visit) = self.adding.as_mut().filter(|visit| visit.purpose == Purpose::Person && visit.attempt > 1) {
+            visit.party = self.vault.person_party()?;
+        }
+        Ok(())
     }
 
     fn look_around(&mut self) -> Done {
@@ -178,7 +186,7 @@ impl Work {
         };
         if let (Some(name), Some(port)) = (pairing.service_name(), self.around.port) {
             let name = mark + &name;
-            self.net.advertise(Service::Pairing, &name, port)?;
+            self.net.advertise(Service::Pairing, &name, port, &vec![])?;
             visit.service = Some(name);
         }
         visit.pairing = Some(pairing);
@@ -297,7 +305,7 @@ impl Work {
 
     pub fn adding_network(&mut self, event: Event<Own>) {
         match event {
-            Event::Found(_, name, places) => {
+            Event::Found(_, name, places, _) => {
                 self.around.names.insert(name, places);
                 self.connect_to_other();
             }
@@ -427,8 +435,15 @@ impl Work {
                     visit.name = Some(name.clone());
                     visit.step = AddingStep::Asking { title: format!("Join {name}?"), detail: None, yes: "Join".into() };
                 }
-                // Only a code for adding a person leads to this.
-                PairingStep::AskToAddPerson { .. } => {}
+                PairingStep::AskToAddPerson { name, is_known } => {
+                    visit.name = Some(name.clone());
+                    visit.step = if is_known {
+                        let detail = format!("{name} is already added. Do this if sending doesn't work.");
+                        AddingStep::Asking { title: format!("Add {name} again?"), detail: Some(detail), yes: "Add".into() }
+                    } else {
+                        AddingStep::Asking { title: format!("Add {name}?"), detail: Some("You can send each other files.".into()), yes: "Add".into() }
+                    };
+                }
                 PairingStep::WaitFor { name } => {
                     visit.name = Some(name.clone());
                     visit.step = AddingStep::WaitingFor { name };
@@ -448,10 +463,14 @@ impl Work {
                 }
                 PairingStep::Save { secrets } => {
                     (visit.step, visit.is_saving) = (AddingStep::Working, true);
-                    if let (Purpose::OwnDevice, Some(identity)) = (visit.purpose, &self.identity) {
+                    let purpose = visit.purpose;
+                    if let (Purpose::OwnDevice, Some(identity)) = (purpose, &self.identity) {
                         let near = self.near.devices();
                         let others = identity.devices().into_iter().filter(|device| !device.is_this_device);
-                        visit.others = others.map(|device| shown_device(device, &near)).collect();
+                        let others = others.map(|device| self.shown_device(device, &near)).collect();
+                        if let Some(visit) = &mut self.adding {
+                            visit.others = others;
+                        }
                     }
                     match self.vault.finish_pairing(pairing, &secrets) {
                         Ok(more) => more.into_iter().rev().for_each(|step| steps.push_front(step)),
@@ -474,6 +493,9 @@ impl Work {
         let Some(visit) = &mut self.adding else { return };
         let (connections, others) = (std::mem::take(&mut visit.connections), std::mem::take(&mut visit.others));
         let name = visit.name.clone().unwrap_or_default();
+        if let Some(added) = visit.pairing.as_ref().and_then(|pairing| pairing.added_person()) {
+            self.people.just_added = Some(added);
+        }
         if others.is_empty() {
             self.end_attempt();
             self.adding = None;
@@ -503,17 +525,18 @@ impl Work {
             PairingEnding::WrongCodeOthersNear => warning("Wrong code", "Another device nearby answered. Type the code again."),
             PairingEnding::Declined => ended(Problem::new("Not added, declined")),
             PairingEnding::Expired => ended(Problem::new("Not added, code expired")),
+            PairingEnding::Unfinished if visit.purpose == Purpose::Person => {
+                ended(Problem::with("Not finished", format!("Add {} again.", visit.name.as_deref().unwrap_or("them"))))
+            }
             PairingEnding::Unfinished => {
                 let detail = format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"));
                 AddingStep::Ended { problem: Problem::with("Not finished", detail), can_start_again: false }
             }
             PairingEnding::AnotherAnswered => ended(Problem::with("Not added, another device answered", "Show a new code, or a QR code on this PC.")),
-            // The last three are only for people.
-            PairingEnding::Cancelled
-            | PairingEnding::Failed
-            | PairingEnding::Yourself
-            | PairingEnding::TooManyPeople
-            | PairingEnding::TwoHistories => ended(Problem::new("Not added")),
+            PairingEnding::Yourself => ended(Problem::new("Not added, that's you")),
+            PairingEnding::TooManyPeople => ended(Problem::with("Not added, 500 people at most", "Remove somebody first.")),
+            PairingEnding::TwoHistories => ended(Problem::with("Not added, their devices changed twice", "They have to settle it in Bound.")),
+            PairingEnding::Cancelled | PairingEnding::Failed => ended(Problem::new("Not added")),
         };
         self.end_adding(step);
         self.is_outdated = true;

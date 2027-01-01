@@ -18,6 +18,13 @@ impl Log {
         Self(file)
     }
 
+    /// Times in it still say something about an owner who's gone.
+    pub fn forget(&self) {
+        for file in [self.0.clone(), self.0.with_extension("old")] {
+            let _ = fs::remove_file(file);
+        }
+    }
+
     pub fn note(&self, what: &str, error: &dyn Display) {
         if fs::metadata(&self.0).is_ok_and(|file| file.len() > LONGEST) {
             let _ = fs::rename(&self.0, self.0.with_extension("old"));

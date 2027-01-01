@@ -17,6 +17,7 @@ use crate::{
     log::Log,
     near::Near,
     net::{Event, Net},
+    people::OwnersPeople,
     shown::*,
     vault::Vault,
 };
@@ -53,6 +54,9 @@ pub struct Work {
     pub files: Files,
     pub around: Around,
     pub adding: Option<Visit>,
+    pub people: OwnersPeople,
+    /// Only while the owner's identity is being deleted.
+    pub deletion: Option<Deletion>,
     pub problem: Option<Problem>,
     /// The recovery words, while they're on screen.
     pub words: Option<Vec<String>>,
@@ -77,6 +81,8 @@ impl Work {
         let vault = Vault::new(&folder)?;
         Ok(Self {
             files: Files::new(received, &vault.settings),
+            people: OwnersPeople::new(&vault.settings),
+            deletion: None,
             vault,
             net: Net::new(),
             log: Log::new(folder.join("log")),
@@ -289,6 +295,24 @@ impl Work {
                 self.is_outdated = true;
                 self.stop_near();
             }
+
+            Act::Preview { file, on } => self.files.show_preview(file, on),
+            Act::AddPerson => self.add_person(),
+            Act::SetOwnName { name } => self.set_own_name(name),
+            Act::StopAskingOwnName => self.people.asks_own_name = false,
+            Act::RenamePerson { person, name } => self.rename_person(person, name),
+            Act::UseNewName { person } => self.use_new_name(person),
+            Act::RemovePerson { person } => self.remove_person(person),
+            Act::ApprovePeople => self.approve_people(),
+            Act::KeepPeople => self.keep_people(),
+            Act::SawPerson { person } => self.note(|work| work.saw_person(&person)),
+            Act::FinishAddingPerson => self.people.just_added = None,
+            Act::ShowToPeople { on } => self.attempt("Not changed", |work| work.show_to_people(on)),
+
+            Act::Settle { keep_this, words } => self.settle(keep_this, &words),
+            Act::DeleteIdentity => self.delete_identity(),
+            Act::DeleteOnlyHere => self.delete_only_here(),
+            Act::StopDeleting => self.attempt("Not changed", Self::stop_deleting),
         }
     }
 
@@ -301,6 +325,7 @@ impl Work {
                 self.stop_near();
                 (self.stage, self.identity) = (Stage::New, None);
                 self.files.forget();
+                self.note(Self::forget_people);
             }
             Ok(Some(identity)) => {
                 if let Ok(is_saved) = self.vault.is_recovery_key_saved() {
@@ -312,11 +337,17 @@ impl Work {
                     self.stop_near();
                     self.stop_adding();
                     self.stage = Stage::Removed;
+                    self.note(Self::forget_people);
                     return;
                 }
                 self.stage = Stage::Ready;
+                self.resume_deleting();
                 self.refresh_files();
-                self.note(Self::use_near);
+                self.load_people();
+                // Nothing may come or go while the owner's identity is being deleted.
+                if self.deletion.is_none() {
+                    self.note(Self::use_near);
+                }
             }
             Err(error) => {
                 self.log.note("Not opened", &error);
@@ -349,38 +380,46 @@ impl Work {
             to_send: self.shown_to_send(),
             home: self.identity.as_ref().filter(|_| self.stage == Stage::Ready).map(|identity| self.shown_home(identity)),
             choices: self.choices(),
+            deletion: self.deletion.clone(),
         }
     }
 
     fn shown_home(&self, identity: &Identity) -> Home {
         let near = self.near.devices();
-        let mut devices: Vec<_> = identity.devices().into_iter().map(|device| shown_device(device, &near)).collect();
+        let mut devices: Vec<_> = identity.devices().into_iter().map(|device| self.shown_device(device, &near)).collect();
         devices.sort_by_key(|device| !device.is_this_device);
         Home {
             recovery_key_saved: self.is_recovery_key_saved,
             can_change_devices: identity.can_change_devices(),
-            can_send: !receivers(identity).is_empty(),
+            can_send: self.can_send(identity),
             is_in_conflict: identity.conflict().is_some(),
+            conflict: identity.conflict().map(crate::conflict::shown),
+            people: self.shown_people(identity),
             key_place: self.vault.key_place().into(),
             devices,
             files: self.shown_files(identity),
         }
     }
-}
 
-pub fn shown_device(device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
-    ShownDevice {
-        name: shown_name(&device),
-        is_this_device: device.is_this_device,
-        is_nearby: near.contains(&device.id),
-        added: device.added,
-        last_contact: device.last_contact,
-        in_hardware: device.in_hardware,
-        is_outdated: device.may_miss_a_removal,
-        sends: device.rules.sends,
-        receives: device.rules.receives,
-        uses_relay: device.rules.uses_relay,
-        id: device.id,
+    /// Whether there's anybody or anything to send to.
+    pub fn can_send(&self, identity: &Identity) -> bool {
+        !receivers(identity).is_empty() || self.receiving_people().iter().any(|person| person.status == PersonStatus::Ready)
+    }
+
+    pub fn shown_device(&self, device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
+        ShownDevice {
+            name: shown_name(&device),
+            is_this_device: device.is_this_device,
+            is_nearby: near.contains(&device.id),
+            added: device.added,
+            last_contact: device.last_contact,
+            in_hardware: device.in_hardware,
+            is_outdated: device.may_miss_a_removal || self.people.is_outdated_on(&device.id),
+            sends: device.rules.sends,
+            receives: device.rules.receives,
+            uses_relay: device.rules.uses_relay,
+            id: device.id,
+        }
     }
 }
 

@@ -5,12 +5,16 @@
 //! nothing else of Bound, and holds no rules. All of them are on one thread here.
 mod adding;
 mod code;
+mod conflict;
+mod deletion;
 mod failure;
 mod files;
+mod hellos;
 mod log;
 mod near;
 mod net;
 mod owner;
+mod people;
 mod secrets;
 mod settings;
 mod shown;
