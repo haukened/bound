@@ -5,9 +5,9 @@ private let log = Log("bluetooth")
 
 /// Finds the other device over Bluetooth and opens connections to it, only while adding a device.
 ///
-/// The showing device advertises one service, new for each session. The service says which channel to
-/// open. A PC has no channels, so there's also a characteristic that carries a stream in pieces. Both
-/// carry the same bytes as Wi-Fi does, so they need no protection of their own.
+/// The showing device advertises one service, new for each session. It has a characteristic that carries
+/// a stream in pieces, since Windows gives apps no channels. Those are the same bytes as over Wi-Fi, so
+/// they need no protection of their own.
 /// Hasn't been tried between real devices yet: see P11 in docs/plan.md.
 @MainActor
 final class BluetoothLink: NSObject {
@@ -19,8 +19,8 @@ final class BluetoothLink: NSObject {
 
     /// The most devices to try. Anyone can advertise the same service.
     private static let most = 8
-    private static let channelNumber = CBUUID(string: CBUUIDL2CAPPSMCharacteristicString)
     private static let stream = CBUUID(string: "2409E85A-084D-4815-9A70-6DD181391724")
+    private static let streamProperties: CBCharacteristicProperties = [.write, .writeWithoutResponse, .notify]
 
     /// Whether Bluetooth is off, refused or missing. It isn't while the owner is still being asked.
     private(set) var isOff = false
@@ -39,17 +39,19 @@ final class BluetoothLink: NSObject {
     private var streamHere: CBMutableCharacteristic?
     private lazy var door = PieceDoor(
         size: { [weak self] in self?.listener($0)?.maximumUpdateValueLength ?? 0 },
-        put: { [weak self] value, device in
+        put: { [weak self] piece, device in
             guard let self, let shower = self.shower, let stream = self.streamHere, let listener = self.listener(device) else { return false }
-            return shower.updateValue(value, for: stream, onSubscribedCentrals: [listener])
+            return shower.updateValue(piece.value, for: stream, onSubscribedCentrals: [listener])
         },
         start: { [weak self] in
             guard let self, !self.stopped else { return false }
             return self.streams.start($0)
         }
     )
-    /// The streams to devices nearby that have no channel.
+    /// The streams to devices nearby.
     private var pipes: [UUID: PiecePipe] = [:]
+    /// The devices that were sent something since the system last said it has room for more.
+    private var written: Set<UUID> = []
     /// The last stream's number. The first is any, so that it says nothing.
     private var lastStream = UInt8.random(in: 0...255)
     private var stopped = false
@@ -144,10 +146,19 @@ final class BluetoothLink: NSObject {
     private func begin(_ number: UInt64, with device: CBPeripheral, on characteristic: CBCharacteristic) {
         lastStream &+= 1
         let id = device.identifier
+        written.remove(id)
         // The size is that of one packet. The system would send anything longer in parts.
-        let radio = PiecePipe.Radio(size: { device.maximumWriteValueLength(for: .withoutResponse) }, put: {
-            guard device.state == .connected else { return false }
-            device.writeValue($0, for: characteristic, type: .withResponse)
+        let radio = PiecePipe.Radio(size: { device.maximumWriteValueLength(for: .withoutResponse) }, put: { [weak self] piece in
+            guard let self, device.state == .connected else { return false }
+            // The answer says whether there's room for the stream.
+            if piece.kind == .begin {
+                device.writeValue(piece.value, for: characteristic, type: .withResponse)
+                return true
+            }
+            // Until something was written, the system may not say that it has room.
+            guard device.canSendWriteWithoutResponse || !self.written.contains(id) else { return false }
+            self.written.insert(id)
+            device.writeValue(piece.value, for: characteristic, type: .withoutResponse)
             return true
         }, closed: { [weak self] pipe in
             if self?.pipes[id] === pipe { self?.pipes[id] = nil }
@@ -216,18 +227,10 @@ extension BluetoothLink: @preconcurrency CBPeripheralManagerDelegate {
         guard manager.state == .poweredOn, !stopped else { return }
         // Turning Bluetooth off forgets everything, so this starts from nothing each time. The
         // system's own pairing and encryption aren't used: they'd ask the owner, and prove less.
-        manager.publishL2CAPChannel(withEncryption: false)
-    }
-
-    func peripheralManager(_ manager: CBPeripheralManager, didPublishL2CAPChannel channel: CBL2CAPPSM, error: (any Error)?) {
-        guard !stopped, !failed(error) else { return }
-        let number = CBMutableCharacteristic(
-            type: Self.channelNumber, properties: .read, value: ChannelNumber(channel).bytes, permissions: .readable
-        )
-        let stream = CBMutableCharacteristic(type: Self.stream, properties: [.write, .indicate], value: nil, permissions: .writeable)
+        let stream = CBMutableCharacteristic(type: Self.stream, properties: Self.streamProperties, value: nil, permissions: .writeable)
         streamHere = stream
         let service = CBMutableService(type: service, primary: true)
-        service.characteristics = [number, stream]
+        service.characteristics = [stream]
         manager.removeAllServices()
         manager.add(service)
     }
@@ -242,13 +245,8 @@ extension BluetoothLink: @preconcurrency CBPeripheralManagerDelegate {
         if !failed(error) { log.debug("Advertising") }
     }
 
-    func peripheralManager(_ manager: CBPeripheralManager, didOpen channel: CBL2CAPChannel?, error: (any Error)?) {
-        guard !stopped, let channel, error == nil else { return }
-        streams.start(channel.inputStream, channel.outputStream, owner: channel)
-    }
-
     func peripheralManager(_ manager: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
-        // Every piece waits for an answer, so this decides how fast it is.
+        // Only this side can ask for it. It decides how fast the stream is.
         manager.setDesiredConnectionLatency(.low, for: central)
     }
 
@@ -258,14 +256,14 @@ extension BluetoothLink: @preconcurrency CBPeripheralManagerDelegate {
 
     func peripheralManager(_ manager: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         guard let first = requests.first else { return }
-        // Several at once are the parts of a value that's too long. There's one answer to all of them.
-        let isTaken = requests.allSatisfy { request in
+        // Several at once are pieces in order, or the parts of a value that's too long. There's one answer to all.
+        let taken = requests.map { request in
             let device = request.central.identifier
             return request.characteristic.uuid == Self.stream && listener(device) != nil
                 && door.wrote(request.value ?? Data(), offset: request.offset, by: device)
         }
         // Some other errors make a system ask for its own pairing.
-        manager.respond(to: first, withResult: isTaken ? .success : .requestNotSupported)
+        manager.respond(to: first, withResult: taken.allSatisfy { $0 } ? .success : .requestNotSupported)
     }
 
     func peripheralManagerIsReady(toUpdateSubscribers manager: CBPeripheralManager) { door.ready() }
@@ -315,15 +313,15 @@ extension BluetoothLink: @preconcurrency CBPeripheralDelegate {
     func peripheral(_ device: CBPeripheral, didDiscoverServices error: (any Error)?) {
         guard let number = openingNumber(device) else { return }
         guard let found = device.services?.first(where: { $0.uuid == service }) else { return lost(number) }
-        device.discoverCharacteristics([Self.channelNumber, Self.stream], for: found)
+        device.discoverCharacteristics([Self.stream], for: found)
     }
 
     func peripheral(_ device: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: (any Error)?) {
         guard let number = openingNumber(device) else { return }
-        let all = service.characteristics ?? []
-        // A channel is faster, but a PC has none.
-        if let found = all.first(where: { $0.uuid == Self.channelNumber }) { return device.readValue(for: found) }
-        guard let found = all.first(where: { $0.uuid == Self.stream }), found.properties.isSuperset(of: [.write, .indicate]) else { return lost(number) }
+        // Earlier test versions of Bound have another one.
+        guard let found = service.characteristics?.first(where: { $0.uuid == Self.stream }),
+              found.properties.isSuperset(of: Self.streamProperties)
+        else { return lost(number) }
         if found.isNotifying { begin(number, with: device, on: found) } else { device.setNotifyValue(true, for: found) }
     }
 
@@ -338,27 +336,19 @@ extension BluetoothLink: @preconcurrency CBPeripheralDelegate {
 
     func peripheral(_ device: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: (any Error)?) {
         guard let pipe = pipes[device.identifier] else { return }
-        if error == nil { pipe.ready() } else { pipe.cut() }
+        if error == nil { pipe.begun() } else { pipe.cut() }
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse device: CBPeripheral) {
+        written.remove(device.identifier)
+        pipes[device.identifier]?.ready()
     }
 
     func peripheral(_ device: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: (any Error)?) {
-        if characteristic.uuid == Self.stream {
-            guard let pipe = pipes[device.identifier] else { return }
-            guard error == nil, let (piece, stream) = characteristic.value.flatMap({ Piece.read($0) }) else { return pipe.cut() }
-            // The one before it may still have something to say.
-            if stream == pipe.stream { pipe.arrived(piece) }
-            return
-        }
-        guard let number = openingNumber(device) else { return }
-        guard error == nil, let channel = characteristic.value.flatMap({ ChannelNumber($0) }) else { return lost(number) }
-        device.openL2CAPChannel(channel.value)
-    }
-
-    func peripheral(_ device: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: (any Error)?) {
-        guard let number = openingNumber(device) else { return }
-        guard let channel, error == nil else { return lost(number) }
-        guard streams.start(channel.inputStream, channel.outputStream, owner: channel, as: number) else { return lost(number) }
-        opening.remove(number)
+        guard characteristic.uuid == Self.stream, let pipe = pipes[device.identifier] else { return }
+        guard error == nil, let piece = characteristic.value.flatMap({ Piece($0) }) else { return pipe.fail() }
+        // The stream before may still have something to say.
+        if piece.stream == pipe.stream { pipe.arrived(piece) }
     }
 }
 

@@ -60,7 +60,7 @@ Throwaway code in `prototypes/`. Each ends with a short written result.
 | P8 | Can a Rust HPKE library use a Secure Enclave key? | Matches CryptoKit test vectors | Do wrapping in Swift |
 | P9 | Can iPhone and Android exchange a file with no shared network? | 100 MB over Wi-Fi Aware or an Android-hosted network | Doesn't block v0.1; record results for a later release |
 | P10 | Do local network records expose the device's hostname, and can we require proof of the discovery key before TLS? | A stranger's capture shows no name or lasting identifier | Use a different discovery or handshake design; otherwise document the exposure |
-| P11 | Can iPhone and Mac exchange the enrollment messages over Bluetooth after a QR scan, with no network, whichever one shows the code? | 20 of 20 in under 15 seconds | Try the opposite Bluetooth roles, then reconsider Bluetooth for v0.1 |
+| P11 | Can iPhone and Mac exchange the enrollment messages over Bluetooth after a QR scan, with no network, whichever one shows the code? With a PC as well, once there's an app for it. The stream is [in pieces](protocol.md#a-stream-in-pieces) | 20 of 20 in under 15 seconds | Try the opposite Bluetooth roles, then reconsider Bluetooth for v0.1 |
 
 **Test equipment:** an iPhone on iOS 26 and a **physical** Mac on macOS 26. A virtual machine is fine for building, but not for Secure Enclave, sleep, Bluetooth or local network results. P1 to P3 also need a public HTTPS server.
 
