@@ -42,7 +42,7 @@ const ONLY_OWN_DEVICES: &str = "Folders only go to your own devices. Compress it
 
 pub struct Files {
     /// Newest first.
-    all: Vec<TransferInfo>,
+    pub all: Vec<TransferInfo>,
     /// When that was read, in seconds since 1970.
     listed: u64,
     /// How many bytes of a file have gone or arrived since Bound started.
@@ -191,7 +191,7 @@ fn is_over(file: &TransferInfo) -> bool {
 }
 
 /// The relay has all of it, so this device can go offline.
-fn is_sent(file: &TransferInfo) -> bool {
+pub fn is_sent(file: &TransferInfo) -> bool {
     file.is_sending && file.status == TransferStatus::Waiting && file.relay_copy == RelayCopy::Everything
 }
 
@@ -230,6 +230,7 @@ impl Work {
             saves_automatically: self.saves_automatically(),
             hours: self.vault.settings.get(HOURS).and_then(|hours| hours.parse().ok()).unwrap_or(7 * 24),
             shown_to_people: self.is_shown_to_people(),
+            notifies: self.notifies(),
         }
     }
 
@@ -621,13 +622,7 @@ impl Work {
                 None => reach(file, &devices, &near, &self.relay),
             };
             let elsewhere = file.elsewhere.as_ref().map(|elsewhere| name_of(identity, &elsewhere.device));
-            let other = if let Some(person) = &file.person {
-                self.person_name(person)
-            } else if file.is_for_any && file.is_sending {
-                elsewhere.clone().filter(|_| is_over(file)).unwrap_or_else(|| ANY_NAME.into())
-            } else {
-                name_of(identity, &file.device)
-            };
+            let other = self.other_name(file, identity);
             let moved = self
                 .files
                 .moved
@@ -670,6 +665,23 @@ impl Work {
             }
         };
         self.files.all.iter().map(show).collect()
+    }
+
+    /// What the owner calls whoever is on the other side.
+    fn other_name(&self, file: &TransferInfo, identity: &Identity) -> String {
+        if let Some(person) = &file.person {
+            return self.person_name(person);
+        }
+        if !file.is_for_any || !file.is_sending {
+            return name_of(identity, &file.device);
+        }
+        let elsewhere = file.elsewhere.as_ref().filter(|_| is_over(file));
+        elsewhere.map_or(ANY_NAME.into(), |elsewhere| name_of(identity, &elsewhere.device))
+    }
+
+    pub fn name_in_notice(&self, file: &TransferInfo, identity: &Identity) -> String {
+        let name = self.other_name(file, identity);
+        if name == ANY_NAME { "any of your devices".into() } else { name }
     }
 
     /// The owner wants it, but there's no folder to save it in.
@@ -884,7 +896,7 @@ fn has_preview(file: &TransferInfo) -> bool {
 }
 
 /// It waits for the owner's answer, and can still be had.
-fn asks(file: &TransferInfo) -> bool {
+pub fn asks(file: &TransferInfo) -> bool {
     let is_saving = file.elsewhere.as_ref().is_some_and(|elsewhere| elsewhere.state == ElsewhereState::Saving);
     !file.is_sending && file.status == TransferStatus::Waiting && file.relay_copy != RelayCopy::Over && !file.is_taken && !is_saving
 }
@@ -938,6 +950,13 @@ fn kind(file: &TransferInfo) -> String {
         Some("video") => "Video".into(),
         _ => ending.unwrap_or_else(|| "File".into()),
     }
+}
+
+/// Such as "Lease.pdf, PDF, 3.2 MB" or "Beach.jpg, photo, 3.2 MB".
+pub fn details(file: &TransferInfo) -> String {
+    let kind = kind(file);
+    let is_short = kind == kind.to_uppercase();
+    format!("{}, {}, {}", file.name, if is_short { kind } else { kind.to_lowercase() }, shown_size(file.size))
 }
 
 /// As Windows counts, with 1,024 bytes to a KB.
@@ -1068,7 +1087,7 @@ impl UnpackingProgress for Marking {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::people::tests::person;
 
@@ -1091,7 +1110,7 @@ mod tests {
         }
     }
 
-    fn file(is_sending: bool, device: u8, person: Option<u8>, status: TransferStatus) -> TransferInfo {
+    pub fn file(is_sending: bool, device: u8, person: Option<u8>, status: TransferStatus) -> TransferInfo {
         TransferInfo {
             id: vec![1; 16],
             is_sending,

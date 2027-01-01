@@ -602,6 +602,48 @@ pub struct Choices {
     pub hours: u32,
     /// Whether people nearby can see this PC.
     pub shown_to_people: bool,
+    /// Whether Windows tells the owner about files.
+    pub notifies: bool,
+}
+
+/// Something that Windows tells the owner while they don't look at Bound.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Notice {
+    /// The file that it's about, as in `ShownFile::id`.
+    pub file: Vec<u8>,
+    /// Whether that goes from this device.
+    pub is_sending: bool,
+    /// What can be done about it.
+    pub kind: NoticeKind,
+    /// What happened.
+    pub title: String,
+    /// Which file it is.
+    pub text: String,
+    /// Whether it's worth a sound.
+    pub has_sound: bool,
+}
+
+/// What can be done about a notice. A click on it always opens Bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NoticeKind {
+    /// Save or decline the file.
+    Asks,
+    /// Show where it was saved.
+    Saved,
+    /// Nothing. It was sent from here.
+    Sent,
+}
+
+/// How much the owner sees of Bound's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum Sight {
+    /// There's none, or it's minimized.
+    #[default]
+    Closed,
+    /// It's behind the window that they use.
+    Open,
+    /// They use it.
+    InFront,
 }
 
 /// What the owner wants.
@@ -731,6 +773,17 @@ pub enum Act {
     ExpireAfter {
         /// How many.
         hours: u32,
+    },
+
+    /// Have Windows tell the owner about files, or not.
+    Notify {
+        /// Yes or no.
+        on: bool,
+    },
+    /// The owner sees more or less of the window now.
+    See {
+        /// How much.
+        sight: Sight,
     },
 
     /// Add a relay.

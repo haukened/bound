@@ -57,7 +57,10 @@ public sealed partial class MainWindow : Window
 
     private readonly TaskCompletionSource<Engine> started = new();
     private readonly List<Place> path = [];
+    /// <summary>Done once the engine has read what it had saved.</summary>
+    private readonly TaskCompletionSource isLoaded = new();
     private Shown? shown;
+    private Sight sight = Sight.Closed;
     private bool hasFailed, isAsking;
     private View? view;
     /// <summary>Tells the screen from others. It changes only if this does.</summary>
@@ -97,6 +100,13 @@ public sealed partial class MainWindow : Window
         Part.Windows.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => Show(again: true));
         Explorer.TakeDrops(root, Take);
         Closed += (_, _) => Stop();
+        Activated += (_, now) =>
+        {
+            See(now.WindowActivationState != WindowActivationState.Deactivated);
+            // The owner may come back from Windows' settings.
+            if (sight == Sight.InFront) Show();
+        };
+        AppWindow.Changed += (_, _) => See(sight == Sight.InFront);
         Show();
         _ = Start();
     }
@@ -146,6 +156,7 @@ public sealed partial class MainWindow : Window
         try
         {
             started.SetResult(await Task.Run(() => Engine.Start(folder, received, bell)));
+            Do(new Act.See(sight));
             Look();
         }
         catch (EngineException)
@@ -159,6 +170,15 @@ public sealed partial class MainWindow : Window
     private sealed class Bell(DispatcherQueue queue, Action act) : Screen
     {
         public void Changed() => queue.TryEnqueue(() => act());
+        public void Tell(Notice notice) => Try(() => Notices.Show(notice));
+        public void TakeBack(byte[] file) => Try(() => Notices.Remove(Notices.IdOf(file, false)));
+
+        /// <summary>Without its notifications, Windows may still do everything else. The engine has to go on.</summary>
+        private static void Try(Action tell)
+        {
+            try { tell(); }
+            catch (Exception error) { App.Note(error); }
+        }
     }
 
     private void Stop()
@@ -175,6 +195,13 @@ public sealed partial class MainWindow : Window
         if (pretends is not null) shown = pretends(shown);
 #endif
         if (before?.Stage != shown.Stage) path.Clear();
+        if (shown.Stage != Stage.Loading) isLoaded.TrySetResult();
+        // The owner deleted their identity, so Bound is as if new.
+        if ((before?.Stage, shown.Stage) is (Stage.Ready, Stage.New))
+        {
+            Notices.RemoveAll();
+            _ = StartWithWindows.Turn(false);
+        }
         Show();
         SayNews(before);
         if (shown.AsksOwner is { } asks && asks.Number != confirmed) _ = Confirm(asks);
@@ -207,6 +234,40 @@ public sealed partial class MainWindow : Window
     internal void TryAgain()
     {
         if (hasFailed) _ = Start(); else Do(new Act.OpenAgain());
+    }
+
+    /// <summary>Notices depend on whether the owner sees the window.</summary>
+    [DynamicWindowsRuntimeCast(typeof(OverlappedPresenter))]
+    private void See(bool isInFront)
+    {
+        var isClosed = !AppWindow.IsVisible || AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        var now = isClosed ? Sight.Closed : isInFront ? Sight.InFront : Sight.Open;
+        if (now == sight) return;
+        sight = now;
+        Do(new Act.See(now));
+    }
+
+    /// <summary>Does what the owner chose in a notification. Returns whether they want to see the window.</summary>
+    public async Task<bool> Answer(string id, string choice)
+    {
+        await isLoaded.Task;
+        if (shown?.Home?.Files.FirstOrDefault(file => Notices.IdOf(file.Id, file.IsSending) == id) is not { } file) return true;
+        switch (choice)
+        {
+            case Notices.Save when file.Asks:
+                Do(new Act.Save(file.Id));
+                return false;
+            case Notices.Decline when file.Asks:
+                Do(new Act.Decline(file.Id));
+                return false;
+            case Notices.ShowInFolder when file.Place is { } place:
+                Folder.Show(place);
+                return false;
+        }
+        path.Clear();
+        if (file.IsSending) path.Add(new Place.File(IdOf(file), true));
+        Show();
+        return true;
     }
 
     /// <summary>The PC was asleep, and may be on another network now.</summary>

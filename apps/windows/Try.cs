@@ -26,13 +26,15 @@ internal static class Try
         await Part("picture", async () => $"{((Act.Pick)await Explorer.Pick([picture])).Files[0].Thumbnail?.Length} bytes");
         await Part("notice", async () =>
         {
-            Notices.Listen((id, choice) => Say($"chosen: {id} '{choice}'"));
-            Notices.Show("first", "From My iPhone", "Photo.heic", "Save", "Decline");
-            Notices.Show("second", "Sent to My iPhone", "Notes.txt");
+            var file = new Notice([1], false, NoticeKind.Saved, "Received from My iPhone", "Photo.heic", false);
+            Notices.Show(file);
+            Notices.Show(file with { File = [2] });
             await Task.Delay(1000);
-            Notices.Remove("second");
+            Notices.Remove(Notices.IdOf([2], false));
             await Task.Delay(1000);
-            return $"{AppNotificationManager.IsSupported()}, {AppNotificationManager.Default.Setting}, {(await AppNotificationManager.Default.GetAllAsync()).Count} there";
+            var there = (await AppNotificationManager.Default.GetAllAsync()).Count;
+            Notices.RemoveAll();
+            return $"{AppNotificationManager.IsSupported()}, {AppNotificationManager.Default.Setting}, {there} there";
         });
         if (await Pictures.Make(picture) is { } jpeg) File.WriteAllBytes(photo, jpeg);
         foreach (var (name, pretends) in Screens())

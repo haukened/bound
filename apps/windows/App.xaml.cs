@@ -46,6 +46,8 @@ public partial class App : Application
             Soon(() => { Quit(); isDone.Set(); });
             isDone.Wait(3000);
         });
+        // The window needn't wait for that.
+        Task.Run(() => Notices.Listen((id, choice) => Soon(() => Answer(id, choice))));
         if (!Program.IsQuiet) Open(Program.Files);
 #if TESTING
         _ = Try.All(window, Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
@@ -64,6 +66,11 @@ public partial class App : Application
         window.Activate();
         SetForegroundWindow(handle);
         if (files.Length > 0) window.Take(files);
+    }
+
+    private async void Answer(string id, string choice)
+    {
+        if (await window!.Answer(id, choice)) Open([]);
     }
 
     private void Quit()

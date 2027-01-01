@@ -9,7 +9,7 @@ namespace Bound;
 internal sealed class SettingsView : View
 {
     private readonly FolderRow folder;
-    private readonly SwitchRow saves;
+    private readonly SwitchRow saves, notifies;
     private readonly ExpiryRow expiry;
     private readonly Row key, ownName = new("Your name"), changeOwnName;
     private readonly SwitchRow shownToPeople;
@@ -22,6 +22,11 @@ internal sealed class SettingsView : View
         folder = new(window, "Inbox folder");
         saves = SavesAutomatically(window);
         expiry = new("Files expire after", hours => window.Do(new Act.ExpireAfter(hours)));
+        notifies = new("Notifications", on =>
+        {
+            window.Do(new Act.Notify(on));
+            if (on && Notices.AreTurnedOff) _ = Launcher.LaunchUriAsync(new("ms-settings:notifications"));
+        });
         key = DevicesView.KeyRow(window, () => isKeySaved);
         relay = new(window);
         var version = new Row("Version");
@@ -30,7 +35,7 @@ internal sealed class SettingsView : View
         shownToPeople = new("Show me to people nearby", on => window.Do(new Act.ShowToPeople(on)));
         Add(
             Part.Card(ownName.Root, changeOwnName.Root),
-            Part.Card(folder.Root, saves.Root, new StartRow().Root, expiry.Root),
+            Part.Card(folder.Root, saves.Root, new StartRow().Root, expiry.Root, notifies.Root),
             Part.Stack(8, Part.Card(shownToPeople.Root), isHidden),
             Part.Card(key.Root),
             relay.Root,
@@ -58,6 +63,8 @@ internal sealed class SettingsView : View
         folder.Show(shown.Choices);
         saves.Show(shown.Choices.SavesAutomatically, "Only from your own devices");
         expiry.Show(shown.Choices.Hours);
+        var areOff = Notices.AreTurnedOff;
+        notifies.Show(shown.Choices.Notifies && !areOff, areOff ? "Turned off in Windows settings" : null);
         var people = shown.Home?.People;
         (ownName.Root.IsShown, changeOwnName.Root.IsShown) = (people?.CanChange == false, people?.CanChange != false);
         ownName.Show(value: people?.OwnName);

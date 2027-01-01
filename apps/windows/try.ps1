@@ -291,32 +291,36 @@ function Quit {
     [Look]::Click((Open-Menu), 1)
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
 }
-# Opens Windows' list of notifications and presses Save there. The buttons are only there once it's opened up.
-function Press-Notice {
-    foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
-    Start-Sleep 3; Screen '9-notice'
-    $all = [System.Windows.Automation.Condition]::TrueCondition
-    # It's in front, but it isn't among the windows that programs find.
-    $list = $automation::FromHandle([Look]::GetForegroundWindow())
-    Write-Host "In front: $($list.Current.Name)"
-    $null = Find $list 'Photo.heic' 'Text' 5
-    $more = $list.FindAll($scope::Descendants, $all) | Where-Object { $_.Current.Name -match 'Expand this notification' } | Select-Object -First 1
+# Opens Windows' list of notifications and presses Save in the one about a file. The buttons are only there once it's
+# opened up. Returns whether Bound heard of it.
+function Press-Notice($name) {
+    for ($tries = 0; $tries -lt 3; $tries++) {
+        foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
+        Start-Sleep 3
+        # It's in front, but it isn't among the windows that programs find.
+        $list = $automation::FromHandle([Look]::GetForegroundWindow())
+        if ($list.Current.Name -match 'otification') { break }
+    }
+    Screen '9-notice'; Write-Host "In front: $($list.Current.Name)"
+    $null = Find $list 'From Second PC' 'Text' 5; $null = Find $list "$name, TXT, 7 bytes" 'Text' 5
+    $more = $list.FindAll($scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -match 'Expand this notification' } | Select-Object -First 1
     if (-not $more) { throw "The notification can't be opened up." }
     $more.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1
-    Screen '9-notice-open'
+    Screen '9-notice-open'; $null = Find $list 'Decline' 'Button' 5
     (Find $list 'Save' 'Button' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    $others = @(); $heard = $false
-    for ($tries = 0; -not $heard -and $tries -lt 100; $tries++) {
+    $others = @(); $saved = Join-Path $env:BOUND_FOLDER "Received\$name"
+    for ($tries = 0; -not (Test-Path $saved) -and $tries -lt 100; $tries++) {
         Start-Sleep -Milliseconds 50
         $others += (Get-Process Bound -ErrorAction Ignore).Id | Where-Object { $_ -ne $process.Id }
-        $heard = (Get-Content $env:BOUND_TRY -Raw) -match "chosen: first 'Save'"
     }
-    if ($heard) { Write-Host "Bound heard about the notification's button."; return }
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    if (Test-Path $saved) { Write-Host "The notification's button saved the file."; return $true }
     # Explorer has administrator rights on a build server, and Bound doesn't. On a PC, neither has them. That's probably
     # why this only works there for an installed Bound.
     $isElevated = [Look]::IsElevated((Get-Process explorer | Select-Object -First 1).Handle)
     Write-Host "NOT TESTED: Bound didn't hear about the notification's button. Other Bounds started: $(@($others | Select-Object -Unique).Count). Explorer has administrator rights: $isElevated."
     if ($Installed -or -not $isElevated) { Screen 'problem'; throw "Bound didn't hear about the notification's button." }
+    $false
 }
 # Holds a file with the mouse, and lets go of it in the middle of Bound's window. What holds it is a program of its
 # own, as it needs the same rights as Bound. It notes how far it came.
@@ -539,7 +543,21 @@ try {
     if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
     if ($Installed -and $parts -notmatch 'turned on Enabled, turned off Disabled') { throw "Windows doesn't start Bound." }
     if ($parts -notmatch 'picture: \d+ bytes' -or $parts -match ': failed') { throw 'One of the parts failed.' }
-    Press-Notice
+
+    # A notice asks about a file while the window is closed, and its button saves the file without opening the window.
+    Press 'Settings'; Switch-To 'Save automatically' $false
+    if (-not (Is-On 'Notifications')) { throw 'Notifications are off.' }
+    if ($Installed) { Switch-To 'Start with Windows' $true; Picture 'settings-installed'; Switch-To 'Start with Windows' $false }
+    Press 'Back'
+    $handle = $window.Current.NativeWindowHandle; $null = $process.CloseMainWindow(); Start-Sleep 2
+    $file = Join-Path $folder 'Noticed.txt'; Set-Content $file 'Hello'
+    $send = Run @($other, 'send', $file) 'send-noticed.log'; Start-Sleep 5
+    $isSaved = Press-Notice 'Noticed.txt'
+    if ([Look]::IsWindowVisible($handle)) { throw "The notification's button opened the window." }
+    [Look]::Say(0x8001, 0, 0x400); $window = Find $automation::RootElement 'Bound' 'Window'
+    if (-not $isSaved) { Press 'Save Noticed.txt' }
+    $null = Find-Like '^Noticed.txt, Received, Second PC'; Wait-For $send
+
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
     $null = Find $window 'Started plain.txt'

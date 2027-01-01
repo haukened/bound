@@ -18,6 +18,7 @@ use crate::{
     log::Log,
     near::Near,
     net::{Event, Net},
+    notices::Notices,
     people::OwnersPeople,
     recover::Recovering,
     relay::Relay,
@@ -56,6 +57,7 @@ pub struct Work {
     pub identity: Option<Arc<Identity>>,
     pub near: Near,
     pub files: Files,
+    pub notices: Notices,
     /// The owner's relay.
     pub relay: Relay,
     pub their_relays: TheirRelays,
@@ -78,7 +80,7 @@ pub struct Work {
     asked: u32,
     timers: Vec<(Instant, Then)>,
     shown: Arc<Mutex<Shown>>,
-    screen: Arc<dyn Screen>,
+    pub screen: Arc<dyn Screen>,
 }
 
 /// How often a connection wants to know that time passes.
@@ -91,6 +93,7 @@ impl Work {
         let vault = Vault::new(&folder)?;
         Ok(Self {
             files: Files::new(received, &vault.settings),
+            notices: Notices::default(),
             people: OwnersPeople::new(&vault.settings),
             deletion: None,
             vault,
@@ -128,6 +131,7 @@ impl Work {
             let look = has_news.then(|| shown.map_or(now, |shown| shown + SHORTEST_LOOK));
             if look.is_some_and(|look| look <= now) {
                 self.show();
+                self.tell_news();
                 (shown, has_news) = (Some(now), false);
             }
             let tick = ticked + if self.adding.is_some() { SECOND / 4 } else { SECOND };
@@ -309,6 +313,8 @@ impl Work {
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
             Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
+            Act::Notify { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::notices::IS_QUIET, !on)),
+            Act::See { sight } => self.notices.sight = sight,
             Act::AddRelay => self.add_relay(),
             Act::TakeRelayCode { text } => self.take_relay_code(&text),
             Act::AnswerRelay { yes } => self.answer_relay(yes),

@@ -14,6 +14,7 @@ mod hellos;
 mod log;
 mod near;
 mod net;
+mod notices;
 mod owner;
 mod people;
 mod recover;
@@ -47,6 +48,10 @@ uniffi::setup_scaffolding!();
 pub trait Screen: Send + Sync {
     /// Look at `Engine::shown` again.
     fn changed(&self);
+    /// Have Windows tell the owner this. It takes the place of any other about the same file.
+    fn tell(&self, notice: Notice);
+    /// Take back what Windows told them about a file that they got.
+    fn take_back(&self, file: Vec<u8>);
 }
 
 /// Bound on this PC.

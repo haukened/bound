@@ -10,8 +10,8 @@ use std::{
 };
 
 use bound_windows::{
-    Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown, ShownDevice,
-    ShownFile, ShownPerson, ShownRelay, Stage,
+    Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Notice, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown,
+    ShownDevice, ShownFile, ShownPerson, ShownRelay, Stage,
 };
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
@@ -49,6 +49,8 @@ impl Screen for Bell {
     fn changed(&self) {
         let _ = self.0.send(());
     }
+    fn tell(&self, _: Notice) {}
+    fn take_back(&self, _: Vec<u8>) {}
 }
 
 /// Waits until something is shown, and confirms whatever the owner would.
