@@ -1,0 +1,238 @@
+package us.hauken.bound
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Paint
+import android.text.InputFilter
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.max
+import kotlin.math.min
+import us.hauken.bound.engine.Act
+import us.hauken.bound.engine.Adding
+import us.hauken.bound.engine.AddingStep
+import us.hauken.bound.engine.Entry
+import us.hauken.bound.engine.Purpose
+import us.hauken.bound.engine.Shown
+import us.hauken.bound.engine.ShownDevice
+
+/** Adding a device or a person, from the code to the result. While a code changes, it's the same screen. */
+fun chooseAdding(window: Window, adding: Adding): Pair<Any, () -> Page> = when (val step = adding.step) {
+    is AddingStep.Asking -> step to { AskingPage(window, adding, step) }
+    is AddingStep.WaitingFor -> step to { WaitingPage(window, adding, step.name) }
+    // Making a signature takes no time, so there's nothing else to say for it.
+    AddingStep.Connecting, AddingStep.Working -> "connecting" to { ConnectingPage(window) }
+    is AddingStep.Added -> "added ${step.name}" to { AddedPage(window, step.name) }
+    is AddingStep.Warning -> step to { WarningPage(window, adding, step) }
+    is AddingStep.Ended -> step to { EndedPage(window, adding, step) }
+    else -> if (Later.isScanning(adding)) "scan" to { ScanPage(window, adding) } else when (adding.entry) {
+        Entry.SHOW_CODE -> adding.entry to { CodePage(window, adding) }
+        Entry.SHOW_DIGITS -> adding.entry to { DigitsPage(window, adding) }
+        Entry.TYPE -> adding.entry to { TypingPage(window, adding) }
+    }
+}
+
+private val Adding.isPerson get() = purpose == Purpose.PERSON
+private val Adding.title get() = if (isPerson) "Add a person" else "Add a device"
+private val Adding.icon get() = if (isPerson) R.drawable.person else R.drawable.devices
+
+/** A screen on the way, which going back leaves. */
+abstract class AddingPage(window: Window, title: String = "", subtitle: String? = null) : Page(window, title, subtitle) {
+    override val cancel: (() -> Unit) = { window.act(Act.StopAdding) }
+
+    protected fun addCancel(title: String = "Cancel") = addButton(title) { cancel() }
+
+    protected fun addChoice(title: String, entry: Entry) = addButton(title) { window.act(Act.ChooseEntry(entry)) }
+}
+
+/** LATER: the camera. */
+class ScanPage(window: Window, adding: Adding) : AddingPage(window, adding.title) {
+    init {
+        addChoice(if (adding.isPerson) "Show my code" else "Show a code", Entry.SHOW_CODE)
+        addChoice("Enter code", Entry.TYPE)
+        addCancel()
+    }
+}
+
+class CodePage(window: Window, adding: Adding) :
+    AddingPage(window, adding.title, if (adding.isPerson) "Scan with Bound on their phone" else "Scan with Bound on your other device") {
+    private val code = MovingCode(window)
+
+    init {
+        add(code)
+        addButton(if (adding.isPerson) "Scan their code" else "Scan a code") { Later.scan() }
+        addChoice("Use a code instead", Entry.SHOW_DIGITS)
+        addCancel()
+    }
+
+    override fun show(shown: Shown) { (shown.adding?.step as? AddingStep.Code)?.let { code.show(it.text) } }
+}
+
+class DigitsPage(window: Window, adding: Adding) :
+    AddingPage(window, "Enter this code", if (adding.isPerson) "On their device, to add a person." else "On your other device.") {
+    private val digits = Fitting(window, Type.DIGITS).apply {
+        fontFeatureSettings = "tnum"
+        textDirection = android.view.View.TEXT_DIRECTION_LTR
+        layoutParams = LinearLayout.LayoutParams(FILL, window.dp(160))
+    }
+
+    init {
+        add(digits)
+        addChoice("Show a QR code", Entry.SHOW_CODE)
+        addChoice("Enter a code", Entry.TYPE)
+        addCancel()
+    }
+
+    override fun show(shown: Shown) {
+        val all = (shown.adding?.step as? AddingStep.Digits)?.digits ?: return
+        digits.text = all.chunked(4).joinToString(" ")
+        digits.contentDescription = all.toList().joinToString(" ")
+    }
+}
+
+/** One line in the middle that's never cut, however large text is. */
+private class Fitting(context: Context, type: Type) : TextView(context) {
+    private val most: Float
+
+    init {
+        style(type)
+        most = textSize
+        gravity = Gravity.CENTER
+        maxLines = 1
+    }
+
+    override fun onMeasure(width: Int, height: Int) {
+        val wide = Paint(paint).apply { textSize = most }.measureText(text.toString())
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, if (wide == 0f) most else min(most, most * (MeasureSpec.getSize(width) - 2) / wide))
+        super.onMeasure(width, height)
+    }
+}
+
+/** Eight boxes, split four and four. Goes on by itself after the last digit. */
+class TypingPage(window: Window, adding: Adding) : AddingPage(window, "Enter code", if (adding.isPerson) "From the person you're adding." else null) {
+    private val field = DigitsField(window) { window.act(Act.TypeDigits(it)) }
+
+    init {
+        add(field)
+        addChoice("Show a code", Entry.SHOW_CODE)
+        addCancel()
+    }
+
+    override fun takeKeyboard() {
+        field.box.requestFocus()
+        openKeyboard(field.box)
+    }
+
+    override fun keep() = mapOf("digits" to field.box.text.toString())
+    override fun restore(kept: Map<String, Any?>) = field.box.setText(kept["digits"] as String)
+}
+
+private class DigitsField(window: Window, done: (String) -> Unit) : FrameLayout(window) {
+    private val boxes = List(8) { Fitting(window, Type.TITLE) }
+
+    /** The real field is invisible on top, so that the keyboard, pasting and TalkBack work as usual. */
+    val box = object : EditText(window) {
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            info.hintText = "Code, 8 digits"
+        }
+    }
+
+    init {
+        // Digits go from left to right everywhere.
+        layoutDirection = LAYOUT_DIRECTION_LTR
+        val high = max(window.dp(Space.BUTTON), TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 40f, resources.displayMetrics).toInt())
+        val line = LinearLayout(window)
+        boxes.forEachIndexed { place, digit ->
+            line.addView(digit, LinearLayout.LayoutParams(0, high, 1f).apply { marginStart = if (place == 0) 0 else window.dp(if (place == 4) 16 else 4) })
+        }
+        line.hide()
+        addView(line, LayoutParams(FILL, WRAP))
+        box.background = null
+        box.setPadding(0, 0, 0, 0)
+        box.inputType = InputType.TYPE_CLASS_NUMBER
+        box.filters = arrayOf(InputFilter { new, _, _, _, _, _ -> new.filter { it in '0'..'9' } }, InputFilter.LengthFilter(8))
+        box.setTextColor(Color.TRANSPARENT)
+        box.highlightColor = Color.TRANSPARENT
+        box.textCursorDrawable = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        box.setOnFocusChangeListener { _, _ -> draw() }
+        box.changed {
+            draw()
+            if (box.length() == 8) done(box.text.toString())
+        }
+        addView(box, LayoutParams(FILL, FILL))
+        draw()
+    }
+
+    private fun draw() = boxes.forEachIndexed { place, digit ->
+        val isNext = box.hasFocus() && place == box.length()
+        digit.text = box.text.getOrNull(place)?.toString() ?: ""
+        digit.background = context.shape(null, line = if (isNext) Tint.LINK else Tint.BORDER, width = if (isNext) 2 else 1)
+    }
+}
+
+class ConnectingPage(window: Window) : AddingPage(window, "Connecting") {
+    init {
+        add(window.ring().apply { layoutParams = LinearLayout.LayoutParams(window.dp(40), window.dp(40)) })
+        addCancel()
+    }
+}
+
+/** Is this the right one? */
+class AskingPage(window: Window, adding: Adding, step: AddingStep.Asking) : Page(window, step.title, step.detail) {
+    override val cancel: () -> Unit = { window.act(Act.Answer(false)) }
+
+    init {
+        badge(adding.icon)
+        addButton(step.yes, Kind.MAIN) { window.act(Act.Answer(true)) }
+        addButton("Cancel", pressed = cancel)
+    }
+}
+
+class WaitingPage(window: Window, adding: Adding, name: String) : AddingPage(window, if (adding.isPerson) "$name has to approve" else "Approve on $name") {
+    init {
+        badge(adding.icon)
+        addCancel()
+    }
+}
+
+/** Offers to remove the device that a new one took the place of. */
+class AddedPage(window: Window, name: String) : Page(window, "$name added", "Did it replace one of these?") {
+    private val others = Many<ShownDevice>(window.card(), { it.id.toHexString() }) { device ->
+        val row = Row(window, device.name, valueType = Type.PROBLEM) { window.removeDevice(device) }
+        row to { row.show(value = "Remove") }
+    }
+
+    init {
+        add(others.root)
+        addButton("Keep all", Kind.MAIN) { window.act(Act.StopAdding) }
+    }
+
+    override fun show(shown: Shown) { (shown.adding?.step as? AddingStep.Added)?.let { others.show(it.others) } }
+}
+
+/** It didn't work. */
+class EndedPage(window: Window, adding: Adding, step: AddingStep.Ended) : AddingPage(window, step.problem.title) {
+    init {
+        step.problem.detail?.let { add(window.text(it)) }
+        if (step.canStartAgain) addButton("Start again", Kind.MAIN) { window.act(Act.ChooseEntry(adding.entry)) }
+        addCancel("Close")
+    }
+}
+
+/** Bound's one kind of loud warning. It fills the screen, and there's no way to go on. */
+class WarningPage(window: Window, adding: Adding, step: AddingStep.Warning) : Page(window, step.title, step.detail) {
+    override val isLoud = true
+    private val again = { window.act(Act.ChooseEntry(adding.entry)) }
+
+    init {
+        warn()
+        addButton("Start again", Kind.ON_WARNING, again)
+    }
+}

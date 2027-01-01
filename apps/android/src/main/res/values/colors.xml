@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="background">#FFFFFF</color>
+    <color name="card">#F1F3FA</color>
+    <color name="text">#0A1440</color>
+    <color name="secondary">#4A5273</color>
+    <color name="link">#1D3FE0</color>
+    <color name="soft">#E6EAFB</color>
+    <color name="red">#C4282D</color>
+    <color name="cobalt">#1D3FE0</color>
+    <color name="border">#8A92B2</color>
+    <!-- The same in the dark. -->
+    <color name="warning">#C4282D</color>
+    <color name="icon">#1D3FE0</color>
+</resources>

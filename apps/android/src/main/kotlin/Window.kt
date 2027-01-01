@@ -1,0 +1,518 @@
+package us.hauken.bound
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
+import android.widget.ProgressBar
+import us.hauken.bound.engine.Act
+import us.hauken.bound.engine.AsksOwner
+import us.hauken.bound.engine.Presence
+import us.hauken.bound.engine.Problem
+import us.hauken.bound.engine.Shown
+import us.hauken.bound.engine.ShownDevice
+import us.hauken.bound.engine.ShownPerson
+import us.hauken.bound.engine.Sight
+import us.hauken.bound.engine.Stage
+
+/** The only window. It shows what the engine says, and tells it what the owner wants. */
+class Window : Activity() {
+    lateinit var path: Path
+        private set
+    private lateinit var root: FrameLayout
+    private lateinit var all: LinearLayout
+    private lateinit var side: LinearLayout
+    private lateinit var bar: LinearLayout
+    private lateinit var content: FrameLayout
+    private lateinit var tabs: TabBar
+    private lateinit var busy: ProgressBar
+    /** TalkBack says what this is set to. */
+    private lateinit var voice: View
+    private lateinit var goingBack: GoingBack
+
+    private var page: Page? = null
+    /** Tells the screen from others. It changes only if this does. */
+    private var key: Any? = null
+    /** The screen below, while the owner swipes back. */
+    private var below: Pair<Any, Page>? = null
+    private var question: AlertDialog? = null
+    private var seen: Problem? = null
+    private var hadContrast = false
+    private var isTyping = false
+    private var before: Shown? = null
+    /** Bound itself opened something else on top, so the owner is still busy with it. */
+    private var isLeaving = false
+
+    val shown get() = Bound.shown
+
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        readTry(this, intent)
+        hadContrast = wantsContrast()
+        @Suppress("DEPRECATION")
+        path = lastNonConfigurationInstance as Path? ?: Path().apply { saved?.getStringArrayList("path")?.let { restore(it) } }
+        make()
+        goingBack = GoingBack(this)
+        Bound.watcher = ::look
+        Bound.start()
+        if (Bound.shown != null) look() else render()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isLeaving = false
+        // The owner may come back from Android's settings.
+        if (wantsContrast() != hadContrast) return recreate()
+        Bound.act(Act.Woke)
+        if (page != null) render()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Bound.act(Act.See(Sight.IN_FRONT))
+    }
+
+    override fun onPause() {
+        Bound.act(Act.See(Sight.OPEN))
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations && !isLeaving) Bound.act(Act.See(Sight.CLOSED))
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (Bound.watcher == ::look) Bound.watcher = null
+        question?.dismiss()
+        super.onDestroy()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onRetainNonConfigurationInstance(): Any {
+        path.kept = page?.let { key!! to it.keep() }
+        return path
+    }
+
+    override fun onSaveInstanceState(saved: Bundle) {
+        super.onSaveInstanceState(saved)
+        if (shown?.stage == Stage.READY) saved.putStringArrayList("path", path.save())
+    }
+
+    override fun onConfigurationChanged(now: Configuration) {
+        super.onConfigurationChanged(now)
+        layOut()
+    }
+
+    // What's always there
+
+    private fun make() {
+        window.setDecorFitsSystemWindows(false)
+        content = FrameLayout(this)
+        bar = stack(0, iconButton(R.drawable.back, "Back") { goBack() }, isLine = true).apply { pad(Space.SMALL, 0) }
+        side = stack(0, bar)
+        side.addView(content, LayoutParams(FILL, 0, 1f))
+        tabs = TabBar(this) { tab ->
+            // The tab that's open goes back to its start.
+            if (path.tab == tab) path.places.clear()
+            path.tab = tab
+            render()
+        }
+        all = LinearLayout(this)
+        busy = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(color(Tint.LINK))
+            contentDescription = "Busy"
+        }
+        voice = View(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        root = FrameLayout(this)
+        root.addView(all)
+        root.addView(busy, FrameLayout.LayoutParams(FILL, dp(4), Gravity.TOP))
+        root.addView(voice, FrameLayout.LayoutParams(1, 1))
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            apply(insets)
+            WindowInsets.CONSUMED
+        }
+        content.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) content.post { page?.arrange(content.width, content.height) }
+        }
+        layOut()
+        setContentView(root)
+    }
+
+    /** The tabs are below, or at the side where there's little height or much width. */
+    private fun layOut() {
+        val now = resources.configuration
+        val isWide = now.screenWidthDp >= 600 || now.screenHeightDp < 480
+        if (all.childCount > 0 && tabs.isAtSide == isWide) return
+        all.removeAllViews()
+        all.orientation = if (isWide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        tabs.layOut(isWide)
+        val rest = if (isWide) LayoutParams(0, FILL, 1f) else LayoutParams(FILL, 0, 1f)
+        all.addView(side, rest)
+        all.addView(tabs, if (isWide) 0 else 1, if (isWide) LayoutParams(WRAP, FILL) else LayoutParams(FILL, WRAP))
+        root.requestApplyInsets()
+    }
+
+    private fun apply(insets: WindowInsets) {
+        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        val keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
+        isTyping = keyboard > 0
+        root.setPadding(bars.left, bars.top, bars.right, 0)
+        showTabs()
+        val hasTabsBelow = tabs.isThere && !tabs.isAtSide
+        tabs.setPadding(0, 0, 0, bars.bottom)
+        side.setPadding(0, 0, 0, if (isTyping) keyboard else if (hasTabsBelow) 0 else bars.bottom)
+    }
+
+    private fun showTabs() { tabs.isThere = key is Tab || key is Place && shown?.stage == Stage.READY && (key as Place).where != Where.CHECK_WORDS && !isTyping }
+
+    // What the engine says
+
+    private fun look() {
+        val now = shown
+        path.follow(before, now)
+        if (before?.stage == Stage.READY && now?.stage == Stage.NEW) Bound.platform.forget()
+        render()
+        sayNews(before, now)
+        before = now
+        now?.asksOwner?.let { if (it.number != asked) { asked = it.number; confirm(it) } }
+        if (now?.problem != seen) showProblem(now?.problem)
+        mayAskForNetwork()
+    }
+
+    fun act(act: Act) {
+        Bound.act(act)
+        Later.hear(act)
+    }
+
+    fun render() {
+        val (next, make) = choose(this, shown, path.places)
+        if (next != key) {
+            page?.left()
+            val made = below?.takeIf { it.first == next }?.second ?: make()
+            key = next
+            page = made
+            path.kept?.takeIf { it.first == next }?.let { made.restore(it.second) }
+            path.kept = null
+            content.removeAllViews()
+            below = null
+            made.root.reset()
+            content.addView(made.root, FrameLayout.LayoutParams(FILL, FILL))
+            if (made.isSecret && !BuildConfig.DEBUG) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
+            color(made.isLoud)
+            closeKeyboard()
+            made.root.post { if (page === made) made.takeKeyboard() }
+        }
+        val shown = shown
+        val page = page!!
+        if (shown != null) page.show(shown)
+        page.arrange(content.width, content.height)
+        bar.isThere = next is Place
+        tabs.show(path.tab)
+        showTabs()
+        root.requestApplyInsets()
+        busy.isThere = shown != null && shown.isBusy && shown.asksOwner == null
+        goingBack.follow()
+    }
+
+    /** The warning goes up to the edges, and Android's own signs on it are white. */
+    private fun color(isLoud: Boolean) {
+        root.setBackgroundColor(color(if (isLoud) Tint.WARNING else Tint.BACKGROUND))
+        val isDark = isLoud || resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (isDark) 0 else both, both)
+    }
+
+    private fun closeKeyboard() = getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken, 0)
+
+    /** Says what became of files. */
+    private fun sayNews(before: Shown?, now: Shown?) {
+        val old = before?.home?.files ?: return
+        for (file in now?.home?.files.orEmpty()) {
+            if (old.none { it.isSending == file.isSending && it.id.contentEquals(file.id) && it.status == file.status }) say("${file.name}, ${file.status}, ${file.way}")
+        }
+    }
+
+    private fun say(text: String) { voice.contentDescription = text }
+
+    // Going from screen to screen
+
+    fun go(place: Place) {
+        path.places += place
+        render()
+    }
+
+    fun go(where: Where, id: String = "", flag: Boolean = false) = go(Place(where, id, flag))
+
+    /** What going back does now. Without anything, Android leaves Bound. */
+    fun back(): (() -> Unit)? = page?.cancel ?: when {
+        key is Place -> ::goBack
+        key is Tab && path.tab != Tab.HOME -> ::goHome
+        else -> null
+    }
+
+    @Deprecated("Android 12 has nothing newer")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        back()?.invoke() ?: super.onBackPressed()
+    }
+
+    private fun goHome() {
+        path.tab = Tab.HOME
+        render()
+    }
+
+    fun goBack() {
+        if (path.last?.where == Where.FIND_DEVICES) {
+            act(Act.StopRecovering)
+            // From the name, that leads to the address again.
+            if (shown?.recovery is us.hauken.bound.engine.RecoveryStep.Found) return
+        }
+        path.places.removeLastOrNull()
+        render()
+    }
+
+    /** Shows the screen before below this one, while the owner swipes back. */
+    fun peek() {
+        if (page?.cancel != null || below != null) return
+        val (next, make) = choose(this, shown, if (key is Place) path.places.dropLast(1) else emptyList(), if (key is Place) path.tab else Tab.HOME)
+        if (next == key) return
+        val made = make()
+        shown?.let { made.show(it) }
+        made.arrange(content.width, content.height)
+        content.addView(made.root, 0, FrameLayout.LayoutParams(FILL, FILL))
+        below = next to made
+    }
+
+    /** @param part how far the swipe is, from 0 to 1. */
+    fun pull(part: Float, fromLeft: Boolean) = page?.root?.let {
+        it.scaleX = 1 - 0.1f * part
+        it.scaleY = it.scaleX
+        it.translationX = dp(if (fromLeft) 48f else -48f) * part
+        it.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        it.elevation = dp(8f)
+    }
+
+    fun letGo() {
+        page?.root?.reset()
+        below?.let { content.removeView(it.second.root) }
+        below = null
+    }
+
+    private fun View.reset() {
+        scaleX = 1f
+        scaleY = 1f
+        translationX = 0f
+        elevation = 0f
+    }
+
+    // Questions
+
+    private fun showProblem(problem: Problem?) {
+        seen = problem
+        if (problem == null) return
+        // There's one question at a time. This one comes up again after it.
+        if (question != null) { seen = null; return }
+        ask(problem.title, problem.detail, null) { act(Act.SawProblem) }
+    }
+
+    /** Asks before something that can't be undone. Without [yes], it only says it. */
+    fun ask(title: String, detail: String?, yes: String?, act: () -> Unit) {
+        if (question != null || isFinishing) return
+        val made = AlertDialog.Builder(this).setTitle(title).setMessage(detail)
+        if (yes == null) {
+            made.setPositiveButton("OK") { _, _ -> act() }.setOnCancelListener { act() }
+        } else {
+            made.setPositiveButton(yes) { _, _ -> act() }.setNegativeButton("Cancel", null)
+        }
+        question = made.create().apply {
+            setOnDismissListener {
+                question = null
+                if (!isDestroyed) look()
+            }
+            show()
+            // Its parts can scroll, and would be gray while the keyboard is used.
+            (this.window!!.decorView as ViewGroup).calm()
+            if (yes != null) getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color(Tint.RED))
+        }
+    }
+
+    private fun ViewGroup.calm() {
+        defaultFocusHighlightEnabled = false
+        for (part in 0 until childCount) (getChildAt(part) as? ViewGroup)?.calm()
+    }
+
+    fun removeDevice(device: ShownDevice) =
+        ask("Remove ${device.name}?", "Files it already saved stay on it.", "Remove") { act(Act.RemoveDevice(device.id)) }
+
+    fun removePerson(person: ShownPerson) = ask("Remove ${person.name}?", person.ifRemoved, "Remove") { act(Act.RemovePerson(person.id)) }
+
+    /** Android checks that it's the owner. */
+    private fun confirm(asks: AsksOwner) {
+        fun answer(presence: Presence) {
+            isLeaving = false
+            act(Act.Confirm(asks.number, presence))
+        }
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) return answer(Presence.NO_PIN)
+        // Some phones ask for the PIN on a screen of its own.
+        isLeaving = true
+        BiometricPrompt.Builder(this).setTitle("Confirm to ${asks.what}")
+            .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
+            .build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = answer(Presence.CONFIRMED)
+                override fun onAuthenticationError(code: Int, text: CharSequence) = answer(Presence.REFUSED)
+            })
+    }
+
+    // Android's permissions and settings
+
+    /** Asks for the local network once it's needed: when a code is there, or there are others to find. */
+    private fun mayAskForNetwork() {
+        val now = shown ?: return
+        val isNeeded = now.adding != null || (now.home?.devices?.size ?: 0) > 1 || now.home?.people?.all?.isNotEmpty() == true
+        if (!isNeeded || hasLocalNetwork || hasAskedForNetwork) return
+        hasAskedForNetwork = true
+        isLeaving = true
+        requestPermissions(arrayOf(LOCAL_NETWORK), 1)
+    }
+
+    val hasLocalNetwork get() = Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) {
+        super.onRequestPermissionsResult(request, names, results)
+        isLeaving = false
+        // What didn't work before may work now.
+        Bound.act(Act.Woke)
+        render()
+    }
+
+    fun openSettings() = open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+
+    fun openPage(address: String) = open(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
+
+    fun open(intent: Intent) {
+        try {
+            startActivity(intent)
+            isLeaving = true
+        } catch (error: android.content.ActivityNotFoundException) {
+            Bound.note("Nothing opens it", error)
+            ask("Not opened", "No app on this phone can open it.", null) {}
+        }
+    }
+
+    private companion object {
+        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+        /** Each is asked once, also if the window is made again meanwhile. */
+        var asked = 0u
+        var hasAskedForNetwork = false
+    }
+}
+
+/** Android's way back. From version 14 on, a swipe shows where it leads before the finger is lifted. */
+class GoingBack(private val window: Window) {
+    private val callback: android.window.OnBackInvokedCallback? = when {
+        Build.VERSION.SDK_INT >= 34 -> Animated.make(window)
+        Build.VERSION.SDK_INT >= 33 -> android.window.OnBackInvokedCallback { window.back()?.invoke() }
+        else -> null
+    }
+    private var isOurs = false
+
+    /** Without anything to go back to here, Android shows its own way out of Bound. */
+    fun follow() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val isNow = window.back() != null
+        if (isNow == isOurs) return
+        isOurs = isNow
+        val all = window.onBackInvokedDispatcher
+        if (isNow) all.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback!!) else all.unregisterOnBackInvokedCallback(callback!!)
+    }
+
+    @androidx.annotation.RequiresApi(34)
+    private object Animated {
+        fun make(window: Window) = object : android.window.OnBackAnimationCallback {
+            override fun onBackStarted(event: android.window.BackEvent) { if (canMove()) window.peek() }
+            override fun onBackProgressed(event: android.window.BackEvent) {
+                if (canMove()) window.pull(event.progress, event.swipeEdge == android.window.BackEvent.EDGE_LEFT)
+            }
+            override fun onBackCancelled() = window.letGo()
+            override fun onBackInvoked() {
+                val back = window.back()
+                back?.invoke()
+                // It may still be the same screen, until the engine has answered.
+                window.letGo()
+            }
+        }
+    }
+}
+
+/** The four tabs, each with an icon and its name. */
+class TabBar(private val window: Window, private val chosen: (Tab) -> Unit) : LinearLayout(window) {
+    private val all = Tab.entries.associateWith { tab ->
+        val icon = window.icon(tab.icon)
+        val round = FrameLayout(window).apply { addView(icon, FrameLayout.LayoutParams(context.dp(24), context.dp(24), Gravity.CENTER)) }
+        val name = window.text(tab.title, Type.SECONDARY).apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            hide()
+        }
+        LinearLayout(window).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = context.dp(64)
+            pad(Space.TINY, 6)
+            addView(round, LayoutParams(context.dp(56), context.dp(30)))
+            addView(name, LayoutParams(WRAP, WRAP))
+            background = context.touchable(null, 24)
+            isFocusable = true
+            contentDescription = tab.title
+            accessibilityDelegate = Named(android.widget.TabWidget::class.java)
+            setOnClickListener { chosen(tab) }
+        }
+    }
+    var isAtSide = false
+        private set
+
+    init {
+        setBackgroundColor(window.color(Tint.BACKGROUND))
+    }
+
+    fun layOut(atSide: Boolean) {
+        isAtSide = atSide
+        orientation = if (atSide) VERTICAL else HORIZONTAL
+        gravity = Gravity.CENTER
+        removeAllViews()
+        for (tab in all.values) addView(tab, if (atSide) LayoutParams(context.dp(80), 0, 1f) else LayoutParams(0, WRAP, 1f))
+    }
+
+    fun show(chosen: Tab) {
+        for ((tab, view) in all) {
+            val isOn = tab == chosen
+            view.isSelected = isOn
+            val round = view.getChildAt(0) as FrameLayout
+            round.background = if (isOn) window.outlined(Tint.SOFT, 1000) else null
+            (round.getChildAt(0) as android.widget.ImageView).imageTintList = ColorStateList.valueOf(window.color(if (isOn) Tint.LINK else Tint.SECONDARY))
+            (view.getChildAt(1) as android.widget.TextView).style(if (isOn) Type.LINK else Type.SECONDARY)
+            (view.getChildAt(1) as android.widget.TextView).setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+    }
+}

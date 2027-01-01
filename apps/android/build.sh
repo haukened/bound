@@ -1,0 +1,33 @@
+#!/bin/bash
+# Builds the engine, its Kotlin side and the app.
+#   build.sh phone            for a phone, as people get it
+#   build.sh emulator         the same for the emulator
+#   build.sh emulator debug   for the emulator, with what the tests need
+# Needs Rust with both Android targets, NDK 30, the Android SDK 37.2, JDK 21 and Gradle 9.9.
+# APP=only leaves the engine as it was built last.
+set -euo pipefail
+cd "$(dirname "$0")"; here=$PWD
+kind=${2:-release} crate=bound-windows
+case ${1:-} in
+  phone) target=aarch64-linux-android abi=arm64-v8a ;;
+  emulator) target=x86_64-linux-android abi=x86_64 ;;
+  *) sed -n 2,7p "$0"; exit 1 ;;
+esac
+command -v gradle > /dev/null || { echo "Gradle is missing"; exit 1; }
+
+if [ "${APP:-}" != only ]; then
+  tools=$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin
+  upper=$(tr a-z- A-Z_ <<< $target); lower=$(tr - _ <<< $target); file=lib$(tr - _ <<< $crate).so
+  export "CARGO_TARGET_${upper}_LINKER=$tools/${target}31-clang" "CC_$lower=$tools/${target}31-clang" "AR_$lower=$tools/llvm-ar"
+  cd ../..
+  features=(); [ "$kind" = debug ] && features=(--features testing)
+  cargo rustc --locked --release -p $crate --lib --crate-type cdylib --target $target "${features[@]}"
+  library=${CARGO_TARGET_DIR:-$PWD/target}/$target/release/$file
+  cargo run --locked -q -p bound-ffi --features bindgen --bin uniffi-bindgen -- \
+    generate "$library" --language kotlin --no-format --config "$here/uniffi.toml" --out-dir "$here/src/generated"
+  mkdir -p "$here/src/main/jniLibs/$abi"
+  "$tools/llvm-strip" -o "$here/src/main/jniLibs/$abi/$file" "$library"
+  cd "$here"
+fi
+gradle -q -Pabi=$abi "assemble${kind^}"
+find build/outputs/apk -name '*.apk' -path "*$kind*" -exec ls -l {} +
