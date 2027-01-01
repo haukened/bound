@@ -39,9 +39,6 @@ pub struct Phone {
     /// The names of the network interfaces that are cellular now, such as "rmnet_data0". No other device is found there.
     /// It's asked every time, also by the thread that decides, so it answers at once.
     pub cellular: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    /// How its owner's key can get lost for good, such as "Its screen lock was removed, and the system then deleted the key
-    /// for that."
-    pub how_key_was_lost: &'static str,
     /// Where photos and videos go. Everything else goes to the folder for files, which the owner doesn't choose on a
     /// phone.
     pub photos: Arc<dyn Photos>,
@@ -137,7 +134,10 @@ pub enum OwnersKeyState {
     /// The phone has no screen lock now, so the owner can't open it, and none can be made.
     NoScreenLock,
     /// It's gone for good, or nothing can ever open it again.
-    Lost,
+    Lost {
+        /// How that came, for the owner to read, or "The key for that is gone." if that isn't known.
+        why: &'static str,
+    },
     /// The safe can't tell now. What it said before still counts.
     Unknown,
 }

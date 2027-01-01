@@ -75,7 +75,7 @@ impl Work {
     /// Leaves the identity that another device removed this one from, that the owner can't settle, or that this device can't
     /// change because it lost the owner's key. This signs nothing.
     pub fn start_again(&mut self) {
-        let has_lost_key = self.owners_key == OwnersKeyState::Lost && self.deletion.is_none();
+        let has_lost_key = matches!(self.owners_key, OwnersKeyState::Lost { .. }) && self.deletion.is_none();
         if self.stage != Stage::Removed && !self.is_in_conflict_for_good() && !has_lost_key {
             return;
         }

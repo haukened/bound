@@ -19,7 +19,7 @@ impl Work {
             state => state,
         };
         // Before it's set up, there's nothing to lose.
-        let state = if state == OwnersKeyState::Lost && self.stage == Stage::New { OwnersKeyState::There } else { state };
+        let state = if matches!(state, OwnersKeyState::Lost { .. }) && self.stage == Stage::New { OwnersKeyState::There } else { state };
         if state != self.owners_key {
             self.log.add("keys", "Owner's key", &[Detail::State(&state)]);
             self.owners_key = state;
@@ -34,7 +34,7 @@ impl Work {
 
     /// The same, as the phone shows it all the time.
     pub fn cannot_confirm(&self) -> Option<CannotConfirm> {
-        let (phone, device) = (self.platform.phone.as_ref()?, self.platform.wording.device);
+        let device = self.platform.wording.device;
         match self.owners_key {
             OwnersKeyState::There | OwnersKeyState::Unknown => None,
             OwnersKeyState::NoScreenLock => Some(CannotConfirm {
@@ -43,11 +43,11 @@ impl Work {
                 way_on: None,
                 button: None,
             }),
-            OwnersKeyState::Lost => {
+            OwnersKeyState::Lost { why } => {
                 let (way_on, label) = self.way_on(self.identity.as_ref()?);
                 Some(CannotConfirm {
                     title: format!("This {device} can't confirm changes anymore"),
-                    detail: phone.how_key_was_lost.into(),
+                    detail: why.into(),
                     way_on: Some(way_on),
                     button: label.map(|label| ShownButton { label: label.into(), act: Act::StartAgain }),
                 })

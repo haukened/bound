@@ -208,7 +208,7 @@ On Android, a phone can't confirm changes without a screen lock. Once the lock i
 | Situation | Text | Button |
 |---|---|---|
 | No screen lock now | "No screen lock", then "Without one, this phone can't confirm changes." | |
-| Key deleted, and another device can change devices | "This phone can't confirm changes anymore", then "Its screen lock was removed, and Android then deleted the key for that." and "Remove this phone on another of your devices, then add it again." | |
+| Key deleted, and another device can change devices | "This phone can't confirm changes anymore", then "Its screen lock was removed, and Android then deleted the key for that." or "The key for that is gone." if the reason isn't known, and "Remove this phone on another of your devices, then add it again." | |
 | No other device can, but there's a relay and the recovery key is saved | The same, with "Set up this phone again with your recovery key and your relay's address, relay.example." | **Set up again**, then the screen lock if there's one |
 | Neither, or the relay doesn't know the owner | The same, with "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to add you again. Files already saved stay." If a relay knows the owner, also "Your relay may keep your IDs and waiting files until the operator removes you." | **Start over**, then the screen lock if there's one |
 

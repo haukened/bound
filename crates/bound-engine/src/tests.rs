@@ -24,8 +24,11 @@ pub fn platform() -> Platform {
 /// What a phone has, and its photo library.
 pub fn phone(scans: bool) -> (Phone, Arc<Library>) {
     let library = Arc::new(Library::default());
-    (Phone { scans, is_metered: false, cellular: Arc::new(Vec::new), how_key_was_lost: "Its lock is gone.", photos: library.clone() }, library)
+    (Phone { scans, is_metered: false, cellular: Arc::new(Vec::new), photos: library.clone() }, library)
 }
+
+/// The owner's key is gone for good.
+pub const KEY_LOST: OwnersKeyState = OwnersKeyState::Lost { why: "Its lock is gone." };
 
 /// A photo library that only remembers.
 #[derive(Default)]

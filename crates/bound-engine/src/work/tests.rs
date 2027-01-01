@@ -6,7 +6,7 @@ use crate::{
     Engine, Notice,
     photos::Arrived,
     platform::Phone,
-    tests::{Opening, Trouble, phone, platform},
+    tests::{KEY_LOST, Opening, Trouble, phone, platform},
 };
 
 struct Nobody;
@@ -598,7 +598,7 @@ fn a_phone_that_cannot_confirm_says_so_at_once() {
             Act::DeleteIdentity,
         ]
     };
-    for (key, title) in [(OwnersKeyState::NoScreenLock, NO_LOCK), (OwnersKeyState::Lost, LOST), (OwnersKeyState::Unknown, LOST)] {
+    for (key, title) in [(OwnersKeyState::NoScreenLock, NO_LOCK), (KEY_LOST, LOST), (OwnersKeyState::Unknown, LOST)] {
         phone.comes_back(key);
         for act in acts() {
             assert_eq!(phone.why_not(act), title, "{key:?}");
@@ -641,7 +641,7 @@ fn the_safe_is_asked_again_after_a_confirmation_that_failed() {
     }
     phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == "Not replaced, no PIN"));
     phone.1.act(Act::SawProblem);
-    for (number, presence, key, title) in [(4, Presence::Refused, OwnersKeyState::Lost, LOST), (5, Presence::NoPin, OwnersKeyState::NoScreenLock, NO_LOCK)] {
+    for (number, presence, key, title) in [(4, Presence::Refused, KEY_LOST, LOST), (5, Presence::NoPin, OwnersKeyState::NoScreenLock, NO_LOCK)] {
         phone.comes_back(OwnersKeyState::There);
         replace();
         phone.is_asked(number);
@@ -657,7 +657,7 @@ fn the_safe_is_asked_again_after_a_confirmation_that_failed() {
         Ok(())
     });
     phone.is_asked(6);
-    phone.2.counts().key = OwnersKeyState::Lost;
+    phone.2.counts().key = KEY_LOST;
     phone.answer(6, Presence::Confirmed);
     phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == LOST));
     assert_eq!(phone.ended(6), 1);
@@ -670,7 +670,7 @@ fn a_phone_that_lost_the_key_can_start_again() {
         phone.1.act(Act::StartAgain);
         phone.comes_back(OwnersKeyState::NoScreenLock);
         phone.1.act(Act::StartAgain);
-        phone.comes_back(OwnersKeyState::Lost);
+        phone.comes_back(KEY_LOST);
         phone.1.act(Act::StartAgain);
         // Only the last one counted, and it's enough that they're there.
         phone.is_asked(2);
@@ -684,7 +684,7 @@ fn a_phone_that_lost_the_key_can_start_again() {
         assert_eq!(phone.ended(3), 1, "only setting up signed");
         assert_eq!(phone.2.counts().refused, 0);
         // The new key isn't lost, whatever the safe says of the one before.
-        phone.comes_back(OwnersKeyState::Lost);
+        phone.comes_back(KEY_LOST);
         phone.1.act(Act::SetUp { name: "Phone".into() });
         phone.say_yes(4);
         phone.2.counts().key = OwnersKeyState::There;
@@ -717,7 +717,7 @@ fn a_phone_without_a_screen_lock_can_delete_what_only_it_has() {
 #[test]
 fn a_pc_never_asks_for_the_state_of_the_key() {
     let pc = Pc::set_up("pc");
-    pc.comes_back(OwnersKeyState::Lost);
+    pc.comes_back(KEY_LOST);
     pc.1.act(Act::StartAgain);
     pc.stop_deleting_halfway();
     pc.1.act(Act::DeleteOnlyHere);

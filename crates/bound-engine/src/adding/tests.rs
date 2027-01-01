@@ -17,7 +17,7 @@ use crate::{
     bluetooth::{Reader, Writer},
     platform::{OwnersKeyState, Phone, Platform},
     shown::{AddingRelayStep, CannotConfirm, Cellular, Picked, RelayState, ShownButton, ShownDevice, Sight, Stage},
-    tests::{Opening, platform, stand_ins::radio},
+    tests::{KEY_LOST, Opening, platform, stand_ins::radio},
     work::Own,
 };
 
@@ -370,9 +370,11 @@ fn other_device(pc: &Pc) -> ShownDevice {
 fn a_phone_that_lost_the_key_is_removed_and_comes_back() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (pc, phone) = a_pc_and_a_phone("comes-back");
-    let lost = come_back(&phone, OwnersKeyState::Lost).unwrap();
+    let lost = come_back(&phone, KEY_LOST).unwrap();
     assert_eq!((lost.title.as_str(), lost.detail.as_str()), ("This PC can't confirm changes anymore", "Its lock is gone."));
     assert_eq!((lost.way_on.as_deref(), lost.button), (Some("Remove this PC on another of your devices, then add it again."), None));
+    let why = "The key for that is gone.";
+    assert_eq!(come_back(&phone, OwnersKeyState::Lost { why }).unwrap().detail, why);
     let signed = phone.safe.counts().signed;
 
     pc.engine.act(Act::RemoveDevice { device: other_device(&pc).id });
@@ -454,7 +456,7 @@ fn a_phone_that_lost_the_key_says_what_is_left() {
         phone.engine.act(Act::Limit { device: device.clone(), sends, receives, uses_relay });
         let is_so = |other: ShownDevice| (other.sends, other.receives, other.uses_relay) == (sends, receives, uses_relay);
         wait(&[&phone], || phone.home().is_some_and(|home| home.devices.into_iter().any(is_so)));
-        let lost = come_back(&phone, OwnersKeyState::Lost).unwrap();
+        let lost = come_back(&phone, KEY_LOST).unwrap();
         let way_on = "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to \
                       add you again. Files already saved stay.";
         assert_eq!(lost.way_on.as_deref(), Some(way_on));
@@ -473,7 +475,7 @@ fn a_phone_that_lost_the_key_says_what_is_left() {
     assert!(phone.engine.events.send(Event::Own(Own::Then(Box::new(use_relay)))).is_ok());
     wait(&[&phone], || phone.safe.counts().ends > 4);
     let address = RelayCode::read(A_RELAY).unwrap().name();
-    let lost = come_back(&phone, OwnersKeyState::Lost).unwrap();
+    let lost = come_back(&phone, KEY_LOST).unwrap();
     assert_eq!(lost.way_on, Some(format!("Set up this PC again with your recovery key and your relay's address, {address}.")));
     assert_eq!(lost.button, Some(ShownButton { label: "Set up again".into(), act: Act::StartAgain }));
     // Recovering takes the address as it's written there.
