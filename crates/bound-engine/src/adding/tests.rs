@@ -437,7 +437,16 @@ fn large_files_wait_for_wifi_on_a_phone() {
     phone.engine.act(Act::Metered { on: false });
     assert_eq!(look(&phone, |_| Ok(())), all_go);
 
-    // A PC has none of that.
+    // Without any network, they're called what the owner can do about it.
+    let cut_off = |work: &mut Work| {
+        (work.relay.address, work.files.has_network) = (None, false);
+        Ok(())
+    };
+    let words = |pc: &Pc| look(pc, cut_off).map(|(status, _)| status);
+    assert_eq!(words(&phone), ["Not sent, Wi-Fi off", "Not sent, Wi-Fi off", "Not received, Wi-Fi off"]);
+    assert_eq!(words(&pc), ["Not sent, no network", "Not sent, no network", "Not received, no network"]);
+
+    // A PC has none of the rest.
     pc.engine.act(Act::UseCellular { most: Cellular::Off });
     pc.engine.act(Act::Metered { on: true });
     assert_eq!(look(&pc, |work| work.go_now(&[1; 16])), all_go);

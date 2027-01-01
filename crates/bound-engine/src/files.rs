@@ -18,7 +18,7 @@ use crate::{
     net::has_network,
     people::{other_side, why_paused},
     photos::{Arrived, is_photo},
-    platform::System,
+    platform::{Platform, System},
     relay::{Relay, too_large},
     settings::Settings,
     shown::*,
@@ -67,7 +67,7 @@ pub struct Files {
     usual: PathBuf,
     has_folder: bool,
     /// Whether any device can be near, and when that's looked at again.
-    has_network: bool,
+    pub has_network: bool,
     next_look: Option<Instant>,
 }
 
@@ -778,7 +778,7 @@ impl Work {
                 detail: match person {
                     _ if self.is_zip(file) => Some(format!("This {} can't hold some of its names or links.", self.platform.wording.device)),
                     Some((known, _)) if file.status == TransferStatus::Waiting => self.advice_for_person(file, known, reach),
-                    _ => advice(self.platform.wording.device, file, &other, elsewhere.as_deref(), reach),
+                    _ => advice(&self.platform, file, &other, elsewhere.as_deref(), reach),
                 },
                 has_preview: has_preview(file),
                 preview: file.preview.clone().filter(|_| has_preview(file) && self.files.previews.contains(&file.id)),
@@ -856,7 +856,7 @@ impl Work {
             Reach::Unknown => Some("Open Bound near each other.".into()),
             Reach::WrongTime => Some(self.platform.wording.check_clock()),
             Reach::TooLarge(_) => Some(format!("Send it when {} is nearby.", person.name)),
-            Reach::NoNetwork => Some(join_network(self.platform.wording.device, &person.name)),
+            Reach::NoNetwork => Some(join_network(&self.platform, &person.name)),
             Reach::Away if person.relay.is_none() => Some(self.near_advice(&format!("{} has no relay.", person.name))),
             Reach::Away => Some(self.near_advice("")),
             Reach::TurnedOff => Some("Change it on another of your devices.".into()),
@@ -886,6 +886,7 @@ impl Work {
         }
         let is_over_at_relay = !file.is_sending && file.relay_copy == RelayCopy::Over && reach != Reach::Nearby;
         let way = |yes: &str, no: &str| (if file.is_sending { yes } else { no }).to_owned();
+        let off = if self.platform.phone.is_some() { "Wi-Fi off" } else { "no network" };
         match (&file.status, reach) {
             _ if is_sent(file) => "Sent".into(),
             (TransferStatus::Waiting, Reach::Nearby | Reach::Relay) if file.is_sending => "Sending".into(),
@@ -907,7 +908,7 @@ impl Work {
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending && file.is_for_any => "Not sent, sending is turned off".into(),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending => format!("Not sent, turned off for {name}"),
             (TransferStatus::Waiting, Reach::Paused) if file.is_sending => "Not sent, sending paused".into(),
-            (TransferStatus::Waiting, Reach::NoNetwork) if file.is_sending => "Not sent, no network".into(),
+            (TransferStatus::Waiting, Reach::NoNetwork) if file.is_sending => format!("Not sent, {off}"),
             (TransferStatus::Waiting, _) if file.is_sending && file.is_for_any => "Not sent, no device nearby".into(),
             (TransferStatus::Waiting, _) if file.is_sending => format!("Not sent, {name} not nearby"),
             (TransferStatus::Waiting, Reach::Removed) => "No longer available".into(),
@@ -917,7 +918,7 @@ impl Work {
             (TransferStatus::Accepted, _) if is_over_at_relay => "Not received, no longer available".into(),
             (TransferStatus::Accepted, Reach::Nearby | Reach::Relay) => "Receiving".into(),
             (TransferStatus::Accepted, Reach::NeedsWifi) => "Waiting for Wi-Fi".into(),
-            (TransferStatus::Accepted, Reach::NoNetwork) => "Not received, no network".into(),
+            (TransferStatus::Accepted, Reach::NoNetwork) => format!("Not received, {off}"),
             (TransferStatus::Accepted, Reach::RelayOffline) => "Not received, relay offline".into(),
             (TransferStatus::Accepted, Reach::TurnedOff) => format!("Not received, turned off for {name}"),
             (TransferStatus::Accepted, Reach::Paused) => "Not received, sending paused".into(),
@@ -1075,22 +1076,23 @@ fn needs_another(file: &TransferInfo) -> bool {
     file.is_sending && matches!(file.status, TransferStatus::Expired | TransferStatus::Failed { problem: Damaged | CannotOpen })
 }
 
-fn join_network(this: &str, name: &str) -> String {
-    format!("Connect this {this} to a network. It will be sent when {name} is nearby.")
+fn join_network(platform: &Platform, name: &str) -> String {
+    let how = if platform.phone.is_some() { "Turn on Wi-Fi".into() } else { format!("Connect this {} to a network", platform.wording.device) };
+    format!("{how}. It will be sent when {name} is nearby.")
 }
 
-/// Only where there's something to do, or more to know. `this` is what the owner calls this device.
-fn advice(this: &str, file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
+/// Only where there's something to do, or more to know.
+fn advice(platform: &Platform, file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
     if !file.is_sending || is_sent(file) {
         return None;
     }
-    let other = if file.is_for_any { "another of your devices" } else { name };
+    let (this, other) = (platform.wording.device, if file.is_for_any { "another of your devices" } else { name });
     match (&file.status, reach) {
         (TransferStatus::Delivered, _) if file.is_for_any => elsewhere.map(|place| format!("Saved on {place}")),
         _ if needs_another(file) => Some(format!("Choose the {} again. Bound didn't keep a copy.", if file.is_folder { "folder" } else { "file" })),
         (TransferStatus::Waiting, Reach::TurnedOff) if file.is_for_any => Some("Change it on another of your devices.".into()),
         (TransferStatus::Waiting, Reach::TurnedOff) => Some(format!("Change it in {name}, under Devices.")),
-        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(this, other)),
+        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(platform, other)),
         (TransferStatus::Waiting, Reach::Away | Reach::RelayTooOld) => Some(format!("Open Bound on {other} near this {this}. It will be sent then.")),
         (TransferStatus::Waiting, Reach::OnlyNearby) => {
             let which = if file.is_for_any { "some" } else { "one" };
@@ -1363,18 +1365,22 @@ pub mod tests {
     #[test]
     fn says_why_the_relay_does_not_have_a_file() {
         let (devices, nobody, mut relay) = ([device(1, true), device(2, true)], BTreeSet::new(), relay(RelayState::Online));
+        let platform = crate::tests::platform();
         let mut file = own_file(true, RelayCopy::Nothing);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::Full);
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::RelayFull);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::TooLarge);
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::TooLarge(None));
-        assert_eq!(advice("PC", &file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
-        assert_eq!(advice("PC", &file, "My Mac", None, Reach::RelayOffline), None);
-        let advised = advice("PC", &file, "My Mac", None, Reach::NoNetwork);
+        assert_eq!(advice(&platform, &file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
+        assert_eq!(advice(&platform, &file, "My Mac", None, Reach::RelayOffline), None);
+        let advised = advice(&platform, &file, "My Mac", None, Reach::NoNetwork);
         assert_eq!(advised.as_deref(), Some("Connect this PC to a network. It will be sent when My Mac is nearby."));
+        let phone = Platform { phone: Some(crate::tests::phone(true).0), ..platform.clone() };
+        let advised = advice(&phone, &file, "My Mac", None, Reach::NoNetwork);
+        assert_eq!(advised.as_deref(), Some("Turn on Wi-Fi. It will be sent when My Mac is nearby."));
         // Nothing is left to do once the relay has it.
         file.relay_copy = RelayCopy::Everything;
-        assert!(is_sent(&file) && advice("PC", &file, "My Mac", None, Reach::Away).is_none());
+        assert!(is_sent(&file) && advice(&platform, &file, "My Mac", None, Reach::Away).is_none());
     }
 
     #[test]
