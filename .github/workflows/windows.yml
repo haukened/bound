@@ -73,10 +73,7 @@ jobs:
               println!("{:?} {:?}", w.send(r, &c), w.upload(&u, &c, |b| println!("{b}")));
           }
           END
-          cat >> crates/bound-windows/src/main.rs <<'END'
-          #[used]
-          static KEEP: fn(bound_ffi::RelayRequest, bound_ffi::RelayUpload) = bound_windows::try_web;
-          END
+          sed -i 's|^fn main() {|fn main() {\n if let Ok(a) = std::env::var("TRY") { bound_windows::try_web(bound_ffi::RelayRequest { number: 1, method: a.clone(), url: a.clone(), proof: a.clone(), body: vec![], waits: 1, header: a.clone() }, bound_ffi::RelayUpload { number: 1, part: 1, bytes: 1, url: a.clone(), proof: a.clone(), path: a }); }|' crates/bound-windows/src/main.rs
           cargo build --locked --release -p bound-windows
           ls -l target/release/bound-engine.exe target/release/bound_windows.dll
           grep -c BOUND_TEST_RELAY target/release/bound-engine.exe || true

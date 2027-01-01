@@ -321,7 +321,9 @@ fn cancelling_one_leaves_the_others_alone() {
                         Err(Failure::Cancelled) => assert!(canceller.is_some()),
                         Err(other) => panic!("{other:?}"),
                     }
-                    canceller.map(|one| one.join().unwrap());
+                    if let Some(one) = canceller {
+                        one.join().unwrap();
+                    }
                 }
             });
         }
@@ -354,19 +356,20 @@ fn a_part_goes_as_it_is() {
 }
 
 #[test]
-fn a_refusal_ends_an_upload_early() {
+fn a_part_can_be_refused() {
+    // As the relay does: it answers at once, and reads the rest all the same.
     let web = relay(|mut asked| {
+        let length: u64 = asked.header("content-length").unwrap().parse().unwrap();
         asked.answer("507 Full\r\nContent-Length: 4", b"full");
-        // It reads what was on its way, but not all of it.
-        let _ = asked.stream.set_read_timeout(Some(Duration::from_millis(500)));
-        let _ = asked.stream.take(MIB as u64).read_to_end(&mut vec![]);
+        let _ = asked.stream.take(length - asked.early.len() as u64).read_to_end(&mut vec![]);
     });
     let part = Part::new("refused", &vec![1; 64 * MIB]);
+    assert_eq!(web.upload(&part.0, &Cancel::default(), |_| {}).unwrap(), Answer { status: 507, body: b"full".into() });
+
+    // Otherwise the answer may not get here, but nothing waits for it.
+    let web = relay(|mut asked| asked.answer("507 Full", b"full"));
     let begun = Instant::now();
-    let answer = web.upload(&part.0, &Cancel::default(), |_| {});
-    // Closing the connection can overtake the answer.
-    println!("{answer:?}");
-    assert!(answer.is_err() || answer.is_ok_and(|answer| answer == Answer { status: 507, body: b"full".into() }));
+    let _ = web.upload(&part.0, &Cancel::default(), |_| {});
     assert!(begun.elapsed() < Duration::from_secs(10));
 }
 

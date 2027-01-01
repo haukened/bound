@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel},
     thread,
     time::Duration,
@@ -29,8 +29,8 @@ impl Service {
 }
 
 pub enum Event<C> {
-    /// The owner wants something.
-    Asked(C),
+    /// The owner wants something, or a job is done.
+    Own(C),
     /// A device advertises this name here.
     Found(Service, String, Vec<SocketAddr>),
     /// It doesn't any more.
@@ -51,11 +51,22 @@ enum Order {
 }
 
 pub struct Net<C> {
-    daemon: ServiceDaemon,
+    /// Only once something has to be found.
+    daemon: Option<ServiceDaemon>,
     events: SyncSender<Event<C>>,
     pub arriving: Receiver<Event<C>>,
     writers: BTreeMap<u64, Sender<Order>>,
     last: u64,
+}
+
+/// Where another device on the same network can reach this one. Not over a VPN, or anything else with only two ends.
+pub fn attached_networks() -> Vec<IpAddr> {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    let usable = all.iter().filter(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback() && !one.is_link_local());
+    let mut addresses: Vec<_> = usable.map(|one| one.ip()).collect();
+    // A QR code has room for two.
+    addresses.sort_by_key(IpAddr::is_ipv6);
+    addresses
 }
 
 /// The first part of a service's full name.
@@ -64,11 +75,17 @@ fn name(full: &str) -> String {
 }
 
 impl<C: Send + 'static> Net<C> {
-    pub fn new() -> Result<Self, String> {
+    pub fn new() -> Self {
         // A full queue makes the threads that read wait, which slows the other side down.
         let (events, arriving) = sync_channel(64);
-        let daemon = ServiceDaemon::new().map_err(|error| error.to_string())?;
-        Ok(Self { daemon, events, arriving, writers: BTreeMap::new(), last: 0 })
+        Self { daemon: None, events, arriving, writers: BTreeMap::new(), last: 0 }
+    }
+
+    fn daemon(&mut self) -> Result<&ServiceDaemon, String> {
+        if self.daemon.is_none() {
+            self.daemon = Some(ServiceDaemon::new().map_err(|error| error.to_string())?);
+        }
+        self.daemon.as_ref().ok_or_else(String::new)
     }
 
     pub fn events(&self) -> SyncSender<Event<C>> {
@@ -92,18 +109,20 @@ impl<C: Send + 'static> Net<C> {
         Ok(port)
     }
 
-    pub fn advertise(&self, service: Service, name: &str, port: u16) -> Result<(), String> {
+    pub fn advertise(&mut self, service: Service, name: &str, port: u16) -> Result<(), String> {
         let host = format!("bound-{}.local.", std::process::id());
         let info = ServiceInfo::new(service.domain(), name, &host, "", port, None).map_err(|error| error.to_string())?.enable_addr_auto();
-        self.daemon.register(info).map_err(|error| error.to_string())
+        self.daemon()?.register(info).map_err(|error| error.to_string())
     }
 
     pub fn stop_advertising(&self, service: Service, name: &str) {
-        let _ = self.daemon.unregister(&format!("{name}.{}", service.domain()));
+        if let Some(daemon) = &self.daemon {
+            let _ = daemon.unregister(&format!("{name}.{}", service.domain()));
+        }
     }
 
-    pub fn browse(&self, service: Service) -> Result<(), String> {
-        let (found, events) = (self.daemon.browse(service.domain()).map_err(|error| error.to_string())?, self.events.clone());
+    pub fn browse(&mut self, service: Service) -> Result<(), String> {
+        let (events, found) = (self.events.clone(), self.daemon()?.browse(service.domain()).map_err(|error| error.to_string())?);
         thread::spawn(move || {
             while let Ok(event) = found.recv() {
                 let event = match event {
@@ -141,7 +160,7 @@ impl<C: Send + 'static> Net<C> {
         thread::spawn(move || {
             let mut buffer = vec![0; 1 << 18];
             while let Ok(count @ 1..) = reading.read(&mut buffer) {
-                if events.send(Event::Received(number, buffer[..count].to_vec())).is_err() {
+                if events.send(Event::Received(number, buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
                     return;
                 }
             }
@@ -194,7 +213,7 @@ impl<C: Send + 'static> Net<C> {
         for number in self.writers.keys().copied().collect::<Vec<_>>() {
             self.close(number);
         }
-        if let Ok(done) = self.daemon.shutdown() {
+        if let Some(done) = self.daemon.take().and_then(|daemon| daemon.shutdown().ok()) {
             let _ = done.recv_timeout(Duration::from_secs(2));
         }
     }
