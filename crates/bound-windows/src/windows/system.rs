@@ -256,15 +256,16 @@ impl Safe for WindowsSafe {
         WindowsKeys::destroy(name)
     }
 
-    /// Only the same Windows user on the same PC can open it.
-    fn seal(&self, secret: &[u8]) -> Done<Vec<u8>> {
+    /// Only the same Windows user on the same PC can open it. The name isn't sealed with it, because what was sealed
+    /// before that was possible has to stay readable.
+    fn seal(&self, _: &str, secret: &[u8]) -> Done<Vec<u8>> {
         protect(secret, |from, to| {
             // SAFETY: both point to valid blobs for the whole call.
             unsafe { CryptProtectData(from, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
         })
     }
 
-    fn open(&self, sealed: &[u8]) -> Done<Vec<u8>> {
+    fn open(&self, _: &str, sealed: &[u8]) -> Done<Vec<u8>> {
         protect(sealed, |from, to| {
             // SAFETY: both point to valid blobs for the whole call.
             unsafe { CryptUnprotectData(from, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }

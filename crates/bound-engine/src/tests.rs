@@ -148,11 +148,11 @@ impl Safe for Opening {
     fn destroy_keys(&self, folder: &Path, name: &str) -> Done {
         self.0.destroy_keys(folder, name)
     }
-    fn seal(&self, secret: &[u8]) -> Done<Vec<u8>> {
-        self.0.seal(secret)
+    fn seal(&self, name: &str, secret: &[u8]) -> Done<Vec<u8>> {
+        self.0.seal(name, secret)
     }
-    fn open(&self, sealed: &[u8]) -> Done<Vec<u8>> {
-        self.0.open(sealed)
+    fn open(&self, name: &str, sealed: &[u8]) -> Done<Vec<u8>> {
+        self.0.open(name, sealed)
     }
     fn admin_asked(&self, number: u32) {
         self.counts().order.push(Some(number));

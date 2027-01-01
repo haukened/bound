@@ -93,12 +93,14 @@ impl Safe for PlainSafe {
         if file.exists() { Ok(fs::remove_file(file)?) } else { Ok(()) }
     }
 
-    fn seal(&self, secret: &[u8]) -> Done<Vec<u8>> {
-        Ok(secret.to_vec())
+    /// Only says whose it is, to find out if something opens it with another name.
+    fn seal(&self, name: &str, secret: &[u8]) -> Done<Vec<u8>> {
+        Ok([name.as_bytes(), b"\0", secret].concat())
     }
 
-    fn open(&self, sealed: &[u8]) -> Done<Vec<u8>> {
-        Ok(sealed.to_vec())
+    fn open(&self, name: &str, sealed: &[u8]) -> Done<Vec<u8>> {
+        let secret = sealed.strip_prefix(name.as_bytes()).and_then(|rest| rest.strip_prefix(b"\0"));
+        secret.map(Into::into).ok_or(Failure::Other("name of a secret", None))
     }
 }
 

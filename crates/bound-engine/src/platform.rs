@@ -105,10 +105,11 @@ pub trait Safe: Send + Sync {
     fn open_keys(&self, folder: &Path, name: &str) -> Done<Arc<dyn Keys>>;
     /// Deletes them for good, whichever of them are there.
     fn destroy_keys(&self, folder: &Path, name: &str) -> Done;
-    /// Encrypts a secret, so that only this app can open it, and only on this device.
-    fn seal(&self, secret: &[u8]) -> Done<Vec<u8>>;
-    /// Opens it again.
-    fn open(&self, sealed: &[u8]) -> Done<Vec<u8>>;
+    /// Encrypts a secret, so that only this app can open it, and only on this device. The name is where Bound keeps it.
+    /// It never changes, so a system that can should seal it too. Then no secret can take the place of another.
+    fn seal(&self, name: &str, secret: &[u8]) -> Done<Vec<u8>>;
+    /// Opens it again. Fails if it was sealed with another name, where the system can tell.
+    fn open(&self, name: &str, sealed: &[u8]) -> Done<Vec<u8>>;
     /// The owner is about to be asked to confirm something: the [`crate::AsksOwner`] with this number. This comes exactly
     /// once for each, before the screen can know of it, and then [`Safe::admin_done`] ends it. So if their yes comes late,
     /// when this is over or something else is asked, a safe can refuse it. It comes on the thread that decides.

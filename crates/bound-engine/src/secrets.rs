@@ -38,15 +38,15 @@ impl Secrets {
         if !file.exists() {
             return Ok(None);
         }
-        Ok(Some(self.safe.open(&fs::read(file)?)?))
+        Ok(Some(self.safe.open(name, &fs::read(file)?)?))
     }
 
-    /// Also replaces one. Wherever this is stopped, the file has the old secret or the new one.
+    /// Also replaces one. It keeps its name from then on, as that's sealed with it. Wherever this is stopped, the file has the old secret or the new one.
     pub fn save(&self, name: &str, secret: &[u8]) -> Done {
         fs::create_dir_all(&self.folder)?;
         let unfinished = self.folder.join(format!("{name}{UNFINISHED}"));
         let mut file = fs::File::create(&unfinished)?;
-        file.write_all(&self.safe.seal(secret)?)?;
+        file.write_all(&self.safe.seal(name, secret)?)?;
         file.sync_all()?;
         drop(file);
         Ok(fs::rename(unfinished, self.folder.join(name))?)
@@ -65,3 +65,25 @@ impl Secrets {
 }
 
 const UNFINISHED: &str = ".new";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_only_counts_under_its_own_name() {
+        let folder = std::env::temp_dir().join(format!("bound-secrets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        // On Windows, the real one can't tell.
+        let secrets = Secrets::new(folder.clone(), crate::tests::stand_ins::platform().safe);
+        secrets.save("one", b"first").unwrap();
+        secrets.save("two", b"second").unwrap();
+        secrets.save("one", b"third").unwrap();
+        assert_eq!(secrets.names("").unwrap(), ["one", "two"]);
+        assert_eq!((secrets.read("one").unwrap().unwrap(), secrets.read("two").unwrap().unwrap()), (b"third".to_vec(), b"second".to_vec()));
+        fs::rename(folder.join("one"), folder.join("two")).unwrap();
+        assert!(secrets.read("two").is_err());
+        let _ = fs::remove_dir_all(&folder);
+    }
+}
