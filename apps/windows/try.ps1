@@ -212,7 +212,17 @@ function Fill-In($name, $text) { (Find $window $name 'Edit').GetCurrentPattern([
 # Types into Windows' own window for files, which is in front then.
 function Type-Path($path) {
     Start-Sleep 3
-    [System.Windows.Forms.SendKeys]::SendWait(($path -replace '[+^%~(){}\[\]]', '{$0}') + '{ENTER}')
+    $typed = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, $path)
+    # The first keys can get lost while that window is still busy, so see what's there before it's opened.
+    for ($tries = 0; $tries -lt 5; $tries++) {
+        [System.Windows.Forms.SendKeys]::SendWait('^a' + ($path -replace '[+^%~(){}\[\]]', '{$0}'))
+        for ($looks = 0; $looks -lt 20; $looks++) {
+            if ($window.FindFirst($scope::Descendants, $typed)) { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); return }
+            Start-Sleep -Milliseconds 100
+        }
+        Write-Host "'$path' wasn't typed right."
+    }
+    Picture 'problem'; Show-All; throw "'$path' can't be typed."
 }
 function Digits($log) {
     for ($tries = 0; $tries -lt 100; $tries++) {
