@@ -31,7 +31,7 @@ uniffi = "0.32.2"
 [target.'cfg(windows)'.dependencies]
 # Bluetooth, which windows-sys doesn't have.
 windows = { version = "0.101", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Radios", "Foundation_Collections", "Storage_Streams"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 # Elsewhere it's only for trying out the rest, so the keys are in a file.
 [target.'cfg(not(windows))'.dependencies]
