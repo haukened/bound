@@ -126,7 +126,7 @@ public sealed partial class MainWindow : Window
             case null or { Stage: Stage.Loading }:
                 Buttons(none, none, none);
                 break;
-            case { Adding.Step: AddingStep.Digits { Digits: var digits } }:
+            case { Adding.Step: AddingStep.Digits { Code: var digits } }:
                 SetTitle("Enter this code", "On your other device.");
                 Reveal(Digits);
                 Digits.Text = $"{digits[..4]} {digits[4..]}";

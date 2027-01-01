@@ -43,6 +43,7 @@ jobs:
       - run: |
           uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
           mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
+          grep -nE 'record (Days|Digits|Pick|Code)' generated/bound_windows.cs
           for test in true false; do
             dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForTest=$test -o "$RUNNER_TEMP/Bound-$test"
             rm "$RUNNER_TEMP/Bound-$test"/*.pdb; find "$RUNNER_TEMP/Bound-$test" -type d -empty -delete; du -sb "$RUNNER_TEMP/Bound-$test"
@@ -75,7 +76,7 @@ jobs:
           set +e
           dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false -p:AppxPackageDir="$RUNNER_TEMP\\tool\\" -o "$RUNNER_TEMP/Store"
           echo ==; (cd "$RUNNER_TEMP/Store" && find . -type f -print0 | xargs -0 ls -lS); echo ==; find "$RUNNER_TEMP/tool" -type f -print0 | xargs -0 ls -l
-          one=$(find "$RUNNER_TEMP/tool" -name 'Bound*.msix' | head -1); unzip -l "$one"; unzip -p "$one" AppxManifest.xml
+          one=$(find "$RUNNER_TEMP/tool" -name 'Bound*.msix' | head -1); mkdir "$RUNNER_TEMP/open"; tar.exe -xf "$(cygpath -w "$one")" -C "$RUNNER_TEMP/open" || /c/Windows/System32/tar.exe -xf "$(cygpath -w "$one")" -C "$(cygpath -w "$RUNNER_TEMP/open")"; (cd "$RUNNER_TEMP/open"; find . -type f -print0 | xargs -0 ls -lS; cat AppxManifest.xml)
           find ~/.nuget/packages/microsoft.windowsappsdk.* -iname '*.msix' -print0 | xargs -0 ls -l
           exit 0
         working-directory: apps/windows

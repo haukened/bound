@@ -1,3 +1,7 @@
 # In C#, nothing in a class can have the class's own name.
 [bindings.csharp.rename.bound_ffi]
 "People.people" = "all"
+
+[bindings.csharp.rename.bound_windows]
+"Act.Days.days" = "count"
+"AddingStep.Digits.digits" = "code"
