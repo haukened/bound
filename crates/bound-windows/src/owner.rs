@@ -65,13 +65,14 @@ impl Work {
         });
     }
 
-    /// Leaves the identity that another device removed this one from.
+    /// Leaves the identity that another device removed this one from, or that the owner can't settle.
     pub fn start_again(&mut self) {
-        if self.stage != Stage::Removed {
+        if self.stage != Stage::Removed && !self.is_in_conflict_for_good() {
             return;
         }
         self.confirm("set up this PC again", "Not changed", |work| {
             work.stop_near();
+            work.forget_people()?;
             work.vault.clear()?;
             work.forget_saved_places()?;
             work.is_outdated = true;

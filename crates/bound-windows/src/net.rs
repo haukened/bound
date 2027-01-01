@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperties, TxtProperty};
+
+use crate::hellos::Tags;
 
 /// What a device advertises itself as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +33,8 @@ impl Service {
 pub enum Event<C> {
     /// The owner wants something, or a job is done.
     Own(C),
-    /// A device advertises this name here.
-    Found(Service, String, Vec<SocketAddr>),
+    /// A device advertises this name here, with these tags for people. Also when the tags changed.
+    Found(Service, String, Vec<SocketAddr>, Tags),
     /// It doesn't any more.
     Gone(Service, String),
     Accepted(Service, TcpStream),
@@ -74,6 +76,15 @@ fn name(full: &str) -> String {
     full.split('.').next().unwrap_or_default().to_owned()
 }
 
+/// The tags are the entries `0` to `3` of the TXT record.
+fn record(tags: &Tags) -> Vec<TxtProperty> {
+    tags.iter().enumerate().map(|(key, tags)| TxtProperty::from((key, tags))).collect()
+}
+
+fn tags(record: &TxtProperties) -> Tags {
+    (0..4).filter_map(|key| record.get_property_val(&key.to_string())?.map(Into::into)).collect()
+}
+
 impl<C: Send + 'static> Net<C> {
     pub fn new() -> Self {
         // A full queue makes the threads that read wait, which slows the other side down.
@@ -109,10 +120,11 @@ impl<C: Send + 'static> Net<C> {
         Ok(port)
     }
 
-    pub fn advertise(&mut self, service: Service, name: &str, port: u16) -> Result<(), String> {
+    /// Also gives a name that's there already other tags.
+    pub fn advertise(&mut self, service: Service, name: &str, port: u16, tags: &Tags) -> Result<(), String> {
         let host = format!("bound-{}.local.", std::process::id());
-        let info = ServiceInfo::new(service.domain(), name, &host, "", port, None).map_err(|error| error.to_string())?.enable_addr_auto();
-        self.daemon()?.register(info).map_err(|error| error.to_string())
+        let info = ServiceInfo::new(service.domain(), name, &host, "", port, record(tags)).map_err(|error| error.to_string())?;
+        self.daemon()?.register(info.enable_addr_auto()).map_err(|error| error.to_string())
     }
 
     pub fn stop_advertising(&self, service: Service, name: &str) {
@@ -129,7 +141,7 @@ impl<C: Send + 'static> Net<C> {
                     ServiceEvent::ServiceResolved(info) => {
                         let port = info.get_port();
                         let places = info.get_addresses_v4().into_iter().map(|ip| SocketAddr::from((ip, port))).collect();
-                        Event::Found(service, name(info.get_fullname()), places)
+                        Event::Found(service, name(info.get_fullname()), places, tags(info.get_properties()))
                     }
                     ServiceEvent::ServiceRemoved(_, full) => Event::Gone(service, name(&full)),
                     _ => continue,
@@ -216,5 +228,17 @@ impl<C: Send + 'static> Net<C> {
         if let Some(done) = self.daemon.take().and_then(|daemon| daemon.shutdown().ok()) {
             let _ = done.recv_timeout(Duration::from_secs(2));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_are_any_bytes() {
+        let all: Tags = vec![vec![0, 255, b'=', 7], b"text".to_vec(), vec![1; 240]];
+        let info = ServiceInfo::new(Service::Bound.domain(), "name", "host.local.", "", 1, record(&all));
+        assert_eq!(info.map(|info| tags(info.get_properties())), Ok(all));
     }
 }
