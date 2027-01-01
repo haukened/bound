@@ -20,6 +20,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Bound.app = this
+        Picker.clear()
     }
 }
 

@@ -753,8 +753,8 @@ def permission(one, two):
     one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
 
 
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, settings, permission, devices, people, recover, screens, ending]
-NAMES = ["setup", "join", "relay", "touched", "files", "moving", "settings", "permission", "devices", "people", "recover", "screens", "ending"]
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, copies, settings, permission, devices, people, recover, ending]
+NAMES = ["setup", "join", "relay", "touched", "files", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending"]
 
 
 def release(serial):
@@ -783,6 +783,92 @@ def release(serial):
 
     phone.shell(f"pm clear {app}; logcat -c; am start -W -n {app}/us.hauken.bound.Window")
     tap("Set up")
+def copies(one, two):
+    """Android only lends files, so Bound copies them. No copy stays, whatever becomes of the file."""
+    def left(phone):
+        return phone.shell(f"run-as {APP} find . -type f -size +1000k").split()
+
+    def none(phone, when):
+        until(phone, lambda: not left(phone), f"no copy {when}, and there's {left(phone)}")
+
+    def send(hours=None):
+        share(one, "Copy.bin")
+        one.wait("Send to", 30)
+        assert any("/picked/" in file for file in left(one)), "there's no copy to begin with"
+        if hours:
+            one.tap("Expires"), one.tap(hours)
+        one.tap("Send")
+        one.gone("Send to", 20)
+        until(one, lambda: not any("/picked/" in file for file in left(one)), "no copy once it's encrypted")
+
+    none(one, "before"), none(two, "before")
+    one.shell("dd if=/dev/urandom of=/sdcard/Documents/Copy.bin bs=1048576 count=5")
+    two.tap("You"), two.tap("Settings"), two.tap("Save automatically"), two.tap("Home")
+
+    share(one, "Copy.bin")
+    one.wait("Send to", 30)
+    one.tap("Cancel")
+    none(one, "after it wasn't sent")
+
+    share(one, "Copy.bin")
+    one.wait("Send to", 30)
+    assert left(one)
+    one.shell(f"am force-stop {APP}")
+    one.driver.wait(20)
+    assert left(one), "Android deleted it by itself"
+    one.start(clear=False)
+    one.wait("Home", 20)
+    none(one, "after Android closed Bound")
+
+    send()
+    two.tap("Save Copy.bin", wait=30)
+    two.wait("Copy.bin, Received", 30), one.wait("Copy.bin, Delivered", 30)
+    none(one, "after it was delivered"), none(two, "after it was saved")
+    one.tap("Clear")
+
+    send()
+    two.tap("Decline Copy.bin", wait=30)
+    one.wait("Copy.bin, Not delivered, declined", 30)
+    none(one, "after it was declined"), none(two, "after it was declined")
+    one.tap("Clear")
+
+    send()
+    two.wait("Decline Copy.bin", 30)
+    one.tap("Copy.bin"), one.tap("Cancel"), one.wait("Cancelled", 20), one.tap("Back")
+    none(one, "after it was cancelled")
+    two.gone("Decline Copy.bin", 30)
+    none(two, "after it was cancelled")
+    one.tap("Clear")
+
+    # The other phone is away, and two days pass.
+    two.shell(f"am force-stop {APP}")
+    two.driver.wait(20)
+    send("1 day")
+    assert left(one), "there's nothing to send"
+    for phone in (one, two):
+        phone.shell("su 0 date @$(($(date +%s) + 172800))")
+    one.wait("Copy.bin, Expired", 90)
+    one.tap("Copy.bin")
+    one.wait("Choose the file again")
+    one.shot("file-expired"), one.check("file-expired")
+    one.tap("Back")
+    none(one, "after it expired")
+
+    # Little room is said before anything is copied.
+    free = int(one.shell("df -k /data | tail -1").split()[3]) // 1024
+    one.shell("dd if=/dev/urandom of=/sdcard/Documents/Large.bin bs=1048576 count=300")
+    one.shell(f"su 0 fallocate -l {free - 300 - 500}M /data/local/tmp/full")
+    share(one, "Large.bin")
+    one.wait("Not sent,", 5)
+    one.shot("storage"), one.check("storage")
+    assert any(re.fullmatch(r"Not sent, \S+ [MG]B needed", text) for text in one.words()), one.words()
+    assert not left(one)
+    one.tap("OK")
+    one.shell("su 0 rm /data/local/tmp/full; rm /sdcard/Documents/Large.bin /sdcard/Documents/Copy.bin")
+    two.start(clear=False)
+    two.wait("Home", 20)
+
+
     find("Name this phone")
     assert not is_secret()
     tap("Continue")

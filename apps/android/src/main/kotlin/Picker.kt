@@ -10,6 +10,9 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
+import android.text.format.Formatter
 import android.util.Size
 import android.view.View
 import android.webkit.MimeTypeMap
@@ -28,16 +31,14 @@ import us.hauken.bound.engine.Stage
  */
 class Picker {
     var window: Window? = null
-    private val work = Executors.newSingleThreadExecutor()
     private val resolver get() = Bound.app.contentResolver
-    private val folder get() = File(Bound.app.cacheDir, "picked")
 
     /** Who gets what's picked next, if that's clear already. */
     private var receiver: ByteArray? = null
     /** Each pick has its own, and only the last one counts. */
     private var number = 0
     @Volatile private var copied = 0L
-    private var size = 0L
+    @Volatile private var size = 0L
     /** What's copied waits here until the engine has opened its data. */
     private var ready: Act.Pick? = null
     private var isWithEngine = false
@@ -98,6 +99,8 @@ class Picker {
         val receiver = receiver
         copied = 0
         size = 0
+        missing = 0
+        isFull = false
         ready = null
         // Mostly it's there at once, and then another screen in between would only flicker.
         window?.window?.decorView?.postDelayed({ if (number == mine && !isDone) show(true) }, 400)
@@ -106,10 +109,17 @@ class Picker {
             val picked = try {
                 folder.deleteRecursively()
                 if (all.isEmpty() || null in all) throw IOException("There's nothing to read")
-                size = all.sumOf { (it as? One)?.let { about(it.uri).second } ?: 0L }
-                all.mapIndexed { place, source -> File(folder, "$place").let { it.mkdirs(); copy(source!!, it, mine) } }
+                val found = all.mapIndexed { place, source -> find(source!!, File(folder, "$place")) }
+                size = found.sumOf { one -> one.parts.sumOf { it.size } }
+                // There's a moment with both the copy and what the engine makes of it.
+                missing = (size * 2 + SPARE - folder.parentFile!!.usableSpace).coerceAtLeast(0)
+                if (missing > 0) throw IOException("There's too little space")
+                for (part in found.flatMap { it.parts }) copy(part, mine)
+                found.map { it.picked }
             } catch (error: Exception) {
                 if (error !is Stopped) Bound.note("Not picked", error)
+                isFull = (error.cause as? ErrnoException)?.errno == OsConstants.ENOSPC
+                folder.deleteRecursively()
                 null
             }
             Bound.onScreen {
@@ -123,6 +133,9 @@ class Picker {
     }
 
     private var isDone = true
+    /** How much space is needed on top of what's there. */
+    @Volatile private var missing = 0L
+    @Volatile private var isFull = false
 
     private fun show(isPreparing: Boolean) {
         if (this.isPreparing == isPreparing) return
@@ -131,22 +144,30 @@ class Picker {
     }
 
     private fun fail() {
-        val isFull = size > folder.parentFile!!.usableSpace
-        window?.ask(if (isFull) "Not sent, ${android.text.format.Formatter.formatShortFileSize(Bound.app, size)} needed" else "Not sent, file can't be read", null, null) {}
+        val title = when {
+            missing > 0 -> "Not sent, ${Formatter.formatShortFileSize(Bound.app, missing)} needed"
+            // The other app didn't say how much there is.
+            isFull -> "Not sent, storage full"
+            else -> "Not sent, file can't be read"
+        }
+        window?.ask(title, null, null) {}
     }
 
     /** The owner doesn't want to send it after all. */
     fun stop() {
         number++
         isDone = true
+        ready = null
         show(false)
-        work.execute { folder.deleteRecursively() }
+        clear()
     }
 
-    /** Hands over what's ready, and deletes the copies once they're encrypted or not wanted any more. */
+    /** Hands over what's ready, and deletes the copies once they're encrypted or not wanted anymore. */
     fun look(shown: Shown?) {
         if (shown == null || shown.stage == Stage.LOADING) return
         ready?.let {
+            // One from before could pass for this one's.
+            if (shown.problem != null) return
             ready = null
             isWithEngine = true
             Bound.act(it)
@@ -156,46 +177,57 @@ class Picker {
         if (isWithEngine && shown.toSend == null && !shown.isBusy && (hasSeen || shown.problem != null)) {
             isWithEngine = false
             hasSeen = false
-            work.execute { folder.deleteRecursively() }
+            clear()
         }
     }
 
     private var hasSeen = false
 
-    private fun copy(source: Source, to: File, mine: Int): Picked = when (source) {
-        is One -> {
-            val kind = resolver.getType(source.uri)
-            val file = File(to, named(about(source.uri).first, kind))
-            copy(source.uri, file, mine)
-            Picked(file.path, if (kind?.startsWith("image/") == true || kind?.startsWith("video/") == true) thumbnail(source.uri) else null)
-        }
-        is Folder -> {
-            val id = DocumentsContract.getTreeDocumentId(source.uri)
-            val root = DocumentsContract.buildDocumentUriUsingTree(source.uri, id)
-            val name = resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-            val folder = File(to, named(name ?: "Folder", null))
-            copyFolder(source.uri, id, folder, mine)
-            Picked(folder.path, null)
+    /** One file to copy. */
+    private class Part(val from: Uri, val to: File, val size: Long)
+    private class Found(val picked: Picked, val parts: List<Part>)
+
+    /** Finds all of it, and makes the folders for it. */
+    private fun find(source: Source, to: File): Found {
+        to.mkdirs()
+        return when (source) {
+            is One -> {
+                val kind = resolver.getType(source.uri)
+                val (name, size) = about(source.uri)
+                val file = File(to, named(name, kind))
+                val hasPicture = kind?.startsWith("image/") == true || kind?.startsWith("video/") == true
+                Found(Picked(file.path, if (hasPicture) thumbnail(source.uri) else null), listOf(Part(source.uri, file, size)))
+            }
+            is Folder -> {
+                val id = DocumentsContract.getTreeDocumentId(source.uri)
+                val root = DocumentsContract.buildDocumentUriUsingTree(source.uri, id)
+                val name = resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                val folder = File(to, named(name ?: "Folder", null))
+                Found(Picked(folder.path, null), mutableListOf<Part>().also { findInside(source.uri, id, folder, it) })
+            }
         }
     }
 
-    private fun copyFolder(tree: Uri, id: String, to: File, mine: Int) {
+    private fun findInside(tree: Uri, id: String, to: File, parts: MutableList<Part>) {
         if (!to.mkdir()) throw IOException("There are two with the same name")
-        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
-        val inside = mutableListOf<Triple<String, String, String>>()
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+        val folders = mutableListOf<Pair<String, File>>()
         (resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null) ?: throw IOException("It can't be listed")).use {
-            while (it.moveToNext()) inside += Triple(it.getString(0), it.getString(1), it.getString(2))
+            while (it.moveToNext()) {
+                val place = File(to, named(it.getString(1), null))
+                if (it.getString(2) == Document.MIME_TYPE_DIR) folders += it.getString(0) to place
+                else parts += Part(DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(0)), place, it.getLong(3))
+            }
         }
-        for ((child, name, kind) in inside) {
-            val place = File(to, named(name, null))
-            if (kind == Document.MIME_TYPE_DIR) copyFolder(tree, child, place, mine) else copy(DocumentsContract.buildDocumentUriUsingTree(tree, child), place, mine)
-        }
+        for ((child, place) in folders) findInside(tree, child, place, parts)
     }
 
-    private fun copy(from: Uri, to: File, mine: Int) {
-        val input = resolver.openInputStream(from) ?: throw IOException("It can't be opened")
+    private fun copy(part: Part, mine: Int) {
+        // Two with the same name would become one.
+        if (!part.to.createNewFile()) throw IOException("There are two with the same name")
+        val input = resolver.openInputStream(part.from) ?: throw IOException("It can't be opened")
         input.use {
-            to.outputStream().use { output ->
+            part.to.outputStream().use { output ->
                 val piece = ByteArray(1 shl 18)
                 while (true) {
                     if (number != mine) throw Stopped()
@@ -233,8 +265,17 @@ class Picker {
         null
     }
 
-    private companion object {
-        const val FILES = 1
-        const val FOLDER = 2
+    companion object {
+        private const val FILES = 1
+        private const val FOLDER = 2
+        /** For what the encryption adds. */
+        private const val SPARE = 2L shl 20
+        /** One for the whole app, as the folder is. */
+        private val work = Executors.newSingleThreadExecutor()
+        /** Not with the caches, which Android may empty before it's sent. */
+        private val folder get() = File(Bound.app.noBackupFilesDir, "picked")
+
+        /** Android may have closed Bound before it could delete them. */
+        fun clear() = work.execute { folder.deleteRecursively() }
     }
 }
