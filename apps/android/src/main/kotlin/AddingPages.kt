@@ -8,6 +8,7 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -83,6 +84,12 @@ class CodePage(window: Window, adding: Adding) :
     }
 
     override fun show(shown: Shown) { (shown.adding?.step as? AddingStep.Code)?.let { code.show(it.text) } }
+
+    override fun arrange(width: Int, height: Int) {
+        super.arrange(width, height)
+        // On a phone on its side, it's all there below the title.
+        code.most = besideButtons(height) - window.dp(100)
+    }
 }
 
 class DigitsPage(window: Window, adding: Adding) :
@@ -115,12 +122,13 @@ private class Fitting(context: Context, type: Type) : TextView(context) {
         style(type)
         most = textSize
         gravity = Gravity.CENTER
-        maxLines = 1
+        // It would rather break than be a hair too wide, and then the second half is gone.
+        isSingleLine = true
     }
 
     override fun onMeasure(width: Int, height: Int) {
         val wide = Paint(paint).apply { textSize = most }.measureText(text.toString())
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, if (wide == 0f) most else min(most, most * (MeasureSpec.getSize(width) - 2) / wide))
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, if (wide == 0f) most else min(most, most * 0.97f * MeasureSpec.getSize(width) / wide))
         super.onMeasure(width, height)
     }
 }
@@ -168,6 +176,8 @@ private class DigitsField(window: Window, done: (String) -> Unit) : FrameLayout(
         box.background = null
         box.setPadding(0, 0, 0, 0)
         box.inputType = InputType.TYPE_CLASS_NUMBER
+        // On its side, the keyboard would otherwise hide the whole screen.
+        box.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         box.filters = arrayOf(InputFilter { new, _, _, _, _, _ -> new.filter { it in '0'..'9' } }, InputFilter.LengthFilter(8))
         box.setTextColor(Color.TRANSPARENT)
         box.highlightColor = Color.TRANSPARENT

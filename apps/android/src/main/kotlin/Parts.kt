@@ -51,6 +51,8 @@ fun View.pad(side: Int, top: Int = side, bottom: Int = top) = setPaddingRelative
 
 fun Context.text(text: String?, type: Type = Type.TEXT) = TextView(this).apply {
     transformationMethod = Hyphens
+    // Bound's words are English everywhere, and would otherwise stay on the left where the rest is on the right.
+    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
     style(type)
     show(text)
 }
@@ -448,6 +450,12 @@ class Field(context: Context, val label: String, entry: Typed, changed: () -> Un
         if (text == problem.text.toString() && problem.isThere) return
         problem.show(text)
         draw()
+        reveal()
+    }
+
+    /** Android only keeps the line in sight that's typed in, and there's little room above a keyboard. */
+    fun reveal() {
+        problem.post { if (problem.isThere && box.hasFocus()) problem.requestRectangleOnScreen(Rect(0, 0, problem.width, problem.height)) }
     }
 
     /** The same for what the engine says, which stays there after the text changed. */
@@ -481,8 +489,11 @@ class Progress(context: Context, private val height: Int = 6) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val (width, round) = width.toFloat() to height / 2f
-        paint.color = context.color(if (context.wantsContrast()) Tint.BORDER else Tint.SOFT)
-        canvas.drawRoundRect(0f, 0f, width, height.toFloat(), round, round, paint)
+        val isThin = context.wantsContrast()
+        paint.color = context.color(if (isThin) Tint.BORDER else Tint.SOFT)
+        // Both are dark then, so only the part that's done is thick.
+        val edge = if (isThin) height / 3f else 0f
+        canvas.drawRoundRect(0f, edge, width, height - edge, round, round, paint)
         paint.color = context.color(Tint.COBALT)
         val length = max(height.toFloat(), width * part)
         val start = if (layoutDirection == LAYOUT_DIRECTION_RTL) width - length else 0f
@@ -516,9 +527,10 @@ class Many<T>(val root: LinearLayout, private val key: (T) -> Any, private val m
     fun show(things: List<T>) {
         things.forEachIndexed { place, thing ->
             val key = key(thing)
-            val old = parts.indexOfFirst { it.key == key }
+            // Only from here on, so that two of the same get a part each.
+            val old = (place until parts.size).firstOrNull { parts[it].key == key }
             if (old != place) {
-                val part = if (old < 0) make(thing).let { Made(key, it.first, it.second) } else parts.removeAt(old).also { root.removeView(it.view) }
+                val part = if (old == null) make(thing).let { Made(key, it.first, it.second) } else parts.removeAt(old).also { root.removeView(it.view) }
                 parts.add(place, part)
                 root.addView(part.view, place, LayoutParams(FILL, WRAP))
             }

@@ -131,6 +131,13 @@ class Phone:
         wide, high = struct.unpack("<2I", taken[:8])
         return max(taken[len(taken) - wide * (high - high // 2) * 4 + 16:][:3]) < 100
 
+    def is_mirrored(self):
+        """Whether the tabs go from right to left."""
+        self.ask(do="pretend", text="you")
+        self.wait("Settings")
+        home, you = (next(one["box"][0] for one in self.all if one.get("click") and inside(self.all, one).startswith(tab)) for tab in ("Home", "You"))
+        return home > you
+
     def turn(self, on):
         """Puts the phone on its side, or back, and waits until the app fills the screen that way."""
         self.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {int(on)}")
@@ -664,13 +671,16 @@ LOOKS = {
     "wide": ("settings put system accelerometer_rotation 0; settings put system user_rotation 1", "settings put system user_rotation 0"),
     "narrow": ("wm density 540", "wm density reset"),
     "tablet": ("wm size 1600x2560; wm density 320", "wm size reset; wm density reset"),
-    "rtl": ("settings put global debug.force_rtl 1", "settings put global debug.force_rtl 0"),
+    "rtl": (f"cmd locale set-app-locales {APP} --locales ar", f"cmd locale set-app-locales {APP} --locales ''"),
 }
 
 
 def looks(one, two):
     """Each phone takes the next way that nobody has yet."""
     left = dict(LOOKS)
+    for phone in (one, two):
+        # Otherwise Android asks as soon as there's a file.
+        phone.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
 
     def run(phone):
         while left:
@@ -684,6 +694,7 @@ def looks(one, two):
                 phone.wait("Set up", 20)
                 time.sleep(1)
                 assert phone.is_dark() == (name == "dark"), f"it isn't {name}"
+                assert phone.is_mirrored() == (name == "rtl"), f"it isn't {name}"
                 screens(phone, f"{name}-", EARLY + PRETENDED)
                 say(name)
             finally:

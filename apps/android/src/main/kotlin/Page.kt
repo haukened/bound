@@ -137,6 +137,7 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
         val isInside = footer.measuredHeight > height * 0.45
         val side = if (isInside) 0 else window.dp(Space.EDGE)
         buttons.setPaddingRelative(side, buttons.paddingTop, side, buttons.paddingBottom)
+        fields.forEach { it.reveal() }
         val wanted: ViewGroup = if (isInside) column else root
         if (footer.parent === wanted) return
         (footer.parent as ViewGroup).removeView(footer)

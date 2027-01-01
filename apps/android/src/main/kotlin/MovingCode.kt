@@ -26,6 +26,13 @@ class MovingCode(context: Context) : View(context) {
     private var before: Dots? = null
     private var since = 0L
     private val moves = canMove()
+    /** The height there is for it. */
+    var most = Int.MAX_VALUE
+        set(value) {
+            if (value == field) return
+            field = value
+            requestLayout()
+        }
 
     init {
         pad(Space.MEDIUM)
@@ -45,9 +52,9 @@ class MovingCode(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Smaller than usual only if there's no room for it. */
+    /** Smaller than usual only if there's no room for it, but never too small to scan. */
     override fun onMeasure(width: Int, height: Int) {
-        val size = min(MeasureSpec.getSize(width), context.dp(SIZE))
+        val size = min(MeasureSpec.getSize(width), most.coerceIn(context.dp(LEAST), context.dp(SIZE)))
         setMeasuredDimension(size, size)
     }
 
@@ -96,6 +103,7 @@ class MovingCode(context: Context) : View(context) {
 
     private companion object {
         const val SIZE = 320
+        const val LEAST = 240
         const val QUIET = 2
         val INK = Color.rgb(0x0A, 0x14, 0x40)
     }

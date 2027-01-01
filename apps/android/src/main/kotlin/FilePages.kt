@@ -81,11 +81,12 @@ object Pictures {
 
 /** One file in a list: its name, where it is, and the device. It opens the file's own screen. */
 class FileRow(private val window: Window, file: ShownFile, private val saysAll: Boolean = true) : LinearLayout(window) {
-    private val isLarge = resources.configuration.fontScale >= 1.5f
+    /** Then the name gets several lines, and the device is below it. */
+    private val isTight = resources.configuration.run { fontScale >= 1.5f || screenWidthDp < 360 }
     private val picture = Picture(window, 40)
     private val name = window.text(file.name, Type.STRONG).apply {
-        maxLines = if (isLarge) 3 else 1
-        ellipsize = if (isLarge) TextUtils.TruncateAt.END else TextUtils.TruncateAt.MIDDLE
+        maxLines = if (isTight) 3 else 1
+        ellipsize = if (isTight) TextUtils.TruncateAt.END else TextUtils.TruncateAt.MIDDLE
     }
     private val status = window.text(null, Type.SECONDARY)
     private val other = window.text(null, Type.SECONDARY)
@@ -97,11 +98,11 @@ class FileRow(private val window: Window, file: ShownFile, private val saysAll: 
         pad(Space.MEDIUM, Space.SMALL)
         spaced(Space.MEDIUM)
         val texts = window.stack(Space.TINY, name, status)
-        if (isLarge) texts.addView(other)
+        if (isTight) texts.addView(other)
         texts.addView(progress, LayoutParams(FILL, WRAP))
         addView(picture)
         addView(texts, LayoutParams(0, WRAP, 1f))
-        if (!isLarge) {
+        if (!isTight) {
             // A long name leaves room for the file's.
             other.maxLines = 1
             other.maxWidth = window.dp(112)
