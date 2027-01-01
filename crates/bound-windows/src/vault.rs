@@ -5,7 +5,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bound_ffi::*;
@@ -244,6 +245,12 @@ impl Vault {
         Ok(keys.sign_as_admin(bytes)?)
     }
 
+    /// Signs the same way on another thread. Only use it once the owner has confirmed what it's for.
+    pub fn admin_signer(&self) -> Done<impl Fn(&[u8]) -> Done<Vec<u8>> + Send + 'static> {
+        let keys = self.own_keys()?;
+        Ok(move |bytes: &[u8]| Ok(keys.sign_as_admin(bytes)?))
+    }
+
     // MARK: Changing the owner's devices
 
     /// Makes a change that the owner has confirmed.
@@ -272,6 +279,22 @@ impl Vault {
         self.change(&change)?;
         let _ = self.approve_people();
         Ok(())
+    }
+
+    /// Does something with the owner's people.
+    pub fn with_people<T>(&mut self, act: impl FnOnce(&Identity, &BoundStore, Arc<dyn DeviceSigner>) -> Result<T, BoundError>) -> Done<T> {
+        let (identity, store, signer) = (self.identity()?, self.store()?, self.signer()?);
+        Ok(act(&identity, &store, signer)?)
+    }
+
+    /// This device's side of adding a person. Every attempt needs a new one.
+    pub fn person_party(&mut self) -> Done<Arc<PairingParty>> {
+        Ok(PairingParty::person(self.identity()?, &*self.store()?, self.signer()?)?)
+    }
+
+    /// Whether the owner has to confirm somebody again.
+    pub fn needs_approval(&mut self) -> Done<bool> {
+        self.with_people(|identity, store, signer| Ok(identity.approve_people(store, signer)?.is_some()))
     }
 
     /// Confirms everybody who was added by a device that's removed or has a limit now.
@@ -317,7 +340,6 @@ impl Vault {
     }
 
     /// Chooses which version of the device list to keep, given the recovery words.
-    #[expect(dead_code, reason = "nothing uses it before the relay, people and conflicts are here")]
     pub fn settle(&mut self, keep_this: bool, words: &str) -> Done {
         let settlement = self.identity()?.settle(keep_this, words)?;
         self.keep_sealed(&settlement.sealed_secrets())?;
@@ -499,7 +521,15 @@ impl Vault {
 
     /// Deletes the keys, then everything else that's kept for an identity, but not the files that were saved.
     pub fn clear(&mut self) -> Done {
+        let store = self.store.as_ref().map(Arc::downgrade);
         (self.keys, self.joining, self.store, self.transfers, self.identity) = (None, None, None, None, None);
+        // Connections that were just ended let go of it on other threads, and Windows renames no folder before that.
+        for _ in 0..100 {
+            if store.as_ref().is_none_or(|store| store.strong_count() == 0) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         for made in self.secrets.names(MADE)? {
             Keys::destroy(&self.key_folder(), made.trim_start_matches(MADE))?;
         }

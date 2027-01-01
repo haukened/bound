@@ -14,10 +14,13 @@ use bound_ffi::*;
 
 use crate::{
     failure::Done,
+    near::OtherSide,
+    people::{other_side, why_paused},
     relay::{Relay, too_large},
     settings::Settings,
     shown::*,
     system,
+    their_relays::TheirRelays,
     vault::{hex, now, text, unhex},
     work::{Work, receivers, shown_name},
 };
@@ -34,6 +37,7 @@ const CLEARED: &str = "cleared";
 const UNPACKING: &str = ".bound-folder-";
 /// Names whichever of the owner's devices takes a file. No device has this ID.
 const ANY: &[u8] = b"any";
+const ONLY_OWN_DEVICES: &str = "Folders only go to your own devices. Compress it to send it to a person.";
 
 pub struct Files {
     /// Newest first.
@@ -43,6 +47,10 @@ pub struct Files {
     /// How many bytes of a file have gone or arrived since Bound started.
     moved: BTreeMap<Vec<u8>, u64>,
     picked: Option<Pick>,
+    /// How often something was picked.
+    picks: u32,
+    /// The files whose covered pictures the owner wants to see.
+    previews: BTreeSet<Vec<u8>>,
     /// How many jobs look at files or encrypt them.
     jobs: usize,
     /// Where files go until the owner chooses.
@@ -50,9 +58,15 @@ pub struct Files {
     has_folder: bool,
 }
 
+#[derive(Clone)]
 struct Pick {
+    /// Tells it from others.
+    number: u32,
     files: Vec<ToGo>,
     receiver: Option<Vec<u8>>,
+    /// The receiver is a person whose devices left no keys here yet. Nothing can be encrypted until then, so this
+    /// stays, with how many days the files may take once they're sent.
+    waits: Option<u32>,
 }
 
 /// A file or folder that was picked.
@@ -81,14 +95,22 @@ enum Reach {
     OnlyNearby,
     /// The owner turned this direction off.
     TurnedOff,
-    /// The device was removed.
+    /// Something about the person has to be settled first.
+    Paused,
+    /// The device or person was removed.
     Removed,
+    /// The person's relay takes nothing more for them from here.
+    Gone,
+    /// The person's relay doesn't know this side. Their devices may not have been there yet.
+    Unknown,
+    /// The clocks of this PC and the person's relay differ.
+    WrongTime,
 }
 
 impl Files {
     pub fn new(usual: PathBuf, settings: &Settings) -> Self {
         let has_folder = settings.get(FOLDER).is_none_or(|folder| Path::new(folder).is_dir());
-        Self { all: vec![], listed: 0, moved: BTreeMap::new(), picked: None, jobs: 0, usual, has_folder }
+        Self { all: vec![], listed: 0, moved: BTreeMap::new(), picked: None, picks: 0, previews: BTreeSet::new(), jobs: 0, usual, has_folder }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -100,7 +122,19 @@ impl Files {
     pub fn forget(&mut self) {
         self.all.clear();
         self.moved.clear();
+        self.previews.clear();
         self.picked = None;
+    }
+    /// The folder is there, or is made when a file comes.
+    pub fn folder_changed(&mut self, has_folder: bool) {
+        self.has_folder = has_folder;
+    }
+    pub fn show_preview(&mut self, file: Vec<u8>, on: bool) {
+        if on {
+            self.previews.insert(file)
+        } else {
+            self.previews.remove(&file)
+        };
     }
     pub fn note_moved(&mut self, transfer: Vec<u8>, bytes: u64) {
         self.moved.insert(transfer, bytes);
@@ -111,15 +145,27 @@ impl Files {
         self.all.iter().filter(|file| is_sent(file) && file.person.is_none()).count()
     }
 
-    /// Whether this device has something to send to another one, or wants something from it.
-    pub fn has_work_with(&self, device: &[u8]) -> bool {
+    /// Whether this device has something to send to another one or to a person, or wants something from them.
+    pub fn has_work_with(&self, other: &OtherSide) -> bool {
         self.all.iter().any(|file| {
             if file.is_sending {
-                file.status == TransferStatus::Waiting && (file.is_for_any || file.device == device)
+                let is_for_other = file.is_for_any && matches!(other, OtherSide::Device(_)) || other_side(file) == *other;
+                file.status == TransferStatus::Waiting && is_for_other
             } else {
-                file.status == TransferStatus::Accepted && file.device == device
+                file.status == TransferStatus::Accepted && other_side(file) == *other
             }
         })
+    }
+
+    /// When something was last sent to a person.
+    pub fn last_sent(&self, person: &[u8]) -> u64 {
+        let sent = self.all.iter().filter(|file| file.is_sending && file.person.as_deref() == Some(person));
+        sent.map(|file| file.created_at).max().unwrap_or_default()
+    }
+
+    /// How many files from a person aren't saved yet.
+    pub fn waiting_from(&self, person: &[u8]) -> usize {
+        self.all.iter().filter(|file| !file.is_sending && !is_over(file) && file.person.as_deref() == Some(person)).count()
     }
 }
 
@@ -135,6 +181,11 @@ fn is_sent(file: &TransferInfo) -> bool {
 /// The relay hasn't heard yet that it was cancelled.
 fn is_cancelling(file: &TransferInfo) -> bool {
     file.is_sending && file.status == TransferStatus::Cancelled && matches!(file.relay_copy, RelayCopy::Something | RelayCopy::Everything)
+}
+
+/// It waits until it's at the relay of the person who gets it, or near them.
+fn waits_for_person(file: &TransferInfo) -> bool {
+    file.is_sending && file.status == TransferStatus::Waiting && file.person.is_some()
 }
 
 /// Tells a file from one that another device happened to name the same.
@@ -160,6 +211,7 @@ impl Work {
             has_folder: self.files.has_folder,
             saves_automatically: self.saves_automatically(),
             days: self.vault.settings.get(DAYS).and_then(|days| days.parse().ok()).unwrap_or(7),
+            shown_to_people: self.is_shown_to_people(),
         }
     }
 
@@ -212,7 +264,10 @@ impl Work {
         self.job(look, move |work, found| {
             work.files.jobs -= 1;
             match found {
-                Ok(files) => work.files.picked = Some(Pick { files, receiver }),
+                Ok(files) => {
+                    work.files.picks += 1;
+                    work.files.picked = Some(Pick { number: work.files.picks, files, receiver, waits: None });
+                }
                 // Rather none than only some.
                 Err(error) => work.problem = Some(why_unreadable(&error).unwrap_or_else(|| Problem::new("Not sent, file can't be read"))),
             }
@@ -228,10 +283,13 @@ impl Work {
         let Some(identity) = self.identity.as_ref().filter(|_| self.stage == Stage::Ready) else {
             return Some(Problem::with("Not set up", "Set up this PC, then try again."));
         };
+        if self.deletion.is_some() {
+            return Some(Problem::with("Sending paused", "Open Bound to go on."));
+        }
         if identity.conflict().is_some() {
             return Some(Problem::with("Sending paused", "Your devices changed twice."));
         }
-        if !receivers(identity).is_empty() {
+        if self.can_send(identity) {
             return None;
         }
         Some(if identity.devices().len() < 2 {
@@ -266,22 +324,78 @@ impl Work {
             detail: "Save it on the one you want".into(),
             kind: ReceiverKind::Any,
             problem: None,
+            added: None,
+            warning: None,
         });
-        let receiver = pick.receiver.clone().or_else(|| if let [only] = &devices[..] { Some(only.id.clone()) } else { None });
+        // Nobody else gets a folder just because the person can't.
+        let gets_all = |receiver: &Vec<u8>| folders.is_empty() || self.people.find(receiver).is_none();
+        let usual = || if let [only] = &devices[..] { Some(only.id.clone()) } else { None };
+        let receiver = if pick.receiver.is_some() { pick.receiver.clone().filter(gets_all) } else { usual() };
         let shown = devices.iter().map(|device| Receiver {
             id: device.id.clone(),
             name: shown_name(device),
             detail: if near.contains(&device.id) { "Nearby".into() } else { String::new() },
             kind: ReceiverKind::Device,
             problem: None,
+            added: None,
+            warning: None,
         });
-        Some(ToSend { title, detail, left_out, has_folder: !folders.is_empty(), receiver, receivers: any.into_iter().chain(shown).collect() })
+        let people = self.receiving_people();
+        let near = self.near.people();
+        let only_own_devices = (!folders.is_empty() && !people.is_empty()).then(|| ONLY_OWN_DEVICES.into());
+        let people = people.into_iter().map(|person| {
+            let is_nearby = near.contains(&person.id);
+            let why_cut_off = match &person.relay {
+                _ if person.status != PersonStatus::Ready || is_nearby => None,
+                None => Some(format!("{} has no relay.", person.name)),
+                Some(_) => self.own_rules().filter(|rules| !rules.uses_relay).map(|_| "The relay is off for this PC.".into()),
+            };
+            Receiver {
+                id: person.id.clone(),
+                name: person.name.clone(),
+                detail: if is_nearby { "Nearby".into() } else { String::new() },
+                kind: ReceiverKind::Person,
+                problem: why_paused(person.status).map(Into::into),
+                added: self.people.has_namesake(person).then_some(person.added),
+                warning: why_cut_off.map(|why: String| self.near_advice(&why)),
+            }
+        });
+        let waits = pick.waits.map(|_| {
+            let name = self.person_name(pick.receiver.as_deref().unwrap_or_default());
+            let advice = "Open Bound near each other, with its latest version on both. Leave this open until then.";
+            Problem::with(format!("Not sent, waiting for {name}'s devices"), advice)
+        });
+        let receivers = any.into_iter().chain(shown).chain(people).collect();
+        Some(ToSend { title, detail, left_out, has_folder: !folders.is_empty(), receiver, receivers, only_own_devices, waits })
+    }
+
+    fn person_name(&self, person: &[u8]) -> String {
+        self.people.find(person).map_or_else(|| "Removed person".into(), |person| person.name.clone())
+    }
+
+    /// Tries again to send what waits for a person's keys. They may have left some meanwhile.
+    pub fn send_awaited(&mut self) {
+        let waiting = self.files.picked.as_ref().and_then(|pick| Some((pick.receiver.clone()?, pick.waits?)));
+        if let Some((receiver, days)) = waiting {
+            self.send(receiver, days);
+        }
     }
 
     /// Encrypts what was picked, one after the other, and puts it in the outbox.
     pub fn send(&mut self, receiver: Vec<u8>, days: u32) {
-        let (Some(identity), false) = (self.identity.clone(), self.files.is_busy()) else { return };
+        let (Some(identity), false) = (self.identity.clone(), self.files.is_busy() || self.deletion.is_some()) else { return };
         let Some(pick) = self.files.picked.take() else { return };
+        let (number, waited, reads) = (pick.number, pick.waits.is_some(), self.people.reads);
+        let is_person = waited || self.people.find(&receiver).is_some();
+        if is_person && pick.files.iter().any(|file| file.folder.is_some()) {
+            self.problem = Some(Problem::with("Not sent", ONLY_OWN_DEVICES));
+            self.files.picked = Some(pick);
+            return;
+        }
+        if waited {
+            // It stays on screen until it's known whether that helped.
+            self.files.picked = Some(pick.clone());
+        }
         let (transfers, signer) = match self.vault.transfers().and_then(|transfers| Ok((transfers, self.vault.signer()?))) {
             Ok(both) => both,
             Err(error) => return self.fail("Not sent", &error),
@@ -310,6 +424,7 @@ impl Work {
                 let sent = match &file.folder {
                     Some(folder) if to == ANY => transfers.send_folder_to_any(&identity, folder.clone(), expires_at, now(), signer, silent),
                     Some(folder) => transfers.send_folder(&identity, to.clone(), folder.clone(), expires_at, now(), signer, silent),
+                    None if is_person => transfers.send_to_person(&identity, to.clone(), to_send, now(), signer, silent),
                     None if to == ANY => transfers.send_to_any(&identity, to_send, now(), signer, silent),
                     None => transfers.send(&identity, to.clone(), to_send, now(), signer, silent),
                 };
@@ -324,10 +439,20 @@ impl Work {
         };
         self.job(seal, move |work, (files, problem)| {
             work.files.jobs -= 1;
-            if let Some(error) = problem {
-                work.problem = Some(work.why_unsent(error, &receiver, files.first().is_some_and(|file| file.folder.is_some())));
-                // They can be sent to another device, or again.
-                work.files.picked = Some(Pick { files, receiver: Some(receiver) });
+            // The owner may have cancelled, or picked something else.
+            let is_wanted = !waited || work.files.picked.take_if(|pick| pick.number == number).is_some();
+            if let Some(error) = problem.filter(|_| is_wanted) {
+                let waits = (is_person && error == BoundError::NoPrekeys).then_some(days);
+                if waits.is_none() {
+                    let is_folder = files.first().is_some_and(|file| file.folder.is_some());
+                    work.problem = Some(work.why_unsent(error, &receiver, is_person, is_folder));
+                }
+                // They can be sent to somebody else, or again.
+                work.files.picked = Some(Pick { number, files, receiver: Some(receiver), waits });
+                // Keys may have come meanwhile.
+                if waits.is_some() && work.people.reads != reads {
+                    work.send_awaited();
+                }
             }
             work.refresh_files();
             work.update_transfers();
@@ -335,8 +460,10 @@ impl Work {
         });
     }
 
-    fn why_unsent(&self, error: BoundError, receiver: &[u8], is_folder: bool) -> Problem {
+    fn why_unsent(&self, error: BoundError, receiver: &[u8], is_person: bool, is_folder: bool) -> Problem {
         match error {
+            // Something changed since they were chosen.
+            BoundError::NotAllowed if is_person => Problem::new(format!("Not sent, sending to {} paused", self.person_name(receiver))),
             BoundError::NoPrekeys if receiver == ANY => {
                 Problem::with("Not sent, no device nearby", "Open Bound on another of your devices near this PC, then try again.")
             }
@@ -360,6 +487,15 @@ impl Work {
         }
         self.refresh_files();
         self.update_transfers();
+    }
+
+    /// Sends a file again, or asks a person's relay again that was full.
+    pub fn retry_file(&mut self, file: Vec<u8>) {
+        let waiting = self.files.all.iter().find(|one| one.id == file && waits_for_person(one));
+        match waiting.and_then(|file| file.person.clone()) {
+            Some(person) => self.retry_their_relay(person),
+            None => self.change_file("Not sent", |transfers| transfers.retry(file)),
+        }
     }
 
     pub fn decline(&mut self, file: Vec<u8>) {
@@ -454,10 +590,20 @@ impl Work {
     pub fn shown_files(&self, identity: &Identity) -> Vec<ShownFile> {
         let (near, devices) = (self.near.devices(), identity.devices());
         let cleared: BTreeSet<_> = self.vault.settings.get(CLEARED).unwrap_or_default().split(' ').collect();
+        let (near_people, rules) = (self.near.people(), self.own_rules());
         let show = |file: &TransferInfo| {
-            let reach = reach(file, &devices, &near, &self.relay);
+            let person = file.person.as_ref().map(|id| (self.people.find(id), near_people.contains(id)));
+            let reach = match &person {
+                Some((known, is_near)) => match reach_of_person(file, known.map(|known| known.status), rules, *is_near) {
+                    Reach::Away => reach_over_relay(file, *known, rules, &self.relay, &self.their_relays),
+                    reach => reach,
+                },
+                None => reach(file, &devices, &near, &self.relay),
+            };
             let elsewhere = file.elsewhere.as_ref().map(|elsewhere| name_of(identity, &elsewhere.device));
-            let other = if file.is_for_any && file.is_sending {
+            let other = if let Some(person) = &file.person {
+                self.person_name(person)
+            } else if file.is_for_any && file.is_sending {
                 elsewhere.clone().filter(|_| is_over(file)).unwrap_or_else(|| "Any of my devices".into())
             } else {
                 name_of(identity, &file.device)
@@ -470,7 +616,14 @@ impl Work {
             let place = self.vault.settings.get(&format!("{SAVED}{}", hex(&file.id)));
             ShownFile {
                 status: self.status(file, &other, elsewhere.as_deref(), reach),
-                detail: advice(file, &other, elsewhere.as_deref(), reach),
+                detail: match person {
+                    Some((known, _)) if file.status == TransferStatus::Waiting => self.advice_for_person(file, known, reach),
+                    _ => advice(file, &other, elsewhere.as_deref(), reach),
+                },
+                has_preview: has_preview(file),
+                preview: file.preview.clone().filter(|_| has_preview(file) && self.files.previews.contains(&file.id)),
+                send_again_to: Some(file).filter(|file| needs_another(file)).and_then(|file| self.can_get_again(file, identity)),
+                person: file.person.clone(),
                 moved: moved.map(|moved| Moved {
                     part: (*moved as f64 / file.size as f64).min(1.0),
                     text: format!("{} of {}", shown_size(*moved), shown_size(file.size)),
@@ -481,7 +634,8 @@ impl Work {
                     || file.is_sending && file.status == TransferStatus::Declined,
                 asks: asks(file) && reach != Reach::Removed,
                 can_cancel: file.is_sending && file.status == TransferStatus::Waiting,
-                can_retry: file.is_sending && file.status == (TransferStatus::Failed { problem: TransferProblem::NoSpace }),
+                can_retry: file.is_sending && file.status == (TransferStatus::Failed { problem: TransferProblem::NoSpace })
+                    || waits_for_person(file) && reach == Reach::RelayFull,
                 is_over: is_over(file),
                 is_cleared: cleared.contains(key(file).as_str()),
                 id: file.id.clone(),
@@ -496,6 +650,34 @@ impl Work {
         self.files.all.iter().map(show).collect()
     }
 
+    /// Only where there's something to do. Without a relay, they have to be near each other.
+    fn advice_for_person(&self, file: &TransferInfo, person: Option<&PersonInfo>, reach: Reach) -> Option<String> {
+        let person = person.filter(|_| file.is_sending && !is_sent(file))?;
+        match reach {
+            Reach::OnlyNearby => Some(self.near_advice("The relay is off for this PC.")),
+            Reach::RelayTooOld => Some(self.near_advice("Their relay has to be updated.")),
+            Reach::Unknown => Some("Open Bound near each other.".into()),
+            Reach::WrongTime => Some("Check the date and time on this PC.".into()),
+            Reach::TooLarge(_) => Some(format!("Send it when {} is nearby.", person.name)),
+            Reach::Away if person.relay.is_none() => Some(self.near_advice(&format!("{} has no relay.", person.name))),
+            Reach::Away => Some(self.near_advice("")),
+            Reach::TurnedOff => Some("Change it on another of your devices.".into()),
+            Reach::Paused => Some(format!("Open {} in People.", person.name)),
+            Reach::Nearby | Reach::Removed | Reach::Relay | Reach::RelayOffline | Reach::RelayFull | Reach::Gone => None,
+        }
+    }
+
+    /// Whoever was to get a file, if they still can.
+    fn can_get_again(&self, file: &TransferInfo, identity: &Identity) -> Option<Vec<u8>> {
+        if let Some(person) = &file.person {
+            return self.can_send_to(person).then(|| person.clone());
+        }
+        if file.is_for_any {
+            return identity.can_send_to_any().then(|| ANY.into());
+        }
+        receivers(identity).into_iter().map(|device| device.id).find(|id| *id == file.device)
+    }
+
     /// A few words about where a file is.
     fn status(&self, file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> String {
         if let Some(text) = status_elsewhere(file, elsewhere) {
@@ -506,12 +688,23 @@ impl Work {
         match (&file.status, reach) {
             _ if is_sent(file) => "Sent".into(),
             (TransferStatus::Waiting, Reach::Nearby | Reach::Relay) if file.is_sending => "Sending".into(),
+            (TransferStatus::Waiting, Reach::RelayOffline) if file.is_sending && file.person.is_some() => {
+                format!("Not sent, {name}'s relay is offline")
+            }
+            (TransferStatus::Waiting, Reach::RelayFull) if file.is_sending && file.person.is_some() => format!("Not sent, {name}'s relay is full"),
+            (TransferStatus::Waiting, Reach::RelayTooOld) if file.is_sending && file.person.is_some() => {
+                format!("Not sent, {name}'s relay is too old")
+            }
+            (TransferStatus::Waiting, Reach::Gone) if file.is_sending => "Not sent, no longer available".into(),
+            (TransferStatus::Waiting, Reach::Unknown) if file.is_sending => format!("Not sent, waiting for {name}'s devices"),
+            (TransferStatus::Waiting, Reach::WrongTime) if file.is_sending => "Not sent, clock is wrong".into(),
             (TransferStatus::Waiting, Reach::RelayOffline) if file.is_sending => "Not sent, relay offline".into(),
             (TransferStatus::Waiting, Reach::RelayFull) if file.is_sending => "Not sent, relay full".into(),
             (TransferStatus::Waiting, Reach::RelayTooOld) if file.is_sending => "Not sent, update your relay".into(),
             (TransferStatus::Waiting, Reach::TooLarge(limit)) if file.is_sending => too_large(limit),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending && file.is_for_any => "Not sent, sending is turned off".into(),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending => format!("Not sent, turned off for {name}"),
+            (TransferStatus::Waiting, Reach::Paused) if file.is_sending => "Not sent, sending paused".into(),
             (TransferStatus::Waiting, _) if file.is_sending && file.is_for_any => "Not sent, no device nearby".into(),
             (TransferStatus::Waiting, _) if file.is_sending => format!("Not sent, {name} not nearby"),
             (TransferStatus::Waiting, Reach::Removed) => "No longer available".into(),
@@ -522,6 +715,7 @@ impl Work {
             (TransferStatus::Accepted, Reach::Nearby | Reach::Relay) => "Receiving".into(),
             (TransferStatus::Accepted, Reach::RelayOffline) => "Not received, relay offline".into(),
             (TransferStatus::Accepted, Reach::TurnedOff) => format!("Not received, turned off for {name}"),
+            (TransferStatus::Accepted, Reach::Paused) => "Not received, sending paused".into(),
             (TransferStatus::Accepted, _) => format!("Not received, {name} not nearby"),
             (TransferStatus::Delivered, _) => way("Delivered", "Received"),
             (TransferStatus::Declined, _) => way("Not delivered, declined", "Declined"),
@@ -592,12 +786,66 @@ fn reach_through_relay(file: &TransferInfo, is_allowed: bool, relay: &Relay) -> 
         (Some(RelayRefusal::Full), _) => Reach::RelayFull,
         (Some(RelayRefusal::TooLarge), _) => Reach::TooLarge(relay.largest_file()),
         // Only other people's relays say so.
-        (Some(RelayRefusal::Gone), _) => Reach::Away,
+        (Some(RelayRefusal::Gone), _) => Reach::Gone,
         (None, RelayState::Online | RelayState::Connecting) => Reach::Relay,
         (None, RelayState::Offline) => Reach::RelayOffline,
         (None, RelayState::TooOld) => Reach::RelayTooOld,
         (None, RelayState::Refused | RelayState::Unknown | RelayState::WrongTime | RelayState::TurnedOff) => Reach::Away,
     }
+}
+
+/// The same for a person's file. `status` is theirs, if they're still there, and `rules` are for this device.
+fn reach_of_person(file: &TransferInfo, status: Option<PersonStatus>, rules: Option<DeviceRules>, is_near: bool) -> Reach {
+    match status {
+        None => Reach::Removed,
+        Some(PersonStatus::Ready) if !rules.is_some_and(|rules| if file.is_sending { rules.sends } else { rules.receives }) => Reach::TurnedOff,
+        Some(PersonStatus::Ready) if is_near => Reach::Nearby,
+        Some(PersonStatus::Ready) => Reach::Away,
+        Some(_) => Reach::Paused,
+    }
+}
+
+/// What a person sends comes through the owner's relay, and what they get goes through theirs. Only for somebody who
+/// isn't near.
+fn reach_over_relay(file: &TransferInfo, person: Option<&PersonInfo>, rules: Option<DeviceRules>, relay: &Relay, theirs: &TheirRelays) -> Reach {
+    let Some(person) = person else { return Reach::Removed };
+    match file.refusal {
+        Some(RelayRefusal::Full) => return Reach::RelayFull,
+        Some(RelayRefusal::TooLarge) => return Reach::TooLarge(None),
+        Some(RelayRefusal::Gone) => return Reach::Gone,
+        None => {}
+    }
+    // Some of it may be at the relay that they used before, and stays there.
+    let is_somewhere = file.is_sending && file.relay_copy == RelayCopy::Something;
+    let used = if file.is_sending { &person.relay } else { &relay.address };
+    if !is_somewhere && used.is_none() {
+        return Reach::Away;
+    }
+    if !rules.is_some_and(|rules| rules.uses_relay) {
+        return Reach::OnlyNearby;
+    }
+    if !file.is_sending {
+        return reach_through_relay(file, true, relay);
+    }
+    match theirs.problem(&person.id, used.as_deref().filter(|_| !is_somewhere)) {
+        None => Reach::Relay,
+        Some(RelayProblem::Offline | RelayProblem::Damaged) => Reach::RelayOffline,
+        Some(RelayProblem::WrongTime) => Reach::WrongTime,
+        Some(RelayProblem::TooOld) => Reach::RelayTooOld,
+        Some(RelayProblem::Refused | RelayProblem::CodeUsed | RelayProblem::Unknown) => Reach::Unknown,
+    }
+}
+
+/// Only photos and videos have a picture that says anything.
+fn has_preview(file: &TransferInfo) -> bool {
+    file.preview.is_some() && ["image/", "video/"].iter().any(|kind| file.media_type.starts_with(kind))
+}
+
+/// The encrypted file is gone, or no use to the other device.
+fn needs_another(file: &TransferInfo) -> bool {
+    let is_useless = TransferStatus::Failed { problem: TransferProblem::Damaged };
+    let cannot_open = TransferStatus::Failed { problem: TransferProblem::CannotOpen };
+    file.is_sending && (file.status == TransferStatus::Expired || file.status == is_useless || file.status == cannot_open)
 }
 
 /// It waits for the owner's answer, and can still be had.
@@ -783,6 +1031,7 @@ impl UnpackingProgress for Marking {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::people::tests::person;
 
     #[test]
     fn sizes_read_as_in_explorer() {
@@ -792,7 +1041,7 @@ mod tests {
 
     fn device(number: u8, uses_relay: bool) -> DeviceInfo {
         DeviceInfo {
-            id: vec![number],
+            id: vec![number; 32],
             name: None,
             added: 0,
             in_hardware: true,
@@ -803,21 +1052,20 @@ mod tests {
         }
     }
 
-    /// Between this device, which is 1, and device 2.
-    fn file(is_sending: bool, relay_copy: RelayCopy) -> TransferInfo {
+    fn file(is_sending: bool, device: u8, person: Option<u8>, status: TransferStatus) -> TransferInfo {
         TransferInfo {
-            id: vec![9],
+            id: vec![1; 16],
             is_sending,
-            device: vec![2],
-            name: "a.pdf".into(),
-            media_type: "application/pdf".into(),
-            size: 1,
-            created_at: 0,
-            expires_at: 0,
-            status: if is_sending { TransferStatus::Waiting } else { TransferStatus::Accepted },
-            relay_copy,
+            device: vec![device; 32],
+            name: "a.jpg".into(),
+            media_type: "image/jpeg".into(),
+            size: 10,
+            created_at: 5,
+            expires_at: 9,
+            status,
+            relay_copy: RelayCopy::Nothing,
             thumbnail: None,
-            person: None,
+            person: person.map(|person| vec![person; 32]),
             preview: None,
             is_taken: false,
             elsewhere: None,
@@ -828,6 +1076,12 @@ mod tests {
         }
     }
 
+    /// Between this device, which is 1, and device 2.
+    fn own_file(is_sending: bool, relay_copy: RelayCopy) -> TransferInfo {
+        let status = if is_sending { TransferStatus::Waiting } else { TransferStatus::Accepted };
+        TransferInfo { relay_copy, ..file(is_sending, 2, None, status) }
+    }
+
     fn relay(state: RelayState) -> Relay {
         let mut relay = Relay::default();
         (relay.address, relay.state) = (Some("relay.example".into()), state);
@@ -836,8 +1090,8 @@ mod tests {
 
     #[test]
     fn a_direct_connection_comes_before_the_relay() {
-        let (devices, file) = ([device(1, true), device(2, true)], file(true, RelayCopy::Nothing));
-        let (near, nobody) = (BTreeSet::from([vec![2]]), BTreeSet::new());
+        let (devices, file) = ([device(1, true), device(2, true)], own_file(true, RelayCopy::Nothing));
+        let (near, nobody) = (BTreeSet::from([vec![2; 32]]), BTreeSet::new());
         for state in [RelayState::Online, RelayState::Offline, RelayState::TooOld] {
             assert!(reach(&file, &devices, &near, &relay(state)) == Reach::Nearby);
         }
@@ -856,14 +1110,14 @@ mod tests {
     fn a_file_comes_through_the_relay_only_once_it_is_there() {
         let (devices, nobody, relay) = ([device(1, true), device(2, true)], BTreeSet::new(), relay(RelayState::Online));
         for (copy, expected) in [(RelayCopy::Nothing, Reach::Away), (RelayCopy::Something, Reach::Relay), (RelayCopy::Over, Reach::Away)] {
-            assert!(reach(&file(false, copy), &devices, &nobody, &relay) == expected);
+            assert!(reach(&own_file(false, copy), &devices, &nobody, &relay) == expected);
         }
     }
 
     #[test]
     fn says_why_the_relay_does_not_have_a_file() {
         let (devices, nobody, mut relay) = ([device(1, true), device(2, true)], BTreeSet::new(), relay(RelayState::Online));
-        let mut file = file(true, RelayCopy::Nothing);
+        let mut file = own_file(true, RelayCopy::Nothing);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::Full);
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::RelayFull);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::TooLarge);
@@ -873,6 +1127,64 @@ mod tests {
         // Nothing is left to do once the relay has it.
         file.relay_copy = RelayCopy::Everything;
         assert!(is_sent(&file) && advice(&file, "My Mac", None, Reach::Away).is_none());
+    }
+
+    #[test]
+    fn knows_whom_there_is_work_with() {
+        let (device, person) = (|id: u8| OtherSide::Device(vec![id; 32]), |id: u8| OtherSide::Person(vec![id; 32]));
+        let with = |file: TransferInfo| Files { all: vec![file], ..Files::new(PathBuf::new(), &Settings::open(PathBuf::new())) };
+        let sending = with(file(true, 0, Some(7), TransferStatus::Waiting));
+        assert!(sending.has_work_with(&person(7)) && !sending.has_work_with(&person(8)) && !sending.has_work_with(&device(7)));
+        // Which of a person's devices sent a file doesn't make it one of the owner's.
+        let arriving = with(file(false, 3, Some(7), TransferStatus::Accepted));
+        assert!(arriving.has_work_with(&person(7)) && !arriving.has_work_with(&device(3)));
+        assert!(!with(file(false, 3, Some(7), TransferStatus::Waiting)).has_work_with(&person(7)), "The owner hasn't said yes");
+        let for_any = with(TransferInfo { is_for_any: true, ..file(true, 0, None, TransferStatus::Waiting) });
+        assert!(for_any.has_work_with(&device(3)) && !for_any.has_work_with(&person(7)));
+        assert_eq!((sending.last_sent(&[7; 32]), sending.last_sent(&[8; 32]), sending.waiting_from(&[7; 32])), (5, 0, 0));
+        assert_eq!(arriving.waiting_from(&[7; 32]), 1);
+    }
+
+    #[test]
+    fn says_whether_a_person_can_be_reached() {
+        let all = DeviceRules { sends: true, receives: true, uses_relay: true };
+        let (out, incoming) = (file(true, 0, Some(7), TransferStatus::Waiting), file(false, 3, Some(7), TransferStatus::Accepted));
+        let reach = |file, status, rules, is_near| reach_of_person(file, status, Some(rules), is_near);
+        assert!(reach(&out, None, all, true) == Reach::Removed);
+        assert!(reach(&out, Some(PersonStatus::ChangedTwice), all, true) == Reach::Paused);
+        assert!(reach(&out, Some(PersonStatus::Ready), all, true) == Reach::Nearby);
+        assert!(reach(&out, Some(PersonStatus::Ready), all, false) == Reach::Away);
+        let only_receives = DeviceRules { sends: false, ..all };
+        assert!(reach(&out, Some(PersonStatus::Ready), only_receives, true) == Reach::TurnedOff);
+        assert!(reach(&incoming, Some(PersonStatus::Ready), only_receives, true) == Reach::Nearby);
+    }
+
+    #[test]
+    fn a_persons_file_goes_through_their_relay_and_theirs_through_the_owners() {
+        let rules = DeviceRules { sends: true, receives: true, uses_relay: true };
+        let (out, incoming) = (file(true, 0, Some(7), TransferStatus::Waiting), file(false, 3, Some(7), TransferStatus::Accepted));
+        let (sam, sams_relay) = (person(7, "Sam"), PersonInfo { relay: Some("theirs.example".into()), ..person(7, "Sam") });
+        let (own, none, theirs) = (relay(RelayState::Online), Relay::default(), TheirRelays::default());
+        let reach = |file: &TransferInfo, person: &PersonInfo, rules, own: &Relay| reach_over_relay(file, Some(person), Some(rules), own, &theirs);
+        assert!(reach(&out, &sam, rules, &own) == Reach::Away, "The owner's relay doesn't help");
+        assert!(reach(&out, &sams_relay, rules, &none) == Reach::Relay);
+        assert!(reach(&out, &sams_relay, DeviceRules { uses_relay: false, ..rules }, &none) == Reach::OnlyNearby);
+        // What's at a relay already stays there.
+        assert!(reach(&TransferInfo { relay_copy: RelayCopy::Something, ..out.clone() }, &sam, rules, &none) == Reach::Relay);
+        for (refusal, expected) in
+            [(RelayRefusal::Full, Reach::RelayFull), (RelayRefusal::TooLarge, Reach::TooLarge(None)), (RelayRefusal::Gone, Reach::Gone)]
+        {
+            assert!(reach(&TransferInfo { refusal: Some(refusal), ..out.clone() }, &sams_relay, rules, &none) == expected);
+        }
+        assert!(reach(&incoming, &sams_relay, rules, &none) == Reach::Away, "Their relay doesn't help");
+        assert!(reach(&TransferInfo { relay_copy: RelayCopy::Something, ..incoming }, &sam, rules, &own) == Reach::Relay);
+    }
+
+    #[test]
+    fn only_pictures_have_a_preview() {
+        let sent = TransferInfo { preview: Some("somewhere".into()), ..file(false, 3, Some(7), TransferStatus::Waiting) };
+        assert!(has_preview(&sent));
+        assert!(!has_preview(&TransferInfo { media_type: "application/pdf".into(), ..sent }));
     }
 
     #[test]

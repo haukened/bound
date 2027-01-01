@@ -16,6 +16,8 @@ use crate::{
 pub enum Whose {
     /// The one that the owner uses.
     Own,
+    /// Another person's.
+    Theirs,
     /// One that the owner left, with the mark of its farewell.
     Left(String),
 }
@@ -132,6 +134,7 @@ impl Work {
             step => {
                 return match whose {
                     Whose::Own => self.own_relay_step(link, step),
+                    Whose::Theirs => self.their_relay_step(link, step),
                     Whose::Left(mark) => self.farewell_step(link, mark, step),
                 };
             }

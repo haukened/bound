@@ -62,7 +62,7 @@ struct Usage {
 }
 
 /// Other devices get a moment to be found first, as files go to them directly.
-const MOMENT: Duration = Duration::from_secs(2);
+pub const MOMENT: Duration = Duration::from_secs(2);
 /// After this long, any file that waited at the relay has been opened.
 const INBOX: Duration = Duration::from_secs(600);
 /// How long to leave a relay alone that couldn't be told that the owner left it, in seconds.
@@ -71,14 +71,14 @@ const FAREWELL_PAUSE: u64 = 600;
 const TOLD: u64 = u64::MAX;
 
 /// Somewhere from 0 to 1.
-fn random_part() -> f64 {
+pub fn random_part() -> f64 {
     let mut byte = [0];
     let _ = getrandom::fill(&mut byte);
     f64::from(byte[0]) / 255.0
 }
 
 /// How long to wait after a relay couldn't be reached this often in a row, in seconds.
-fn pause(failures: u32) -> f64 {
+pub fn pause(failures: u32) -> f64 {
     (2.5 * f64::from(1 << failures.min(6))).min(60.0)
 }
 
@@ -195,9 +195,14 @@ impl Work {
     /// The owner sent or stopped something, or another device came near or went.
     pub fn update_relay(&mut self) {
         let Some(link) = self.relay.link.filter(|_| self.relay.is_ready) else { return };
-        let near = self.near.devices();
+        let near = self.near_for_relay();
         self.relay.near.clone_from(&near);
         self.ask_link(link, move |connection| connection.update_transfers(near.into_iter().collect()));
+    }
+
+    /// Whom files can go to directly, or come from.
+    fn near_for_relay(&self) -> BTreeSet<Vec<u8>> {
+        self.near.devices().into_iter().chain(self.near.people()).collect()
     }
 
     /// Finds out how much of the relay is in use.
@@ -217,7 +222,7 @@ impl Work {
             self.relay.has_people_off &= self.relay.has_refused_people;
             self.update_relay();
         }
-        if self.relay.is_ready && self.near.devices() != self.relay.near {
+        if self.relay.is_ready && self.near_for_relay() != self.relay.near {
             self.update_relay();
         }
         if self.relay.next_farewell.is_some_and(|time| time <= now()) {

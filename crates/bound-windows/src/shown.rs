@@ -61,6 +61,30 @@ pub struct Shown {
     pub adding_relay: Option<AddingRelay>,
     /// Getting the owner's devices back, while that's on screen.
     pub recovery: Option<RecoveryStep>,
+    /// The owner is deleting their identity. This fills the screen.
+    pub deletion: Option<Deletion>,
+}
+
+/// How far deleting the owner's identity is.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Deletion {
+    /// Relays are asked.
+    Running,
+    /// Not everything is gone. `Act::DeleteIdentity` tries again, `Act::DeleteOnlyHere` doesn't wait for the
+    /// relays, and `Act::StopDeleting` keeps the identity.
+    Stopped {
+        /// The relays that may still have it. Empty if that isn't known, as Bound was closed meanwhile.
+        left: Vec<RelayLeft>,
+    },
+}
+
+/// A relay that may still have something of the owner's.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RelayLeft {
+    /// Its name.
+    pub name: String,
+    /// Why it couldn't be deleted there.
+    pub why: String,
 }
 
 /// Something that the owner has to confirm with Windows Hello.
@@ -100,6 +124,10 @@ pub struct Home {
     pub devices: Vec<ShownDevice>,
     /// Newest first.
     pub files: Vec<ShownFile>,
+    /// Somebody else, with devices of their own.
+    pub people: ShownPeople,
+    /// What changed in two places, if that's so. `Act::Settle` ends it.
+    pub conflict: Option<ShownConflict>,
 
     /// The owner's relay, if there's one. Otherwise there's "Add a relay", and `recovery_key_saved` says whether
     /// that's possible yet.
@@ -208,6 +236,113 @@ pub struct FoundDevice {
     pub name: String,
 }
 
+/// Something that happened, and when.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Dated {
+    /// What happened.
+    pub text: String,
+    /// In seconds since 1970.
+    pub time: u64,
+}
+
+/// The people that the owner added.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownPeople {
+    /// What they call the owner. Nobody can be added without it.
+    pub own_name: Option<String>,
+    /// Ask for that name now. `Act::SetOwnName` goes on with adding somebody, and `Act::StopAskingOwnName` doesn't.
+    pub asks_own_name: bool,
+    /// Whether this device may add and change them.
+    pub can_change: bool,
+    /// By name.
+    pub all: Vec<ShownPerson>,
+    /// Sending to some is paused until the owner says yes to this question: `Act::ApprovePeople`.
+    pub to_approve: Option<String>,
+    /// After a recovery, sending to everybody is paused until the owner looked through them: `Act::KeepPeople`.
+    pub needs_check: bool,
+    /// Somebody who was just added. `Act::FinishAddingPerson` takes this away.
+    pub just_added: Option<JustAdded>,
+}
+
+/// Somebody who was just added.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct JustAdded {
+    /// Names them in `Act`.
+    pub id: Vec<u8>,
+    /// What the owner calls them.
+    pub name: String,
+    /// Others with that name. Did this one replace one of them?
+    pub same_name: Vec<Vec<u8>>,
+}
+
+/// Somebody that the owner added.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownPerson {
+    /// Names them in `Act`.
+    pub id: Vec<u8>,
+    /// What the owner calls them.
+    pub name: String,
+    /// What they called themselves.
+    pub their_name: String,
+    /// What they call themselves now, if the owner hasn't taken that yet: `Act::UseNewName`.
+    pub new_name: Option<String>,
+    /// A few words for their row, if there's anything to say.
+    pub status: Option<String>,
+    /// Why nothing goes to them or comes from them, if that's so.
+    pub paused: Option<Problem>,
+    /// Whether `Act::ApprovePeople` ends that.
+    pub needs_approval: bool,
+    /// Whether one of their devices can be reached directly now.
+    pub is_nearby: bool,
+    /// Whether a file can go to them.
+    pub can_send: bool,
+    /// When they were added, in seconds since 1970.
+    pub added: u64,
+    /// Whether somebody else has the same name. Show when each was added, to tell them apart.
+    pub has_namesake: bool,
+    /// When something last came from them, in seconds since 1970.
+    pub last_contact: Option<u64>,
+    /// Their relay, or "Only nearby".
+    pub sends_through: String,
+    /// How many devices they have, such as "2 devices".
+    pub devices: String,
+    /// A device of theirs that the owner hasn't seen yet. `Act::SawPerson` takes it away.
+    pub news: Option<Dated>,
+    /// What happened to their devices, the newest first.
+    pub changes: Vec<Dated>,
+    /// What to read before `Act::RemovePerson`.
+    pub if_removed: String,
+}
+
+/// Two of the owner's devices made changes while apart. The owner chooses which to keep.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownConflict {
+    /// What this device knew.
+    pub this_device: ShownVersion,
+    /// What another device knew.
+    pub other: ShownVersion,
+    /// Why one or both can't be chosen. With neither, `Act::StartAgain` sets up this device again.
+    pub note: Option<String>,
+}
+
+/// One of two versions of the owner's devices.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownVersion {
+    /// What changed.
+    pub changes: Vec<ShownListChange>,
+    /// Whether it can be chosen.
+    pub can_keep: bool,
+}
+
+/// A change to the owner's devices.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownListChange {
+    /// What changed, such as "Removed My Mac".
+    pub title: String,
+    /// Where it was made, and when.
+    pub origin: Dated,
+}
+
 /// One of the owner's devices.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ShownDevice {
@@ -274,6 +409,15 @@ pub struct ShownFile {
     pub is_over: bool,
     /// Whether `Act::Clear` took it off Home. It stays in History.
     pub is_cleared: bool,
+    /// The person on the other side, if it isn't one of the owner's devices.
+    pub person: Option<Vec<u8>>,
+    /// Whether a person sent a small picture along. It may be anything, so it's covered until the owner asks for
+    /// it with `Act::Preview`.
+    pub has_preview: bool,
+    /// Where that picture is, while the owner wants to see it.
+    pub preview: Option<String>,
+    /// Who can get it again, if it failed and has to be picked again.
+    pub send_again_to: Option<Vec<u8>>,
 }
 
 /// How much of a file is there.
@@ -307,8 +451,13 @@ pub struct ToSend {
     pub has_folder: bool,
     /// Who was chosen already.
     pub receiver: Option<Vec<u8>>,
-    /// Everybody who can get them.
+    /// Everybody who can get them. Devices first, then people.
     pub receivers: Vec<Receiver>,
+    /// Why people can't be chosen now, if that's so.
+    pub only_own_devices: Option<String>,
+    /// The files were sent to a person whose devices left no keys here yet. They go once one is nearby, and until
+    /// then only `Act::Unpick` makes sense. This fills the screen.
+    pub waits: Option<Problem>,
 }
 
 /// Whoever a file can go to.
@@ -324,6 +473,10 @@ pub struct Receiver {
     pub kind: ReceiverKind,
     /// Why nothing can go to them now, if that's so.
     pub problem: Option<String>,
+    /// When a person was added, in seconds since 1970. Only if somebody else has the same name.
+    pub added: Option<u64>,
+    /// What to say below once they're chosen. The files can be sent all the same, and wait.
+    pub warning: Option<String>,
 }
 
 /// Who gets a file.
@@ -428,6 +581,8 @@ pub struct Choices {
     pub saves_automatically: bool,
     /// How long a file waits to be delivered, in days.
     pub days: u32,
+    /// Whether people nearby can see this PC.
+    pub shown_to_people: bool,
 }
 
 /// What the owner wants.
@@ -594,4 +749,68 @@ pub enum Act {
 
     /// The PC was asleep.
     Woke,
+
+    /// Show or cover the small picture that a person sent along.
+    Preview {
+        /// Which file.
+        file: Vec<u8>,
+        /// Whether to show it.
+        on: bool,
+    },
+    /// Add somebody else.
+    AddPerson,
+    /// Change what people call the owner.
+    SetOwnName {
+        /// The new name.
+        name: String,
+    },
+    /// Don't add anybody after all.
+    StopAskingOwnName,
+    /// Call a person something else.
+    RenamePerson {
+        /// Which.
+        person: Vec<u8>,
+        /// The new name, or nothing for the one they use themselves.
+        name: Option<String>,
+    },
+    /// Call a person what they call themselves now.
+    UseNewName {
+        /// Which.
+        person: Vec<u8>,
+    },
+    /// Remove a person. Nobody tells them.
+    RemovePerson {
+        /// Which.
+        person: Vec<u8>,
+    },
+    /// Go on with everybody who was added by a device that's removed or limited now.
+    ApprovePeople,
+    /// After a recovery, go on with everybody who's shown.
+    KeepPeople,
+    /// The owner saw what's new about a person's devices.
+    SawPerson {
+        /// Which.
+        person: Vec<u8>,
+    },
+    /// The owner saw who was just added.
+    FinishAddingPerson,
+    /// Let people nearby see this PC, or not.
+    ShowToPeople {
+        /// Yes or no.
+        on: bool,
+    },
+
+    /// Choose one of two versions of the owner's devices.
+    Settle {
+        /// Whether to keep what this device knew.
+        keep_this: bool,
+        /// The recovery words.
+        words: String,
+    },
+    /// Delete the owner's identity, at relays and here. Other devices keep what they have until they hear of it.
+    DeleteIdentity,
+    /// Delete it only here, as a relay can't be asked.
+    DeleteOnlyHere,
+    /// Keep it after all.
+    StopDeleting,
 }

@@ -104,7 +104,7 @@ impl Work {
         });
     }
 
-    fn begin_adding(&mut self, purpose: Purpose, party: Arc<PairingParty>) {
+    pub fn begin_adding(&mut self, purpose: Purpose, party: Arc<PairingParty>) {
         self.stop_adding();
         self.adding = Some(Visit {
             purpose,
@@ -128,7 +128,7 @@ impl Work {
     /// Starts again, showing or taking this kind of code.
     pub fn choose_entry(&mut self, entry: Entry) {
         self.end_attempt();
-        if let Err(error) = self.look_around() {
+        if let Err(error) = self.look_around().and_then(|()| self.renew_party()) {
             let problem = self.problem_with("Not added", &error);
             return self.end_adding(ended(problem));
         }
@@ -151,6 +151,14 @@ impl Work {
                 self.after(LOOK.saturating_sub(looked), show);
             }
         }
+    }
+
+    /// What a person gets from this device is made for one attempt only.
+    fn renew_party(&mut self) -> Done {
+        if let Some(visit) = self.adding.as_mut().filter(|visit| visit.purpose == Purpose::Person && visit.attempt > 1) {
+            visit.party = self.vault.person_party()?;
+        }
+        Ok(())
     }
 
     fn look_around(&mut self) -> Done {
@@ -176,7 +184,7 @@ impl Work {
         };
         if let (Some(name), Some(port)) = (pairing.service_name(), self.around.port) {
             let name = mark + &name;
-            self.net.advertise(Service::Pairing, &name, port)?;
+            self.net.advertise(Service::Pairing, &name, port, &vec![])?;
             visit.service = Some(name);
         }
         visit.pairing = Some(pairing);
@@ -295,7 +303,7 @@ impl Work {
 
     pub fn adding_network(&mut self, event: Event<Own>) {
         match event {
-            Event::Found(_, name, places) => {
+            Event::Found(_, name, places, _) => {
                 self.around.names.insert(name, places);
                 self.connect_to_other();
             }
@@ -425,8 +433,15 @@ impl Work {
                     visit.name = Some(name.clone());
                     visit.step = AddingStep::Asking { title: format!("Join {name}?"), detail: None, yes: "Join".into() };
                 }
-                // Only a code for adding a person leads to this.
-                PairingStep::AskToAddPerson { .. } => {}
+                PairingStep::AskToAddPerson { name, is_known } => {
+                    visit.name = Some(name.clone());
+                    visit.step = if is_known {
+                        let detail = format!("{name} is already added. Do this if sending doesn't work.");
+                        AddingStep::Asking { title: format!("Add {name} again?"), detail: Some(detail), yes: "Add".into() }
+                    } else {
+                        AddingStep::Asking { title: format!("Add {name}?"), detail: Some("You can send each other files.".into()), yes: "Add".into() }
+                    };
+                }
                 PairingStep::WaitFor { name } => {
                     visit.name = Some(name.clone());
                     visit.step = AddingStep::WaitingFor { name };
@@ -474,6 +489,9 @@ impl Work {
             visit.connections.into_keys().for_each(|number| work.net.close(number));
             Ok(())
         });
+        if let Some(added) = visit.pairing.as_ref().and_then(|pairing| pairing.added_person()) {
+            self.people.just_added = Some(added);
+        }
         self.is_outdated = true;
         if visit.purpose == Purpose::OwnDevice {
             self.offer_relay();
@@ -495,16 +513,17 @@ impl Work {
             PairingEnding::WrongCodeOthersNear => warning("Wrong code", "Another device nearby answered. Type the code again."),
             PairingEnding::Declined => ended(Problem::new("Not added, declined")),
             PairingEnding::Expired => ended(Problem::new("Not added, code expired")),
+            PairingEnding::Unfinished if visit.purpose == Purpose::Person => {
+                ended(Problem::with("Not finished", format!("Add {} again.", visit.name.as_deref().unwrap_or("them"))))
+            }
             PairingEnding::Unfinished => {
                 ended(Problem::with("Not finished", format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"))))
             }
             PairingEnding::AnotherAnswered => ended(Problem::with("Not added, another device answered", "Show a new code, or a QR code on this PC.")),
-            // The last three are only for people.
-            PairingEnding::Cancelled
-            | PairingEnding::Failed
-            | PairingEnding::Yourself
-            | PairingEnding::TooManyPeople
-            | PairingEnding::TwoHistories => ended(Problem::new("Not added")),
+            PairingEnding::Yourself => ended(Problem::new("Not added, that's you")),
+            PairingEnding::TooManyPeople => ended(Problem::with("Not added, 500 people at most", "Remove somebody first.")),
+            PairingEnding::TwoHistories => ended(Problem::with("Not added, their devices changed twice", "They have to settle it in Bound.")),
+            PairingEnding::Cancelled | PairingEnding::Failed => ended(Problem::new("Not added")),
         };
         self.end_adding(step);
         self.is_outdated = true;

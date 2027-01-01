@@ -5,12 +5,16 @@
 //! nothing else of Bound, and holds no rules. All of them are on one thread here.
 mod adding;
 mod carrier;
+mod conflict;
+mod deletion;
 mod failure;
 mod files;
+mod hellos;
 mod log;
 mod near;
 mod net;
 mod owner;
+mod people;
 mod recover;
 mod relay;
 mod secrets;
@@ -18,6 +22,7 @@ mod settings;
 mod shown;
 #[allow(missing_docs)]
 mod system;
+mod their_relays;
 mod vault;
 mod web;
 mod work;

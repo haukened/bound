@@ -6,7 +6,7 @@
 mod common;
 
 use std::{
-    io::{Read, Write},
+    io::{BufRead as _, BufReader, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -77,11 +77,21 @@ fn carry(mut from: TcpStream, mut to: TcpStream, mut goes_on: impl FnMut(&[u8]) 
     let _ = to.shutdown(Shutdown::Write);
 }
 
+/// What lets one owner in.
+fn code(relay: &TestRelay) -> String {
+    let mut store = SqliteStore::open(&relay.folder.join("relay.sqlite")).unwrap();
+    store.add_invite(hash_invite(&[7; 16]), now() + 600).unwrap();
+    write_relay_code(&Invite { relay: relay.address.clone(), code: [7; 16] })
+}
+
 struct World {
     folder: PathBuf,
     relay: TestRelay,
     network: Arc<Network>,
     address: String,
+    /// Somebody else's relay, and where devices reach it. It takes only small files.
+    theirs: TestRelay,
+    their_address: String,
 }
 
 impl World {
@@ -91,14 +101,14 @@ impl World {
         std::fs::create_dir_all(&folder).unwrap();
         let (relay, network) = (TestRelay::new(&format!("engine-{test}")), Arc::new(Network::default()));
         let address = network.open(&relay.serve());
-        Self { folder, relay, network, address }
+        let theirs = TestRelay::named(&format!("engine-{test}-small"), "theirs");
+        let their_address = theirs.serve();
+        Self { folder, relay, network, address, theirs, their_address }
     }
 
     /// What lets one owner in.
     fn code(&self) -> String {
-        let mut store = SqliteStore::open(&self.relay.folder.join("relay.sqlite")).unwrap();
-        store.add_invite(hash_invite(&[7; 16]), now() + 600).unwrap();
-        write_relay_code(&Invite { relay: self.relay.address.clone(), code: [7; 16] })
+        code(&self.relay)
     }
 
     fn start(&self, device: &str, arguments: &[&str], input: &str) -> Child {
@@ -107,6 +117,8 @@ impl World {
             .args(arguments)
             .current_dir(&self.folder)
             .env("BOUND_TEST_RELAY", &self.address)
+            .env("BOUND_TEST_THEIR_RELAY", &self.their_address)
+            .env("BOUND_MARK", format!("relay-{}-", std::process::id()))
             .env("BOUND_TEST_APART", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -133,6 +145,16 @@ impl World {
     /// What's wrong, which something has to be.
     fn fails(&self, device: &str, arguments: &[&str], input: &str) -> String {
         self.end(device, self.start(device, arguments, input), false)
+    }
+
+    /// Has the owners of two devices add each other.
+    fn meet(&self, (one, name): (&str, &str), (two, other): (&str, &str)) {
+        let mut first = self.start(one, &["meet", name], "");
+        let mut lines = BufReader::new(first.stdout.take().unwrap()).lines();
+        let digits = lines.find_map(|line| Some(line.unwrap().strip_prefix("Digits: ")?.to_owned())).unwrap();
+        assert!(self.run(two, &["meet", other, &digits], "").contains(&format!("Added {name}.")));
+        let rest = lines.map(Result::unwrap).collect::<Vec<_>>().join("\n");
+        assert!(first.wait().unwrap().success() && rest.contains(&format!("Added {other}.")), "{rest}");
     }
 
     fn file(&self, name: &str, length: usize) -> Vec<u8> {
@@ -223,4 +245,80 @@ fn says_what_is_wrong() {
     world.run("one", &["until", "Offline"], "");
     assert!(world.fails("other", &["relay"], &code).contains("Not added, relay offline"));
     assert!(world.fails("two", &["recover", "Second PC", "relay.example"], &words).contains("Relay offline"));
+}
+
+/// Ana has no relay at first, and Sam has one.
+#[test]
+fn people_reach_each_other_through_relays() {
+    let mut world = World::new("people");
+    world.run("ana", &["setup", "Ana's PC", "words"], "");
+    let words = std::fs::read_to_string(world.folder.join("words")).unwrap();
+    world.run("sam", &["setup", "Sam's PC"], "");
+    world.run("sam", &["relay"], &code(&world.theirs));
+    world.meet(("ana", "Ana"), ("sam", "Sam"));
+
+    // Sam's PC is off when she sends, and hers is when he takes it.
+    let content = world.file("To Sam.bin", 300_000);
+    assert!(world.run("ana", &["post", "To Sam.bin"], "").contains("Sent."));
+    assert!(world.run("sam", &["take"], "").contains("To Sam.bin from Ana"));
+    assert!(world.received("sam", "To Sam.bin") == content);
+    world.run("ana", &["status", "To Sam.bin", "Delivered"], "");
+
+    world.file("Unwanted.bin", 1000);
+    world.run("ana", &["post", "Unwanted.bin"], "");
+    world.run("sam", &["refuse"], "");
+    world.run("ana", &["status", "Unwanted.bin", "Not delivered, declined"], "");
+    world.file("Huge.bin", 5_000_000);
+    assert!(world.run("ana", &["post", "Huge.bin"], "").contains("Not sent, too large."));
+    world.run("ana", &["cancel", "Huge.bin"], "");
+
+    // She gets a relay too, which his hears of with her next file. But his is gone for a while.
+    world.run("ana", &["relay"], &world.code());
+    let place = std::mem::replace(&mut world.their_address, format!("http://{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()));
+    world.file("Later.bin", 1000);
+    assert!(world.run("ana", &["post", "Later.bin"], "").contains("Not sent, Sam's relay is offline."));
+    world.their_address = place;
+    world.run("ana", &["status", "Later.bin", "Sent"], "");
+    world.run("sam", &["take"], "");
+
+    // By now he knows that files for her go to hers.
+    let content = world.file("To Ana.bin", 400_000);
+    let taking = world.start("ana", &["take"], "");
+    assert!(world.run("sam", &["post", "To Ana.bin"], "").contains("Sent."));
+    world.end("ana", taking, true);
+    assert!(world.received("ana", "To Ana.bin") == content);
+    world.run("sam", &["status", "To Ana.bin", "Delivered"], "");
+    assert_eq!((world.relay.parts(), world.theirs.parts()), (0, 0));
+
+    // She loses her PC. The new one learns from the relay whom she knew, and asks her before anything goes to them.
+    world.run("new", &["recover", "New PC", "relay.example", "Ana's PC"], &words);
+    let kept = world.run("new", &["keep"], "");
+    assert!(kept.contains("Sam: Sending to Sam paused") && kept.contains("Kept."));
+    let content = world.file("Again.bin", 2000);
+    let taking = world.start("sam", &["take"], "");
+    assert!(world.run("new", &["post", "Again.bin"], "").contains("Sent."));
+    world.end("sam", taking, true);
+    assert!(world.received("sam", "Again.bin") == content);
+
+    // He removes her, and his relay takes nothing from her any more.
+    world.file("Last.bin", 1000);
+    world.run("new", &["post", "Last.bin"], "");
+    world.run("sam", &["part"], "");
+    world.run("sam", &["look"], "");
+    world.run("new", &["status", "Last.bin", "Not sent, no longer available"], "");
+
+    // Her relay can't be asked, so it may still have her identity. Later it can.
+    let place = std::mem::replace(&mut world.address, format!("http://{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()));
+    assert!(world.fails("new", &["delete"], "").contains("relay.example: Offline"));
+    world.address = place;
+    assert!(world.run("new", &["delete"], "").contains("Deleted."));
+    assert!(world.fails("newer", &["recover", "Newer PC", "relay.example"], &words).contains("No devices found"));
+    // Nothing of hers was saved on that PC, so nothing is left.
+    let mut folders = vec![world.folder.join("new")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            assert!(entry.path().is_dir(), "{:?}", entry.path());
+            folders.push(entry.path());
+        }
+    }
 }

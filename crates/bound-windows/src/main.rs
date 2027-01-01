@@ -10,10 +10,12 @@ use std::{
 };
 
 use bound_windows::{
-    Act, AddingRelayStep, AddingStep, Engine, Entry, Picked, Presence, RecoveryStep, RelayState, Screen, Shown, ShownDevice, ShownRelay, Stage,
+    Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown, ShownDevice,
+    ShownFile, ShownPerson, ShownRelay, Stage,
 };
 
-const HELP: &str = "bound-engine FOLDER setup NAME     start an identity; with a file as well, write the recovery words there
+const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
+bound-engine FOLDER setup NAME FILE  the same, and write the recovery words to a file
 bound-engine FOLDER join NAME      show digits, and join the device that types them
 bound-engine FOLDER add DIGITS     add the device that shows these digits
 bound-engine FOLDER send FILE      send a file to the other device, and wait until it's there
@@ -25,7 +27,22 @@ bound-engine FOLDER recover NAME ADDRESS [LOST]
                                    join the identity that a relay has, with the words from standard input, and
                                    remove the device that's called LOST
 bound-engine FOLDER leave FILE     leave a file for the other device at the relay, which may be off
-bound-engine FOLDER look           say what's known once the relay has answered";
+bound-engine FOLDER look           say what's known once the relay has answered
+
+bound-engine FOLDER meet NAME            be called NAME, show digits, and add the person who types them
+bound-engine FOLDER meet NAME DIGITS     add the person who shows these digits
+bound-engine FOLDER give person|any FILE send a file to the only person or to any own device, and wait for the answer
+bound-engine FOLDER take|refuse          wait for a file that asks, and say yes or no
+bound-engine FOLDER post FILE            leave a file for the only person at their relay
+bound-engine FOLDER status NAME STATUS   wait until the file with this name has this status
+bound-engine FOLDER cancel NAME          cancel a file
+bound-engine FOLDER keep                 after recovering, keep the people that the relay had
+bound-engine FOLDER part                 remove the only person
+
+bound-engine FOLDER limit          take the relay from the other device
+bound-engine FOLDER settle FILE    wait for a conflict, and keep this device's version, with the words in the file
+bound-engine FOLDER settled        wait until the other device's version is kept
+bound-engine FOLDER delete         delete the identity";
 
 struct Bell(Sender<()>);
 impl Screen for Bell {
@@ -63,6 +80,14 @@ fn step(shown: &Shown) -> Option<AddingStep> {
 
 fn devices(shown: &Shown) -> &[ShownDevice] {
     shown.home.as_ref().map_or(&[], |home| &home.devices)
+}
+
+fn people(shown: &Shown) -> &[ShownPerson] {
+    shown.home.as_ref().map_or(&[], |home| &home.people.all)
+}
+
+fn files(shown: &Shown) -> &[ShownFile] {
+    shown.home.as_ref().map_or(&[], |home| &home.files)
 }
 
 fn fail(reason: &str) -> ! {
@@ -188,7 +213,7 @@ fn main() {
             (relay.map_or("No relay", |relay| relay.status.as_str()) == *status).then_some(())
         }),
         ("look", []) => look(&engine, &changes),
-        _ => fail(HELP),
+        _ => with_people(&engine, &changes, action, rest),
     }
     engine.stop();
 }
@@ -219,6 +244,148 @@ fn look(engine: &Engine, changes: &Receiver<()>) {
     }
     for file in home.files {
         println!("{}: {}", file.name, file.status);
+    }
+}
+
+/// What concerns other people, and what ends things.
+fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&str]) {
+    match (action, rest) {
+        ("meet", [name, digits @ ..]) => {
+            engine.act(Act::AddPerson);
+            let asks = |shown: &Shown| shown.home.as_ref().is_some_and(|home| home.people.asks_own_name);
+            if wait(engine, changes, 10, |shown| if asks(shown) { Some(true) } else { step(shown).map(|_| false) }) {
+                engine.act(Act::SetOwnName { name: (*name).into() });
+                wait(engine, changes, 10, step);
+            }
+            if let [digits] = digits {
+                engine.act(Act::ChooseEntry { entry: Entry::Type });
+                engine.act(Act::TypeDigits { digits: (*digits).into() });
+            } else {
+                engine.act(Act::ChooseEntry { entry: Entry::ShowDigits });
+                let digits =
+                    wait(engine, changes, 10, |shown| if let Some(AddingStep::Digits { digits }) = step(shown) { Some(digits) } else { None });
+                println!("Digits: {digits}");
+            }
+            let title = wait(engine, changes, 60, |shown| if let Some(AddingStep::Asking { title, .. }) = step(shown) { Some(title) } else { None });
+            println!("{title} Yes.");
+            engine.act(Act::Answer { yes: true });
+            let added = wait(engine, changes, 60, |shown| shown.home.as_ref()?.people.just_added.clone().filter(|_| shown.adding.is_none()));
+            println!("Added {}.", added.name);
+            engine.act(Act::FinishAddingPerson);
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        ("give", [whom, file]) => {
+            let kind = if *whom == "any" { ReceiverKind::Any } else { ReceiverKind::Person };
+            let path = Path::new(file).canonicalize().unwrap_or_else(|error| fail(&error.to_string()));
+            let earlier: Vec<_> = files(&engine.shown()).iter().map(|file| file.id.clone()).collect();
+            engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: None });
+            let receivers = wait(engine, changes, 30, |shown| Some(shown.to_send.clone()?.receivers));
+            let Some(receiver) = receivers.into_iter().find(|one| one.kind == kind) else { fail("There's nobody to send to.") };
+            engine.act(Act::Send { receiver: receiver.id, days: 1 });
+            let status = wait(engine, changes, 120, |shown| {
+                files(shown).iter().find(|one| one.is_sending && one.is_over && !earlier.contains(&one.id)).map(|one| one.status.clone())
+            });
+            println!("To {}: {status}", receiver.name);
+        }
+        ("take" | "refuse", []) => {
+            // What a person sends asks all the same.
+            engine.act(Act::SaveAutomatically { on: true });
+            let file = wait(engine, changes, 120, |shown| files(shown).iter().find(|one| one.asks).cloned());
+            println!("{} from {}: {}", file.name, file.other, file.status);
+            if file.place.is_some() {
+                fail("It was saved without asking.");
+            }
+            engine.act(if action == "take" { Act::Save { file: file.id.clone() } } else { Act::Decline { file: file.id.clone() } });
+            let status =
+                wait(engine, changes, 120, |shown| files(shown).iter().find(|one| one.id == file.id && one.is_over).map(|one| one.status.clone()));
+            println!("{status}");
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        // Files and people at relays, while nobody is near.
+        ("post", [file]) => {
+            let path = Path::new(file).canonicalize().unwrap_or_else(|error| fail(&error.to_string()));
+            let person = wait(engine, changes, 10, |shown| people(shown).first().cloned());
+            let earlier: Vec<_> = files(&engine.shown()).iter().map(|file| file.id.clone()).collect();
+            let picked = Picked { path: path.to_string_lossy().into(), thumbnail: None };
+            engine.act(Act::Pick { files: vec![picked], receiver: Some(person.id.clone()) });
+            wait(engine, changes, 30, |shown| shown.to_send.clone());
+            engine.act(Act::Send { receiver: person.id, days: 1 });
+            let status = wait(engine, changes, 120, |shown| {
+                let file = files(shown).iter().find(|one| one.is_sending && !earlier.contains(&one.id))?;
+                let is_moving = file.status == "Sending" || file.status.ends_with("not nearby") || file.status.contains("waiting for");
+                (!is_moving).then(|| file.status.clone())
+            });
+            println!("{status}.");
+        }
+        ("status", [name, status]) => {
+            let is_it = |file: &&ShownFile| file.name == *name && file.status == *status;
+            let file = wait(engine, changes, 120, |shown| files(shown).iter().find(is_it).cloned());
+            println!("{}: {} {}", file.name, file.status, file.detail.unwrap_or_default());
+        }
+        ("cancel", [name]) => {
+            let is_it = |file: &&ShownFile| file.name == *name && file.can_cancel;
+            let file = wait(engine, changes, 10, |shown| files(shown).iter().find(is_it).cloned());
+            engine.act(Act::Cancel { file: file.id });
+        }
+        ("keep", []) => {
+            let all = wait(engine, changes, 60, |shown| {
+                let all = &shown.home.as_ref()?.people;
+                all.all.first().filter(|_| all.needs_check)?;
+                Some(all.all.clone())
+            });
+            for person in all {
+                println!("{}: {}", person.name, person.paused.map_or("Ready".into(), |paused| paused.title));
+            }
+            engine.act(Act::KeepPeople);
+            wait(engine, changes, 20, |shown| shown.home.as_ref().filter(|home| !home.people.needs_check).map(|_| ()));
+            println!("Kept.");
+            // The relay still has to hear that.
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        ("part", []) => {
+            let person = wait(engine, changes, 10, |shown| people(shown).first().cloned());
+            println!("{}", person.if_removed);
+            engine.act(Act::RemovePerson { person: person.id });
+            wait(engine, changes, 10, |shown| (shown.home.is_some() && people(shown).is_empty()).then_some(()));
+            println!("Removed {}.", person.name);
+        }
+        ("limit", []) => {
+            let other = |shown: &Shown| devices(shown).iter().find(|device| !device.is_this_device).cloned();
+            let device = wait(engine, changes, 10, other).id;
+            engine.act(Act::Limit { device, sends: true, receives: true, uses_relay: false });
+            wait(engine, changes, 10, |shown| other(shown).filter(|device| !device.uses_relay).map(|_| ()));
+        }
+        ("settle", [file]) => {
+            let words = std::fs::read_to_string(file).unwrap_or_else(|error| fail(&error.to_string()));
+            let conflict = wait(engine, changes, 60, |shown| shown.home.as_ref()?.conflict.clone());
+            for (whose, version) in [("This", conflict.this_device), ("Other", conflict.other)] {
+                let all: Vec<_> = version.changes.iter().map(|change| format!("{} ({})", change.title, change.origin.text)).collect();
+                println!("{whose}: {}", all.join(", "));
+            }
+            engine.act(Act::Settle { keep_this: true, words });
+            wait(engine, changes, 20, |shown| shown.home.as_ref().filter(|home| !home.is_in_conflict).map(|_| ()));
+            wait(engine, changes, 60, |shown| devices(shown).iter().find(|device| device.is_nearby).map(|_| ()));
+            println!("Settled.");
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        ("settled", []) => {
+            wait(engine, changes, 90, |shown| {
+                let is_limited = devices(shown).iter().any(|device| device.is_this_device && !device.uses_relay);
+                shown.home.as_ref().filter(|home| is_limited && !home.is_in_conflict).map(|_| ())
+            });
+            println!("The other device's version is here.");
+        }
+        ("delete", []) => {
+            engine.act(Act::DeleteIdentity);
+            wait(engine, changes, 60, |shown| match &shown.deletion {
+                Some(Deletion::Stopped { left }) if !left.is_empty() => {
+                    fail(&left.iter().map(|relay| format!("{}: {}", relay.name, relay.why)).collect::<Vec<_>>().join(", "))
+                }
+                _ => (shown.stage == Stage::New).then_some(()),
+            });
+            println!("Deleted.");
+        }
+        _ => fail(HELP),
     }
 }
 
