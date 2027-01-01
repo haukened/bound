@@ -30,7 +30,7 @@ class LockCard(window: Window) {
 /** What's left to do once the key is gone. That can change while it's open, once the relay has answered. */
 class LockPage(window: Window) : Page(window) {
     private val help = window.text(null)
-    private var home: Home? = null
+    private var now: ShownButton? = null
     private val again = addButton("", Kind.REMOVE, ::startAgain)
     /** The question about this button, if it was asked. */
     private var asked: Pair<ShownButton, AlertDialog?>? = null
@@ -38,14 +38,14 @@ class LockPage(window: Window) : Page(window) {
     init { add(help) }
 
     override fun show(shown: Shown) {
-        val now = shown.home?.cannotConfirm ?: return
-        home = shown.home
-        showTitle(now.title, now.detail)
-        help.show(now.wayOn)
-        again.isThere = now.button != null
-        again.text = now.button?.label
+        val why = shown.home?.cannotConfirm ?: return
+        now = why.button
+        showTitle(why.title, why.detail)
+        help.show(why.wayOn)
+        again.isThere = now != null
+        again.text = now?.label
         again.allow(!shown.isBusy)
-        if (asked?.first != now.button) left()
+        if (asked?.first != now) left()
     }
 
     override fun left() {
@@ -53,13 +53,9 @@ class LockPage(window: Window) : Page(window) {
         asked = null
     }
 
-    /** It clears this phone before anything checks the words. */
     private fun startAgain() {
-        val button = home?.cannotConfirm?.button ?: return
-        // LATER: the engine should say what to ask first. Only this button needs the words.
-        val address = home?.relay?.address?.takeIf { button.label == "Set up again" } ?: return window.act(button.act)
-        asked = button to window.ask("Do you have your recovery key?",
-            "You need all 24 words and your relay's address, $address. Without them, nothing can bring your identity back.",
-            button.label) { window.act(button.act) }
+        val button = now ?: return
+        val question = button.asks ?: return window.act(button.act)
+        asked = button to window.ask(question.title, question.text, button.label) { window.act(button.act) }
     }
 }

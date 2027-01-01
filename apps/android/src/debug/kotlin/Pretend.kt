@@ -16,6 +16,7 @@ import us.hauken.bound.engine.Menu
 import us.hauken.bound.engine.Moved
 import us.hauken.bound.engine.Problem
 import us.hauken.bound.engine.Purpose
+import us.hauken.bound.engine.Question
 import us.hauken.bound.engine.Receiver
 import us.hauken.bound.engine.ReceiverKind
 import us.hauken.bound.engine.RecoveryStep
@@ -69,10 +70,10 @@ object Pretend {
 
     private val id = byteArrayOf(1)
 
-    private fun lost(wayOn: String, button: String? = null) = with {
+    private fun lost(wayOn: String, button: String? = null, asks: Question? = null) = with {
         it.copy(cannotConfirm = CannotConfirm(
             "This phone can't confirm changes anymore", "Its screen lock was removed, and Android then deleted the key for that.",
-            wayOn, button?.let { label -> ShownButton(label, Act.StartAgain) }))
+            wayOn, button?.let { label -> ShownButton(label, asks, Act.StartAgain) }))
     }
 
     /** Changes what belongs to the owner. */
@@ -140,10 +141,9 @@ object Pretend {
         "lock-none" to (null to with { it.copy(cannotConfirm = CannotConfirm("No screen lock", "Without one, this phone can't confirm changes.", null, null)) }),
         "lock-lost" to (null to lost("")),
         "lock-others" to (Place(Where.LOCK) to lost("Remove this phone on another of your devices, then add it again.")),
-        "lock-key" to (Place(Where.LOCK) to { shown ->
-            val now = lost("Set up this phone again with your recovery key and your relay's address, relay.example.", "Set up again")(shown)
-            now.copy(home = now.home?.copy(relay = relay(RelayState.ONLINE)))
-        }),
+        "lock-key" to (Place(Where.LOCK) to lost(
+            "Set up this phone again with your recovery key and your relay's address, relay.example.", "Set up again",
+            Question("Do you have your recovery key?", "You need all 24 words and your relay's address, relay.example. Without them, nothing can bring your identity back."))),
         "lock-over" to (Place(Where.LOCK) to lost(
             "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to add you again. " +
                 "Files already saved stay. Your relay may keep your IDs and waiting files until the operator removes you.", "Start over")),
