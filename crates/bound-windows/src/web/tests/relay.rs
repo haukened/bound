@@ -118,7 +118,7 @@ fn a_file_goes_through_a_real_relay() {
         thumbnail: None,
         expires_at: now() + 3600,
     };
-    let device = pc.identity().devices().remove(0).id;
+    let device = mac.identity().devices().remove(0).id;
     from.transfers.send(&pc.identity(), device, file, now(), signs(1), Arc::new(Quiet)).unwrap();
 
     visit(&web, &pc, &from, &mut vec![]);

@@ -146,8 +146,8 @@ impl Web {
         let mut head = self.head(&request.method, &request.url, (&request.header, &request.proof), patience)?;
         head.length = request.body.len() as u64;
         self.exchange(&head, request.body, cancel, |exchange| {
-            let sent = exchange.send();
-            let (status, length) = answer(exchange, sent)?;
+            exchange.send()?;
+            let (status, length) = exchange.answer()?;
             Ok(Answer { status, body: rest(exchange, length)? })
         })
     }
@@ -159,21 +159,20 @@ impl Web {
         let mut file = File::open(&upload.path)?;
         head.length = file.metadata()?.len();
         self.exchange(&head, vec![], cancel, |exchange| {
-            let (mut sent, mut gone) = (exchange.send(), 0);
-            while sent.is_ok() && gone < head.length {
+            exchange.send()?;
+            let mut gone = 0;
+            while gone < head.length {
                 let mut piece = Vec::with_capacity(PIECE);
                 file.by_ref().take((head.length - gone).min(PIECE as u64)).read_to_end(&mut piece)?;
                 if piece.is_empty() {
                     return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
                 }
                 let length = piece.len() as u64;
-                sent = exchange.write(piece);
-                if sent.is_ok() {
-                    gone += length;
-                    progress(gone);
-                }
+                exchange.write(piece)?;
+                gone += length;
+                progress(gone);
             }
-            let (status, length) = answer(exchange, sent)?;
+            let (status, length) = exchange.answer()?;
             Ok(Answer { status, body: rest(exchange, length)? })
         })
     }
@@ -230,14 +229,6 @@ impl Web {
         let result = if cancel.is_cancelled() { Err(Failure::Cancelled) } else { talk(&mut exchange) };
         cancel.wakes(None);
         if cancel.is_cancelled() { Err(Failure::Cancelled) } else { result }
-    }
-}
-
-/// The status, and how much follows, if the relay says so. It can refuse a request before all of it was sent.
-fn answer(exchange: &mut Exchange, sent: io::Result<()>) -> io::Result<(u16, Option<u64>)> {
-    match sent {
-        Err(error) if error.kind() != io::ErrorKind::TimedOut => exchange.answer().map_err(|_| error),
-        sent => sent.and_then(|()| exchange.answer()),
     }
 }
 

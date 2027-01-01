@@ -29,6 +29,7 @@ fn check(result: BOOL) -> io::Result<()> {
 const EVENTS: u32 = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
     | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
     | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+    | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
     | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
     | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
     | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
@@ -187,7 +188,7 @@ unsafe extern "system" fn told(_: *mut c_void, context: usize, event: u32, about
         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Ok(0),
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => Ok(length),
         // SAFETY: with this event, it points to the number of bytes.
-        WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE => Ok(unsafe { *about.cast::<u32>() }),
+        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE => Ok(unsafe { *about.cast::<u32>() }),
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
             // SAFETY: with this event, it points to what went wrong.
             let error = unsafe { (*about.cast::<WINHTTP_ASYNC_RESULT>()).dwError };
