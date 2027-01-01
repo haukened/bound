@@ -75,8 +75,8 @@ public sealed partial class MainWindow : Window
     {
         Title = "Bound";
         Content = root;
-        Decorate(() => AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico")));
-        Decorate(Arrange);
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico"));
+        Arrange();
 
         back = IconButton("Back", Glyph.Back, GoBack);
         back.HorizontalAlignment = HorizontalAlignment.Left;
@@ -96,8 +96,8 @@ public sealed partial class MainWindow : Window
         root.Children.Add(busy);
 
         root.KeyDown += KeyPressed;
-        root.ActualThemeChanged += (_, _) => Decorate(ColorTitleBar);
-        Decorate(ColorTitleBar);
+        root.ActualThemeChanged += (_, _) => ColorTitleBar();
+        ColorTitleBar();
         // Parts are put together differently for large text.
         Part.Windows.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => Show(again: true));
         Explorer.TakeDrops(root, Take);
@@ -122,25 +122,6 @@ public sealed partial class MainWindow : Window
         return button;
     }
 
-    /// <summary>
-    /// Does something that Bound can go on without. While Windows changes its colors, it may be drawing the title bar
-    /// and refuse to have it changed. So this tries again a little later.
-    /// </summary>
-    private void Decorate(Action act) => Decorate(act, 3);
-
-    private void Decorate(Action act, int tries)
-    {
-        try
-        {
-            act();
-        }
-        catch (Exception error)
-        {
-            App.Note(error);
-            if (tries > 1) DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => Decorate(act, tries - 1));
-        }
-    }
-
     /// <summary>Opens in the middle of the screen, and never larger than it. Windows counts the screen's own dots here.</summary>
     [DynamicWindowsRuntimeCast(typeof(OverlappedPresenter))]
     private void Arrange()
@@ -152,18 +133,20 @@ public sealed partial class MainWindow : Window
         if (AppWindow.Presenter is OverlappedPresenter window) (window.PreferredMinimumWidth, window.PreferredMinimumHeight) = ((int)(400 * scale), (int)(400 * scale));
     }
 
-    /// <summary>The title bar has the color of the rest. In a contrast theme, Windows decides.</summary>
+    /// <summary>
+    /// The title bar has the color of the rest. In a contrast theme, Windows decides. AppWindow.TitleBar can do that too,
+    /// but then Microsoft's toolkit draws the bar, on two threads at once if Windows changes its colors, and that can end
+    /// Bound. This way, Windows draws it.
+    /// </summary>
     [DynamicWindowsRuntimeCast(typeof(SolidColorBrush))]
     private void ColorTitleBar()
     {
-        // TEMPORARY
-        var less = Environment.GetEnvironmentVariable("BOUND_BAR");
-        if (less == "none") return;
-        var bar = AppWindow.TitleBar;
-        bar.PreferredTheme = root.ActualTheme == ElementTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
-        if (less == "theme") return;
-        Windows.UI.Color? color = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? null : ((SolidColorBrush)root.Background).Color;
-        bar.BackgroundColor = bar.InactiveBackgroundColor = bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = color;
+        const uint isDark = 20, background = 35, usual = 0xffffffff;
+        Set(isDark, root.ActualTheme == ElementTheme.Dark ? 1u : 0);
+        var color = ((SolidColorBrush)root.Background).Color;
+        Set(background, new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? usual : color.R | (uint)color.G << 8 | (uint)color.B << 16);
+        // Without it, the window only looks different.
+        void Set(uint what, uint value) => _ = DwmSetWindowAttribute(Handle, what, value, sizeof(uint));
     }
 
     internal nint Handle => WindowNative.GetWindowHandle(this);
@@ -619,6 +602,8 @@ public sealed partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint window);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, uint what, in uint value, uint size);
     [DllImport("user32.dll")]
     private static extern int SetWindowDisplayAffinity(nint window, uint how);
 }

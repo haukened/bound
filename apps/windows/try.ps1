@@ -435,13 +435,10 @@ $image = [System.Drawing.Bitmap]::new(900, 600); $paint = [System.Drawing.Graphi
 $paint.Clear([System.Drawing.Color]::SteelBlue); $paint.FillEllipse([System.Drawing.Brushes]::Gold, 300, 150, 300, 300); $image.Save($toShow)
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
-    # Windows may be changing its colors while Bound starts.
+    # Windows may be changing its colors while Bound starts, and again right after.
     $usual = $env:BOUND_FOLDER; $env:BOUND_FOLDER = Join-Path $folder 'colors'
-    # TEMPORARY
-    $dumps = Join-Path $folder 'dumps'; $null = New-Item -ItemType Directory $dumps
-    $keep = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\Bound.exe'
-    $null = New-Item -Force $keep; Set-ItemProperty $keep DumpFolder $dumps; Set-ItemProperty $keep DumpType 2 -Type DWord; Set-ItemProperty $keep DumpCount 30 -Type DWord
-    foreach ($less in 'colors', 'theme', 'none') { $env:BOUND_BAR = $less; $ended = 0; foreach ($round in 1..40) {
+    $starts = 60
+    foreach ($round in 1..$starts) {
         [Look]::Contrast($true); [Look]::Tell()
         $process = Start-Process $App -PassThru
         foreach ($on in $false, $true, $false) { [Look]::Contrast($on); [Look]::Tell(); Start-Sleep -Milliseconds (200 + 20 * ($round % 8)) }
@@ -449,15 +446,9 @@ try {
         if ($process.HasExited -and -not $process.ExitCode) { $process = Get-Process Bound }
         Start-Sleep -Milliseconds 300
         while (Get-Process WerFault -ErrorAction Ignore) { Start-Sleep -Milliseconds 200 }; $process.Refresh()
-        if ($process.HasExited) { $ended++; Write-Host ("COLORS $less, ${round}: {0:x}" -f $process.ExitCode) } else { Stop-Process $process; $process.WaitForExit() }
-    } Write-Host "COLORS $less ended $ended times." }
-    $env:BOUND_BAR = $null; Start-Sleep 5
-    $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-    $files = Get-ChildItem $dumps | Sort-Object LastWriteTime; Write-Host "COLORS dumps: $($files.Count)"
-    foreach ($one in @($files | Select-Object -First 3) + @($files | Select-Object -Last 2)) {
-        & $cdb -z $one.FullName -y "srv*$folder\symbols*https://msdl.microsoft.com/download/symbols" -c '.ecxr; kn 50; .time; lm vm Microsoft_UI_Windowing; !analyze -v; ~*k 25; q' 2>&1 | Select-Object -First 600 | ForEach-Object { Write-Host "DUMP $_" }
+        if ($process.HasExited) { $wrong += "Start $round ended with $('{0:x}' -f $process.ExitCode) while Windows changed its colors." } else { Stop-Process $process; $process.WaitForExit() }
     }
-    Remove-Item $keep; Remove-Item -Recurse $dumps, (Join-Path $folder 'symbols') -ErrorAction Ignore
+    Write-Host "$starts starts while Windows changed its colors took $([int]$clock.Elapsed.TotalSeconds) seconds."
     $env:BOUND_FOLDER = $usual; $clock.Restart()
 
     Open-Bound
