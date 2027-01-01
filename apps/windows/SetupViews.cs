@@ -31,7 +31,7 @@ internal sealed class RemovedView : View
     public override void Show(Shown shown) => again.IsEnabled = !shown.IsBusy;
 }
 
-/// <summary>The first start: a new identity, or joining one that's on another device.</summary>
+/// <summary>The first start: a new identity, joining one that's on another device, or getting one back.</summary>
 internal sealed class SetupView : View
 {
     public SetupView(MainWindow window) : base(window)
@@ -43,8 +43,9 @@ internal sealed class SetupView : View
         wordmark.Loaded += (_, _) => Draw();
         wordmark.ActualThemeChanged += (_, _) => Draw();
         Add(wordmark);
-        AddButton("Set up", () => window.Go(new Place.Name(false)), "MainButton");
-        AddButton("Add this PC", () => window.Go(new Place.Name(true)));
+        AddButton("Set up", () => window.Go(new Place.NameThis(false)), "MainButton");
+        AddButton("Add this PC", () => window.Go(new Place.NameThis(true)));
+        AddButton("Use recovery key", () => window.Go(new Place.Recover()));
     }
 }
 
@@ -54,12 +55,12 @@ internal sealed class NameView : View
     private readonly Button go;
     private bool isBusy;
 
-    public NameView(MainWindow window, bool joins) : base(window, "Name this PC")
+    public NameView(MainWindow window, Action<string> named) : base(window, "Name this PC")
     {
         name = AddField("Name", Allow);
         name.Box.Text = "My PC";
         First = name.Box;
-        go = AddButton("Continue", () => window.Do(joins ? new Act.Join(name.Text) : new Act.SetUp(name.Text)), "MainButton");
+        go = AddButton("Continue", () => named(name.Text), "MainButton");
     }
 
     public override void Show(Shown shown)

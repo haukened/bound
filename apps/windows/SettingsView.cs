@@ -14,6 +14,7 @@ internal sealed class SettingsView : View
     private readonly Row key, ownName = new("Your name"), changeOwnName;
     private readonly SwitchRow shownToPeople;
     private readonly TextBlock isHidden = Part.Text("People can reach you only through your relay.", "Secondary");
+    private readonly RelayCard relay;
     private bool isKeySaved;
 
     public SettingsView(MainWindow window) : base(window, "Settings")
@@ -22,6 +23,7 @@ internal sealed class SettingsView : View
         saves = SavesAutomatically(window);
         expiry = new("Files expire after", hours => window.Do(new Act.ExpireAfter(hours)));
         key = DevicesView.KeyRow(window, () => isKeySaved);
+        relay = new(window);
         var version = new Row("Version");
         version.Show(value: Version);
         changeOwnName = Row.Opening("Your name", () => window.Go(new Place.OwnName()));
@@ -31,6 +33,7 @@ internal sealed class SettingsView : View
             Part.Card(folder.Root, saves.Root, new StartRow().Root, expiry.Root),
             Part.Stack(8, Part.Card(shownToPeople.Root), isHidden),
             Part.Card(key.Root),
+            relay.Root,
             Part.Card(Page("Help", "help"), Page("Privacy policy", "privacy"), version.Root),
             Part.Card(Row.Opening("Delete my identity", () => window.Go(new Place.DeleteIdentity()), titleStyle: "StrongProblem").Root));
     }
@@ -63,6 +66,7 @@ internal sealed class SettingsView : View
         isHidden.IsShown = !shown.Choices.ShownToPeople;
         isKeySaved = shown.Home?.RecoveryKeySaved == true;
         key.Show(value: isKeySaved ? "Saved" : "Not saved");
+        relay.Show(shown.Home);
     }
 }
 

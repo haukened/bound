@@ -14,7 +14,7 @@ internal sealed class HomeView : View
     private readonly Many<ShownDevice> devices;
     private readonly TextBlock devicesTitle = Part.Text("", "GroupTitle");
     private readonly StackPanel waitingGroup, devicesGroup, recentGroup;
-    private readonly Border keyCard;
+    private readonly Border keyCard, forgotten;
     private readonly Button send, add, clear;
     private ShownFile[] files = [];
 
@@ -31,7 +31,10 @@ internal sealed class HomeView : View
         recentGroup = Part.Stack(8, new Grid { Children = { Part.Text("Recent", "GroupTitle"), clear } }, Part.Card(recent.Root));
         key = Row.Opening("Recovery key not saved", () => window.Do(new Act.ShowWords()));
         keyCard = Part.Card(key.Root);
-        Add(conflict.Root, waitingGroup, devicesGroup, recentGroup, keyCard);
+        var relay = Row.Opening("Your relay doesn't know you", () => window.Go(new Place.Relay()));
+        relay.Show("Did you delete your identity on another device?");
+        forgotten = Part.Card(relay.Root);
+        Add(conflict.Root, forgotten, waitingGroup, devicesGroup, recentGroup, keyCard);
         send = AddButton("Send", () => { }, "MainButton");
         window.MakeSend(send, () => null);
         add = AddButton("Add a device", () => window.Do(new Act.AddDevice()), "MainButton");
@@ -46,6 +49,7 @@ internal sealed class HomeView : View
         var (asking, latest) = (home.Files.Where(file => file.Asks).ToList(), home.Files.Where(file => !file.Asks && !file.IsCleared).Take(5).ToList());
         ShowTitle(others.Count == 0 && !home.CanSend ? "No devices" : "Home");
         conflict.Show(home);
+        forgotten.IsShown = home.Relay?.State == RelayState.Unknown;
         waitingGroup.IsShown = asking.Count > 0;
         waiting.Show(asking);
         devicesGroup.IsShown = others.Count > 0;

@@ -104,21 +104,23 @@ internal sealed class SettleView : View
 /// <summary>Says what goes and what stays, before the owner confirms it.</summary>
 internal sealed class DeleteIdentityView : View
 {
-    private readonly Row others = new("Your other devices");
+    private readonly Row relay = new("At your relay"), others = new("Your other devices");
     private readonly Button delete;
 
     public DeleteIdentityView(MainWindow window) : base(window, "Delete your identity?", "Nobody can undo this, not even with your recovery key.")
     {
         var (here, stays) = (new Row("On this PC"), new Row("What stays"));
         here.Show("Your keys, people, history and settings are deleted.");
+        relay.Show("Everything about you is deleted, also files that still wait.");
         others.Show("They have the same identity, so it ends for them too. Then delete it on each. To drop only one device, remove it instead.");
         stays.Show("Files saved to your inbox folder, and what people already have from you.");
-        Add(Part.Card(here.Root, others.Root), Part.Card(stays.Root));
+        Add(Part.Card(here.Root, relay.Root, others.Root), Part.Card(stays.Root));
         delete = AddButton("Delete", () => window.Do(new Act.DeleteIdentity()), "RemoveButton");
     }
 
     public override void Show(Shown shown)
     {
+        relay.Root.IsShown = shown.Home?.Relay is not null;
         others.Root.IsShown = shown.Home?.Devices.Any(device => !device.IsThisDevice) == true;
         delete.IsEnabled = !shown.IsBusy;
     }

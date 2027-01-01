@@ -195,6 +195,8 @@ internal sealed class Field
 {
     private readonly string label;
     private readonly TextBlock problem = Part.Text("", "Problem");
+    /// <summary>What the engine said last.</summary>
+    private string? said;
 
     public StackPanel Root { get; }
 
@@ -225,6 +227,15 @@ internal sealed class Field
         problem.Show(text);
         Box.SpokenName = text is null ? label : $"{label}, {text}";
     }
+
+    /// <summary>Shows a problem from the engine, until the text changes.</summary>
+    public void Say(string? text)
+    {
+        if (text != said) ShowProblem(said = text);
+    }
+
+    /// <summary>Before the engine gets another text. It tells nothing new if that one has the same problem.</summary>
+    public void SayAgain() => ShowProblem(said);
 }
 
 /// <summary>How much of something is there.</summary>

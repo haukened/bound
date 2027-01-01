@@ -86,6 +86,18 @@ internal static class Try
         };
     }
 
+    private static Home Relay(Home home, RelayState state, string status, string? help, Place? place)
+    {
+        opens = place;
+        return home with { Relay = new("bound.example.com", state, status, help, "1.2 of 20 GB", null, "Remove bound.example.com?", "Your devices can then send only when they're near each other.") };
+    }
+
+    private static Func<Shown, Shown> Lost(Place place) => shown =>
+    {
+        opens = place;
+        return shown with { Stage = Stage.New, Home = null, Recovery = new RecoveryStep.Found([new([1], "My iPhone"), new([2], "My Mac"), new([3], "Unnamed device")]) };
+    };
+
     private static (string, Func<Shown, Shown>)[] Screens()
     {
         static Func<Shown, Shown> Adding(Purpose purpose, AddingStep step) => shown => shown with { Adding = new(purpose, Entry.Type, step) };
@@ -143,6 +155,15 @@ internal static class Try
             ("conflict", Home(home => Conflict(home, null, true, new Place.Conflict()))),
             ("conflict-one", Home(home => Conflict(home, "Only the version with the newest recovery key can be kept.", false, new Place.Conflict()))),
             ("settle", Home(home => Conflict(home, null, true, new Place.Settle(true)))),
+            ("relay", Home(home => Relay(home, RelayState.Online, "Online", null, new Place.Relay()))),
+            ("relay-refused", Home(home => Relay(home, RelayState.Refused, "Not allowed", "Remove the relay, then add it again with a new code.", new Place.Relay()))),
+            ("relay-unknown", Home(home => Relay(home, RelayState.Unknown, "Doesn't know you", null, null))),
+            ("relay-settings", Home(home => Relay(home, RelayState.Offline, "Offline", null, new Place.Settings()))),
+            ("relay-use", shown => shown with { AddingRelay = new(true, new AddingRelayStep.Asking("Use bound.example.com?", "It keeps files until your devices get them. It can't read them.")) }),
+            ("relay-added", shown => shown with { AddingRelay = new(true, new AddingRelayStep.Added("bound.example.com", "If you lose all your devices, you need this address and your recovery key.")) }),
+            ("recover-name", Lost(new Place.FindDevices(""))),
+            ("recover-lost", Lost(new Place.LostDevices("My PC"))),
+            ("recovered", shown => shown with { Recovery = new RecoveryStep.Recovered() }),
             ("deleting", shown => shown with { Deletion = new Deletion.Running() }),
             ("not-deleted", shown => shown with { Deletion = new Deletion.Stopped([new("bound.example.com", "Offline")]) }),
             ("problem", shown => shown with { Problem = new("Not sent, names too long", "Use shorter names or fewer folders inside each other.") }),

@@ -19,12 +19,18 @@ namespace Bound;
 /// <summary>Where the owner went from Home, or during setup. Whatever the engine has to say comes before that.</summary>
 internal abstract record Place
 {
-    public record Name(bool Joins) : Place;
+    public record NameThis(bool Joins) : Place;
     public record CheckWords : Place;
+    public record Recover : Place;
+    public record FindDevices(string Words) : Place;
+    /// <summary>Devices were found, so this PC needs a name.</summary>
+    public record NameAgain : Place;
+    public record LostDevices(string Name) : Place;
     public record History : Place;
     public record Devices : Place;
     public record Settings : Place;
     public record ReplaceKey : Place;
+    public record Relay : Place;
     public record Device(string Id) : Place;
     public record File(string Id, bool IsSending) : Place;
     public record People : Place;
@@ -253,6 +259,8 @@ public sealed partial class MainWindow : Window
         var home = shown?.Home;
         return place switch
         {
+            Place.LostDevices => shown?.Recovery is not RecoveryStep.Found,
+            Place.Relay => home?.Relay is null,
             Place.Device(var id) => home?.Devices.Any(device => IdOf(device) == id) != true,
             Place.Person(var id) => !IsThere(id),
             Place.RenamePerson(var id) => !IsThere(id),
@@ -304,11 +312,21 @@ public sealed partial class MainWindow : Window
             case { Words: { } words }:
                 return path.LastOrDefault() is Place.CheckWords check ? (check, () => new CheckWordsView(this, words)) : ("words", () => new WordsView(this, words));
             case { Stage: Stage.New }:
-                return path.LastOrDefault() is Place.Name name ? (name, () => new NameView(this, name.Joins)) : ("setup", () => new SetupView(this));
+                return ChooseSetup(shown.Recovery);
             case { Home.People.AsksOwnName: true }:
                 return ("own name", () => new OwnNameView(this, true));
             case { Home.People.NeedsCheck: true }:
                 return ("check people", () => new CheckPeopleView(this));
+            case { Recovery: RecoveryStep.Recovered }:
+                return ("recovered", () => new RecoveredView(this));
+            case { AddingRelay: { } relay }:
+                // What's wrong with a code doesn't make it another screen.
+                return relay.Step switch
+                {
+                    AddingRelayStep.Asking asks => (asks, () => new UseRelayView(this, asks)),
+                    AddingRelayStep.Added added => (added, () => new RelayAddedView(this, added)),
+                    _ => ("relay code", () => new RelayCodeView(this, relay.IsOffered)),
+                };
             case { Choices.HasChosenFolder: false }:
                 return ("folder", () => new FolderView(this));
             case { Home.People.JustAdded: { } added }:
@@ -322,12 +340,24 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>The same before there's an identity.</summary>
+    private (object, Func<View>) ChooseSetup(RecoveryStep? recovery) => (path.LastOrDefault(), recovery) switch
+    {
+        (Place.NameThis name, _) => (name, () => new NameView(this, name.Joins ? text => Do(new Act.Join(text)) : text => Do(new Act.SetUp(text)))),
+        (Place.Recover words, _) => (words, () => new RecoverView(this)),
+        (Place.FindDevices, RecoveryStep.Found) => (new Place.NameAgain(), () => new NameView(this, text => Go(new Place.LostDevices(text)))),
+        (Place.FindDevices find, _) => (find, () => new FindDevicesView(this, find.Words)),
+        (Place.LostDevices lost, RecoveryStep.Found(var devices)) => (lost, () => new LostDevicesView(this, devices, lost.Name)),
+        _ => ("setup", () => new SetupView(this)),
+    };
+
     private View Make(Place place) => place switch
     {
         Place.History => new HistoryView(this),
         Place.Devices => new DevicesView(this),
         Place.Settings => new SettingsView(this),
         Place.ReplaceKey => new ReplaceKeyView(this),
+        Place.Relay => new RelayView(this),
         Place.Device(var id) => new DeviceView(this, id),
         Place.File(var id, var isSending) => new FileView(this, id, isSending),
         Place.People => new PeopleView(this),
@@ -355,6 +385,12 @@ public sealed partial class MainWindow : Window
 
     internal void GoBack()
     {
+        if (path.LastOrDefault() is Place.FindDevices)
+        {
+            Do(new Act.StopRecovering());
+            // From the name, that leads to the address again.
+            if (shown?.Recovery is RecoveryStep.Found) return;
+        }
         if (path.Count > 0) path.RemoveAt(path.Count - 1);
         Show();
     }

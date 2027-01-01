@@ -21,8 +21,47 @@ public static class Look {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr one, IntPtr two);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Id; public uint Kind; }
+    [StructLayout(LayoutKind.Sequential)] struct Start { public int Size; IntPtr a, b, c; int d, e, f, g, h, i, j; int k; IntPtr l, m, n, o; }
+    [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr one);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool CreateRestrictedToken(IntPtr token, uint flags, uint a, IntPtr b, uint c, IntPtr d, uint e, IntPtr f, out IntPtr made);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSidToSidW(string text, out IntPtr id);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint version, out IntPtr rights, IntPtr size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr rights, out bool has, out IntPtr list, out bool isUsual);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int what, ref IntPtr value, int size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int what, ref Label value, int size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int what, out int value, int size, out int needed);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessAsUserW(IntPtr token, string app, string line, IntPtr a, IntPtr b, bool inherits, uint flags, IntPtr c, string folder, ref Start start, out Started started);
+    static void Check(bool worked) { if (!worked) throw new System.ComponentModel.Win32Exception(); }
+    // Starts a program without administrator rights, as Windows does for everybody. Build servers have them always.
+    public static int StartPlain(string line) {
+        IntPtr token, plain, id, rights, list; bool has, usual; Started started;
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+        Check(OpenProcessToken(GetCurrentProcess(), 0xf01ff, out token));
+        Check(CreateRestrictedToken(token, 4, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out plain));
+        // What it makes belongs to the user, not to administrators.
+        Check(ConvertStringSidToSidW(user, out id)); Check(SetTokenInformation(plain, 4, ref id, IntPtr.Size));
+        Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;" + user + ")(A;;GA;;;SY)", 1, out rights, IntPtr.Zero));
+        Check(GetSecurityDescriptorDacl(rights, out has, out list, out usual)); Check(SetTokenInformation(plain, 6, ref list, IntPtr.Size));
+        Check(ConvertStringSidToSidW("S-1-16-8192", out id));
+        var label = new Label { Id = id, Kind = 0x20 };
+        Check(SetTokenInformation(plain, 25, ref label, Marshal.SizeOf<Label>()));
+        var start = new Start { Size = Marshal.SizeOf<Start>() };
+        Check(CreateProcessAsUserW(plain, null, line, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref start, out started));
+        CloseHandle(started.Process); CloseHandle(started.Thread); CloseHandle(plain); CloseHandle(token);
+        return started.Id;
+    }
+    public static bool IsElevated(IntPtr process) {
+        IntPtr token; int value, size;
+        Check(OpenProcessToken(process, 8, out token)); Check(GetTokenInformation(token, 20, out value, 4, out size)); CloseHandle(token);
+        return value != 0;
+    }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
         if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
@@ -177,26 +216,41 @@ function Quit {
     (Find $menu 'Quit' 'MenuItem' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit." }
 }
-# Holds the file with the mouse, and lets go of it in the middle of Bound's window.
-function Drop-File($path) {
-    $form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
-    $form.add_MouseDown({ $null = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($path)), 'Copy') })
-    $area = $window.Current.BoundingRectangle
-    $script:tick = 0
-    $timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
-    $timer.add_Tick({
-        $script:tick++
-        $x = [int]($area.X + $area.Width / 2); $y = [int]($area.Y + $area.Height / 2)
-        switch ($script:tick) {
-            2 { $null = [Look]::SetCursorPos(40, 40) }
-            3 { [Look]::mouse_event(2, 0, 0, 0, 0) }
-            { $_ -in 4..9 } { $null = [Look]::SetCursorPos($x, $y - 40 + 4 * $script:tick); [Look]::mouse_event(1, 1, 0, 0, 0) }
-            10 { Screen 'files-3-drag' }
-            11 { [Look]::mouse_event(4, 0, 0, 0, 0) }
-            15 { $timer.Stop(); $form.Close() }
+# Holds a file with the mouse, and lets go of it in the middle of Bound's window. It's a program of its own, as it
+# needs the same rights as Bound.
+$dragging = @'
+param([string]$Path, [int]$X, [int]$Y, [string]$Picture)
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+$mouse = Add-Type -PassThru -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);'
+$form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
+$form.add_MouseDown({ $script:taken = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($Path)), 'Copy') })
+$script:tick = 0; $script:taken = 'not held'
+$timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
+$timer.add_Tick({
+    $script:tick++
+    switch ($script:tick) {
+        2 { $null = $mouse::SetCursorPos(40, 40) }
+        3 { $mouse::mouse_event(2, 0, 0, 0, 0) }
+        { $_ -in 4..9 } { $null = $mouse::SetCursorPos($X, $Y - 40 + 4 * $script:tick); $mouse::mouse_event(1, 1, 0, 0, 0) }
+        10 {
+            $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $image = [System.Drawing.Bitmap]::new($all.Width, $all.Height)
+            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size); $image.Save($Picture)
         }
-    })
-    $timer.Start(); $null = $form.ShowDialog(); $form.Dispose()
+        11 { $mouse::mouse_event(4, 0, 0, 0, 0) }
+        15 { $timer.Stop(); $form.Close() }
+    }
+})
+$timer.Start(); $null = $form.ShowDialog()
+Set-Content "$Path.log" "Dropping: $script:taken"
+'@
+function Drop-File($path, [bool]$plain) {
+    $script = Join-Path $folder 'drag.ps1'; Set-Content $script $dragging
+    $area = $window.Current.BoundingRectangle
+    $words = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Path `"$path`" -X $([int]($area.X + $area.Width / 2)) -Y $([int]($area.Y + $area.Height / 2)) -Picture `"$(Join-Path $Pictures "files-3-drag-$(if ($plain) { 'plain' } else { 'elevated' }).png")`""
+    $shell = (Get-Process -Id $PID).Path
+    $drag = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$shell`" $words")) } else { Start-Process $shell $words -PassThru -WindowStyle Hidden }
+    if (-not $drag.WaitForExit(60000)) { Screen 'problem'; throw "It's still dragging." }
 }
 function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
@@ -216,6 +270,16 @@ try {
     Write-Host "It could be used after $($clock.ElapsedMilliseconds) ms."
     Picture 'setup-1'; Show-All
     Memory 'at the start'
+
+    # Getting devices back finds typos before it asks anyone, and says when a relay doesn't answer.
+    Press 'Use recovery key'; $null = Find $window 'Enter your 24 words' 'Text'
+    Fill-In 'Recovery key' ('abandon ' * 24); Press 'Continue'; $null = Find $window 'Recovery key, Wrong words' 'Edit'; Picture 'recover-1-words'; Show-All
+    Fill-In 'Recovery key, Wrong words' ('abandon ' * 23 + 'art'); Press 'Continue'
+    $null = Find $window "Enter your relay's address" 'Text'; Fill-In 'Address' 'not an address'; Press 'Continue'
+    $null = Find $window 'Address, Not an address' 'Edit'; Picture 'recover-2-address'; Show-All
+    Fill-In 'Address, Not an address' '127.0.0.1:9'; Press 'Continue'
+    $null = Find $window 'Relay offline'; Picture 'recover-3-offline'; Use (Find-Id 'CloseButton')
+    Press 'Back'; $null = Find $window 'Enter your 24 words' 'Text'; Press 'Back'
     Press 'Set up'; Fill-In 'Name' 'Work PC'; Picture 'setup-2-name'; Press 'Continue'
 
     # It asks for three of the words, and doesn't take a wrong one.
@@ -241,6 +305,9 @@ try {
     $join = Run @($other, 'join', 'Second PC') 'join.log'
     Fill-In 'Code, 8 digits' (Digits 'join.log')
     $null = Find $window 'Add Second PC?'; Picture 'add-2-ask'; Show-All; Press 'Add'
+    # The last step of setting up, which can wait.
+    $null = Find $window 'Add a relay' 'Text'; Fill-In 'Code from your relay' 'Hello'; Press 'Continue'
+    $null = Find $window 'Code from your relay, Not a code from a relay' 'Edit'; Picture 'relay-1-code'; Show-All; Press 'Skip'
     $null = Find-Like '^Second PC'; Wait-For $join
 
     # From the other device to this one, which asks first. Then the reverse, picking in Windows' own windows.
@@ -272,7 +339,7 @@ try {
     if ((Get-Content (Join-Path $other 'Received\Many\3.txt')) -ne '3') { throw 'The folder changed.' }
     Memory 'after sending'
 
-    # Started again with a file, the Bound that runs gets it. Then one that's dropped.
+    # Started again with a file, the Bound that runs gets it.
     $file = Join-Path $folder 'From Explorer.txt'; Set-Content $file 'Hello from Explorer'
     $receive = Run @($other, 'receive') 'receive-again.log'
     $null = Find-Like '^Second PC.*Nearby'; Start-Sleep 1
@@ -281,9 +348,6 @@ try {
     if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
     Use (Find-Like '^Second PC' 'RadioButton'); Press 'Send'; Wait-For $receive
     if ((Get-Content (Join-Path $other 'Received\From Explorer.txt')) -ne 'Hello from Explorer') { throw 'The file from Explorer changed.' }
-    $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
-    Drop-File $file
-    $null = Find $window 'Dropped.txt'; Picture 'files-3-dropped'; Press 'Cancel'
 
     # What the owner chooses stays.
     Press 'Settings'; Switch-To 'Save automatically' $true
@@ -365,6 +429,24 @@ try {
     if ($tries -eq 300) { throw "The parts weren't done." }
     Screen 'parts'
     $env:BOUND_TRY = $null
+
+    # A file that's dropped on the window. Windows gives none to a WinUI program with administrator rights.
+    Quit
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    foreach ($one in $folder, $Pictures, (Split-Path $App)) { $null = icacls $one /grant "${user}:(OI)(CI)F" }
+    foreach ($plain in $false, $true) {
+        $process = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$App`"")) } else { Start-Process $App -PassThru }
+        $window = Find $automation::RootElement 'Bound' 'Window' 60; $null = Find-Like '^Second PC'
+        Write-Host "Bound has administrator rights: $([Look]::IsElevated($process.Handle))."
+        $file = Join-Path $folder "Dropped $plain.txt"; Set-Content $file 'Hello'
+        Drop-File $file $plain
+        if ($plain) { $null = Find $window "Dropped $plain.txt"; Picture 'files-3-dropped'; Press 'Cancel' }
+        else {
+            Start-Sleep 3
+            $came = $window.FindFirst($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, "Dropped $plain.txt"))
+            Write-Host "A file dropped on it came: $([bool]$came)."; Quit
+        }
+    }
 
     # Removing a device asks first.
     $null = Find $window 'Home'; Press 'Devices'; Use (Find-Like '^Second PC'); Press 'Remove'
