@@ -16,7 +16,7 @@ use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
     platform::{OwnersKeyState, Phone, Platform},
-    shown::{AddingRelayStep, CannotConfirm, Cellular, Picked, RelayState, ShownButton, ShownDevice, Sight, Stage},
+    shown::{AddingRelayStep, CannotConfirm, Cellular, Picked, Question, RelayState, ShownButton, ShownDevice, Sight, Stage},
     tests::{KEY_LOST, Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -460,7 +460,7 @@ fn a_phone_that_lost_the_key_says_what_is_left() {
         let way_on = "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to \
                       add you again. Files already saved stay.";
         assert_eq!(lost.way_on.as_deref(), Some(way_on));
-        assert_eq!(lost.button, Some(ShownButton { label: "Start over".into(), act: Act::StartAgain }));
+        assert_eq!(lost.button, Some(ShownButton { label: "Start over".into(), asks: None, act: Act::StartAgain }));
     }
 
     assert_eq!(come_back(&phone, OwnersKeyState::There), None);
@@ -477,7 +477,11 @@ fn a_phone_that_lost_the_key_says_what_is_left() {
     let address = RelayCode::read(A_RELAY).unwrap().name();
     let lost = come_back(&phone, KEY_LOST).unwrap();
     assert_eq!(lost.way_on, Some(format!("Set up this PC again with your recovery key and your relay's address, {address}.")));
-    assert_eq!(lost.button, Some(ShownButton { label: "Set up again".into(), act: Act::StartAgain }));
+    let asks = Question {
+        title: "Do you have your recovery key?".into(),
+        text: format!("You need all 24 words and your relay's address, {address}. Without them, nothing can bring your identity back."),
+    };
+    assert_eq!(lost.button, Some(ShownButton { label: "Set up again".into(), asks: Some(asks), act: Act::StartAgain }));
     // Recovering takes the address as it's written there.
     let words = Pc::new("words");
     words.engine.act(Act::SetUp { name: "words".into() });

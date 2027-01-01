@@ -4,7 +4,7 @@ use bound_ffi::{DeviceInfo, Identity};
 use crate::{
     log::Detail,
     platform::OwnersKeyState,
-    shown::{Act, CannotConfirm, Problem, RelayState, ShownButton, Stage},
+    shown::{Act, CannotConfirm, Problem, Question, RelayState, ShownButton, Stage},
     work::Work,
 };
 
@@ -44,19 +44,20 @@ impl Work {
                 button: None,
             }),
             OwnersKeyState::Lost { why } => {
-                let (way_on, label) = self.way_on(self.identity.as_ref()?);
+                let (way_on, button) = self.way_on(self.identity.as_ref()?);
                 Some(CannotConfirm {
                     title: format!("This {device} can't confirm changes anymore"),
                     detail: why.into(),
                     way_on: Some(way_on),
-                    button: label.map(|label| ShownButton { label: label.into(), act: Act::StartAgain }),
+                    button,
                 })
             }
         }
     }
 
-    /// What the owner can do once their key is lost, and what the button for it says.
-    fn way_on(&self, identity: &Identity) -> (String, Option<&'static str>) {
+    /// What the owner can do once their key is lost, and the button for it.
+    fn way_on(&self, identity: &Identity) -> (String, Option<ShownButton>) {
+        let button = |label: &str, asks| Some(ShownButton { label: label.into(), asks, act: Act::StartAgain });
         let device = self.platform.wording.device;
         // A device with any limit can't remove this one.
         let can_change = |other: &DeviceInfo| !other.is_this_device && other.rules.sends && other.rules.receives && other.rules.uses_relay;
@@ -67,7 +68,12 @@ impl Work {
         let relay = identity.relay().filter(|_| self.relay.state != RelayState::Unknown);
         if let Some(address) = relay.as_ref().filter(|_| self.is_recovery_key_saved) {
             let way_on = format!("Set up this {device} again with your recovery key and your relay's address, {address}.");
-            return (way_on, Some("Set up again"));
+            // This deletes what's here before anybody checks the words.
+            let asks = Question {
+                title: "Do you have your recovery key?".into(),
+                text: format!("You need all 24 words and your relay's address, {address}. Without them, nothing can bring your identity back."),
+            };
+            return (way_on, button("Set up again", Some(asks)));
         }
         let mut way_on = "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people \
                           have to add you again. Files already saved stay."
@@ -75,7 +81,7 @@ impl Work {
         if relay.is_some() {
             way_on += " Your relay may keep your IDs and waiting files until the operator removes you.";
         }
-        (way_on, Some("Start over"))
+        (way_on, button("Start over", None))
     }
 
     /// Returns whether the owner can confirm something, and tells them if not. Call this before anything that they

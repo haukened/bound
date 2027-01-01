@@ -163,8 +163,19 @@ pub struct CannotConfirm {
 pub struct ShownButton {
     /// What's on it.
     pub label: String,
+    /// What to ask the owner first, if there's anything. Only a yes leads to `act`.
+    pub asks: Option<Question>,
     /// What to ask for.
     pub act: Act,
+}
+
+/// What the owner has to say yes to before something happens.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Question {
+    /// The question.
+    pub title: String,
+    /// What they have to know for that.
+    pub text: String,
 }
 
 /// The files in the icon's menu.
