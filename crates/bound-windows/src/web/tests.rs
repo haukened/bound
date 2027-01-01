@@ -98,20 +98,20 @@ impl Drop for Part {
     }
 }
 
-/// Cancels this once the other side says so, and a moment later. Returns when that was.
-fn cancel_soon(cancel: &Cancel, when: Receiver<()>) -> thread::JoinHandle<Instant> {
+/// Cancels this a moment after the other side says so. Returns when that was, if it did.
+fn cancel_soon(cancel: &Cancel, when: Receiver<()>) -> thread::JoinHandle<Option<Instant>> {
     let cancel = cancel.clone();
     thread::spawn(move || {
-        when.recv().unwrap();
+        let told = when.recv_timeout(Duration::from_secs(10));
         sleep(Duration::from_millis(100));
         let now = Instant::now();
         cancel.cancel();
-        now
+        told.is_ok().then_some(now)
     })
 }
 
-fn is_cancelled<T>(result: &Result<T, Failure>, when: thread::JoinHandle<Instant>) -> bool {
-    when.join().unwrap().elapsed() < Duration::from_secs(1) && matches!(result, Err(Failure::Cancelled))
+fn is_cancelled<T>(result: &Result<T, Failure>, when: thread::JoinHandle<Option<Instant>>) -> bool {
+    when.join().unwrap().is_some_and(|when| when.elapsed() < Duration::from_secs(1)) && matches!(result, Err(Failure::Cancelled))
 }
 
 #[test]
