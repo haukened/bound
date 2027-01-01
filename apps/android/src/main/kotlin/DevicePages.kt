@@ -81,7 +81,7 @@ class YouPage(window: Window) : Page(window, "You") {
     private val relay = RelayCard(window)
     private val ownName = Row(window, "Your name")
     private val changeOwnName = Row.opening(window, "Your name") { window.go(Where.OWN_NAME) }
-    private val add = addButton("Add a device", Kind.MAIN) { window.addDevice() }
+    private val add = addButton("Add a device", Kind.MAIN) { window.act(Act.AddDevice) }
 
     init {
         add(
@@ -93,7 +93,7 @@ class YouPage(window: Window) : Page(window, "You") {
 
     override fun show(shown: Shown) {
         val home = shown.home ?: return
-        lock.show()
+        lock.show(home)
         conflict.show(home)
         devices.show(home.devices)
         key.show(home)
@@ -102,7 +102,7 @@ class YouPage(window: Window) : Page(window, "You") {
         ownName.show(value = home.people.ownName)
         changeOwnName.isThere = home.people.canChange
         changeOwnName.show(value = home.people.ownName)
-        add.isThere = home.canChangeDevices && Bound.platform.lock != Lock.LOST
+        add.isThere = home.canChangeDevices && home.cannotConfirm == null
     }
 }
 
@@ -137,8 +137,8 @@ class DevicePage(window: Window, private val id: String) : Page(window) {
         receives.show(now.receives, canChange = canChange)
         usesRelay.show(now.usesRelay, if (now.usesRelay) null else "Only sends and receives nearby", canChange)
         isLimited.isThere = !home.canChangeDevices
-        send.isThere = home.canSend && now.receives
-        send.allow(!home.isInConflict && !shown.isBusy)
+        send.isThere = now.canSend
+        send.allow(!shown.isBusy)
         remove.isThere = home.canChangeDevices
         remove.allow(canChange)
     }

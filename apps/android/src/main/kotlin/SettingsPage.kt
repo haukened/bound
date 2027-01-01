@@ -19,6 +19,7 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
         window.act(Act.Notify(it))
         if (it) window.allowNotices()
     }
+    private val receives: SwitchRow = SwitchRow(window, "Receive while closed") { receive(it) }
     private val isShown = SwitchRow(window, "Show me to people nearby") { window.act(Act.ShowToPeople(it)) }
     private val isHidden = window.text("People can reach you only through your relay.", Type.SECONDARY)
     private val shareLog = Row.opening(window, "Share log") { window.go(Where.DEBUG_LOG) }
@@ -31,13 +32,20 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
         val lock = Row(window, "Screen lock", end = window.icon(R.drawable.out, Tint.SECONDARY, 16)) { window.open(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
         lock.show("If you remove it, this phone can't confirm changes anymore.")
         add(
-            window.card(saves, expires.root, cellular.root, notifies),
+            window.card(saves, expires.root, cellular.root, notifies, receives),
             window.stack(Space.SMALL, window.card(isShown), isHidden),
             window.card(lock),
             window.card(page("Help", "help"), page("Privacy policy", "privacy"), licenses, logs, shareLog, version),
             window.card(Row.opening(window, "Delete my identity", titleType = Type.STRONG_PROBLEM) { window.go(Where.DELETE_IDENTITY) }),
         )
     }
+
+    private fun receive(isOn: Boolean) {
+        Bound.platform.receivesWhileClosed = isOn
+        showReceives()
+    }
+
+    private fun showReceives() = receives.show(Bound.platform.receivesWhileClosed, "Android shows a notification the whole time")
 
     private fun page(title: String, name: String) = Row(window, title, end = window.icon(R.drawable.out, Tint.SECONDARY, 16)) {
         window.openPage("https://github.com/haukened/bound/blob/main/docs/$name.md")
@@ -53,6 +61,7 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
             else -> "Larger files wait for Wi-Fi"
         })
         notifies.show(now.notifies && window.mayNotify, if (now.notifies && !window.mayNotify) "Turned off in Android's settings" else null)
+        showReceives()
         isShown.show(now.shownToPeople, "On this phone")
         isHidden.isThere = !now.shownToPeople
         shareLog.isThere = now.log != null

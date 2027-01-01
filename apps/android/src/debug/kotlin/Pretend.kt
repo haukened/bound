@@ -1,9 +1,11 @@
 package us.hauken.bound
 
+import us.hauken.bound.engine.Act
 import us.hauken.bound.engine.Adding
 import us.hauken.bound.engine.AddingRelay
 import us.hauken.bound.engine.AddingRelayStep
 import us.hauken.bound.engine.AddingStep
+import us.hauken.bound.engine.CannotConfirm
 import us.hauken.bound.engine.Dated
 import us.hauken.bound.engine.Deletion
 import us.hauken.bound.engine.Entry
@@ -20,6 +22,7 @@ import us.hauken.bound.engine.RecoveryStep
 import us.hauken.bound.engine.RelayLeft
 import us.hauken.bound.engine.RelayState
 import us.hauken.bound.engine.Shown
+import us.hauken.bound.engine.ShownButton
 import us.hauken.bound.engine.ShownConflict
 import us.hauken.bound.engine.ShownDevice
 import us.hauken.bound.engine.ShownFile
@@ -39,12 +42,10 @@ object Pretend {
     fun start(name: String): Boolean {
         val window = window ?: return false
         if (name == "") {
-            Bound.platform = PlainPlatform
             show(window, null, null)
             return true
         }
         val (place, change) = screens[name] ?: early[name] ?: return false
-        Bound.platform = locks[name]?.let { lock -> object : Platform by PlainPlatform { override val lock = lock } } ?: PlainPlatform
         val base = if (name in early) Shown::asNew else Shown::asReady
         val wanted = { now: Shown -> change(base(now)) }
         // A window forgets where it was once it's at another stage.
@@ -68,7 +69,11 @@ object Pretend {
 
     private val id = byteArrayOf(1)
 
-    private val locks = mapOf("lock-none" to Lock.NONE, "lock-lost" to Lock.LOST, "lock-others" to Lock.LOST, "lock-key" to Lock.LOST, "lock-over" to Lock.LOST)
+    private fun lost(wayOn: String, button: String? = null) = with {
+        it.copy(cannotConfirm = CannotConfirm(
+            "This phone can't confirm changes anymore", "Its screen lock was removed, and Android then deleted the key for that.",
+            wayOn, button?.let { label -> ShownButton(label, Act.StartAgain) }))
+    }
 
     /** Changes what belongs to the owner. */
     private fun with(change: (Home) -> Home): (Shown) -> Shown = { it.copy(home = it.home?.let(change)) }
@@ -104,7 +109,7 @@ object Pretend {
 
     private fun device(name: String, isNearby: Boolean = false) = ShownDevice(
         id = id, name = name, isThisDevice = false, isNearby = isNearby, lastContact = 1_795_000_000u, added = 1_790_000_000u,
-        inHardware = true, isOutdated = false, sends = true, receives = true, usesRelay = true,
+        inHardware = true, isOutdated = false, canSend = true, sends = true, receives = true, usesRelay = true,
     )
 
     private fun adding(purpose: Purpose, step: AddingStep, entry: Entry = Entry.TYPE): Pair<Place?, (Shown) -> Shown> =
@@ -132,11 +137,16 @@ object Pretend {
         "person-replaces" to (null to with { it.copy(people = people.copy(justAdded = JustAdded(byteArrayOf(1), "Anna", listOf(byteArrayOf(3))))) }),
         "conflict" to (Place(Where.CONFLICT) to with { it.copy(isInConflict = true, conflict = conflict(true)) }),
         "conflict-stuck" to (Place(Where.CONFLICT) to with { it.copy(isInConflict = true, conflict = conflict(false)) }),
-        "lock-none" to (null to { it }),
-        "lock-lost" to (null to { it }),
-        "lock-others" to (Place(Where.LOCK) to with { it.copy(devices = it.devices + device("My Mac")) }),
-        "lock-key" to (Place(Where.LOCK) to with { it.copy(devices = it.devices.take(1), recoveryKeySaved = true, relay = relay(RelayState.ONLINE)) }),
-        "lock-over" to (Place(Where.LOCK) to with { it.copy(devices = it.devices.take(1), recoveryKeySaved = false, relay = null) }),
+        "lock-none" to (null to with { it.copy(cannotConfirm = CannotConfirm("No screen lock", "Without one, this phone can't confirm changes.", null, null)) }),
+        "lock-lost" to (null to lost("")),
+        "lock-others" to (Place(Where.LOCK) to lost("Remove this phone on another of your devices, then add it again.")),
+        "lock-key" to (Place(Where.LOCK) to { shown ->
+            val now = lost("Set up this phone again with your recovery key and your relay's address, relay.example.", "Set up again")(shown)
+            now.copy(home = now.home?.copy(relay = relay(RelayState.ONLINE)))
+        }),
+        "lock-over" to (Place(Where.LOCK) to lost(
+            "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to add you again. " +
+                "Files already saved stay. Your relay may keep your IDs and waiting files until the operator removes you.", "Start over")),
         "deleting" to (null to { it.copy(deletion = Deletion.Running) }),
         "not-deleted" to (null to { it.copy(deletion = Deletion.Stopped(listOf(RelayLeft("relay.example", "Offline")))) }),
         "problem" to (null to { it.copy(problem = Problem("Not sent, names too long", "Use shorter names or fewer folders inside each other.")) }),
@@ -170,7 +180,7 @@ object Pretend {
         }) }),
     )
 
-    private val lost = { shown: Shown -> shown.copy(recovery = RecoveryStep.Found(listOf(FoundDevice(byteArrayOf(1), "My old phone"), FoundDevice(byteArrayOf(2), "The old tablet in the kitchen that nobody has used for years")))) }
+    private val found = { shown: Shown -> shown.copy(recovery = RecoveryStep.Found(listOf(FoundDevice(byteArrayOf(1), "My old phone"), FoundDevice(byteArrayOf(2), "The old tablet in the kitchen that nobody has used for years")))) }
 
     /** Without an identity. */
     private val early: Map<String, Pair<Place?, (Shown) -> Shown>> = mapOf(
@@ -181,7 +191,7 @@ object Pretend {
         "name" to (Place(Where.NAME_THIS) to { it }),
         "recover" to (Place(Where.RECOVER) to { it }),
         "recover-address" to (Place(Where.FIND_DEVICES) to { it.copy(recovery = RecoveryStep.Asking("Not an address")) }),
-        "lost-devices" to (Place(Where.LOST_DEVICES) to lost),
+        "lost-devices" to (Place(Where.LOST_DEVICES) to found),
     )
 
     private fun file(id: Int, isSending: Boolean, name: String, other: String, status: String) = ShownFile(
@@ -212,7 +222,7 @@ object Pretend {
     )
 
     internal val home = Home(
-        id = "1234 5678 9012", recoveryKeySaved = true, canChangeDevices = true, canSend = true, isInConflict = false, keyPlace = "",
+        id = "1234 5678 9012", recoveryKeySaved = true, canChangeDevices = true, canSend = true, isInConflict = false, keyPlace = "", cannotConfirm = null,
         devices = listOf(device("My phone").copy(id = byteArrayOf(7), isThisDevice = true), device("My Mac", true)),
         files = files, menu = Menu(null, listOf()), people = people, conflict = null, relay = null,
     )

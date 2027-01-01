@@ -15,6 +15,7 @@ import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import us.hauken.bound.android.PhotoLibrary
+import us.hauken.bound.android.ScreenLock
 import us.hauken.bound.android.start
 import us.hauken.bound.engine.Act
 import us.hauken.bound.engine.Engine
@@ -25,11 +26,11 @@ import us.hauken.bound.engine.Screen
 // doesn't go on once Android closes Bound.
 
 object PlainPlatform : Platform {
-    override val lock get() = if (Bound.app.getSystemService(KeyguardManager::class.java).isDeviceSecure) Lock.FINE else Lock.NONE
+    override var receivesWhileClosed = false
 
     override fun start(app: Application, folder: String, received: String, screen: Screen): Engine {
         val network = app.getSystemService(ConnectivityManager::class.java)
-        val engine = start(folder, received, screen, Photos(app), Bound.hasCamera, isCellular(network.getNetworkCapabilities(network.activeNetwork)))
+        val engine = start(folder, received, screen, Photos(app), HasLock(app), Bound.hasCamera, isCellular(network.getNetworkCapabilities(network.activeNetwork)))
         network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             private var was: Boolean? = null
             override fun onCapabilitiesChanged(network: Network, can: NetworkCapabilities) {
@@ -46,6 +47,10 @@ object PlainPlatform : Platform {
     override fun tell(notice: Notice) { Log.i("Bound", "Notice: ${notice.title}, ${notice.text}") }
     override fun takeBack(file: ByteArray) {}
     override fun forget() {}
+}
+
+private class HasLock(private val context: Context) : ScreenLock {
+    override fun isThere() = context.getSystemService(KeyguardManager::class.java).isDeviceSecure
 }
 
 /** Android's photo library. Bound may add to it without asking, and only ever sees what it added itself. */

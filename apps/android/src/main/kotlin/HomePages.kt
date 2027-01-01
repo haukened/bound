@@ -20,7 +20,7 @@ class HomePage(window: Window) : Page(window) {
     private val recentGroup = window.group("Recent", clear, recent.root)
     private val key = KeyCard(window)
     private val send = addButton("Send", Kind.MAIN) {}.also { window.picker.offer(it) }
-    private val add = addButton("Add a device", Kind.MAIN) { window.addDevice() }
+    private val add = addButton("Add a device", Kind.MAIN) { window.act(Act.AddDevice) }
 
     init { add(lock.root, conflict.root, forgotten.root, waitingGroup, devicesGroup, recentGroup, key.root) }
 
@@ -29,7 +29,7 @@ class HomePage(window: Window) : Page(window) {
         val others = home.devices.filter { !it.isThisDevice }
         val nearby = others.filter { it.isNearby }
         showTitle(if (others.isEmpty() && !home.canSend) "No devices" else "Home")
-        lock.show()
+        lock.show(home)
         conflict.show(home)
         forgotten.show(home)
         val (asking, rest) = home.files.partition { it.asks }
@@ -46,7 +46,7 @@ class HomePage(window: Window) : Page(window) {
         key.show(home)
         send.isThere = home.canSend
         send.allow(!home.isInConflict && !shown.isBusy)
-        add.isThere = others.isEmpty() && !home.canSend && home.canChangeDevices && Bound.platform.lock != Lock.LOST
+        add.isThere = others.isEmpty() && !home.canSend && home.canChangeDevices && home.cannotConfirm == null
     }
 }
 

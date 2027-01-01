@@ -24,13 +24,10 @@ class App : Application() {
     }
 }
 
-/** Without a screen lock, there's nothing to confirm with. Once it's [LOST], a new one doesn't help anymore. */
-enum class Lock { FINE, NONE, LOST }
-
 /** What Android does for the engine, apart from the screens. */
 interface Platform {
-    /** Whether this phone can confirm changes. */
-    val lock: Lock
+    /** Whether files come while Bound is closed, without Google. Android then shows a notification the whole time. */
+    var receivesWhileClosed: Boolean
     /** Starts the engine with what Android has for it. It keeps its own things in [folder], and saves files in [received]. */
     fun start(app: Application, folder: String, received: String, screen: Screen): Engine
     fun tell(notice: Notice)

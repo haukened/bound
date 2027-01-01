@@ -135,7 +135,9 @@ class Window : Activity() {
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations && !isLeaving) Bound.act(Act.See(Sight.CLOSED))
+        // Adding goes on while Android asks for something. Otherwise the engine has to look again once the owner is back,
+        // because they may have changed the screen lock.
+        if (!isChangingConfigurations && !(isLeaving && shown?.adding != null)) Bound.act(Act.See(Sight.CLOSED))
         super.onStop()
     }
 
@@ -378,9 +380,9 @@ class Window : Activity() {
         ask(problem.title, problem.detail, null) { act(Act.SawProblem) }
     }
 
-    /** Asks before something that can't be undone. Without [yes], it only says it. */
-    fun ask(title: String, detail: String?, yes: String?, act: () -> Unit) {
-        if (question != null || isFinishing) return
+    /** Asks before something that can't be undone. Without [yes], it only says it. Returns what it asks with. */
+    fun ask(title: String, detail: String?, yes: String?, act: () -> Unit): AlertDialog? {
+        if (question != null || isFinishing) return null
         val made = AlertDialog.Builder(this).setTitle(Hyphens.breaking(title)).setMessage(detail?.let(Hyphens::breaking))
         if (yes == null) {
             made.setPositiveButton("OK") { _, _ -> act() }.setOnCancelListener { act() }
@@ -397,6 +399,7 @@ class Window : Activity() {
             (this.window!!.decorView as ViewGroup).calm()
             if (yes != null) getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color(Tint.RED))
         }
+        return question
     }
 
     private fun ViewGroup.calm() {

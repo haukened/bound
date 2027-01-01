@@ -602,11 +602,62 @@ def ending(one, two):
     one.wait("Set up", 30)
 
 
+def lock(one, two):
+    """A phone without a screen lock can't confirm changes, and a new lock doesn't help. So it starts over."""
+    def open_again():
+        # That's when the engine asks for the lock.
+        one.shell("input keyevent HOME")
+        time.sleep(1)
+        one.shell(f"am start -n {APP}/us.hauken.bound.Window")
+    # Otherwise Android asks as soon as there's a file.
+    one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    # The question goes away once the button behind it changed.
+    one.ask(do="pretend", text="lock-key")
+    one.tap("Set up again")
+    one.wait("Do you have your recovery key?")
+    one.shot("set-up-again"), one.check("set-up-again")
+    one.ask(do="pretend", text="lock-over")
+    one.wait("Start over")
+    one.gone("Do you have")
+    one.ask(do="pretend", text="")
+    one.tap("Set up")
+    one.tap("Continue")
+    one.pin()
+    one.tap("Later")
+    one.wait("Add a device")
+    try:
+        one.shell("locksettings clear --old 1234")
+        open_again()
+        one.wait("No screen lock, Without one")
+        one.gone("Add a device")
+        one.shot("no-lock"), one.check("no-lock")
+        one.tap("People")
+        one.tap("Add a person")
+        one.tap("OK")
+        one.tap("Home")
+        one.tap("No screen lock, Without one")
+        until(one, lambda: one.see() and one.all[0]["app"] != APP, "Android's own screen for a lock")
+        one.shot("no-lock-settings")
+    finally:
+        one.shell("locksettings set-pin 1234")
+    # Back from Android's settings.
+    one.back()
+    one.tap("This phone can't confirm changes anymore")
+    one.wait("Nothing can bring your identity back")
+    one.shot("lock-lost"), one.check("lock-lost")
+    one.tap("Start over")
+    one.pin()
+    one.wait("Use recovery key")
+
+
 def settings(one, two):
     one.tap("You")
     one.tap("Settings")
     one.wait("Save automatically")
+    one.tap("Receive while closed")
+    until(one, lambda: one.all[one.find("Receive while closed", kind="Switch")].get("checked"), "the switch to be on")
     one.shot("settings"), one.check("settings")
+    one.tap("Receive while closed")
     one.tap("Files expire after")
     one.wait("30 days")
     one.shot("expires")
@@ -945,8 +996,8 @@ def permission(one, two):
     one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
 
 
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, copies, settings, permission, devices, people, recover, ending]
-NAMES = ["setup", "join", "relay", "touched", "files", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending"]
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, copies, settings, permission, devices, people, recover, ending, lock]
+NAMES = ["setup", "join", "relay", "touched", "files", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending", "lock"]
 
 
 def release(serial):
