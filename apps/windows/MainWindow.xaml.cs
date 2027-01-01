@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
-using uniffi.bound_windows_engine;
+using uniffi.bound_windows;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace Bound;

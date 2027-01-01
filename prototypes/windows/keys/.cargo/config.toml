@@ -1,3 +1,0 @@
-# A PC may not have Microsoft's C runtime, so it's part of Bound.
-[target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]

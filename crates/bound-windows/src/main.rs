@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bound_windows_engine::{Adding, Engine, FileState, Screen, Shown};
+use bound_windows::{Adding, Engine, FileState, Screen, Shown};
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
 bound-engine FOLDER join NAME      show digits, and join the device that types them

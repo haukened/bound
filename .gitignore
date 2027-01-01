@@ -5,3 +5,4 @@ xcuserdata
 deploy/.env
 deploy/compose.override.yaml
 *.p8
+/apps/windows/generated

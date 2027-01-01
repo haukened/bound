@@ -37,8 +37,8 @@
     <Content Include="Assets\*.svg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
-    <DirectPInvoke Include="bound_windows_engine" />
-    <NativeLibrary Include="..\engine\target\release\bound_windows_engine.lib" />
+    <DirectPInvoke Include="bound_windows" />
+    <NativeLibrary Include="..\..\target\release\bound_windows.lib" />
     <LinkerArg Include="ntdll.lib userenv.lib dbghelp.lib" />
   </ItemGroup>
   <!-- Microsoft's toolkit comes whole. This leaves out web pages, 3D scenes, push, what only design tools and
