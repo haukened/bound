@@ -40,6 +40,8 @@ const ONLY_OWN_DEVICES: &str = "Folders only go to your own devices. Compress it
 pub struct Files {
     /// Newest first.
     all: Vec<TransferInfo>,
+    /// When that was read, in seconds since 1970.
+    listed: u64,
     /// How many bytes of a file have gone or arrived since Bound started.
     moved: BTreeMap<Vec<u8>, u64>,
     picked: Option<Pick>,
@@ -91,7 +93,7 @@ enum Reach {
 impl Files {
     pub fn new(usual: PathBuf, settings: &Settings) -> Self {
         let has_folder = settings.get(FOLDER).is_none_or(|folder| Path::new(folder).is_dir());
-        Self { all: vec![], moved: BTreeMap::new(), picked: None, picks: 0, previews: BTreeSet::new(), jobs: 0, usual, has_folder }
+        Self { all: vec![], listed: 0, moved: BTreeMap::new(), picked: None, picks: 0, previews: BTreeSet::new(), jobs: 0, usual, has_folder }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -192,7 +194,8 @@ impl Work {
     pub fn refresh_files(&mut self) {
         self.note(|work| {
             let (transfers, identity) = (work.vault.transfers()?, work.vault.identity()?);
-            work.files.all = transfers.list(&identity, now())?;
+            work.files.listed = now();
+            work.files.all = transfers.list(&identity, work.files.listed)?;
             let over: BTreeSet<_> = work.files.all.iter().filter(|file| is_over(file)).map(|file| file.id.clone()).collect();
             work.files.moved.retain(|transfer, _| !over.contains(transfer));
             // With no relay, nothing waits anywhere that this device doesn't know of.
@@ -204,7 +207,7 @@ impl Work {
         // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so it isn't
         // asked about more than once a minute.
         let now = now();
-        if now % 60 == 0 && self.files.all.iter().any(|file| !is_over(file) && file.expires_at + 5 * 60 < now) {
+        if now >= self.files.listed + 60 && self.files.all.iter().any(|file| !is_over(file) && file.expires_at + 5 * 60 < now) {
             self.refresh_files();
         }
     }
