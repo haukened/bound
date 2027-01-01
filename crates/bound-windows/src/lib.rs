@@ -10,6 +10,9 @@ mod device;
 #[cfg_attr(not(windows), path = "keys_elsewhere.rs")]
 mod keys;
 mod net;
+// The work doesn't use relays yet.
+#[allow(dead_code)]
+mod web;
 mod work;
 
 use std::{

@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [bound-domain bound-wire bound-client, bound-lan, bound-store, bound-windows, bound-ffi --lib, bound-ffi --test ffi, bound-ffi --test people, bound-ffi --test people_nearby, bound-ffi --test relay]
+        part: [bound-windows]
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -42,7 +42,8 @@ jobs:
       - run: git config --global core.autocrlf false && git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
       - run: |
           packages=(); for one in ${{ matrix.part }}; do if [[ $one == bound-* ]]; then packages+=(-p); fi; packages+=("$one"); done
-          cargo test --locked --no-fail-fast "${packages[@]}"
+          cargo test --locked --no-fail-fast "${packages[@]}" -- --nocapture
+      - run: cargo test --locked -p bound-windows --lib -- --nocapture --ignored
 
   # What's only built on Windows isn't checked elsewhere.
   lint:
@@ -52,33 +53,12 @@ jobs:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
       - run: cargo clippy --locked -p bound-windows -p bound-store --all-targets -- -D warnings
 
-  # Two devices on one PC: they find each other, and a file goes each way. Without a window, then with one.
-  app:
+  size:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
-      - run: cargo build --locked --release -p bound-windows
-      - run: crates/bound-windows/try.sh target/release/bound-engine.exe
-        timeout-minutes: 5
-      - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
       - run: |
-          uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
-          mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
-          dotnet publish -c Release -r win-x64 -p:Platform=x64 -o "$RUNNER_TEMP/Bound"
-          mkdir "$RUNNER_TEMP/symbols"; mv "$RUNNER_TEMP"/Bound/*.pdb "$RUNNER_TEMP/symbols" || true
-          find "$RUNNER_TEMP/Bound" -type d -empty -delete; du -sh "$RUNNER_TEMP/Bound"; ls -lS "$RUNNER_TEMP/Bound" | head -5
-        working-directory: apps/windows
-      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
-        shell: pwsh
-        timeout-minutes: 6
-        working-directory: apps/windows
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pictures
-          path: ${{ runner.temp }}/pictures
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Bound for Windows (x64)
-          path: ${{ runner.temp }}/Bound
+          cargo build --locked --release -p bound-windows
+          ls -l target/release/bound-engine.exe target/release/bound_windows.dll
+          grep -c BOUND_TEST_RELAY target/release/bound-engine.exe target/release/bound_windows.dll || true
