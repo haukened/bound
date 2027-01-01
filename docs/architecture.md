@@ -12,7 +12,7 @@ Status: draft
 | Relay | Rust, SQLite, local disk | Hold encrypted transfers and identity logs |
 | Engine | Rust | What the Windows and Android apps do below their screens: when to connect, what goes where, and the words that are shown. It calls the shared core |
 | Windows app | C#, WinUI 3, notification area | Same role as macOS. Shows what the engine says |
-| Android app (later) | Kotlin, Jetpack Compose | Same role as iOS. Shows what the engine says |
+| Android app (later) | Kotlin, Android's own views | Same role as iOS. Shows what the engine says |
 
 Minimum versions: iOS 26 and macOS 26.
 
@@ -141,7 +141,7 @@ crates/
   bound-relay/       HTTP, SQLite, disk and push adapters, start-up, container file
 apps/
   apple/           iOS app, share extension, macOS app, shared Swift package
-  android/         added when work starts
+  android/         Android app
   windows/         Windows app
 test-vectors/      protocol fixtures every implementation must pass
 prototypes/        M0 experiments; not shipped
