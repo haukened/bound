@@ -25,7 +25,7 @@ bound-lan = { path = "../bound-lan" }
 bound-store = { path = "../bound-store" }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = { version = "0.10", default-features = false }
-uniffi = "0.33"
+uniffi = "0.32.2"
 
 [dev-dependencies]
 bound-relay = { path = "../bound-relay" }

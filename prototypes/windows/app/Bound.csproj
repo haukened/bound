@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Bound</AssemblyName>
+    <RootNamespace>Bound</RootNamespace>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <Platforms>x64;ARM64</Platforms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWinUI>true</UseWinUI>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Bound.ico</ApplicationIcon>
+    <!-- No installer yet: everything it needs is in its folder. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <!-- Without this, publishing leaves out the compiled screens. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <!-- Leaves out what .NET has and Bound doesn't use. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <!-- C# is compiled ahead, and Rust is part of the same program. -->
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <SatelliteResourceLanguages>en-US</SatelliteResourceLanguages>
+    <!-- The generated code calls the engine through pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The whole Windows App SDK would bring its AI, search and widgets along. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\Bound.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\*.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <DirectPInvoke Include="bound_windows_engine" />
+    <NativeLibrary Include="..\engine\target\release\bound_windows_engine.lib" />
+    <LinkerArg Include="ntdll.lib userenv.lib dbghelp.lib" />
+  </ItemGroup>
+  <!-- Microsoft's toolkit comes whole. This leaves out web pages, 3D scenes, push, what only design tools and
+       compilers read, and all languages but Bound's. -->
+  <Target Name="LeaveOutUnused" AfterTargets="Publish">
+    <ItemGroup>
+      <Unused Include="$(PublishDir)*.winmd;$(PublishDir)*WebView2*;$(PublishDir)DwmSceneI.dll;$(PublishDir)Microsoft.UI.Designer.dll;$(PublishDir)PushNotifications*;$(PublishDir)*UniversalBGTask*;$(PublishDir)RestartAgent.exe;$(PublishDir)Microsoft.UI.Xaml\Assets\map.html;$(PublishDir)Microsoft.WindowsAppRuntime.Bootstrap.dll;$(PublishDir)Microsoft.UI.Xaml.Phone.dll;$(PublishDir)Microsoft.UI.Xaml.Controls.pri" />
+      <Unused Include="$(PublishDir)*\*.mui" Exclude="$(PublishDir)en-us\*.mui" />
+    </ItemGroup>
+    <Delete Files="@(Unused)" />
+  </Target>
+</Project>

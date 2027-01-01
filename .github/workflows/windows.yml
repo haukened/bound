@@ -1,0 +1,99 @@
+# Tries out what a Windows app needs, for the prototype in prototypes/windows. Runs only for that branch.
+name: Windows
+
+on:
+  push:
+    branches: [prototype/windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REF: ${{ github.ref }}
+  REPO: ${{ github.server_url }}/${{ github.repository }}
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [bound-domain bound-wire bound-client, bound-lan, bound-store, bound-ffi --lib, bound-ffi --test ffi, bound-ffi --test people, bound-ffi --test people_nearby, bound-ffi --test relay]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      # Test files have to stay as they are, byte by byte.
+      - run: git config --global core.autocrlf false && git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: |
+          packages=(); for one in ${{ matrix.part }}; do if [[ $one == bound-* ]]; then packages+=(-p); fi; packages+=("$one"); done
+          cargo test --locked --no-fail-fast "${packages[@]}"
+
+  keys:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: cargo run --locked --release && cargo run -q --locked --release keep && cargo run -q --locked --release later && cargo run -q --locked --release several && cargo run -q --locked --release several later
+        working-directory: prototypes/windows/keys
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Key check for Windows (x64)
+          path: prototypes/windows/keys/target/release/*.exe
+
+  # Calls the core from C#, with nothing from NuGet.
+  csharp:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: cargo rustc --locked --release -p bound-ffi --lib --crate-type cdylib && ls -l target/release/bound_ffi.dll
+      - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
+      - run: uniffi-bindgen-cs --config prototypes/windows/core/uniffi.toml --library target/release/bound_ffi.dll --out-dir prototypes/windows/core/generated
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated
+          path: prototypes/windows/core/generated
+      - run: dotnet --version && dotnet run -c Release
+        working-directory: prototypes/windows/core
+
+  # Two devices on one PC: they find each other, and a file goes each way. Without a window, then with one.
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      - run: cargo build --locked --release
+        working-directory: prototypes/windows/engine
+      - run: ./try.sh target/release/bound-engine.exe
+        timeout-minutes: 5
+        working-directory: prototypes/windows/engine
+      - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
+      - run: |
+          uniffi-bindgen-cs --config ../core/uniffi.toml --library ../engine/target/release/bound_windows_engine.dll --out-dir "$RUNNER_TEMP/generated"
+          ls "$RUNNER_TEMP/generated"; mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows_engine.cs" generated/
+          dotnet publish -c Release -r win-x64 -p:Platform=x64 -o "$RUNNER_TEMP/Bound"
+          mkdir "$RUNNER_TEMP/symbols"; mv "$RUNNER_TEMP"/Bound/*.pdb "$RUNNER_TEMP/symbols" || true
+          find "$RUNNER_TEMP/Bound" -type d -empty -delete; du -sh "$RUNNER_TEMP/Bound"; ls -lS "$RUNNER_TEMP/Bound" | head -30
+        working-directory: prototypes/windows/app
+      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\engine\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
+        shell: pwsh
+        timeout-minutes: 6
+        working-directory: prototypes/windows/app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bound for Windows (prototype, x64)
+          path: ${{ runner.temp }}/Bound
