@@ -3,7 +3,7 @@ use bound_ffi::{BoundError, DeviceRules};
 
 use crate::{
     failure::{Done, Failure},
-    shown::{Problem, Stage},
+    shown::{AddingStep, Problem, Stage},
     work::{Work, shown_name},
 };
 
@@ -51,6 +51,10 @@ impl Work {
         self.confirm(format!("remove {name}"), "Not removed", |work| {
             work.vault.remove(device)?;
             work.is_outdated = true;
+            // It was the one that a new device replaced.
+            if matches!(work.adding.as_ref().map(|visit| visit.shown().step), Some(AddingStep::Added { .. })) {
+                work.stop_adding();
+            }
             Ok(())
         });
     }

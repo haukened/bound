@@ -11,10 +11,10 @@ use bound_ffi::*;
 
 use crate::{
     bluetooth::{Bluetooth, Stream},
-    failure::{Done, Failure},
-    log::Log,
+    failure::Done,
+    log::{Detail, Log},
     net::{Event, Service, attached_networks},
-    shown::{Adding, AddingStep, Entry, Problem, Purpose},
+    shown::{Adding, AddingStep, Entry, Problem, Purpose, ShownDevice},
     vault::now,
     work::{Own, Work},
 };
@@ -48,6 +48,8 @@ pub struct Visit {
     last_typed: Option<Arc<Pairing>>,
     /// The other device.
     name: Option<String>,
+    /// The owner's other devices before this one came, as it may have replaced one of them.
+    others: Vec<ShownDevice>,
     connections: BTreeMap<u64, Connection>,
     /// Names that are connected to, or were a moment ago.
     pub trying: BTreeMap<String, u32>,
@@ -74,9 +76,9 @@ impl Connection {
     /// How it went, without the time in which nothing came or went at the end.
     fn note(&self, log: &Log) {
         let Self { sent, received: received @ 1.., opened, last, .. } = self else { return };
-        let what = if self.is_bluetooth { "Used Bluetooth" } else { "Used the network" };
+        let way = if self.is_bluetooth { "Used Bluetooth: bytes sent, received, ms" } else { "Used the network: bytes sent, received, ms" };
         let time = last.duration_since(*opened).as_millis();
-        log.note(what, &format!("{sent} bytes sent, {received} received, in {time} ms"));
+        log.add("adding", way, &[*sent as u64, *received as u64, time as u64].map(Detail::Number));
     }
 }
 
@@ -91,7 +93,7 @@ const LOOK: Duration = Duration::from_millis(800);
 
 impl Visit {
     pub fn shown(&self) -> Adding {
-        Adding { purpose: self.purpose, step: self.step.clone() }
+        Adding { purpose: self.purpose, entry: self.entry, step: self.step.clone() }
     }
 }
 
@@ -100,8 +102,8 @@ fn mark() -> String {
     std::env::var("BOUND_MARK").unwrap_or_default()
 }
 
-fn ended(problem: Problem) -> AddingStep {
-    AddingStep::Ended { problem }
+pub fn ended(problem: Problem) -> AddingStep {
+    AddingStep::Ended { problem, can_start_again: true }
 }
 
 impl Work {
@@ -143,6 +145,7 @@ impl Work {
             addresses: vec![],
             last_typed: None,
             name: None,
+            others: vec![],
             connections: BTreeMap::new(),
             trying: BTreeMap::new(),
             closings: BTreeMap::new(),
@@ -211,6 +214,7 @@ impl Work {
         if let (Some(name), Some(port)) = (pairing.service_name(), self.around.port) {
             let name = mark + &name;
             self.net.advertise(Service::Pairing, &name, port, &vec![])?;
+            self.log.add("pairing", "Listening", &[]);
             visit.service = Some(name);
         }
         visit.pairing = Some(pairing);
@@ -394,6 +398,7 @@ impl Work {
         };
         let Some(number) = number else { return };
         visit.has_reached = true;
+        self.log.add("pairing", "Connected", &[Detail::Number(number)]);
         // There's little room on Bluetooth, so nobody may keep it by doing nothing.
         let patience = match (is_bluetooth, name.is_some()) {
             (false, false) => None,
@@ -477,7 +482,7 @@ impl Work {
                 PairingStep::HideCode => visit.step = AddingStep::Connecting,
                 PairingStep::AskToAdd { name, in_hardware } => {
                     visit.name = Some(name.clone());
-                    let keys = if in_hardware { "" } else { " Its keys are in software." };
+                    let keys = if in_hardware { "" } else { "\nSoftware keys" };
                     visit.step = AddingStep::Asking {
                         title: format!("Add {name}?"),
                         detail: Some(format!("It joins your devices.{keys}")),
@@ -516,6 +521,15 @@ impl Work {
                 }
                 PairingStep::Save { secrets } => {
                     (visit.step, visit.is_saving) = (AddingStep::Working, true);
+                    let purpose = visit.purpose;
+                    if let (Purpose::OwnDevice, Some(identity)) = (purpose, &self.identity) {
+                        let near = self.near.devices();
+                        let others = identity.devices().into_iter().filter(|device| !device.is_this_device);
+                        let others = others.map(|device| self.shown_device(device, &near)).collect();
+                        if let Some(visit) = &mut self.adding {
+                            visit.others = others;
+                        }
+                    }
                     match self.vault.finish_pairing(pairing, &secrets) {
                         Ok(more) => more.into_iter().rev().for_each(|step| steps.push_front(step)),
                         Err(error) => {
@@ -534,31 +548,35 @@ impl Work {
     }
 
     fn finish_adding(&mut self) {
-        self.forget_confirming_adding();
-        let Some(mut visit) = self.adding.take() else { return };
-        // What's open stays.
-        visit.bluetooth = Bluetooth::default();
-        if let Some(name) = visit.service {
-            self.net.stop_advertising(Service::Pairing, &name);
+        self.log.add("pairing", "Finished", &[]);
+        let Some(visit) = &mut self.adding else { return };
+        let (connections, others) = (std::mem::take(&mut visit.connections), std::mem::take(&mut visit.others));
+        let (name, purpose) = (visit.name.clone().unwrap_or_default(), visit.purpose);
+        if let Some(added) = visit.pairing.as_ref().and_then(|pairing| pairing.added_person()) {
+            self.people.just_added = Some(added);
+        }
+        if others.is_empty() {
+            self.end_attempt();
+            self.adding = None;
+        } else {
+            self.end_adding(AddingStep::Added { name, others });
         }
         // A new device's last message must still arrive.
         self.after(Duration::from_secs(5), move |work| {
-            for (number, connection) in visit.connections {
+            for (number, connection) in connections {
                 connection.note(&work.log);
                 work.net.close(number);
             }
             Ok(())
         });
-        if let Some(added) = visit.pairing.as_ref().and_then(|pairing| pairing.added_person()) {
-            self.people.just_added = Some(added);
-        }
         self.is_outdated = true;
-        if visit.purpose == Purpose::OwnDevice {
+        if purpose == Purpose::OwnDevice {
             self.offer_relay();
         }
     }
 
     fn adding_ended(&mut self, ending: PairingEnding) {
+        self.log.add("pairing", "Ended", &[Detail::State(&ending)]);
         let Some(visit) = &self.adding else { return };
         let is_wrong = matches!(ending, PairingEnding::WrongCode | PairingEnding::WrongCodeOthersNear);
         if visit.entry == Entry::Type && is_wrong {
@@ -581,7 +599,8 @@ impl Work {
                 ended(Problem::with("Not finished", format!("Add {} again.", visit.name.as_deref().unwrap_or("them"))))
             }
             PairingEnding::Unfinished => {
-                ended(Problem::with("Not finished", format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"))))
+                let detail = format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"));
+                AddingStep::Ended { problem: Problem::with("Not finished", detail), can_start_again: false }
             }
             PairingEnding::AnotherAnswered => ended(Problem::with("Not added, another device answered", "Show a new code, or a QR code on this PC.")),
             PairingEnding::Yourself => ended(Problem::new("Not added, that's you")),
@@ -591,12 +610,6 @@ impl Work {
         };
         self.end_adding(step);
         self.is_outdated = true;
-    }
-}
-
-impl From<CodeError> for Failure {
-    fn from(error: CodeError) -> Self {
-        Self::System(error.to_string())
     }
 }
 

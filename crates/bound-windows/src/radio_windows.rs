@@ -15,7 +15,10 @@ use windows::{
     core::{Error, GUID, Result as Answer, RuntimeType},
 };
 
-use crate::bluetooth::{Inbox, Line};
+use crate::{
+    bluetooth::{Inbox, Line},
+    failure::{Done, Failure},
+};
 
 /// Where a device nearby is. It changes this regularly.
 pub struct Place {
@@ -30,15 +33,19 @@ const SLOW: Duration = Duration::from_secs(15);
 /// If Windows has no room for another value by then, the device is gone.
 const TAKEN: Duration = Duration::from_secs(5);
 
-fn said(error: Error) -> String {
-    // Windows also answers with nothing.
-    if error.code().is_ok() { "there is none".into() } else { error.to_string() }
+fn other(what: &'static str) -> Failure {
+    Failure::Other(what, None)
 }
 
-fn wait<T: RuntimeType + Send + 'static>(operation: Answer<IAsyncOperation<T>>, time: Duration) -> Result<T, String> {
+fn said(error: Error) -> Failure {
+    // Windows also answers with nothing.
+    if error.code().is_ok() { other("bluetooth nothing") } else { Failure::Other("bluetooth", Some(error.code().0 as u32)) }
+}
+
+fn wait<T: RuntimeType + Send + 'static>(operation: Answer<IAsyncOperation<T>>, time: Duration) -> Done<T> {
     let (done, result) = channel();
     operation.and_then(|operation| operation.when(move |result| drop(done.send(result)))).map_err(said)?;
-    result.recv_timeout(time).map_err(|_| "no answer in time".to_owned())?.map_err(said)
+    result.recv_timeout(time).map_err(|_| other("bluetooth slow"))?.map_err(said)
 }
 
 fn guid(id: [u8; 16]) -> GUID {
@@ -58,14 +65,14 @@ fn buffer(bytes: &[u8]) -> Answer<IBuffer> {
 }
 
 /// The PC's Bluetooth, if it can be used now.
-fn adapter() -> Result<BluetoothAdapter, String> {
-    let adapter = wait(BluetoothAdapter::GetDefaultAsync(), SLOW).map_err(|_| "this PC has no Bluetooth")?;
+fn adapter() -> Done<BluetoothAdapter> {
+    let adapter = wait(BluetoothAdapter::GetDefaultAsync(), SLOW).map_err(|_| other("bluetooth missing"))?;
     if !adapter.IsLowEnergySupported().map_err(said)? {
-        return Err("this PC's Bluetooth is too old, without Low Energy".into());
+        return Err(other("bluetooth without low energy"));
     }
     // If Windows doesn't say, what comes next does.
     let state = wait(adapter.GetRadioAsync(), SLOW).ok().and_then(|radio| radio.State().ok());
-    if state.is_some_and(|state| state != RadioState::On) { Err("Bluetooth is off".into()) } else { Ok(adapter) }
+    if state.is_some_and(|state| state != RadioState::On) { Err(other("bluetooth off")) } else { Ok(adapter) }
 }
 
 /// Looks until it's dropped.
@@ -78,9 +85,9 @@ impl Drop for Watch {
 }
 
 /// Says which services are advertised nearby, and where, again and again. Connects to nothing.
-pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: impl Fn(String) + Send + Sync + 'static) -> Result<Watch, String> {
+pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: impl Fn(Failure) + Send + Sync + 'static) -> Done<Watch> {
     if !adapter()?.IsCentralRoleSupported().map_err(said)? {
-        return Err("this PC's Bluetooth can't connect to other devices".into());
+        return Err(other("bluetooth cannot connect"));
     }
     let start = || {
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
@@ -98,7 +105,7 @@ pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: imp
             move |_, stopped| {
                 let error = stopped.ok()?.Error()?;
                 if error != BluetoothError::Success {
-                    failed(format!("Windows stopped looking, {}", name(error)));
+                    failed(Failure::Other("bluetooth stopped", Some(error.0 as u32)));
                 }
                 Ok(())
             },
@@ -107,17 +114,6 @@ pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: imp
         Ok(Watch(watcher))
     };
     start().map_err(said)
-}
-
-fn name(error: BluetoothError) -> &'static str {
-    match error {
-        BluetoothError::RadioNotAvailable => "Bluetooth is off",
-        BluetoothError::ResourceInUse => "another app uses it",
-        BluetoothError::DisabledByPolicy => "a policy forbids it",
-        BluetoothError::DisabledByUser => "the owner doesn't allow it",
-        BluetoothError::NotSupported => "this PC can't do that",
-        _ => "without a reason",
-    }
 }
 
 /// To a device that this PC connected to.
@@ -151,11 +147,11 @@ impl Line for ToServer {
 }
 
 /// Connects to a device and listens to its stream. What it says goes to `inbox`.
-pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Result<Box<dyn Line>, String> {
-    let done = |what: &str, status: Answer<GattCommunicationStatus>| match status.map_err(said)? {
+pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Done<Box<dyn Line>> {
+    // 1 is that it wasn't reached, 2 an error from the other device, and 3 that Windows doesn't allow it.
+    let done = |what: &'static str, status: Answer<GattCommunicationStatus>| match status.map_err(said)? {
         GattCommunicationStatus::Success => Ok(()),
-        GattCommunicationStatus::Unreachable => Err(format!("{what}: not reached")),
-        _ => Err(format!("{what}: refused")),
+        status => Err(Failure::Other(what, Some(status.0 as u32))),
     };
     let device = wait(BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(place.address, place.kind), SLOW)?;
     let wish = BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|fast| device.RequestPreferredConnectionParameters(&fast));
@@ -163,11 +159,11 @@ pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Result<Bo
     session.SetMaintainConnection(true).map_err(said)?;
     // What Windows remembers may be of an earlier code.
     let found = wait(device.GetGattServicesForUuidWithCacheModeAsync(guid(service), BluetoothCacheMode::Uncached), SLOW)?;
-    done("Service", found.Status())?;
-    let service = found.Services().and_then(|all| all.GetAt(0)).map_err(|_| "it has no such service")?;
+    done("bluetooth service", found.Status())?;
+    let service = found.Services().and_then(|all| all.GetAt(0)).map_err(|_| other("bluetooth no service"))?;
     let found = wait(service.GetCharacteristicsForUuidWithCacheModeAsync(STREAM, BluetoothCacheMode::Uncached), SLOW)?;
-    done("Characteristic", found.Status())?;
-    let stream = found.Characteristics().and_then(|all| all.GetAt(0)).map_err(|_| "it has no stream, perhaps an older version of Bound")?;
+    done("bluetooth characteristic", found.Status())?;
+    let stream = found.Characteristics().and_then(|all| all.GetAt(0)).map_err(|_| other("bluetooth no stream"))?;
 
     let line = ToServer { device, service, session, stream, _wish: wish.ok() };
     let listen = || {
@@ -185,6 +181,6 @@ pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Result<Bo
     };
     listen().map_err(said)?;
     let notify = GattClientCharacteristicConfigurationDescriptorValue::Notify;
-    done("Listening", Ok(wait(line.stream.WriteClientCharacteristicConfigurationDescriptorAsync(notify), SLOW)?))?;
+    done("bluetooth listening", Ok(wait(line.stream.WriteClientCharacteristicConfigurationDescriptorAsync(notify), SLOW)?))?;
     Ok(Box::new(line))
 }

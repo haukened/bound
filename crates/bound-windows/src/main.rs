@@ -10,8 +10,8 @@ use std::{
 };
 
 use bound_windows::{
-    Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown, ShownDevice,
-    ShownFile, ShownPerson, ShownRelay, Stage,
+    Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Notice, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown,
+    ShownDevice, ShownFile, ShownPerson, ShownRelay, Stage,
 };
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
@@ -49,6 +49,8 @@ impl Screen for Bell {
     fn changed(&self) {
         let _ = self.0.send(());
     }
+    fn tell(&self, _: Notice) {}
+    fn take_back(&self, _: Vec<u8>) {}
 }
 
 /// Waits until something is shown, and confirms whatever the owner would.
@@ -103,6 +105,10 @@ fn main() {
     let received = Path::new(folder).join("Received").to_string_lossy().into_owned();
     let engine = Engine::start(folder.into(), received, Arc::new(Bell(bell))).unwrap_or_else(|error| fail(&error.to_string()));
     let stage = wait(&engine, &changes, 10, |shown| (shown.stage != Stage::Loading).then_some(shown.stage));
+    // Tests print it if something goes wrong.
+    if !engine.shown().choices.is_logging {
+        engine.act(Act::StartLog { version: "Bound".into() });
+    }
     if let Some(home) = engine.shown().home {
         println!("Keys are {}.", home.key_place);
     }
@@ -138,19 +144,18 @@ fn main() {
             // The other device's keys come right after that.
             std::thread::sleep(Duration::from_secs(1));
             let begun = Instant::now();
+            let had = files(&engine.shown()).to_vec();
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
             wait(&engine, &changes, 30, |shown| shown.to_send.clone());
-            engine.act(Act::Send { receiver: device.id, days: 1 });
-            let size = wait(&engine, &changes, 120, |shown| {
-                shown.home.as_ref()?.files.iter().find(|one| one.is_sending && one.status == "Delivered").map(|one| one.size.clone())
-            });
-            println!("Encrypted, sent and saved {size} in {:.2} s.", begun.elapsed().as_secs_f64());
+            engine.act(Act::Send { receiver: device.id, hours: 24 });
+            let sent =
+                wait(&engine, &changes, 120, |shown| files(shown).iter().find(|one| one.is_over && had.iter().all(|old| old.id != one.id)).cloned());
+            println!("{}, {} in {:.2} s.", sent.status, sent.size, begun.elapsed().as_secs_f64());
         }
         ("receive", []) => {
-            let places = |shown: &Shown| -> Vec<_> { shown.home.iter().flat_map(|home| &home.files).filter_map(|one| one.place.clone()).collect() };
-            let before = places(&engine.shown());
+            let had: Vec<_> = files(&engine.shown()).iter().filter_map(|one| one.place.clone()).collect();
             engine.act(Act::SaveAutomatically { on: true });
-            let place = wait(&engine, &changes, 180, |shown| places(shown).into_iter().find(|place| !before.contains(place)));
+            let place = wait(&engine, &changes, 180, |shown| files(shown).iter().filter_map(|one| one.place.clone()).find(|one| !had.contains(one)));
             println!("Saved {}.", Path::new(&place).file_name().unwrap_or_default().to_string_lossy());
             // The other device still has to hear that.
             std::thread::sleep(Duration::from_secs(3));
@@ -200,7 +205,7 @@ fn main() {
             let known = engine.shown().home.map_or(0, |home| home.files.len());
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
             wait(&engine, &changes, 30, |shown| shown.to_send.clone());
-            engine.act(Act::Send { receiver: device.id, days: 1 });
+            engine.act(Act::Send { receiver: device.id, hours: 24 });
             let status = wait(&engine, &changes, 120, |shown| {
                 let files = &shown.home.as_ref()?.files;
                 let newest = files.first().filter(|one| files.len() > known && one.is_sending)?;
@@ -281,7 +286,7 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: None });
             let receivers = wait(engine, changes, 30, |shown| Some(shown.to_send.clone()?.receivers));
             let Some(receiver) = receivers.into_iter().find(|one| one.kind == kind) else { fail("There's nobody to send to.") };
-            engine.act(Act::Send { receiver: receiver.id, days: 1 });
+            engine.act(Act::Send { receiver: receiver.id, hours: 24 });
             let status = wait(engine, changes, 120, |shown| {
                 files(shown).iter().find(|one| one.is_sending && one.is_over && !earlier.contains(&one.id)).map(|one| one.status.clone())
             });
@@ -309,7 +314,7 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
             let picked = Picked { path: path.to_string_lossy().into(), thumbnail: None };
             engine.act(Act::Pick { files: vec![picked], receiver: Some(person.id.clone()) });
             wait(engine, changes, 30, |shown| shown.to_send.clone());
-            engine.act(Act::Send { receiver: person.id, days: 1 });
+            engine.act(Act::Send { receiver: person.id, hours: 24 });
             let status = wait(engine, changes, 120, |shown| {
                 let file = files(shown).iter().find(|one| one.is_sending && !earlier.contains(&one.id))?;
                 let is_moving = file.status == "Sending" || file.status.ends_with("not nearby") || file.status.contains("waiting for");
@@ -396,7 +401,7 @@ fn agree(engine: &Engine, changes: &Receiver<()>) {
     engine.act(Act::Answer { yes: true });
     let all = wait(engine, changes, 60, |shown| {
         let names: Vec<_> = devices(shown).iter().map(|device| device.name.clone()).collect();
-        (shown.adding.is_none() && names.len() > 1).then(|| names.join(", "))
+        (matches!(step(shown), None | Some(AddingStep::Added { .. })) && names.len() > 1).then(|| names.join(", "))
     });
     println!("Devices: {all}");
     // The other device may not have finished.

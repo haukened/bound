@@ -11,8 +11,9 @@ use std::{
 };
 
 use crate::{
-    adding::{Link, Visit},
-    failure::Done,
+    adding::{Link, Visit, ended},
+    failure::{Done, Failure},
+    log::Detail,
     net::{Event, attached_networks},
     radio::{self, Place},
     shown::{AddingStep, Problem},
@@ -212,11 +213,11 @@ impl Stream {
     }
 
     /// Opens one to a device that advertises. Takes a while.
-    fn begin(stream: u8, connect: impl FnOnce(Arc<Inbox>) -> Result<Box<dyn Line>, String>) -> Result<Self, String> {
+    fn begin(stream: u8, connect: impl FnOnce(Arc<Inbox>) -> Done<Box<dyn Line>>) -> Done<Self> {
         let (inbox, arriving) = Inbox::new(stream);
         let line: Arc<dyn Line> = connect(inbox.clone())?.into();
         if !line.put(&Piece::Begin.value(stream), true) {
-            return Err("the other device refused".into());
+            return Err(Failure::Other("bluetooth refused", None));
         }
         Ok(Self::new(line, inbox, arriving))
     }
@@ -354,15 +355,13 @@ impl Work {
     }
 
     /// Bluetooth doesn't work, at least for now.
-    fn bluetooth_missing(&mut self, now: (u32, u32), why: String) -> Done {
+    fn bluetooth_missing(&mut self, now: (u32, u32), why: Failure) -> Done {
         let Some(visit) = self.bluetooth_now(now) else { return Ok(()) };
         visit.bluetooth.watch = None;
         let is_waiting = matches!(visit.step, AddingStep::Preparing | AddingStep::Code { .. } | AddingStep::Digits { .. } | AddingStep::Connecting);
-        self.note_bluetooth("Bluetooth isn't used", why);
+        self.note_bluetooth("Not used", &why);
         if is_waiting && attached_networks().is_empty() {
-            self.end_adding(AddingStep::Ended {
-                problem: Problem::with("Not added, Wi-Fi and Bluetooth off", "Turn one of them on, then try again."),
-            });
+            self.end_adding(ended(Problem::with("Not added, Wi-Fi and Bluetooth off", "Turn one of them on, then try again.")));
             return Ok(());
         }
         // The owner may turn it on.
@@ -376,9 +375,9 @@ impl Work {
     }
 
     /// Says it once, as it's tried again and again.
-    fn note_bluetooth(&mut self, what: &str, why: String) {
-        if self.adding.as_mut().is_some_and(|visit| visit.bluetooth.noted.insert(why.clone())) {
-            self.log.note(what, &why);
+    fn note_bluetooth(&mut self, what: &'static str, why: &Failure) {
+        if self.adding.as_mut().is_some_and(|visit| visit.bluetooth.noted.insert(why.to_string())) {
+            self.log.add("bluetooth", what, &[Detail::Error(why)]);
         }
     }
 
@@ -402,7 +401,7 @@ impl Work {
                 match stream {
                     Ok(stream) => work.adding_opened(Link::Bluetooth(stream), Some(name)),
                     Err(why) => {
-                        work.note_bluetooth("Not connected over Bluetooth", why);
+                        work.note_bluetooth("Not connected", &why);
                         work.try_later(name, Duration::from_millis(500));
                     }
                 }

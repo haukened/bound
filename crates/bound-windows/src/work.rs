@@ -15,15 +15,16 @@ use crate::{
     carrier::Links,
     failure::{Done, Failure},
     files::Files,
-    log::Log,
+    log::{Detail, Log},
     near::Near,
     net::{Event, Net},
+    notices::Notices,
     people::OwnersPeople,
     recover::Recovering,
     relay::Relay,
     shown::*,
     their_relays::TheirRelays,
-    vault::Vault,
+    vault::{Vault, hex},
 };
 
 /// Something to do later, on this thread.
@@ -56,6 +57,7 @@ pub struct Work {
     pub identity: Option<Arc<Identity>>,
     pub near: Near,
     pub files: Files,
+    pub notices: Notices,
     /// The owner's relay.
     pub relay: Relay,
     pub their_relays: TheirRelays,
@@ -78,7 +80,7 @@ pub struct Work {
     asked: u32,
     timers: Vec<(Instant, Then)>,
     shown: Arc<Mutex<Shown>>,
-    screen: Arc<dyn Screen>,
+    pub screen: Arc<dyn Screen>,
 }
 
 /// How often a connection wants to know that time passes.
@@ -91,11 +93,12 @@ impl Work {
         let vault = Vault::new(&folder)?;
         Ok(Self {
             files: Files::new(received, &vault.settings),
+            notices: Notices::default(),
             people: OwnersPeople::new(&vault.settings),
             deletion: None,
+            log: vault.log.clone(),
             vault,
             net: Net::new(),
-            log: Log::new(folder.join("log")),
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),
@@ -128,6 +131,7 @@ impl Work {
             let look = has_news.then(|| shown.map_or(now, |shown| shown + SHORTEST_LOOK));
             if look.is_some_and(|look| look <= now) {
                 self.show();
+                self.tell_news();
                 (shown, has_news) = (Some(now), false);
             }
             let tick = ticked + if self.adding.is_some() { SECOND / 4 } else { SECOND };
@@ -189,28 +193,33 @@ impl Work {
 
     /// Nobody asked for this just now, so what goes wrong is only for the log.
     pub fn note(&mut self, act: impl FnOnce(&mut Self) -> Done) {
+        self.try_to("app", "Not done", act);
+    }
+
+    /// The same, where the log has its own words for what goes wrong.
+    pub fn try_to(&mut self, category: &'static str, failure: &'static str, act: impl FnOnce(&mut Self) -> Done) {
         if let Err(error) = act(self) {
-            self.log.note("Not done", &error);
+            self.log.add(category, failure, &[Detail::Error(&error)]);
         }
     }
 
     /// The owner asked for this, and hears if it doesn't work.
-    pub fn attempt(&mut self, failure: &str, act: impl FnOnce(&mut Self) -> Done) {
+    pub fn attempt(&mut self, failure: &'static str, act: impl FnOnce(&mut Self) -> Done) {
         if let Err(error) = act(self) {
             self.fail(failure, &error);
         }
     }
 
-    pub fn fail(&mut self, failure: &str, error: &Failure) {
+    pub fn fail(&mut self, failure: &'static str, error: &Failure) {
         self.problem = Some(self.problem_with(failure, error));
     }
 
     /// Says what failed, and what to do about it if there's anything.
-    pub fn problem_with(&self, failure: &str, error: &Failure) -> Problem {
+    pub fn problem_with(&self, failure: &'static str, error: &Failure) -> Problem {
+        self.log.add("app", failure, &[Detail::Error(error)]);
         if matches!(error, Failure::Bound(BoundError::DiskFull)) {
             return Problem::new(format!("{failure}, storage full"));
         }
-        self.log.note(failure, error);
         Problem::with(failure, "Restart this PC, then try again.")
     }
 
@@ -283,6 +292,7 @@ impl Work {
             Act::ReplaceRecoveryKey { words } => self.replace_recovery_key(words),
             Act::Confirm { number, presence } => self.confirmed(number, presence),
             Act::SawProblem => self.problem = None,
+            Act::OpenAgain => self.is_outdated = true,
             Act::StartAgain => self.start_again(),
             Act::AddDevice => self.add_device(),
             Act::ChooseEntry { entry } => self.choose_entry(entry),
@@ -298,7 +308,7 @@ impl Work {
             Act::RemoveDevice { device } => self.remove_device(device),
             Act::Limit { device, sends, receives, uses_relay } => self.limit_device(device, DeviceRules { sends, receives, uses_relay }),
             Act::Pick { files, receiver } => self.pick(files, receiver),
-            Act::Send { receiver, days } => self.send(receiver, days),
+            Act::Send { receiver, hours } => self.send(receiver, hours),
             Act::Unpick => self.files.unpick(),
             Act::Cancel { file } => self.change_file("Not cancelled, already received", |transfers| transfers.cancel(file)),
             Act::Retry { file } => self.retry_file(file),
@@ -307,7 +317,17 @@ impl Work {
             Act::Clear => self.attempt("Not cleared", Self::clear_files),
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
-            Act::Days { days } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::DAYS, Some(&days.to_string()))),
+            Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
+            Act::Notify { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::notices::IS_QUIET, !on)),
+            Act::See { sight } => {
+                let (before, now) = (self.notices.sight == Sight::Closed, sight == Sight::Closed);
+                if before != now {
+                    self.log.add("app", if now { "Left the screen" } else { "On screen" }, &[]);
+                }
+                self.notices.sight = sight;
+            }
+            Act::StartLog { version } => self.attempt("Not changed", |work| work.log.start(&version)),
+            Act::StopLog => self.attempt("Not changed", |work| work.log.stop()),
             Act::AddRelay => self.add_relay(),
             Act::TakeRelayCode { text } => self.take_relay_code(&text),
             Act::AnswerRelay { yes } => self.answer_relay(yes),
@@ -348,6 +368,7 @@ impl Work {
 
     /// Reads everything again that was saved.
     pub fn load(&mut self) {
+        self.log.add("app", "Opening", &[]);
         match self.vault.open() {
             Ok(None) => {
                 self.stop_near();
@@ -380,11 +401,11 @@ impl Work {
                 if self.deletion.is_none() {
                     self.note(Self::use_relay);
                     self.note(Self::use_their_relays);
-                    self.note(Self::use_near);
+                    self.try_to("nearby", "Not looking for devices", Self::use_near);
                 }
             }
             Err(error) => {
-                self.log.note("Not opened", &error);
+                self.log.add("app", "Opening failed", &[Detail::Error(&error)]);
                 self.stop_near();
                 self.stop_relay();
                 self.stop_their_relays();
@@ -427,6 +448,7 @@ impl Work {
         let mut devices: Vec<_> = identity.devices().into_iter().map(|device| self.shown_device(device, &near)).collect();
         devices.sort_by_key(|device| !device.is_this_device);
         Home {
+            id: shown_id(&identity.id()),
             recovery_key_saved: self.is_recovery_key_saved,
             can_change_devices: identity.can_change_devices(),
             can_send: self.can_send(identity),
@@ -445,7 +467,7 @@ impl Work {
         !receivers(identity).is_empty() || self.receiving_people().iter().any(|person| person.status == PersonStatus::Ready)
     }
 
-    fn shown_device(&self, device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
+    pub fn shown_device(&self, device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
         ShownDevice {
             name: shown_name(&device),
             is_this_device: device.is_this_device,
@@ -460,6 +482,11 @@ impl Work {
             id: device.id,
         }
     }
+}
+
+/// In groups of four, as it's printed.
+fn shown_id(id: &[u8]) -> String {
+    id.chunks(2).map(hex).collect::<Vec<_>>().join(" ")
 }
 
 pub fn shown_name(device: &DeviceInfo) -> String {

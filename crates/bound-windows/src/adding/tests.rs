@@ -8,7 +8,7 @@ use std::{
 
 use super::*;
 use crate::{
-    Act, Engine, Home, Presence, Screen, Shown,
+    Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
     radio,
     work::Own,
@@ -20,6 +20,8 @@ static ALONE: Mutex<()> = Mutex::new(());
 struct Nobody;
 impl Screen for Nobody {
     fn changed(&self) {}
+    fn tell(&self, _: Notice) {}
+    fn take_back(&self, _: Vec<u8>) {}
 }
 
 struct Pc {
@@ -36,7 +38,7 @@ impl Pc {
         // It believes that it listens on the network already, so it neither does nor looks there.
         let prepare = |work: &mut Work| {
             work.around.port = Some(9);
-            Ok(())
+            work.log.start("A test")
         };
         assert!(engine.events.send(Event::Own(Own::Then(Box::new(prepare)))).is_ok());
         Self { folder, engine }
@@ -101,7 +103,7 @@ impl Pc {
     }
 
     fn log(&self) -> String {
-        std::fs::read_to_string(self.folder.join("log")).unwrap_or_default()
+        std::fs::read_to_string(self.folder.join("debug-log/Bound log.txt")).unwrap_or_default()
     }
 }
 
@@ -159,14 +161,14 @@ fn adds_a_device_over_bluetooth_once_it_is_on() {
     two.engine.act(Act::ChooseEntry { entry: Entry::ShowDigits });
     wait(&[&two], || matches!(two.step(), Some(AddingStep::Digits { .. } | AddingStep::Ended { .. })));
     if attached_networks().is_empty() {
-        let Some(AddingStep::Ended { problem }) = two.step() else { panic!("{:?}", two.step()) };
+        let Some(AddingStep::Ended { problem, .. }) = two.step() else { panic!("{:?}", two.step()) };
         assert_eq!(problem.title, "Not added, Wi-Fi and Bluetooth off");
     } else {
         // The network still does. It's tried again in between, and said once.
         sleep(Duration::from_secs(6));
         assert!(matches!(two.step(), Some(AddingStep::Digits { .. })));
     }
-    assert_eq!(two.log().matches("Bluetooth isn't used: Bluetooth is off").count(), 1, "{}", two.log());
+    assert_eq!(two.log().matches("bluetooth Not used bluetooth off").count(), 1, "{}", two.log());
     radio::IS_OFF.store(false, SeqCst);
 
     let digits = two.digits();
@@ -194,7 +196,7 @@ fn says_that_there_was_no_network() {
         };
         assert!(pc.engine.events.send(Event::Own(Own::Then(Box::new(run_out)))).is_ok());
         wait(&[&pc], || matches!(pc.step(), Some(AddingStep::Ended { .. })));
-        let Some(AddingStep::Ended { problem }) = pc.step() else { panic!() };
+        let Some(AddingStep::Ended { problem, .. }) = pc.step() else { panic!() };
         // This computer may have one.
         let is_alone = !reaches && attached_networks().is_empty();
         assert_eq!(problem.title, if is_alone { "Not added, no network" } else { "Not added, code expired" });

@@ -94,7 +94,7 @@ fn write_seen(seen: &Seen) -> String {
 impl Work {
     /// Also makes new keys for people if a device was removed, so it comes before the other devices hear about that.
     pub fn load_people(&mut self) {
-        self.note(|work| {
+        self.try_to("app", "People not listed", |work| {
             let list = work.vault.with_people(|identity, store, signer| identity.people(store, signer))?;
             // What was there from the start isn't news.
             let seen = |person: &PersonInfo| (person.id.clone(), work.people.seen.get(&person.id).cloned().unwrap_or_else(|| marks(person)));
@@ -231,7 +231,11 @@ impl Work {
     }
 
     /// Returns whether it worked.
-    fn change_people(&mut self, failure: &str, act: impl FnOnce(&Identity, &BoundStore, Arc<dyn DeviceSigner>) -> Result<(), BoundError>) -> bool {
+    fn change_people(
+        &mut self,
+        failure: &'static str,
+        act: impl FnOnce(&Identity, &BoundStore, Arc<dyn DeviceSigner>) -> Result<(), BoundError>,
+    ) -> bool {
         match self.vault.with_people(act) {
             Ok(()) => self.load(),
             Err(error) => {

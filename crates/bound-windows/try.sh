@@ -9,7 +9,7 @@ program=$(realpath "$1"); folder=$(mktemp -d); cd "$folder"
 export BOUND_MARK="${BOUND_MARK:-try-$$-}"
 stop() {
   kill $(jobs -p) 2>/dev/null || true
-  for log in *.log */log; do if [ -f "$log" ]; then echo "== $log"; cat "$log"; fi; done
+  for log in *.log */debug-log/*.txt; do if [ -f "$log" ]; then echo "== $log"; cat "$log"; fi; done
 }
 trap stop EXIT
 
@@ -65,6 +65,8 @@ echo "People can send each other files."
 digits_in four-join.log
 "$program" one add "$digits" > one-add-four.log
 wait $joining
+# A file for any device only goes to those whose keys are here. After this one, they are.
+send one four "to Sam.bin"
 give one four any "for any.bin" take "Delivered"
 diff "for any.bin" "four/Received/for any.bin"
 echo "Any device can take a file."

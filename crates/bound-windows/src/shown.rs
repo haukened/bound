@@ -110,6 +110,8 @@ pub enum Presence {
 /// What belongs to the owner.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Home {
+    /// The identity's permanent ID, in groups of four digits. Only for paper.
+    pub id: String,
     /// Whether the owner has saved the recovery words.
     pub recovery_key_saved: bool,
     /// Whether this device may change the others.
@@ -381,6 +383,8 @@ pub struct ShownFile {
     pub name: String,
     /// Whoever is on the other side.
     pub other: String,
+    /// The same in a sentence, such as "To any of my devices".
+    pub way: String,
     /// A few words about where it is.
     pub status: String,
     /// What the owner can do about it, if there's anything.
@@ -405,6 +409,10 @@ pub struct ShownFile {
     pub can_cancel: bool,
     /// Whether `Act::Retry` can send it again.
     pub can_retry: bool,
+    /// Who can get it again once it was picked again, if this one is of no use any more.
+    pub send_again_to: Option<Vec<u8>>,
+    /// Whether it waits for another folder to be chosen: `Act::UseFolder`.
+    pub needs_folder: bool,
     /// Whether nothing more happens to it.
     pub is_over: bool,
     /// Whether `Act::Clear` took it off Home. It stays in History.
@@ -416,8 +424,6 @@ pub struct ShownFile {
     pub has_preview: bool,
     /// Where that picture is, while the owner wants to see it.
     pub preview: Option<String>,
-    /// Who can get it again, if it failed and has to be picked again.
-    pub send_again_to: Option<Vec<u8>>,
 }
 
 /// How much of a file is there.
@@ -445,6 +451,8 @@ pub struct ToSend {
     pub title: String,
     /// How large they are together, and what's in a folder.
     pub detail: String,
+    /// A small picture of the first one, if there's one.
+    pub thumbnail: Option<Vec<u8>>,
     /// Something in a folder that won't be sent.
     pub left_out: Option<String>,
     /// Whether one of them is a folder, which people can't get.
@@ -506,6 +514,8 @@ pub enum Purpose {
 pub struct Adding {
     /// What's being added.
     pub purpose: Purpose,
+    /// How its code is shown or entered.
+    pub entry: Entry,
     /// How far it is.
     pub step: AddingStep,
 }
@@ -545,6 +555,13 @@ pub enum AddingStep {
     },
     /// The owner is confirming, or something is being saved.
     Working,
+    /// It's added. Did it replace one of these? `Act::RemoveDevice`, or `Act::StopAdding` to keep them all.
+    Added {
+        /// The new one.
+        name: String,
+        /// The owner's others, except for this one.
+        others: Vec<ShownDevice>,
+    },
     /// Somebody may be interfering. This fills the screen.
     Warning {
         /// What happened.
@@ -556,6 +573,8 @@ pub enum AddingStep {
     Ended {
         /// Why.
         problem: Problem,
+        /// Whether `Act::ChooseEntry` may help.
+        can_start_again: bool,
     },
 }
 
@@ -577,12 +596,60 @@ pub struct Choices {
     pub folder: String,
     /// Whether that folder is there.
     pub has_folder: bool,
+    /// Whether the owner has seen it, and kept or changed it. Setup ends with that.
+    pub has_chosen_folder: bool,
     /// Whether files from the owner's devices are saved without asking.
     pub saves_automatically: bool,
-    /// How long a file waits to be delivered, in days.
-    pub days: u32,
+    /// How long a file waits to be delivered, in hours.
+    pub hours: u32,
     /// Whether people nearby can see this PC.
     pub shown_to_people: bool,
+    /// Whether Windows tells the owner about files.
+    pub notifies: bool,
+    /// Whether the log for finding out what's wrong is on.
+    pub is_logging: bool,
+    /// That log's file, if there's one. It has no names, files or addresses.
+    pub log: Option<String>,
+}
+
+/// Something that Windows tells the owner while they don't look at Bound.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Notice {
+    /// The file that it's about, as in `ShownFile::id`.
+    pub file: Vec<u8>,
+    /// Whether that goes from this device.
+    pub is_sending: bool,
+    /// What can be done about it.
+    pub kind: NoticeKind,
+    /// What happened.
+    pub title: String,
+    /// Which file it is.
+    pub text: String,
+    /// Whether it's worth a sound.
+    pub has_sound: bool,
+}
+
+/// What can be done about a notice. A click on it always opens Bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NoticeKind {
+    /// Save or decline the file.
+    Asks,
+    /// Show where it was saved.
+    Saved,
+    /// Nothing. It was sent from here.
+    Sent,
+}
+
+/// How much the owner sees of Bound's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum Sight {
+    /// There's none, or it's minimized.
+    #[default]
+    Closed,
+    /// It's behind the window that they use.
+    Open,
+    /// They use it.
+    InFront,
 }
 
 /// What the owner wants.
@@ -618,6 +685,8 @@ pub enum Act {
     },
     /// The owner saw the problem.
     SawProblem,
+    /// Try again to open the data on this PC.
+    OpenAgain,
     /// Set this device up again, after another one removed it.
     StartAgain,
 
@@ -668,8 +737,8 @@ pub enum Act {
     Send {
         /// Who gets it.
         receiver: Vec<u8>,
-        /// How long it may take to arrive, in days.
-        days: u32,
+        /// How long it may take to arrive, in hours.
+        hours: u32,
     },
     /// Send none of what was picked.
     Unpick,
@@ -707,9 +776,27 @@ pub enum Act {
         on: bool,
     },
     /// How long a file waits to be delivered.
-    Days {
+    ExpireAfter {
         /// How many.
-        days: u32,
+        hours: u32,
+    },
+
+    /// Have Windows tell the owner about files, or not.
+    Notify {
+        /// Yes or no.
+        on: bool,
+    },
+    /// Start a new log, in place of any before. It ends after 24 hours.
+    StartLog {
+        /// Which Bound and which Windows this is, for its first line.
+        version: String,
+    },
+    /// Turn the log off. It's still there to be shared.
+    StopLog,
+    /// The owner sees more or less of the window now.
+    See {
+        /// How much.
+        sight: Sight,
     },
 
     /// Add a relay.

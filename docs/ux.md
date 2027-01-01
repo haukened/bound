@@ -156,6 +156,15 @@ From v0.4, from an own device. It waits as "Folder, 1.2 GB" and is saved like a 
 | **Update** was chosen while a file is moving or "Send to" is open | Bound 0.2.1 (63), "Installs when your files are done" | |
 | Failed | "Not checked, offline", "Not checked, try again later" or "Not checked, file damaged". The same with "Not updated", which can also say "macOS too old" or "move Bound to Applications" | **Check for updates** |
 
+## Windows
+
+The Windows app has the Mac app's screens and texts, with "PC" for "Mac". These differ:
+
+- **Start with Windows** takes the place of "Open at login". The Microsoft Store updates Bound, so there's nothing about updates.
+- The icon's menu has only **Open Bound** and **Quit**. Files that wait are in the notification and the window.
+- Files that were saved are shown in their folder, with **Show in folder** in the notification.
+- **Share** opens Windows' Share window, and **Print** the one for printing. If that fails, it's "Not shared" or "Not printed".
+
 ## Adding a relay
 
 The row says "Add a relay" while there's none. Until the recovery key is saved, it's off and says "Save your recovery key first".
@@ -231,6 +240,7 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Relay from before v0.5 | Not sent, update your relay, or Not sent, Ana's relay is too old | |
 | For any device, without a relay | Not sent, no device nearby, then "Open Bound on another of your devices near this iPhone. It will be sent then." | |
 | No relay, and Wi-Fi is off on this device | Not sent, Wi-Fi off, then "Turn on Wi-Fi. It will be sent when My Mac is nearby." | |
+| The same on a PC, which may use a cable | Not sent, no network, then "Connect this PC to a network. It will be sent when My Mac is nearby." | |
 | No connection | Not sent, offline | |
 | Relay can't be reached | Not sent, relay offline | |
 | Relay can't be reached while a file waits there | Not received, relay offline | |

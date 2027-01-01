@@ -12,6 +12,7 @@ use bound_ffi::*;
 use crate::{
     failure::Done,
     hellos::{Decision, Hellos, MOST_RECORDS, Tags, Turns},
+    log::Detail,
     net::{Event, Service},
     vault::{Vault, now},
     work::{Own, Work},
@@ -201,6 +202,7 @@ impl Work {
         }
         if !self.near.is_on {
             self.near.is_on = true;
+            self.log.add("nearby", "Looking for devices", &[]);
             self.advertise()?;
         } else if is_same {
             // Lets go at once of whoever was removed.
@@ -234,7 +236,7 @@ impl Work {
             return None;
         }
         let found = self.vault.with_people(|identity, store, signer| identity.nearby_people(store, signer));
-        found.map_err(|error| self.log.note("Not looking for people", &error)).ok()
+        found.map_err(|error| self.log.add("app", "Not looking for people", &[Detail::Error(&error)])).ok()
     }
 
     pub fn stop_near(&mut self) {
@@ -281,7 +283,7 @@ impl Work {
     }
 
     fn advertise_tags(&mut self, tags: &Tags) -> Done {
-        Ok(self.net.advertise(Service::Bound, &self.near.own_name, self.near.port.unwrap_or_default(), tags)?)
+        self.net.advertise(Service::Bound, &self.near.own_name, self.near.port.unwrap_or_default(), tags)
     }
 
     pub fn tick_near(&mut self) {
@@ -312,11 +314,17 @@ impl Work {
     pub fn near_network(&mut self, event: Event<Own>) -> Done {
         match event {
             Event::Found(_, name, places, tags) => {
+                let is_new = !self.near.names.contains_key(&name);
                 self.near.note_name(name, places, tags);
+                if is_new {
+                    self.log_names();
+                }
                 self.connect();
             }
             Event::Gone(_, name) => {
-                self.near.names.remove(&name);
+                if self.near.names.remove(&name).is_some() {
+                    self.log_names();
+                }
                 self.near.tried.remove(&name);
                 self.near.unknown.remove(&name);
                 self.near.deferred.remove(&name);
@@ -333,7 +341,7 @@ impl Work {
                 match NearbyConnection::accepting(&identity, self.vault.signer()?, transfers, self.near.known.clone()) {
                     Ok(connection) => self.begin(stream, connection, None),
                     // The other device tries again soon.
-                    Err(error) => return self.cannot_begin(error),
+                    Err(error) => self.cannot_begin(error),
                 }
             }
             Event::Connected(_, name, stream) => {
@@ -359,7 +367,7 @@ impl Work {
                     Ok(connection) => self.begin(stream, connection, Some(name)),
                     Err(error) => {
                         self.not_connected(name);
-                        return self.cannot_begin(error);
+                        self.cannot_begin(error);
                     }
                 }
             }
@@ -372,14 +380,19 @@ impl Work {
     }
 
     /// Something may have been saved meanwhile. With that, a connection can begin.
-    fn cannot_begin(&mut self, error: BoundError) -> Done {
+    fn cannot_begin(&mut self, error: BoundError) {
         if error == BoundError::Changed {
             self.after(Duration::from_secs(1), |work| {
                 work.is_outdated = true;
                 Ok(())
             });
+        } else {
+            self.log.add("nearby", "Not connected", &[Detail::Error(&error.into())]);
         }
-        Err(error.into())
+    }
+
+    fn log_names(&self) {
+        self.log.add("nearby", "Names nearby", &[Detail::Number(self.near.names.len() as u64)]);
     }
 
     /// Connects to every device of the owner that hasn't been tried, and to those of people that have a file for
@@ -439,6 +452,7 @@ impl Work {
 
     fn begin(&mut self, stream: TcpStream, connection: Arc<NearbyConnection>, name: Option<String>) {
         let Some(number) = self.net.start(stream) else { return };
+        self.log.add("nearby", if name.is_some() { "Connecting" } else { "Another device connected" }, &[Detail::Number(number)]);
         let session = Session { connection, name, other: None, is_settled: false, has_files: false, has_moved: false, is_placing: false };
         self.near.sessions.insert(number, session);
         self.on(number, |connection| Ok(connection.opened()));
@@ -461,6 +475,7 @@ impl Work {
 
     fn ended(&mut self, number: u64) {
         let Some(session) = self.let_go(number) else { return };
+        self.log.add("nearby", "Connection ended", &[Detail::Number(number)]);
         if let Some(name) = &session.name {
             self.near.hellos.ended(name, session.other.is_some(), Instant::now());
         }
@@ -557,7 +572,7 @@ impl Work {
         let Some(session) = self.near.sessions.get(&number) else { return };
         match act(&session.connection.clone()) {
             Ok(steps) => self.go_on(number, steps),
-            Err(error) => self.log.note("Connection", &error),
+            Err(error) => self.log.add("nearby", "Not done", &[Detail::Error(&error.into())]),
         }
     }
 
@@ -568,7 +583,7 @@ impl Work {
             match self.step(number, &connection, step) {
                 // What a step leads to comes before the steps after it.
                 Ok(more) => more.into_iter().rev().for_each(|step| steps.push_front(step)),
-                Err(error) => self.log.note("Connection", &error),
+                Err(error) => self.log.add("nearby", "Not done", &[Detail::Error(&error)]),
             }
         }
     }
@@ -587,7 +602,7 @@ impl Work {
                     Ok(steps) => steps,
                     // Usually another connection saved the same change first.
                     Err(error) => {
-                        self.log.note("Not saved", &error);
+                        self.log.add("nearby", "Not saved", &[Detail::Error(&error)]);
                         return Ok(connection.close());
                     }
                 };
@@ -598,14 +613,15 @@ impl Work {
                 self.near.source = None;
             }
             NearbyStep::Ready { device } => {
+                self.log.add("nearby", "Knows the device", &[Detail::Number(number), Detail::Device(&device)]);
                 self.knows(number, OtherSide::Device(device));
-                self.note_contact(connection)?;
+                self.note_contact(connection);
                 let steps = connection.say_prekeys_left(&*self.vault.store()?)?;
                 self.go_on(number, steps);
                 self.exchange_people(number);
                 return Ok(connection.update_transfers()?);
             }
-            NearbyStep::OtherIsCurrent => self.note_contact(connection)?,
+            NearbyStep::OtherIsCurrent => self.note_contact(connection),
             NearbyStep::Conflict => {
                 session.is_settled = true;
                 connection.note_conflict(&*self.vault.store()?)?;
@@ -652,6 +668,7 @@ impl Work {
                 });
             }
             NearbyStep::ReadyWithPerson { person } => {
+                self.log.add("nearby", "Knows the person", &[Detail::Number(number), Detail::Person(&person)]);
                 self.knows(number, OtherSide::Person(person));
                 // They may have left keys for a file that waits.
                 self.send_awaited();
@@ -663,10 +680,12 @@ impl Work {
         Ok(vec![])
     }
 
-    fn note_contact(&mut self, connection: &NearbyConnection) -> Done {
-        connection.note_contact(&*self.vault.store()?, now())?;
-        self.is_outdated = true;
-        Ok(())
+    fn note_contact(&mut self, connection: &NearbyConnection) {
+        self.try_to("nearby", "Not noted", |work| {
+            connection.note_contact(&*work.vault.store()?, now())?;
+            work.is_outdated = true;
+            Ok(())
+        });
     }
 
     /// Takes in the other device's list of people, and sends this one's if the other lacks it. Only the owner's

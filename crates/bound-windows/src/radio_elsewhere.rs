@@ -8,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use crate::bluetooth::{Inbox, Line, Stream};
+use crate::{
+    bluetooth::{Inbox, Line, Stream},
+    failure::{Done, Failure},
+};
 
 /// Those that are found now.
 static AIR: Mutex<Vec<Showing>> = Mutex::new(vec![]);
@@ -44,10 +47,10 @@ pub fn advertise(service: [u8; 16], opened: impl Fn(Stream) + Send + 'static) {
     *air() = vec![Showing { service, opened: Box::new(opened) }];
 }
 
-pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, _: impl Fn(String) + Send + Sync + 'static) -> Result<Watch, String> {
+pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, _: impl Fn(Failure) + Send + Sync + 'static) -> Done<Watch> {
     #[cfg(test)]
     if IS_OFF.load(Ordering::Relaxed) {
-        return Err("Bluetooth is off".into());
+        return Err(Failure::Other("bluetooth off", None));
     }
     let is_over = Arc::new(AtomicBool::new(false));
     let watch = Watch(is_over.clone());
@@ -61,9 +64,9 @@ pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, _: impl Fn(
     Ok(watch)
 }
 
-pub fn connect(_: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Result<Box<dyn Line>, String> {
+pub fn connect(_: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Done<Box<dyn Line>> {
     let air = air();
-    let showing = air.iter().find(|showing| showing.service == service).ok_or("not reached")?;
+    let showing = air.iter().find(|showing| showing.service == service).ok_or(Failure::Other("bluetooth not reached", None))?;
     let (there, stream) = Stream::answer(&inbox, Box::new(Wire(inbox.clone())));
     (showing.opened)(stream);
     Ok(Box::new(Wire(there)))
