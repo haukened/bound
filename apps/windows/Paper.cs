@@ -76,12 +76,23 @@ internal static class Paper
         {
             var printers = PrintManagerInterop.GetForWindow(window.Handle);
             if (waits is not null) printers.PrintTaskRequested -= waits;
-            waits = (_, asks) => asks.Request.CreatePrintTask(title, now => now.SetSource(source)).Completed += (_, end) =>
+            TypedEventHandler<PrintManager, PrintTaskRequestedEventArgs>? mine = null;
+            mine = (_, asks) => asks.Request.CreatePrintTask(title, now => now.SetSource(source)).Completed += (_, end) => window.DispatcherQueue.TryEnqueue(() =>
             {
-                if (end.Completion == PrintTaskCompletion.Failed) window.DispatcherQueue.TryEnqueue(() => Fail(window));
-            };
-            printers.PrintTaskRequested += waits;
-            await PrintManagerInterop.ShowPrintUIForWindowAsync(window.Handle);
+                // Also if the owner cancelled. The page can have the recovery words, so it doesn't stay until the next one.
+                printers.PrintTaskRequested -= mine!;
+                if (waits == mine) waits = null;
+                if (end.Completion == PrintTaskCompletion.Failed) Fail(window);
+            });
+            waits = mine;
+            printers.PrintTaskRequested += mine;
+            try { await PrintManagerInterop.ShowPrintUIForWindowAsync(window.Handle); }
+            catch
+            {
+                printers.PrintTaskRequested -= mine;
+                waits = null;
+                throw;
+            }
         }
         // Windows can't print now, or has its window open already.
         catch (Exception error)

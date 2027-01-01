@@ -4,10 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -38,6 +35,8 @@ const MOST_SAVED: usize = 500;
 const CLEARED: &str = "cleared";
 /// Where a folder is unpacked, by its transfer.
 const UNPACKING: &str = ".bound-folder-";
+/// What the core keeps in there.
+const UNPACKED: &str = "unpacked";
 /// Names whichever of the owner's devices takes a file. No device has this ID.
 const ANY: &[u8] = b"any";
 const ANY_NAME: &str = "Any of my devices";
@@ -151,6 +150,11 @@ impl Files {
         self.moved.clear();
         self.previews.clear();
         self.picked = None;
+    }
+    /// Also what jobs are doing.
+    pub fn forget_all(&mut self) {
+        self.forget();
+        self.jobs = 0;
     }
     /// The folder is there, or is made when a file comes.
     pub fn folder_changed(&mut self, has_folder: bool) {
@@ -569,7 +573,7 @@ impl Work {
         let saved = self.vault.settings.get(&format!("{SAVED}{}", hex(&transfer))).map(PathBuf::from);
         // Bound may have stopped after saving it, but before the core knew.
         let is_saved = saved.is_some_and(|saved| saved.exists());
-        let known = self.vault.transfers().ok().and_then(|transfers| transfers.received(transfer.clone()).ok().flatten());
+        let known = self.vault.transfers().and_then(|transfers| Ok(transfers.received(transfer.clone())?));
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
         let id = transfer.clone();
@@ -580,7 +584,7 @@ impl Work {
             if is_usual {
                 fs::create_dir_all(&folder)?;
             }
-            match known.filter(|file| file.is_folder) {
+            match known?.filter(|file| file.is_folder) {
                 Some(file) => save_folder(&id, &path, &file.name, &folder).map(Some),
                 None => save_file(&path, &name, &folder).map(Some),
             }
@@ -588,7 +592,8 @@ impl Work {
         self.job(save, move |work, saved| {
             let result = match saved {
                 Ok(place) => {
-                    if let Some(place) = place {
+                    // Nothing about the owner's files may come back once their identity was deleted.
+                    if let Some(place) = place.filter(|_| work.vault.identity().is_ok()) {
                         work.remember(&transfer, &place)?;
                     }
                     let _ = fs::remove_dir_all(unpacking_place(&transfer, &work.folder()));
@@ -632,8 +637,8 @@ impl Work {
         for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(transfer) = name.strip_prefix(UNPACKING).and_then(unhex) else { continue };
-            if let Some(saved) = settle_private(&text(&entry.path()), &text(&folder)) {
-                self.note(|work| work.remember(&transfer, &folder.join(saved.name)));
+            if let Some(saved) = settle_private(&text(&entry.path().join(UNPACKED)), &text(&folder)) {
+                self.note(|work| work.remember(&transfer, &unpacked(saved, &folder)));
             }
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -1094,33 +1099,41 @@ fn unpacking_place(transfer: &[u8], folder: &Path) -> PathBuf {
     folder.join(format!("{UNPACKING}{}", hex(transfer)))
 }
 
-/// Unpacks a folder under another name next to where it goes, which is on the same disk. The caller notes where
+/// Unpacks a folder under another name next to where it goes, which is on the same disk. Until it's whole, only
+/// the owner can open it, also where others can write. The caller notes where
 /// it is, and only then deletes what's left of the other. If Bound is stopped before that, doing it again never
 /// makes a second one.
 fn save_folder(transfer: &[u8], path: &str, name: &str, folder: &Path) -> Done<PathBuf> {
-    let private = unpacking_place(transfer, folder);
-    if let Some(saved) = settle_private(&text(&private), &text(folder)) {
-        return Ok(folder.join(saved.name));
+    let hidden = unpacking_place(transfer, folder);
+    let private = text(&hidden.join(UNPACKED));
+    if let Some(saved) = settle_private(&private, &text(folder)) {
+        return Ok(unpacked(saved, folder));
     }
     // The packed one stays until the other is whole.
     if system::free_space(folder).is_some_and(|free| free < fs::metadata(path).map_or(0, |file| file.len())) {
         return Err(BoundError::DiskFull.into());
     }
-    let marking = Marking { private: private.clone(), is_hidden: AtomicBool::new(false) };
-    unpack_folder(path, name, &text(&private), Some(Arc::new(marking)))?;
-    Ok(folder.join(leave_private(&text(&private), &text(folder), name)?.name))
+    let _ = fs::remove_dir_all(&hidden);
+    system::private_folder(&hidden)?;
+    system::hide(&hidden);
+    let saved = unpack_folder(path, name, &private, Some(Arc::new(Marking))).and_then(|()| leave_private(&private, &text(folder), name));
+    if saved.is_err() {
+        let _ = fs::remove_dir_all(&hidden);
+    }
+    Ok(unpacked(saved?, folder))
 }
 
-struct Marking {
-    private: PathBuf,
-    is_hidden: AtomicBool,
+/// Where it is now. Whoever can open other things there can open this too, and nobody else.
+fn unpacked(saved: SavedFolder, folder: &Path) -> PathBuf {
+    let place = folder.join(saved.name);
+    system::inherit_rights(&place);
+    place
 }
+
+struct Marking;
 
 impl UnpackingProgress for Marking {
     fn made(&self, path: String) -> bool {
-        if !self.is_hidden.swap(true, Ordering::Relaxed) {
-            system::hide(&self.private);
-        }
         let path = Path::new(&path);
         // The sender hears "Delivered" after this, so it has to be on the disk.
         let keep = || fs::OpenOptions::new().write(true).open(path)?.sync_all();

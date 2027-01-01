@@ -161,8 +161,9 @@ public sealed partial class MainWindow : Window
             Do(new Act.See(sight));
             Look();
         }
-        catch (EngineException)
+        catch (Exception error)
         {
+            App.Note(error);
             hasFailed = true;
             Show();
         }
@@ -260,16 +261,19 @@ public sealed partial class MainWindow : Window
     public bool IsInUse => isAsking || view?.HasFields == true;
 
     /// <summary>Does what the owner chose in a notification. Returns whether they want to see the window.</summary>
-    public async Task<bool> Answer(string id, string choice)
+    internal async Task<bool> Answer(Chosen chosen)
     {
         await isLoaded.Task;
-        if (shown?.Home?.Files.FirstOrDefault(file => Notices.IdOf(file.Id, file.IsSending) == id) is not { } file) return true;
-        switch (choice)
+        if (shown?.Home?.Files.FirstOrDefault(file => Notices.IdOf(file.Id, file.IsSending) == chosen.Id) is not { } file) return true;
+        // Other programs can claim that the owner chose something. That, and a notification of an earlier Bound, only
+        // opens the window.
+        var isOwn = started.Task.Result.IsOwn(chosen.Proof);
+        switch (chosen.Choice)
         {
-            case Notices.Save when file.Asks:
+            case Notices.Save when file.Asks && isOwn:
                 Do(new Act.Save(file.Id));
                 return false;
-            case Notices.Decline when file.Asks:
+            case Notices.Decline when file.Asks && isOwn:
                 Do(new Act.Decline(file.Id));
                 return false;
             case Notices.ShowInFolder when file.Place is { } place:

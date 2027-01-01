@@ -4,6 +4,9 @@ using uniffi.bound_windows;
 
 namespace Bound;
 
+/// <summary>What the owner chose in a notification: its id, the button's name or "" for the notification itself, and the proof that it's from this Bound.</summary>
+internal readonly record struct Chosen(string Id, string Choice, string Proof);
+
 /// <summary>Windows' notifications. The engine decides what's worth one.</summary>
 internal static class Notices
 {
@@ -12,25 +15,28 @@ internal static class Notices
     private static bool isReady;
 
     /// <summary>
-    /// Has to come before the first notification. <paramref name="chosen"/> gets the notification's id, and the
-    /// button's name or "" for the notification itself. It's called on another thread. If Bound wasn't running,
-    /// Windows starts it, and this is called then.
+    /// Has to come before the first notification. <paramref name="chosen"/> is called on another thread. If Bound wasn't
+    /// running, Windows starts it, and this is called then.
     /// </summary>
-    public static void Listen(Action<string, string> chosen)
+    public static void Listen(Action<Chosen> chosen)
     {
         // Windows has none for programs with administrator rights.
         if (!AppNotificationManager.IsSupported()) return;
-        AppNotificationManager.Default.NotificationInvoked += (_, what) => chosen(what.Arguments["id"], what.Arguments["choice"]);
+        AppNotificationManager.Default.NotificationInvoked += (_, what) =>
+        {
+            string Said(string name) => what.Arguments.TryGetValue(name, out var value) ? value : "";
+            chosen(new(Said("id"), Said("choice"), Said("proof")));
+        };
         AppNotificationManager.Default.Register();
         isReady = true;
     }
 
     /// <summary>What the owner chose, in a Bound that Windows started only to tell it. It should come right away.</summary>
-    public static string[]? Wait()
+    public static Chosen? Wait()
     {
-        var answer = new TaskCompletionSource<string[]>();
+        var answer = new TaskCompletionSource<Chosen>();
         // Windows can't tell the main thread while that one waits.
-        Task.Run(() => Listen((id, choice) => answer.TrySetResult([id, choice]))).Wait();
+        Task.Run(() => Listen(chosen => answer.TrySetResult(chosen))).Wait();
         return isReady && answer.Task.Wait(10_000) ? answer.Task.Result : null;
     }
 
@@ -45,10 +51,10 @@ internal static class Notices
     {
         if (!isReady) return;
         var id = IdOf(what.File, what.IsSending);
-        var notice = new AppNotificationBuilder().AddArgument("id", id).AddArgument("choice", "").AddText(what.Title).AddText(what.Text).SetTag(id);
+        var notice = new AppNotificationBuilder().AddArgument("id", id).AddArgument("choice", "").AddArgument("proof", what.Proof).AddText(what.Title).AddText(what.Text).SetTag(id);
         if (!what.HasSound) notice.MuteAudio();
         string[] buttons = what.Kind switch { NoticeKind.Asks => [Save, Decline], NoticeKind.Saved => [ShowInFolder], _ => [] };
-        foreach (var button in buttons) notice.AddButton(new AppNotificationButton(button).AddArgument("id", id).AddArgument("choice", button));
+        foreach (var button in buttons) notice.AddButton(new AppNotificationButton(button).AddArgument("id", id).AddArgument("choice", button).AddArgument("proof", what.Proof));
         AppNotificationManager.Default.Show(notice.BuildNotification());
     }
 

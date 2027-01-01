@@ -9,7 +9,16 @@ internal static class Hello
     /// <summary>Windows asks in front of this window. If it can't just now, that's a no.</summary>
     public static async Task<Presence> Ask(nint window, AsksOwner asks)
     {
-        var answer = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(window, $"Confirm to {asks.What}");
+        UserConsentVerificationResult answer;
+        try
+        {
+            answer = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(window, $"Confirm to {asks.What}");
+        }
+        catch (Exception error)
+        {
+            App.Note(error);
+            return Presence.Refused;
+        }
 #if TESTING
         // A build server has nobody to ask. Only builds for the test have this.
         Try.Say($"hello: {answer}");

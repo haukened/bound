@@ -1,5 +1,5 @@
 //! What the owner chose on this PC, and a few notes that are no secrets. A text file with a line for each.
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 
 use crate::failure::Done;
 
@@ -36,7 +36,11 @@ impl Settings {
         };
         let text: String = self.all.iter().map(|(name, value)| format!("{name}\t{value}\n")).collect();
         let unfinished = self.file.with_extension("new");
-        fs::write(&unfinished, text)?;
+        // Otherwise an empty file could be all that's there after a power cut.
+        let mut file = fs::File::create(&unfinished)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
         Ok(fs::rename(unfinished, &self.file)?)
     }
 

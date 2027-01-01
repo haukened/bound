@@ -368,13 +368,16 @@ impl Work {
     fn connect_to_other(&mut self) {
         let Some(visit) = self.adding.as_mut().filter(|visit| visit.entry == Entry::Type) else { return };
         let Some(pairing) = &visit.pairing else { return };
-        let mark = mark();
+        let (mark, mut failed) = (mark(), vec![]);
         for (name, places) in &self.around.names {
             if !visit.trying.contains_key(name) && name.strip_prefix(&mark).is_some_and(|name| pairing.may_be_other(name)) {
                 visit.trying.insert(name.clone(), visit.attempt);
-                self.net.connect(Service::Pairing, name, places);
+                if self.net.connect(Service::Pairing, name, places).is_err() {
+                    failed.push(name.clone());
+                }
             }
         }
+        failed.into_iter().for_each(|name| self.try_later(name, Duration::from_millis(500)));
     }
 
     /// A device that was found over Bluetooth is found again if it's still there.
@@ -394,9 +397,16 @@ impl Work {
         let is_bluetooth = matches!(link, Link::Bluetooth(_));
         let number = match link {
             Link::Network(stream) => self.net.start(stream),
-            Link::Bluetooth(stream) => Some(self.net.start_bluetooth(stream)),
+            Link::Bluetooth(stream) => self.net.start_bluetooth(stream),
         };
-        let Some(number) = number else { return };
+        let number = match number {
+            Ok(number) => number,
+            Err(error) => {
+                self.log.add("pairing", "Not connected", &[Detail::Error(&error)]);
+                name.into_iter().for_each(|name| self.try_later(name, Duration::from_millis(500)));
+                return;
+            }
+        };
         visit.has_reached = true;
         self.log.add("pairing", "Connected", &[Detail::Number(number)]);
         // There's little room on Bluetooth, so nobody may keep it by doing nothing.
@@ -441,7 +451,6 @@ impl Work {
         let Some(visit) = &mut self.adding else { return };
         let connection = visit.connections.remove(&number);
         connection.iter().for_each(|connection| connection.note(&self.log));
-        self.net.close(number);
         if let Some(pairing) = &visit.pairing {
             pairing.closed(number);
         }

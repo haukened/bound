@@ -20,7 +20,7 @@ Status: draft, not independently reviewed
 | Someone who photographs an enrollment QR code | Try to join the session before the owner's device does | Read or alter the owner's session; join without the owner's approval; stay unnoticed if the owner's device also connects |
 | Malicious contact (v0.3) | Send unwanted or harmful files within quota; see device count; keep anything received | Save or open a file without acceptance; reach other contacts |
 | Thief with a locked device | Attack the operating system | Use the device keys |
-| Thief with an unlocked device | Read saved files; send and accept as the owner until removed, also files for any of the owner's devices | Change the device list or delete the identity without the passcode or biometrics; extract hardware keys |
+| Thief with an unlocked device | Read saved files; send and accept as the owner until removed, also files for any of the owner's devices | Change the device list or delete the identity without the passcode or biometrics ([on Windows, Bound itself asks](#known-limits)); extract hardware keys |
 | Thief who also knows the passcode | Everything above; enroll or remove devices; delete the identity at the relay | Undo a recovery-signed entry (they can pause sending by causing a conflict) |
 | Someone with the recovery key | Take over the identity and enroll devices | Decrypt past or waiting files |
 
@@ -35,7 +35,7 @@ Status: draft, not independently reviewed
 | Code that asks for more than it says | Purpose is bound to the channel and shown before approval | E1-03 |
 | Guessing or overhearing a typed code | CPace; one attempt per code. From v0.4, 10 seconds between wrong answers | E1-10, E24-03 |
 | Stranger answering over Bluetooth or Wi-Fi | Nothing is trusted without the QR secret or typed code. Before that, a connection holds 4 KiB at most, and Bluetooth has room for 3 that others opened. Strangers who connect don't keep a device from connecting to the right one | E1-03, E1-10, E1-11 |
-| Lost or stolen device | Removal, recovery key, user presence for device changes | E1-05, E1-06, E1-07 |
+| Lost or stolen device | Removal, recovery key, user presence for device changes ([on Windows, Bound itself asks](#known-limits)) | E1-05, E1-06, E1-07 |
 | Somebody else deletes the identity at a relay | Only the admin key can sign it, for one relay and once, and only on a device without limits | E14-08 |
 | Leaked recovery key | Replacement that can't be undone once seen | E1-08 |
 | Tracking on local networks | Names that change and can't be linked; proof of discovery key before revealing device keys; keys from before a removal count for 90 days | E3-01 |
@@ -74,7 +74,7 @@ Status: draft, not independently reviewed
 | Contact fills the relay or sends too much | A share for each person, fixed numbers of files and pushes, no lasting room for files that don't come, removal | E17-05, E19-02 |
 | Unwanted or harmful pictures | The preview isn't opened until it's tapped, and nothing is saved unasked | E17-01 |
 | Relay's database shows who knows whom | It has only drops | E19-04 |
-| A restricted or stolen device adds people | Admin key and a presence check. Devices with a limit can't | E14-01, E14-05 |
+| A restricted or stolen device adds people | Admin key and a presence check ([on Windows, Bound itself asks](#known-limits)). Devices with a limit can't | E14-01, E14-05 |
 | Code for the wrong purpose | Separate codes, bound to the channel, and a full-screen warning | E14-02 |
 
 What stays possible, and joins the known limits if this is approved:
@@ -107,6 +107,7 @@ What stays possible, and joins the known limits if this is approved:
 - Names inside a folder aren't changed, or programs in it could stop working. One of the owner's own devices could send misleading ones. They can't lead out of the folder.
 - For a file for any of the owner's devices, the relay learns that several may take it, and which one did. If two take it at the same time, one from the relay and one nearby, while the sending device can't reach the relay, both get it.
 - Somebody nearby can still get in the way of a typed code, but not add a device with it. Scanning isn't affected.
+- On an iPhone, iPad or Mac, the admin key doesn't work without Face ID, Touch ID or the passcode. On Windows, Bound asks for Windows Hello before each change, but the key itself doesn't need it. So Windows Hello there protects against somebody who uses Bound on an unlocked PC, and not against other software that runs as the owner on it. Removing the PC from the owner's devices ends what its keys can do.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
 - With push, the relay knows each phone's push token, and Apple knows when Bound gets a notification.
 - If iOS shows a push without letting Bound change it first, the words in it are the relay's. It has no **Save** or **Decline**, and tapping it only opens the file in Bound.

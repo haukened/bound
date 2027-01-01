@@ -1,6 +1,6 @@
 //! Does what connections to relays ask for: their requests, and carrying files. The rest is up to whoever knows
 //! whose relay it is. `RelayCarrier.swift` has the same rules.
-use std::{collections::BTreeMap, sync::Arc, thread};
+use std::{collections::BTreeMap, sync::Arc};
 
 use bound_ffi::*;
 
@@ -94,7 +94,7 @@ impl Work {
     }
 
     /// Signing and reading answers take a moment, so a connection does its part on another thread.
-    pub fn ask_link(&self, link: u64, act: impl FnOnce(&RelayConnection) -> Vec<RelayStep> + Send + 'static) {
+    pub fn ask_link(&mut self, link: u64, act: impl FnOnce(&RelayConnection) -> Vec<RelayStep> + Send + 'static) {
         let Some(connection) = self.links.connection(link) else { return };
         self.job(
             move || act(&connection),
@@ -164,7 +164,7 @@ impl Work {
         let (web, connection, cancel) = (open.web.clone(), open.connection.clone(), Cancel::default());
         open.requests.insert(number, cancel.clone());
         let (log, category, events) = (self.log.clone(), open.whose.category(), self.net.events());
-        thread::spawn(move || {
+        self.spawn(Box::new(move || {
             let tell = |steps: Vec<RelayStep>, is_over: bool| {
                 if steps.is_empty() && !is_over {
                     return;
@@ -189,7 +189,7 @@ impl Work {
             };
             drop(connection);
             tell(steps, true);
-        });
+        }));
     }
 
     fn open_key_from_relay(&mut self, link: u64, key: SealedFileKey) -> Done {

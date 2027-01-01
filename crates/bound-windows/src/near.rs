@@ -10,7 +10,7 @@ use std::{
 use bound_ffi::*;
 
 use crate::{
-    failure::Done,
+    failure::{Done, Failure},
     hellos::{Decision, Hellos, MOST_RECORDS, Tags, Turns},
     log::Detail,
     net::{Event, Service},
@@ -107,6 +107,12 @@ impl Near {
     /// The people who can be reached directly now.
     pub fn people(&self) -> BTreeSet<Vec<u8>> {
         self.others().filter_map(|other| if let OtherSide::Person(id) = other { Some(id.clone()) } else { None }).collect()
+    }
+
+    /// Keeps only what the network says just once.
+    pub fn forget_all(&mut self) {
+        let Self { port, names, own_names, connecting, .. } = std::mem::take(self);
+        *self = Self { port, names, own_names, connecting, ..Self::default() };
     }
 
     fn others(&self) -> impl Iterator<Item = &OtherSide> {
@@ -440,9 +446,12 @@ impl Work {
 
     fn connect_to(&mut self, name: String) {
         let Some(advertised) = self.near.names.get(&name) else { return };
-        self.net.connect(Service::Bound, &name, &advertised.places);
+        let begun = self.net.connect(Service::Bound, &name, &advertised.places);
         self.near.tried.entry(name.clone()).or_default();
-        self.near.connecting.insert(name);
+        match begun {
+            Ok(()) => drop(self.near.connecting.insert(name)),
+            Err(error) => self.cannot_carry(&error, Some(name)),
+        }
     }
 
     fn not_connected(&mut self, name: String) {
@@ -450,8 +459,17 @@ impl Work {
         self.retry(name);
     }
 
+    /// This PC has too much to do now.
+    fn cannot_carry(&mut self, error: &Failure, name: Option<String>) {
+        self.log.add("nearby", "Not connected", &[Detail::Error(error)]);
+        name.into_iter().for_each(|name| self.not_connected(name));
+    }
+
     fn begin(&mut self, stream: TcpStream, connection: Arc<NearbyConnection>, name: Option<String>) {
-        let Some(number) = self.net.start(stream) else { return };
+        let number = match self.net.start(stream) {
+            Ok(number) => number,
+            Err(error) => return self.cannot_carry(&error, name),
+        };
         self.log.add("nearby", if name.is_some() { "Connecting" } else { "Another device connected" }, &[Detail::Number(number)]);
         let session = Session { connection, name, other: None, is_settled: false, has_files: false, has_moved: false, is_placing: false };
         self.near.sessions.insert(number, session);

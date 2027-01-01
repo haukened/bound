@@ -2,7 +2,12 @@
 //! sealed. Nobody gets this as an app.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
-use std::{fs, path::Path};
+use std::{
+    fs, io,
+    net::{Shutdown, TcpStream},
+    os::unix::fs::DirBuilderExt,
+    path::Path,
+};
 
 use hpke::{Deserializable, Kem, Serializable, kem::MlKem768};
 use ml_dsa::{
@@ -91,8 +96,20 @@ pub fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
-pub fn mark_as_downloaded(_: &Path) -> std::io::Result<()> {
+pub fn mark_as_downloaded(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
 pub fn hide(_: &Path) {}
+
+/// Makes a folder that only the owner can open.
+pub fn private_folder(folder: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(folder)
+}
+
+pub fn inherit_rights(_: &Path) {}
+
+/// Ends a connection at once, also for threads that wait for it.
+pub fn cut_off(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+}

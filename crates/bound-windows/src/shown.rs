@@ -640,6 +640,8 @@ pub struct Notice {
     pub text: String,
     /// Whether it's worth a sound.
     pub has_sound: bool,
+    /// Comes back with what the owner chooses, for `Engine::is_own`.
+    pub proof: String,
 }
 
 /// What can be done about a notice. A click on it always opens Bound.

@@ -5,15 +5,22 @@
 
 use std::{
     fs, io,
-    os::windows::ffi::OsStrExt,
+    net::{Shutdown, TcpStream},
+    os::windows::{ffi::OsStrExt, io::AsRawSocket},
     path::Path,
     ptr::{null, null_mut},
 };
 
 use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::Cryptography::*,
-    Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, SetFileAttributesW},
+    Foundation::{HANDLE, LocalFree},
+    Security::{
+        ACL, ACL_REVISION,
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW},
+        Cryptography::*,
+        DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    },
+    Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_HIDDEN, GetDiskFreeSpaceExW, SetFileAttributesW},
+    System::IO::CancelIoEx,
 };
 
 use crate::failure::{Done, Failure};
@@ -261,7 +268,7 @@ fn protect(bytes: &[u8], act: impl Fn(*const CRYPT_INTEGER_BLOB, *mut CRYPT_INTE
 
 /// How much more this user may put on the disk that has this folder.
 pub fn free_space(folder: &Path) -> Option<u64> {
-    let (folder, mut free) = (folder.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>(), 0);
+    let (folder, mut free) = (wide_path(folder), 0);
     // SAFETY: the path ends with a zero, and Windows takes null for what nobody asks.
     (unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) } != 0).then_some(free)
 }
@@ -278,9 +285,51 @@ pub fn mark_as_downloaded(file: &Path) -> io::Result<()> {
     }
 }
 
+/// A path as Windows takes it.
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
 /// Keeps a folder out of sight. It doesn't matter if the disk can't.
 pub fn hide(folder: &Path) {
-    let folder: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let folder = wide_path(folder);
     // SAFETY: the path ends with a zero.
     unsafe { SetFileAttributesW(folder.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+}
+
+/// Makes a folder that only the owner can open, besides administrators and Windows itself, whatever the one that it's
+/// in allows. A disk that knows no rights, such as many USB sticks, makes a usual one.
+pub fn private_folder(folder: &Path) -> io::Result<()> {
+    // In this form, a path can be of any length.
+    let parent = folder.parent().and_then(|parent| fs::canonicalize(parent).ok());
+    let folder = wide_path(&parent.zip(folder.file_name()).map_or(folder.into(), |(parent, name)| parent.join(name)));
+    let (rights, mut descriptor) = (wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"), null_mut());
+    // SAFETY: the strings end with a zero, and what Windows makes of the rights stays until it's freed below.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let attributes =
+            SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+        let made = if CreateDirectoryW(folder.as_ptr(), &attributes) == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
+        LocalFree(descriptor);
+        made
+    }
+}
+
+/// Gives something that was moved here, and all that's in it, the rights of the folder that it's in now. If that isn't
+/// possible, it stays the owner's alone.
+pub fn inherit_rights(moved: &Path) {
+    let moved = wide_path(&fs::canonicalize(moved).unwrap_or(moved.into()));
+    let none = ACL { AclRevision: ACL_REVISION as u8, Sbz1: 0, AclSize: size_of::<ACL>() as u16, AceCount: 0, Sbz2: 0 };
+    let what = DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
+    // SAFETY: the path ends with a zero, the list has the length that it says, and null is for what doesn't change.
+    unsafe { SetNamedSecurityInfoW(moved.as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), &none, null()) };
+}
+
+/// Ends a connection at once, also for threads that wait for it.
+pub fn cut_off(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    // SAFETY: the socket stays open for the whole call, and null stands for everything that waits for it.
+    unsafe { CancelIoEx(stream.as_raw_socket() as HANDLE, null()) };
 }

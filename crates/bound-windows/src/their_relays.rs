@@ -213,7 +213,7 @@ impl Work {
         }
     }
 
-    fn update_visit(&self, link: u64) {
+    fn update_visit(&mut self, link: u64) {
         let near = self.near.people().into_iter().collect();
         self.ask_link(link, move |connection| connection.update_transfers(near));
     }
