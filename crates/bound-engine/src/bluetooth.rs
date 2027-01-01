@@ -85,8 +85,8 @@ pub trait Line: Send + Sync {
     fn put(&self, value: &[u8], is_answered: bool) -> bool;
 }
 
-/// What both directions of one stream know, and where the system hands over what arrives. A piece that's lost, repeated or out of order ends it, and the session
-/// goes on over a new one.
+/// What both directions of one stream know, and where the system hands over what arrives. A piece that's lost, repeated
+/// or out of order ends it, and the session goes on over a new one.
 pub struct Inbox {
     stream: u8,
     state: Mutex<State>,
