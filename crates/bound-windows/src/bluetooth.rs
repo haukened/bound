@@ -1,7 +1,7 @@
 //! Adding a device or a person over Bluetooth, without the radio itself. "A stream in pieces" in
 //! docs/protocol.md says how. `Pieces.swift` has the same rules.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         mpsc::{Receiver, SyncSender, sync_channel},
@@ -15,7 +15,7 @@ use crate::{
     failure::Done,
     net::{Event, attached_networks},
     radio::{self, Place},
-    shown::{AddingStep, Entry, Problem},
+    shown::{AddingStep, Problem},
     work::{Own, Then, Work},
 };
 
@@ -35,8 +35,6 @@ const MOST_ROOM: u8 = 32;
 /// Whoever has no room for that long is gone.
 const STALLED: Duration = Duration::from_secs(10);
 
-/// Fewer than the core takes, so that strangers on Bluetooth leave room for the network.
-const MOST: usize = 4;
 /// The most devices to connect to. Anyone can advertise the same service.
 const MOST_NEARBY: usize = 8;
 
@@ -205,23 +203,29 @@ pub struct Writer {
     line: Arc<dyn Line>,
     inbox: Arc<Inbox>,
     has_ended: bool,
-    _room: Option<Room>,
 }
 
 impl Stream {
-    fn new(line: Arc<dyn Line>, inbox: Arc<Inbox>, arriving: Receiver<Vec<u8>>, room: Option<Room>) -> Self {
+    fn new(line: Arc<dyn Line>, inbox: Arc<Inbox>, arriving: Receiver<Vec<u8>>) -> Self {
         let reader = Reader { arriving, inbox: inbox.clone(), line: line.clone(), taken: 0, count: 0 };
-        Self { reader, writer: Writer { line, inbox, has_ended: false, _room: room } }
+        Self { reader, writer: Writer { line, inbox, has_ended: false } }
     }
 
-    /// Opens one to a device that shows a code. Takes a while.
+    /// Opens one to a device that advertises. Takes a while.
     fn begin(stream: u8, connect: impl FnOnce(Arc<Inbox>) -> Result<Box<dyn Line>, String>) -> Result<Self, String> {
         let (inbox, arriving) = Inbox::new(stream);
         let line: Arc<dyn Line> = connect(inbox.clone())?.into();
         if !line.put(&Piece::Begin.value(stream), true) {
             return Err("the other device refused".into());
         }
-        Ok(Self::new(line, inbox, arriving, None))
+        Ok(Self::new(line, inbox, arriving))
+    }
+
+    /// The other end of one, and where what's sent to it arrives. A PC has that only without a real radio.
+    #[cfg(any(not(windows), test))]
+    pub fn answer(inbox: &Inbox, line: Box<dyn Line>) -> (Arc<Inbox>, Self) {
+        let (there, arriving) = Inbox::new(inbox.stream);
+        (there.clone(), Self::new(line.into(), there, arriving))
     }
 }
 
@@ -284,100 +288,11 @@ impl Drop for Writer {
     }
 }
 
-/// Takes the streams that other devices open to this one, while it shows a code. Anyone nearby can write anything.
-pub struct Doors {
-    rooms: Mutex<Rooms>,
-    opened: Box<dyn Fn(Stream) + Send + Sync>,
-}
-
-#[derive(Default)]
-struct Rooms {
-    /// The stream of each device, by what the system calls it.
-    open: BTreeMap<String, Arc<Inbox>>,
-    /// How many streams there are, with those that are over but still being closed.
-    used: usize,
-    are_closed: bool,
-}
-
-/// A place for one stream, until that's gone.
-struct Room {
-    doors: Arc<Doors>,
-    device: String,
-    inbox: Arc<Inbox>,
-}
-
-impl Drop for Room {
-    fn drop(&mut self) {
-        let mut rooms = self.doors.lock();
-        rooms.used -= 1;
-        if rooms.open.get(&self.device).is_some_and(|inbox| Arc::ptr_eq(inbox, &self.inbox)) {
-            rooms.open.remove(&self.device);
-        }
-    }
-}
-
-impl Doors {
-    fn new(opened: impl Fn(Stream) + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { rooms: Mutex::default(), opened: Box::new(opened) })
-    }
-
-    /// A device wrote this. Returns whether it may. `line` is the way back to it, if it listens.
-    pub fn wrote(self: &Arc<Self>, device: &str, offset: u32, value: &[u8], line: impl FnOnce() -> Option<Box<dyn Line>>) -> bool {
-        // Only long values come in parts, and Bound never sends one.
-        let Some((stream, piece)) = read(value).filter(|_| offset == 0) else {
-            self.left(device);
-            return false;
-        };
-        if piece == Piece::Begin {
-            self.left(device);
-            return line().is_some_and(|line| self.open(device, stream, line));
-        }
-        // The stream before may still have something to say.
-        let inbox = self.lock().open.get(device).filter(|inbox| inbox.stream == stream).cloned();
-        if let Some(inbox) = inbox {
-            inbox.take(&piece);
-        }
-        true
-    }
-
-    fn open(self: &Arc<Self>, device: &str, stream: u8, line: Box<dyn Line>) -> bool {
-        let (inbox, arriving) = Inbox::new(stream);
-        let room = {
-            let mut rooms = self.lock();
-            if rooms.are_closed || rooms.used >= MOST {
-                return false;
-            }
-            rooms.used += 1;
-            rooms.open.insert(device.into(), inbox.clone());
-            Room { doors: self.clone(), device: device.into(), inbox: inbox.clone() }
-        };
-        (self.opened)(Stream::new(line.into(), inbox, arriving, Some(room)));
-        true
-    }
-
-    /// This device is gone, or doesn't listen any more.
-    fn left(&self, device: &str) {
-        let inbox = self.lock().open.remove(device);
-        if let Some(inbox) = inbox {
-            inbox.end();
-        }
-    }
-
-    /// Only these devices still listen.
-    pub fn keep(&self, listens: impl Fn(&str) -> bool) {
-        let gone: Vec<_> = self.lock().open.keys().filter(|device| !listens(device)).cloned().collect();
-        gone.iter().for_each(|device| self.left(device));
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Rooms> {
-        self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 /// What one attempt to add somebody does with Bluetooth. Dropping it stops that.
 #[derive(Default)]
 pub struct Bluetooth {
-    using: Option<Using>,
+    /// It looks until it's dropped.
+    watch: Option<radio::Watch>,
     /// The UUIDs of services nearby, whatever they're for.
     pub services: BTreeSet<[u8; 16]>,
     /// Tells what was started last from what was before.
@@ -388,26 +303,12 @@ pub struct Bluetooth {
     noted: BTreeSet<String>,
 }
 
-enum Using {
-    Looking(#[expect(dead_code, reason = "It looks until it's dropped")] radio::Watch),
-    Showing(Arc<Doors>, #[expect(dead_code, reason = "It shows until it and all lines are dropped")] Arc<radio::Shown>),
-}
-
-impl Drop for Using {
-    fn drop(&mut self) {
-        // Streams that are open keep the service for their last bytes, but there are no new ones.
-        if let Self::Showing(doors, _) = self {
-            doors.lock().are_closed = true;
-        }
-    }
-}
-
 impl Work {
-    /// Does over Bluetooth whatever this attempt needs now: look around, be found, or find the device that shows a
-    /// code. Without Bluetooth, the network still does.
+    /// Looks around, or for the other device once there's a code. A PC never advertises over Bluetooth, as Windows
+    /// would add its name. So it connects, whichever side shows the code. Without Bluetooth, the network still does.
     pub fn use_bluetooth(&mut self) {
         let Some(visit) = &mut self.adding else { return };
-        visit.bluetooth.using = None;
+        visit.bluetooth.watch = None;
         visit.bluetooth.turn += 1;
         let now = (visit.attempt, visit.bluetooth.turn);
         let service = visit.pairing.as_ref().and_then(|pairing| <[u8; 16]>::try_from(pairing.bluetooth_service()).ok());
@@ -417,48 +318,34 @@ impl Work {
             let tell = tell.clone();
             move |why| tell(Box::new(move |work| work.bluetooth_missing(now, why)))
         };
-        let is_showing = visit.entry != Entry::Type;
-        let start = move || match service {
-            Some(service) if is_showing => {
-                let doors = Doors::new(move |stream| {
-                    tell(Box::new(move |work| {
-                        if work.bluetooth_now(now).is_some() {
-                            work.adding_opened(Link::Bluetooth(stream), None);
-                        }
-                        Ok(())
-                    }));
-                });
-                radio::show(service, doors.clone(), failed).map(|shown| Using::Showing(doors, shown))
-            }
-            _ => {
-                let seen = Mutex::new(BTreeSet::new());
-                let found = move |place: Place, one: [u8; 16]| {
-                    if service == Some(one) {
-                        tell(Box::new(move |work| {
-                            work.connect_over_bluetooth(now, place, one);
-                            Ok(())
-                        }));
-                    } else if service.is_none() && seen.lock().unwrap_or_else(PoisonError::into_inner).insert(one) {
-                        tell(Box::new(move |work| {
-                            if let Some(visit) = work.bluetooth_now(now) {
-                                visit.bluetooth.services.insert(one);
-                            }
-                            Ok(())
-                        }));
+        let seen = Mutex::new(BTreeSet::new());
+        let found = move |place: Place, one: [u8; 16]| {
+            if service == Some(one) {
+                tell(Box::new(move |work| {
+                    work.connect_over_bluetooth(now, place, one);
+                    Ok(())
+                }));
+            } else if service.is_none() && seen.lock().unwrap_or_else(PoisonError::into_inner).insert(one) {
+                tell(Box::new(move |work| {
+                    if let Some(visit) = work.bluetooth_now(now) {
+                        visit.bluetooth.services.insert(one);
                     }
-                };
-                radio::look(found, failed).map(Using::Looking)
+                    Ok(())
+                }));
             }
         };
-        self.job(start, move |work, using| match using {
-            Ok(using) => {
-                if let Some(visit) = work.bluetooth_now(now) {
-                    visit.bluetooth.using = Some(using);
+        self.job(
+            move || radio::look(found, failed),
+            move |work, watch| match watch {
+                Ok(watch) => {
+                    if let Some(visit) = work.bluetooth_now(now) {
+                        visit.bluetooth.watch = Some(watch);
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            Err(why) => work.bluetooth_missing(now, why),
-        });
+                Err(why) => work.bluetooth_missing(now, why),
+            },
+        );
     }
 
     /// The visit, if this is still what it does.
@@ -469,7 +356,7 @@ impl Work {
     /// Bluetooth doesn't work, at least for now.
     fn bluetooth_missing(&mut self, now: (u32, u32), why: String) -> Done {
         let Some(visit) = self.bluetooth_now(now) else { return Ok(()) };
-        visit.bluetooth.using = None;
+        visit.bluetooth.watch = None;
         let is_waiting = matches!(visit.step, AddingStep::Preparing | AddingStep::Code { .. } | AddingStep::Digits { .. } | AddingStep::Connecting);
         self.note_bluetooth("Bluetooth isn't used", why);
         if is_waiting && attached_networks().is_empty() {
@@ -495,7 +382,7 @@ impl Work {
         }
     }
 
-    /// A device that may have shown the typed digits is near. This comes again and again while it is.
+    /// A device that may be the other one is near. This comes again and again while it is.
     fn connect_over_bluetooth(&mut self, now: (u32, u32), place: Place, service: [u8; 16]) {
         let Some(visit) = self.bluetooth_now(now) else { return };
         let name = format!("bluetooth {:x}", place.address);

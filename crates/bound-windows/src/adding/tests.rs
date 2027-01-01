@@ -1,15 +1,21 @@
-//! Two PCs that add each other with Bluetooth alone. It's the one of `radio_elsewhere.rs`.
+//! Two PCs that add each other with Bluetooth alone, where one of them shows the code and the other enters it. Neither
+//! advertises, so a device between them does, and passes everything on. The radio is the one of `radio_elsewhere.rs`.
 use std::{
     path::PathBuf,
-    sync::{PoisonError, atomic::Ordering::SeqCst},
-    thread::sleep,
+    sync::{Mutex, PoisonError, atomic::Ordering::SeqCst, mpsc::channel},
+    thread::{self, sleep},
 };
 
 use super::*;
-use crate::{Act, Engine, Home, Presence, Screen, Shown, radio, work::Own};
+use crate::{
+    Act, Engine, Home, Presence, Screen, Shown,
+    bluetooth::{Reader, Writer},
+    radio,
+    work::Own,
+};
 
 /// The air is the same for all tests.
-static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ALONE: Mutex<()> = Mutex::new(());
 
 struct Nobody;
 impl Screen for Nobody {
@@ -66,6 +72,29 @@ impl Pc {
         digits().unwrap()
     }
 
+    /// Has a device between this PC and another advertise what both look for now.
+    fn meet_between(&self) {
+        let (tell, service) = channel();
+        let ask = move |work: &mut Work| {
+            let pairing = work.adding.as_ref().and_then(|visit| visit.pairing.clone());
+            let _ = tell.send(pairing.map(|pairing| pairing.bluetooth_service()));
+            Ok(())
+        };
+        assert!(self.engine.events.send(Event::Own(Own::Then(Box::new(ask)))).is_ok());
+        let service = service.recv().unwrap().unwrap().try_into().unwrap();
+        let first = Mutex::new(None::<Stream>);
+        radio::advertise(service, move |new| {
+            let mut first = first.lock().unwrap();
+            match first.take() {
+                None => *first = Some(new),
+                Some(one) => {
+                    thread::spawn(|| pass_on(one.reader, new.writer));
+                    thread::spawn(|| pass_on(new.reader, one.writer));
+                }
+            }
+        });
+    }
+
     fn type_digits(&self, digits: String) {
         self.engine.act(Act::ChooseEntry { entry: Entry::Type });
         self.engine.act(Act::TypeDigits { digits });
@@ -81,6 +110,15 @@ impl Drop for Pc {
         self.engine.stop();
         let _ = std::fs::remove_dir_all(&self.folder);
     }
+}
+
+fn pass_on(mut from: Reader, mut to: Writer) {
+    while let Some(bytes) = from.read() {
+        if !to.write(&bytes) {
+            return;
+        }
+    }
+    to.finish();
 }
 
 /// Agrees to everything until this is so.
@@ -132,6 +170,7 @@ fn adds_a_device_over_bluetooth_once_it_is_on() {
     radio::IS_OFF.store(false, SeqCst);
 
     let digits = two.digits();
+    two.meet_between();
     one.engine.act(Act::AddDevice);
     one.type_digits(digits);
     let has_both = |pc: &Pc| pc.step().is_none() && pc.home().is_some_and(|home| home.devices.len() == 2);
@@ -149,7 +188,9 @@ fn adds_a_person_over_bluetooth() {
         pc.engine.act(Act::SetOwnName { name: name.into() });
         wait(&[pc], || pc.step().is_some());
     }
-    one.type_digits(two.digits());
+    let digits = two.digits();
+    two.meet_between();
+    one.type_digits(digits);
     let added = |pc: &Pc| pc.step().is_none().then(|| pc.home()?.people.just_added).flatten().map(|added| added.name);
     wait(&[&one, &two], || added(&one).as_deref() == Some("Ben") && added(&two).as_deref() == Some("Ada"));
     used_bluetooth(&[&one, &two]);

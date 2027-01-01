@@ -1,27 +1,24 @@
-//! In place of Bluetooth, for trying out the rest: it joins devices in this process, and no others.
+//! In place of Bluetooth, for trying out the rest. Only tests have a device there that advertises.
 use std::{
-    collections::BTreeMap,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
 };
 
-use crate::bluetooth::{Doors, Inbox, Line};
+use crate::bluetooth::{Inbox, Line, Stream};
 
 /// Those that are found now.
-static AIR: Mutex<BTreeMap<u64, Showing>> = Mutex::new(BTreeMap::new());
-static LAST: AtomicU64 = AtomicU64::new(0);
+static AIR: Mutex<Vec<Showing>> = Mutex::new(vec![]);
 /// Whether there's no Bluetooth.
 #[cfg(test)]
 pub static IS_OFF: AtomicBool = AtomicBool::new(false);
 
 struct Showing {
     service: [u8; 16],
-    doors: Arc<Doors>,
-    shown: Weak<Shown>,
+    opened: Box<dyn Fn(Stream) + Send>,
 }
 
 pub struct Place {
@@ -37,96 +34,62 @@ impl Drop for Watch {
     }
 }
 
-/// Is found until this and every line of it is dropped.
-pub struct Shown(u64);
-
-impl Drop for Shown {
-    fn drop(&mut self) {
-        air().remove(&self.0);
-    }
-}
-
-fn air() -> MutexGuard<'static, BTreeMap<u64, Showing>> {
+fn air() -> MutexGuard<'static, Vec<Showing>> {
     AIR.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn check() -> Result<(), String> {
+/// Has a device advertise this, in place of any before, and take every stream.
+#[cfg_attr(not(test), expect(dead_code, reason = "Only for tests"))]
+pub fn advertise(service: [u8; 16], opened: impl Fn(Stream) + Send + 'static) {
+    *air() = vec![Showing { service, opened: Box::new(opened) }];
+}
+
+pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, _: impl Fn(String) + Send + Sync + 'static) -> Result<Watch, String> {
     #[cfg(test)]
     if IS_OFF.load(Ordering::Relaxed) {
         return Err("Bluetooth is off".into());
     }
-    Ok(())
-}
-
-pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, _: impl Fn(String) + Send + Sync + 'static) -> Result<Watch, String> {
-    check()?;
     let is_over = Arc::new(AtomicBool::new(false));
     let watch = Watch(is_over.clone());
     thread::spawn(move || {
         while !is_over.load(Ordering::Relaxed) {
-            let all: Vec<_> = air().iter().map(|(address, showing)| (*address, showing.service)).collect();
-            all.into_iter().for_each(|(address, service)| found(Place { address }, service));
+            let all: Vec<_> = air().iter().map(|showing| showing.service).collect();
+            (0..).zip(all).for_each(|(address, service)| found(Place { address }, service));
             thread::sleep(Duration::from_millis(50));
         }
     });
     Ok(watch)
 }
 
-pub fn show(service: [u8; 16], doors: Arc<Doors>, _: impl Fn(String) + Send + Sync + 'static) -> Result<Arc<Shown>, String> {
-    check()?;
-    let address = LAST.fetch_add(1, Ordering::Relaxed) + 1;
-    let shown = Arc::new(Shown(address));
-    air().insert(address, Showing { service, doors, shown: Arc::downgrade(&shown) });
-    Ok(shown)
-}
-
-pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Result<Box<dyn Line>, String> {
-    let (doors, shown) = match air().get(&place.address) {
-        Some(showing) if showing.service == service => (showing.doors.clone(), showing.shown.clone()),
-        _ => return Err("not reached".into()),
-    };
-    let device = format!("device {}", LAST.fetch_add(1, Ordering::Relaxed));
-    Ok(Box::new(ToServer { doors, shown, inbox, device }))
+pub fn connect(_: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Result<Box<dyn Line>, String> {
+    let air = air();
+    let showing = air.iter().find(|showing| showing.service == service).ok_or("not reached")?;
+    let (there, stream) = Stream::answer(&inbox, Box::new(Wire(inbox.clone())));
+    (showing.opened)(stream);
+    Ok(Box::new(Wire(there)))
 }
 
 /// As long as most iPhones take.
 const SIZE: usize = 182;
 
-struct ToServer {
-    doors: Arc<Doors>,
-    shown: Weak<Shown>,
-    inbox: Arc<Inbox>,
-    device: String,
-}
+struct Wire(Arc<Inbox>);
 
-impl Drop for ToServer {
+impl Drop for Wire {
     fn drop(&mut self) {
-        self.doors.keep(|device| device != self.device);
+        self.0.end();
     }
 }
 
-impl Line for ToServer {
+impl Line for Wire {
     fn size(&self) -> usize {
         SIZE
     }
 
-    fn put(&self, value: &[u8], _: bool) -> bool {
-        self.doors.wrote(&self.device, 0, value, || Some(Box::new(ToClient { _shown: self.shown.upgrade()?, inbox: self.inbox.clone() })))
-    }
-}
-
-struct ToClient {
-    _shown: Arc<Shown>,
-    inbox: Arc<Inbox>,
-}
-
-impl Line for ToClient {
-    fn size(&self) -> usize {
-        SIZE
-    }
-
-    fn put(&self, value: &[u8], _: bool) -> bool {
-        self.inbox.arrived(value);
+    fn put(&self, value: &[u8], is_answered: bool) -> bool {
+        // Only the beginning is, and this agrees to all.
+        if !is_answered {
+            self.0.arrived(value);
+        }
         true
     }
 }
