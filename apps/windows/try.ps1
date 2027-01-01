@@ -214,8 +214,8 @@ function Show-All {
 function Look-Around($look) {
     function Keep($name) { Picture "$look-$name"; Write-Host "$look, $name`:"; Show-All }
     Keep '1-home'
-    Press 'History'; $null = Find $window 'Today' 'Text'; Keep '2-history'; Press 'Back'
-    Use (Find-Like '^From here.txt,'); $null = Find $window 'To Second PC' 'Text'; Keep '3-file'; Press 'Back'
+    Press 'History'; $null = Find $window 'Today' 'Text'; Keep '2-history'
+    Use (Find-Like '^From here.txt,'); $null = Find $window 'To Second PC' 'Text'; Keep '3-file'; Press 'Back'; $null = Find $window 'Today' 'Text'; Press 'Back'
     Press 'Devices'; $null = Find $window 'This PC' 'Text'; Keep '4-devices'
     Use (Find-Like '^Second PC'); $null = Find $window 'Last contact' 'Text'; Keep '5-device'
     # Escape goes back too.
