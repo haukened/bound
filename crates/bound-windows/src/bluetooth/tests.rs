@@ -304,7 +304,7 @@ fn takes_only_a_few_and_one_from_each() {
     // Some stop listening.
     doors.keep(|name| name == "a");
     assert_eq!(streams.iter().map(|stream| stream.writer.inbox.is_over()).collect::<Vec<_>>(), [true, true, true, false]);
-    streams.truncate(0);
+    streams.clear();
     assert_eq!(doors.lock().used, 0);
     doors.lock().are_closed = true;
     assert!(!wrote(&doors, "a", &[BEGIN, 4, 0]));
