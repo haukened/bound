@@ -5,6 +5,8 @@ use ml_dsa::{MlDsa65, signature::Verifier};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::{Digest, Sha256};
 
+use crate::signable;
+
 /// The bytes aren't a valid public key of this kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidKey;
@@ -40,7 +42,11 @@ impl VerifyingKey {
 
     pub(crate) fn check(&self, message: &[u8], signature: &Signature) -> bool {
         let key = ml_dsa::VerifyingKey::<MlDsa65>::decode(&(*self.0).into());
-        ml_dsa::Signature::try_from(signature.0.as_slice()).is_ok_and(|signature| key.verify(message, &signature).is_ok())
+        let Ok(signature) = ml_dsa::Signature::try_from(signature.0.as_slice()) else { return false };
+        let signed = signable(message);
+        // The first test version of 0.5.0 signed long messages whole, and some of those are still in use.
+        // TODO: accept only the hash before the public release.
+        key.verify(&signed, &signature).is_ok() || (signed.len() != message.len() && key.verify(message, &signature).is_ok())
     }
 }
 

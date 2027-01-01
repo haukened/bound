@@ -17,6 +17,7 @@ mod people_list;
 mod receipt;
 #[cfg(feature = "remember-signatures")]
 mod remembered;
+mod signable;
 mod transfer;
 
 pub use enrollment::{DeviceName, NewDevice, OwnerSecret};
@@ -35,6 +36,7 @@ pub use people_list::{
     Details, KnownPerson, MAX_PEOPLE, MAX_REMOVED_PEOPLE, MadeDrop, MadeKey, People, Person, SignedPart, Standing, UncheckedPeople,
 };
 pub use receipt::{Outcome, Problem, Receipt, TransferState};
+pub use signable::{MAX_SIGNED_BYTES, into_signable, signable};
 pub use transfer::{
     CHUNK_BYTES, CHUNK_OVERHEAD, Manifest, PART_BYTES, Preamble, PrekeyId, Sender, SentBy, TransferId, WrappedKey, chunks, encrypted_bytes,
     is_signed_by,
