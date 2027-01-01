@@ -1,26 +1,5 @@
 import Foundation
 
-/// Something that carries bytes both ways in order, and ends.
-@MainActor
-protocol Pipe: AnyObject {
-    var handle: ((PipeEvent) -> Void)? { get set }
-    func open()
-    /// Takes as many of these bytes as there's room for now, and says how many. `nil` if it's broken.
-    func write(_ bytes: Data) -> Int?
-    /// Nothing more will be written.
-    func finish()
-    func close()
-}
-
-enum PipeEvent {
-    case opened
-    case received(Data)
-    /// It takes more bytes now.
-    case hasSpace
-    /// The other side closed it, or it broke.
-    case ended
-}
-
 /// Open connections over Bluetooth. Like `Connections`, it carries bytes and understands none of them.
 ///
 /// Anyone nearby can open one and send anything, so there's a limit to what each can use. Messages
@@ -32,11 +11,12 @@ final class StreamConnections {
     static func isOne(_ number: UInt64) -> Bool { number >= firstNumber }
     /// Fewer than the core takes, so that strangers on Bluetooth leave room for Wi-Fi.
     static let most = 4
-    /// More than one session ever says.
-    static let mostUnsent = 2 << 20
+    /// What Bound itself has to say and the other side hasn't taken. The core's longest message is 8 MiB. What
+    /// others send isn't kept here.
+    static let mostUnsent = 9 << 20
 
     private struct Connection {
-        let pipe: any Pipe
+        let pipe: PiecePipe
         var unsent = Data()
         var isOpen = false
         var isClosing = false
@@ -58,14 +38,9 @@ final class StreamConnections {
         return lastNumber
     }
 
-    @discardableResult
-    func start(_ input: InputStream, _ output: OutputStream, owner: AnyObject? = nil, as number: UInt64? = nil) -> Bool {
-        start(StreamPipe(input, output, owner: owner), as: number)
-    }
-
     /// Uses this from now on. Returns `false` and closes it if there are too many.
     @discardableResult
-    func start(_ pipe: any Pipe, as number: UInt64? = nil) -> Bool {
+    func start(_ pipe: PiecePipe, as number: UInt64? = nil) -> Bool {
         guard open.count < Self.most else {
             pipe.close()
             return false
@@ -104,7 +79,7 @@ final class StreamConnections {
         if !connection.isClosing { handle(.closed(number)) }
     }
 
-    private func happened(_ event: PipeEvent, on number: UInt64) {
+    private func happened(_ event: PiecePipe.Event, on number: UInt64) {
         guard let connection = open[number] else { return }
         switch event {
         case .opened:
@@ -124,9 +99,9 @@ final class StreamConnections {
         while !unsent.isEmpty {
             guard let count = connection.pipe.write(unsent) else { return lost(number) }
             if count == 0 { break }
-            unsent = Data(unsent.dropFirst(count))
+            unsent = unsent.dropFirst(count)
         }
-        open[number]?.unsent = unsent
+        open[number]?.unsent = unsent.isEmpty ? Data() : unsent
         if connection.isClosing, unsent.isEmpty { closeSoon(number) }
     }
 
@@ -148,89 +123,4 @@ final class StreamConnections {
             if let self, let connection = self.open[number] { act(self, connection) }
         }
     }
-}
-
-/// Two streams of the system, which is what it makes of a Bluetooth channel.
-@MainActor
-private final class StreamPipe: NSObject, Pipe {
-    private static let mostRead = 4096
-
-    var handle: ((PipeEvent) -> Void)?
-    private let input: InputStream
-    private let output: OutputStream
-    /// Whatever ends the streams when it's gone.
-    private let owner: AnyObject?
-    /// How many of the two are open.
-    private var opened = 0
-
-    init(_ input: InputStream, _ output: OutputStream, owner: AnyObject?) {
-        (self.input, self.output, self.owner) = (input, output, owner)
-    }
-
-    func open() {
-        for stream in [input, output] {
-            stream.delegate = self
-            stream.schedule(in: .main, forMode: .common)
-            stream.open()
-        }
-    }
-
-    func write(_ bytes: Data) -> Int? {
-        guard output.hasSpaceAvailable else { return 0 }
-        let count = bytes.withUnsafeBytes { output.write($0.baseAddress!, maxLength: $0.count) }
-        return count > 0 ? count : nil
-    }
-
-    /// Closing says it.
-    func finish() {}
-
-    func close() {
-        for stream in [input, output] {
-            stream.delegate = nil
-            stream.close()
-            stream.remove(from: .main, forMode: .common)
-        }
-    }
-
-    /// Reads a little. If there's more, the stream says so again, and others get their turn first.
-    private func read() {
-        guard opened == 2, input.hasBytesAvailable else { return }
-        var bytes = [UInt8](repeating: 0, count: Self.mostRead)
-        let count = input.read(&bytes, maxLength: bytes.count)
-        handle?(count > 0 ? .received(Data(bytes.prefix(count))) : .ended)
-    }
-}
-
-extension StreamPipe: @preconcurrency StreamDelegate {
-    // The streams are on the main run loop, so this is always called there.
-    func stream(_ stream: Stream, handle event: Stream.Event) {
-        switch event {
-        case .openCompleted:
-            opened += 1
-            guard opened == 2 else { return }
-            handle?(.opened)
-            read()
-        case .hasBytesAvailable: read()
-        case .hasSpaceAvailable: if opened == 2 { handle?(.hasSpace) }
-        case .endEncountered, .errorOccurred: handle?(.ended)
-        default: break
-        }
-    }
-}
-
-/// The number that a showing device's Bluetooth channel has, as the other device reads it. Apple's
-/// format: two bytes, the lowest first.
-struct ChannelNumber: Equatable {
-    let value: UInt16
-
-    init(_ value: UInt16) { self.value = value }
-
-    /// Refuses anything that a system wouldn't hand out for an app's channel.
-    init?(_ bytes: Data) {
-        guard bytes.count == 2, let low = bytes.first, let high = bytes.last else { return nil }
-        value = UInt16(high) << 8 | UInt16(low)
-        guard (0x80...0xFF).contains(value) else { return nil }
-    }
-
-    var bytes: Data { Data([UInt8(value & 0xFF), UInt8(value >> 8)]) }
 }
