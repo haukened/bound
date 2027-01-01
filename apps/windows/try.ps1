@@ -88,9 +88,10 @@ public static class Look {
     // With the mouse.
     public static void Click(IntPtr window, uint item) {
         Area area; Check(GetMenuItemRect(IntPtr.Zero, Inside(window), item, out area));
-        SetCursorPos((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2); mouse_event(1, 1, 0, 0, IntPtr.Zero);
-        System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+        Point((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2); Press();
     }
+    public static void Point(int x, int y) { SetCursorPos(x, y); mouse_event(1, 1, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(300); }
+    public static void Press() { mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); }
     public static string Front() { int owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner); return System.Diagnostics.Process.GetProcessById(owner).ProcessName; }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
@@ -171,23 +172,28 @@ function Quit {
     [Look]::Click($menu, 1)
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
 }
-# Opens Windows' list of notifications and presses a button there. A build server may not have the list.
+# Opens Windows' list of notifications and presses Save there. The buttons are only there once it's opened up.
 function Press-Notice {
     foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
     Start-Sleep 3; Screen '9-notice'
-    $button = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'),
-        [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
-    foreach ($one in $automation::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-        if ($one.Current.Name -notmatch 'otification') { continue }
-        $found = $one.FindFirst($scope::Descendants, $button)
-        if (-not $found) { continue }
-        $found.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
-        if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "chosen: first 'Save'") { throw "Bound didn't hear about the notification's button." }
-        Write-Host "Bound heard about the notification's button."
-        return
-    }
-    Write-Host 'There was no notification to press.'
+    $all = [System.Windows.Automation.Condition]::TrueCondition
+    $list = $automation::RootElement.FindAll($scope::Children, $all) | Where-Object { $_.Current.Name -match 'otification' } | Select-Object -First 1
+    if (-not $list) { throw "Windows' list of notifications isn't there." }
+    $area = (Find $list 'Photo.heic' 'Text' 5).Current.BoundingRectangle
+    [Look]::Point([int]($area.X + 20), [int]($area.Y + $area.Height / 2)); Start-Sleep 1
+    Write-Host "In the list of notifications:"
+    foreach ($one in $list.FindAll($scope::Descendants, $all)) { if ($one.Current.Name) { Write-Host "  $($one.Current.ControlType.ProgrammaticName) $($one.Current.AutomationId) '$($one.Current.Name)'" } }
+    $more = $list.FindAll($scope::Descendants, $all) | Where-Object { $_.Current.Name -match '^(Expand|Show more|See more)|expand' -or $_.Current.AutomationId -match 'Expand' } | Select-Object -First 1
+    if ($more) { $area = $more.Current.BoundingRectangle; [Look]::Point([int]($area.X + $area.Width / 2), [int]($area.Y + $area.Height / 2)); [Look]::Press(); Start-Sleep 1 }
+    Screen '9-notice-open'
+    $save = $list.FindFirst($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'))
+    # Its button, or else the notification itself.
+    $area = $(if ($save) { $save } else { Find $list 'Photo.heic' 'Text' 5 }).Current.BoundingRectangle
+    [Look]::Point([int]($area.X + $area.Width / 2), [int]($area.Y + $area.Height / 2))
+    [Look]::Press(); Start-Sleep 3
+    $heard = [regex]::Match((Get-Content $env:BOUND_TRY -Raw), "chosen: first '.*'").Value
+    if (-not $heard) { Screen 'problem'; throw "Bound didn't hear about the notification." }
+    Write-Host "Bound heard from the notification. $heard"
 }
 # Holds a file with the mouse, and lets go of it in the middle of Bound's window. It's a program of its own, as it
 # needs the same rights as Bound.
@@ -321,12 +327,17 @@ try {
     foreach ($one in $folder, $Pictures) { $null = icacls $one /grant "${user}:(OI)(CI)F" }
     if (-not $Installed) { $null = icacls (Split-Path $App) /grant "${user}:(OI)(CI)F" }
     $env:BOUND_TRY = Join-Path $folder 'parts.log'; $env:BOUND_PICTURE = Join-Path $Pictures '5-home.png'
+    # A server shows icons and no pictures of files, unlike other Windows.
+    $files = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    Write-Host "Only icons: $((Get-ItemProperty $files).IconsOnly)"
+    Set-ItemProperty $files IconsOnly 0 -Type DWord
     Open-Bound $true
     Write-Host "Bound has administrator rights: $([Look]::IsElevated($process.Handle))."
     for ($tries = 0; $tries -lt 100 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'done'; $tries++) { Start-Sleep -Milliseconds 200 }
     Screen '8-parts'
     $parts = Get-Content $env:BOUND_TRY -Raw
     if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
+    if ($Installed -and $parts -notmatch 'turned on Enabled, turned off Disabled') { throw "Windows doesn't start Bound." }
     Press-Notice
     $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
     $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))

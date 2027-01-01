@@ -23,7 +23,8 @@ internal static class Try
         Say($"installed: {Program.IsInstalled}");
         await Part("start with Windows", async () =>
             $"{await StartWithWindows.Ask()}, turned on {await StartWithWindows.Turn(true)}, turned off {await StartWithWindows.Turn(false)}");
-        await Part("picture", async () => $"{((Act.Pick)await Explorer.Pick([picture])).Files[0].Thumbnail?.Length} bytes");
+        await Part("picture", async () => $"{((Act.Pick)await Explorer.Pick([picture])).Files[0].Thumbnail?.Length} bytes, " +
+            $"{(await (await Windows.Storage.StorageFile.GetFileFromPathAsync(picture)).GetThumbnailAsync(Windows.Storage.FileProperties.ThumbnailMode.SingleItem, 256))?.Type}");
         await Part("notice", async () =>
         {
             Notices.Listen((id, choice) => Say($"chosen: {id} '{choice}'"));
