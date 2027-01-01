@@ -195,6 +195,8 @@ internal sealed class Field
 {
     private readonly string label;
     private readonly TextBlock problem = Part.Text("", "Problem");
+    /// <summary>The text when the problem was shown or hidden.</summary>
+    private string about = "";
     /// <summary>What the engine said last.</summary>
     private string? said;
 
@@ -217,13 +219,15 @@ internal sealed class Field
         ShowProblem(null);
         Box.TextChanged += (_, _) =>
         {
-            ShowProblem(null);
+            // Windows tells this late. The problem may already be about this text.
+            if (Box.Text != about) ShowProblem(null);
             changed();
         };
     }
 
     public void ShowProblem(string? text)
     {
+        about = Box.Text;
         problem.Show(text);
         Box.SpokenName = text is null ? label : $"{label}, {text}";
     }
