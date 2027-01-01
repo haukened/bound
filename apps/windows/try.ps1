@@ -223,7 +223,10 @@ function Look-Around($look) {
     Press 'Add a device'; $null = Find-Like '^Pairing code' 'Image'; Start-Sleep 1; Keep '6-qr'
     Press 'Use a code instead'; $null = Find $window 'Enter this code'; Start-Sleep 1; Keep '7-digits'
     Press 'Enter a code'; $field = Find $window 'Code, 8 digits' 'Edit'; Start-Sleep -Milliseconds 500
-    if (-not $field.Current.HasKeyboardFocus) { throw "The code's field doesn't have the keyboard." }
+    if (-not $field.Current.HasKeyboardFocus) {
+        $has = $automation::FocusedElement.Current; Picture "$look-no-keyboard"
+        $script:wrong += "$look`: the code's field doesn't have the keyboard, but $($has.ControlType.ProgrammaticName) '$($has.Name)'. In front: $([Look]::Front())."
+    }
     Fill-In 'Code, 8 digits' '123'; Keep '8-typing'; Press 'Cancel'; $null = Find $window 'This PC' 'Text'; Press 'Back'
     Press 'Settings'; $null = Find-Like '^Files expire after'; Keep '9-settings'; Press 'Back'
     Start-Process $App -ArgumentList "`"$toShow`""; $null = Find $window 'Send to' 'Text'; Keep '10-send'; Press 'Cancel'
@@ -314,7 +317,7 @@ function Run([string[]]$words, $log) {
 
 Get-ChildItem (Split-Path $App) | Where-Object Name -match '^Bound|\.pri$|\.xbf$' | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 $script:unnamed = $false
-# What went wrong without keeping the rest from being tried.
+# What went wrong, without keeping the rest from being tried.
 $wrong = @()
 # Windows Server shows only icons unless it's told otherwise. Other Windows show small pictures of files.
 $explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'

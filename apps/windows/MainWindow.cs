@@ -241,14 +241,15 @@ public sealed partial class MainWindow : Window
         busy.IsShown = shown is { IsBusy: true, AsksOwner: null };
         if (isNew)
         {
-            screen.Child = view!.Root;
-            SetWindowDisplayAffinity(Handle, IsHidden(view) ? 0x11u : 0);
-            // It has to be on the screen first.
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            var made = view!;
+            // Before it's there, it can't get the keyboard.
+            made.Root.Loaded += (_, _) =>
             {
-                view.TakeKeyboard();
-                Say(view.Spoken);
-            });
+                made.TakeKeyboard();
+                Say(made.Spoken);
+            };
+            screen.Child = made.Root;
+            SetWindowDisplayAffinity(Handle, IsHidden(made) ? 0x11u : 0);
         }
         view!.Arrange();
     }
