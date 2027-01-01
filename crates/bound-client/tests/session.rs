@@ -58,7 +58,7 @@ impl World {
         self.connections += 1;
         let id = self.connections;
         self.open.push(id);
-        let carrier = if id % 2 == 0 { Carrier::Bluetooth } else { Carrier::Network };
+        let carrier = if id.is_multiple_of(2) { Carrier::Bluetooth } else { Carrier::Network };
         for side in [PHONE, MAC] {
             let steps = self.devices[side].opened(id, carrier, at(self.now));
             self.carry_out(side, steps);
