@@ -231,6 +231,9 @@
       <Style x:Key="Problem" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
         <Setter Property="Foreground" Value="{ThemeResource BoundRed}" />
       </Style>
+      <Style x:Key="StrongProblem" TargetType="TextBlock" BasedOn="{StaticResource Strong}">
+        <Setter Property="Foreground" Value="{ThemeResource BoundRed}" />
+      </Style>
       <Style x:Key="Link" TargetType="TextBlock" BasedOn="{StaticResource Secondary}">
         <Setter Property="Foreground" Value="{ThemeResource BoundLink}" />
       </Style>

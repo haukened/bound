@@ -6,19 +6,18 @@ namespace Bound;
 /// <summary>This PC, then the owner's other devices, then the recovery key.</summary>
 internal sealed class DevicesView : View
 {
-    private readonly Row paused = new("Sending paused"), key;
+    private readonly Row key;
+    private readonly ConflictCard conflict;
     private readonly Many<ShownDevice> devices;
-    private readonly Border pausedCard;
     private readonly Button add;
     private bool isKeySaved;
 
     public DevicesView(MainWindow window) : base(window, "Devices")
     {
         devices = Rows(window);
-        paused.Show("Devices changed twice");
-        pausedCard = Part.Card(paused.Root);
+        conflict = new(window);
         key = KeyRow(window, () => isKeySaved);
-        Add(pausedCard, Part.Card(devices.Root), Part.Card(key.Root));
+        Add(conflict.Root, Part.Card(devices.Root), Part.Card(key.Root));
         add = AddButton("Add a device", () => window.Do(new Act.AddDevice()), "MainButton");
     }
 
@@ -39,7 +38,7 @@ internal sealed class DevicesView : View
     {
         if (shown.Home is not { } home) return;
         isKeySaved = home.RecoveryKeySaved;
-        pausedCard.IsShown = home.IsInConflict;
+        conflict.Show(home);
         devices.Show(home.Devices);
         key.Show(value: isKeySaved ? "Saved" : "Not saved");
         add.IsShown = home.CanChangeDevices;

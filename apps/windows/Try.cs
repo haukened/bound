@@ -34,16 +34,56 @@ internal static class Try
             await Task.Delay(1000);
             return $"{AppNotificationManager.IsSupported()}, {AppNotificationManager.Default.Setting}, {(await AppNotificationManager.Default.GetAllAsync()).Count} there";
         });
+        if (await Pictures.Make(picture) is { } jpeg) File.WriteAllBytes(photo, jpeg);
         foreach (var (name, pretends) in Screens())
         {
-            window.Pretend(pretends);
+            (opens, last) = (null, null);
+            window.GoHome();
+            window.Pretend(shown =>
+            {
+                var pretended = pretends(shown);
+                // A screen can only be opened once what it's about is there.
+                if (opens != last) window.DispatcherQueue.TryEnqueue(() => window.Go((last = opens)!));
+                return pretended;
+            });
             // The test takes this away once it has a picture.
             var file = log + ".screen";
             File.WriteAllText(file, name);
             while (File.Exists(file)) await Task.Delay(100);
         }
         window.Pretend(null);
+        window.GoHome();
         Say("done");
+    }
+
+    private static readonly string photo = log + ".jpg";
+    private static Place? opens, last;
+
+    private static Home People(Home home, Place? place)
+    {
+        opens = place;
+        static ShownPerson One(byte id, string name) =>
+            new([id], name, name, null, null, null, false, false, true, 1_790_000_000, true, 1_795_000_000, "bound.example.com", "2 devices", null, [], "You can't send each other files any more. Files already saved stay.");
+        return home with
+        {
+            People = new("Sam", false, true,
+            [
+                One(1, "Anna") with { Status = "Sending paused", NeedsApproval = true, CanSend = false, Paused = new("Sending to Anna paused", "The device that added Anna was removed or limited.") },
+                One(2, "Anna") with { Status = "Added a device", NewName = "Anna B", News = new("Added a device", 1_795_000_000), Changes = [new("Device added", 1_795_000_000), new("Recovery key replaced", 1_790_000_000)] },
+            ], "Keep Anna?", false, null),
+        };
+    }
+
+    private static Home Conflict(Home home, string? note, bool canKeep, Place place)
+    {
+        opens = place;
+        return home with
+        {
+            IsInConflict = true,
+            Conflict = new(
+                new([new("Removed My Mac", new("On this PC", 1_795_000_000))], true),
+                new([new("Added My iPad", new("On My iPhone", 1_795_000_500)), new("Replaced recovery key", new("With recovery key", 1_795_000_900))], canKeep), note),
+        };
     }
 
     private static (string, Func<Shown, Shown>)[] Screens()
@@ -56,28 +96,55 @@ internal static class Try
             ("removed", shown => shown with { Stage = Stage.Removed }),
             ("person", Adding(Purpose.Person, new AddingStep.Asking("Add Anna?", "You can send each other files.", "Add"))),
             ("approve", Adding(Purpose.OwnDevice, new AddingStep.WaitingFor("My iPhone"))),
+            ("approve-person", Adding(Purpose.Person, new AddingStep.WaitingFor("Anna"))),
             ("connecting", Adding(Purpose.OwnDevice, new AddingStep.Connecting())),
             ("ended", Adding(Purpose.OwnDevice, new AddingStep.Ended(new("Not added, code expired", null), true))),
             ("added", shown => shown with { Adding = new(Purpose.OwnDevice, Entry.ShowCode, new AddingStep.Added("My iPhone", [.. shown.Home!.Devices.Where(one => !one.IsThisDevice)])) }),
-            ("conflict", Home(home => home with { IsInConflict = true, RecoveryKeySaved = false })),
-            ("files", Home(home => home with
+            ("home", Home(home => home with
             {
+                IsInConflict = true,
+                RecoveryKeySaved = false,
                 Files = [.. home.Files.Select((file, place) => place switch
                 {
                     0 => file with { Name = "A name that is much longer than any line in this window could ever be.txt", Status = "Sending", Moved = new(0.4, "1.2 MB of 3 MB"), Place = null, IsOver = false },
                     1 => file with { Status = "Not saved, folder missing", NeedsFolder = true, IsSending = false, Place = null, HasFailed = true },
+                    2 => file with { Name = "Covered.jpg", Status = "Photo, 2 MB", Other = "Anna", Asks = true, IsSending = false, HasPreview = true, Preview = null, Place = null },
+                    3 => file with { Name = "Photo.jpg", Status = "Photo, 2 MB", Other = "Anna", Asks = true, IsSending = false, HasPreview = true, Preview = photo, Place = null },
                     _ => file,
                 })],
             })),
-            ("people", shown => shown with
+            ("send", shown => shown with
             {
-                ToSend = new("3 files and folders", "12 MB", null, "2 items won't be sent", true, null,
+                ToSend = new("3 items", "12 MB", null, "2 items will be left out", true, null,
                 [
-                    new([1], "Any of my devices", "Save it on the one you want", ReceiverKind.Any, null),
-                    new([2], "My iPhone", "Nearby", ReceiverKind.Device, null),
-                    new([3], "Anna", "", ReceiverKind.Person, "Can't get folders"),
-                ]),
+                    new([1], "Any of my devices", "Save it on the one you want", ReceiverKind.Any, null, null, null),
+                    new([2], "My iPhone", "Nearby", ReceiverKind.Device, null, null, null),
+                    new([3], "Anna", "", ReceiverKind.Person, null, null, null),
+                ], "Folders only go to your own devices. Compress it to send it to a person.", null),
             }),
+            ("send-many", shown => shown with
+            {
+                ToSend = new("Photo.jpg", "2 MB", null, null, false, [3],
+                [
+                    new([2], "My iPhone", "Nearby", ReceiverKind.Device, null, null, null),
+                    new([3], "Anna", "", ReceiverKind.Person, null, 1_790_000_000, "Anna has no relay. Open Bound near each other."),
+                    new([4], "Anna", "", ReceiverKind.Person, "Sending paused, needs your approval", 1_780_000_000, null),
+                    .. Enumerable.Range(5, 8).Select(number => new Receiver([(byte)number], $"Person {number}", "", ReceiverKind.Person, null, null, null)),
+                ], null, null),
+            }),
+            ("waits", shown => shown with { ToSend = new("Photo.jpg", "2 MB", null, null, false, null, [], null, new("Not sent, waiting for Anna's devices", "Open Bound near each other, with its latest version on both. Leave this open until then.")) }),
+            ("people", Home(home => People(home, new Place.People()))),
+            ("person-paused", Home(home => People(home, new Place.Person("01")))),
+            ("person-news", Home(home => People(home, new Place.Person("02")))),
+            ("person-devices", Home(home => People(home, new Place.PersonDevices("02")))),
+            ("approve-people", Home(home => People(home, new Place.ApprovePeople()))),
+            ("check-people", Home(home => home with { People = People(home, null).People with { NeedsCheck = true } })),
+            ("added-person", Home(home => home with { People = People(home, null).People with { JustAdded = new([2], "Anna", [[1]]) } })),
+            ("conflict", Home(home => Conflict(home, null, true, new Place.Conflict()))),
+            ("conflict-one", Home(home => Conflict(home, "Only the version with the newest recovery key can be kept.", false, new Place.Conflict()))),
+            ("settle", Home(home => Conflict(home, null, true, new Place.Settle(true)))),
+            ("deleting", shown => shown with { Deletion = new Deletion.Running() }),
+            ("not-deleted", shown => shown with { Deletion = new Deletion.Stopped([new("bound.example.com", "Offline")]) }),
             ("problem", shown => shown with { Problem = new("Not sent, names too long", "Use shorter names or fewer folders inside each other.") }),
         ];
     }

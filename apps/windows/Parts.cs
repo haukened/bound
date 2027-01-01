@@ -41,6 +41,14 @@ internal static class Part
         return stack;
     }
 
+    /// <summary>Shows that something goes on.</summary>
+    public static ProgressRing Ring(string name)
+    {
+        var ring = new ProgressRing { Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Left };
+        ring.SpokenName = name;
+        return ring;
+    }
+
     /// <summary>A group of rows.</summary>
     public static Border Card(params UIElement[] rows) => new() { Child = Stack(0, rows), Style = Style("Card") };
 
@@ -81,7 +89,7 @@ internal static class Part
 internal static class Glyph
 {
     public const string Back = "\uE72B", Go = "\uE76C", History = "\uE81C", Devices = "\uE772", Settings = "\uE713";
-    public const string Pc = "\uE7F8", Phone = "\uE8EA", Person = "\uE77B", Folder = "\uE8B7", File = "\uE8A5", Out = "\uE8A7", Warning = "\uE7BA";
+    public const string Pc = "\uE7F8", Phone = "\uE8EA", Person = "\uE77B", People = "\uE716", Folder = "\uE8B7", File = "\uE8A5", Out = "\uE8A7", Warning = "\uE7BA";
 }
 
 /// <summary>A row in a card: a name, and below it a status if there is one.</summary>
@@ -98,9 +106,9 @@ internal sealed class Row
     /// <param name="pressed">Makes the whole row a button.</param>
     /// <param name="end">Goes at the end of the line.</param>
     /// <param name="valueStyle">How the value looks, which is at the end of the line or, if text is very large, below the name.</param>
-    public Row(string title, string? glyph = null, Action? pressed = null, FrameworkElement? end = null, string valueStyle = "Secondary")
+    public Row(string title, string? glyph = null, Action? pressed = null, FrameworkElement? end = null, string valueStyle = "Secondary", string titleStyle = "Strong")
     {
-        this.title = Part.Text(title, "Strong");
+        this.title = Part.Text(title, titleStyle);
         value = Part.Text("", valueStyle);
         var texts = Part.Stack(2, this.title, detail);
         texts.VerticalAlignment = VerticalAlignment.Center;
@@ -129,16 +137,19 @@ internal sealed class Row
     }
 
     /// <summary>A row that opens something.</summary>
-    public static Row Opening(string title, Action pressed, string? glyph = null) => new(title, glyph, pressed, Part.Icon(Glyph.Go, "SmallIcon"));
+    public static Row Opening(string title, Action pressed, string? glyph = null, string titleStyle = "Strong") =>
+        new(title, glyph, pressed, Part.Icon(Glyph.Go, "SmallIcon"), titleStyle: titleStyle);
 
     /// <summary>Has the row open this menu.</summary>
     public MenuFlyout Menu { set => button!.Flyout = value; }
 
-    public void Show(string? detail = null, string? value = null)
+    /// <param name="title">Leave it out if it stays as it is.</param>
+    public void Show(string? detail = null, string? value = null, string? title = null)
     {
+        if (title is not null) this.title.Show(title);
         this.detail.Show(detail);
         this.value.Show(value);
-        if (button is not null) button.SpokenName = string.Join(", ", new[] { title.Text, detail, value }.Where(text => !string.IsNullOrEmpty(text)));
+        if (button is not null) button.SpokenName = string.Join(", ", new[] { this.title.Text, detail, value }.Where(text => !string.IsNullOrEmpty(text)));
     }
 }
 

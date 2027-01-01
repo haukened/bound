@@ -152,6 +152,7 @@ function Look-Around($look) {
     Fill-In 'Code, 8 digits' '123'; Keep '8-typing'; Press 'Cancel'; $null = Find $window 'This PC' 'Text'; Press 'Back'
     Press 'Settings'; $null = Find-Like '^Files expire after'; Keep '9-settings'; Press 'Back'
     Start-Process $App -ArgumentList "`"$toShow`""; $null = Find $window 'Send to' 'Text'; Keep '10-send'; Press 'Cancel'
+    Press 'People'; $null = Find $window 'People' 'Text'; Keep '11-people'; Use (Find-Like '^Kim'); $null = Find $window 'Sends through' 'Text'; Keep '12-person'; Press 'Back'; Press 'Back'
 }
 # Private is what only Bound uses, as Task Manager shows it. The whole also counts parts of Windows that other apps share.
 function Memory($when) {
@@ -289,6 +290,29 @@ try {
     Use (Find-Like '^Files expire after'); Choose '1 day'; $null = Find $window 'Files expire after, 1 day'; Press 'Back'
     Press 'Devices'; Use (Find-Like '^Second PC'); Switch-To 'Can send' $false; Picture 'device-1-limited'; Switch-To 'Can send' $true; Press 'Back'; Press 'Back'
 
+    # A person is added, gets a file and sends one. What they send asks, whatever was chosen.
+    $kim = Join-Path $folder 'three'
+    Wait-For (Run @($kim, 'setup', 'Third PC') 'kim-setup.log')
+    Press 'People'; $null = Find $window 'No people'; Picture 'people-1-none'; Show-All; Press 'Add a person'
+    $null = Find $window 'Your name'; Fill-In 'Name' 'Sam'; Picture 'people-2-own-name'; Press 'Continue'
+    $null = Find-Like '^Pairing code' 'Image'; Picture 'people-3-code'; Press 'Use a code instead'; Press 'Enter a code'
+    $meet = Run @($kim, 'meet', 'Kim') 'kim-meet.log'
+    Fill-In 'Code, 8 digits' (Digits 'kim-meet.log')
+    $null = Find $window 'Add Kim?'; Picture 'people-4-ask'; Show-All; Press 'Add'
+    $null = Find $window 'Kim added'; Picture 'people-5-added'; Show-All; Press 'Done'; Wait-For $meet
+    Use (Find-Like '^Kim'); Use (Find-Like '^Name, '); $null = Find $window 'Only your devices show it.'; Fill-In 'Name' 'Kim B'; Picture 'people-6-rename'; Show-All; Press 'Save'
+    $null = Find $window 'Kim B' 'Text'; Use (Find-Like '^Name, '); Press 'Use Kim'; $null = Find $window 'Name, Kim' 'Button'; Press 'Back'; Press 'Back'
+    $take = Run @($kim, 'take') 'kim-take.log'
+    $file = Join-Path $folder 'For Kim.txt'; Set-Content $file 'Hello Kim'
+    Start-Process $App -ArgumentList "`"$file`""; $null = Find $window 'For Kim.txt'
+    Use (Find-Like '^Kim' 'RadioButton'); Picture 'people-7-send'; Show-All; Press 'Send'
+    $null = Find-Like '^For Kim.txt, Delivered, Kim'; Wait-For $take
+    if ((Get-Content (Join-Path $kim 'Received\For Kim.txt')) -ne 'Hello Kim') { throw 'The file for a person changed.' }
+    $file = Join-Path $folder 'From Kim.txt'; Set-Content $file 'Hello Sam'
+    $give = Run @($kim, 'give', 'person', $file) 'kim-give.log'
+    $null = Find $window 'Save From Kim.txt' 'Button'; Picture 'people-8-asks'; Press 'Save From Kim.txt'
+    $null = Find-Like '^From Kim.txt, Received, Kim'; Wait-For $give
+
     # Closed, it's still there, and gets files. That also works after the PC woke.
     $handle = $window.Current.NativeWindowHandle
     $null = $process.CloseMainWindow(); Start-Sleep 2
@@ -348,6 +372,12 @@ try {
     Use (Find-Id 'CloseButton'); Start-Sleep 1; $null = Find $window 'Last contact' 'Text'
     Press 'Remove'; $null = Find $window 'Remove Second PC?'; Use (Find-Id 'PrimaryButton')
     $null = Find $window 'This PC' 'Text'; Press 'Back'; $null = Find $window 'No devices'; Picture 'device-3-removed'
+
+    # So does removing a person, and deleting everything.
+    Press 'People'; Use (Find-Like '^Kim'); Press 'Remove'; $null = Find $window 'Remove Kim?'; Picture 'people-9-remove'; Use (Find-Id 'PrimaryButton')
+    $null = Find $window 'No people'; Press 'Back'
+    Press 'Settings'; Use (Find-Like '^Delete my identity'); $null = Find $window 'Delete your identity?'; Picture 'delete'; Show-All; Press 'Delete'
+    $null = Find $window 'Set up' 'Button'
     Quit
     if ($script:unnamed) { throw 'Something that can be used has no name.' }
 } finally {

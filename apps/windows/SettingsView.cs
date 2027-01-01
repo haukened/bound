@@ -11,7 +11,9 @@ internal sealed class SettingsView : View
     private readonly FolderRow folder;
     private readonly SwitchRow saves;
     private readonly ExpiryRow expiry;
-    private readonly Row key;
+    private readonly Row key, ownName = new("Your name"), changeOwnName;
+    private readonly SwitchRow shownToPeople;
+    private readonly TextBlock isHidden = Part.Text("People can reach you only through your relay.", "Secondary");
     private bool isKeySaved;
 
     public SettingsView(MainWindow window) : base(window, "Settings")
@@ -22,10 +24,15 @@ internal sealed class SettingsView : View
         key = DevicesView.KeyRow(window, () => isKeySaved);
         var version = new Row("Version");
         version.Show(value: Version);
+        changeOwnName = Row.Opening("Your name", () => window.Go(new Place.OwnName()));
+        shownToPeople = new("Show me to people nearby", on => window.Do(new Act.ShowToPeople(on)));
         Add(
+            Part.Card(ownName.Root, changeOwnName.Root),
             Part.Card(folder.Root, saves.Root, new StartRow().Root, expiry.Root),
+            Part.Stack(8, Part.Card(shownToPeople.Root), isHidden),
             Part.Card(key.Root),
-            Part.Card(Page("Help", "help"), Page("Privacy policy", "privacy"), version.Root));
+            Part.Card(Page("Help", "help"), Page("Privacy policy", "privacy"), version.Root),
+            Part.Card(Row.Opening("Delete my identity", () => window.Go(new Place.DeleteIdentity()), titleStyle: "StrongProblem").Root));
     }
 
     public static SwitchRow SavesAutomatically(MainWindow window) => new("Save automatically", on => window.Do(new Act.SaveAutomatically(on)));
@@ -48,6 +55,12 @@ internal sealed class SettingsView : View
         folder.Show(shown.Choices);
         saves.Show(shown.Choices.SavesAutomatically, "Only from your own devices");
         expiry.Show(shown.Choices.Hours);
+        var people = shown.Home?.People;
+        (ownName.Root.IsShown, changeOwnName.Root.IsShown) = (people?.CanChange == false, people?.CanChange != false);
+        ownName.Show(value: people?.OwnName);
+        changeOwnName.Show(value: people?.OwnName);
+        shownToPeople.Show(shown.Choices.ShownToPeople, "On this PC");
+        isHidden.IsShown = !shown.Choices.ShownToPeople;
         isKeySaved = shown.Home?.RecoveryKeySaved == true;
         key.Show(value: isKeySaved ? "Saved" : "Not saved");
     }

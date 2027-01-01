@@ -54,6 +54,9 @@ internal abstract class View
         footer.SizeChanged += (_, _) => Arrange();
     }
 
+    /// <summary>Another screen takes its place.</summary>
+    public virtual void Left() { }
+
     /// <summary>Shows how things are now.</summary>
     public virtual void Show(Shown shown) { }
 

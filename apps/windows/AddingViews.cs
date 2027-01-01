@@ -28,9 +28,11 @@ internal static class AddingViews
     public static string Title(this Adding adding) => adding.IsPerson() ? "Add a person" : "Add a device";
 
     /// <summary>What's on the other side, as a large icon.</summary>
-    public static Border Badge(this Adding adding)
+    public static Border Badge(this Adding adding) => Badge(adding.IsPerson() ? Glyph.Person : Glyph.Phone);
+
+    public static Border Badge(string glyph)
     {
-        var icon = Part.Icon(adding.IsPerson() ? Glyph.Person : Glyph.Phone);
+        var icon = Part.Icon(glyph);
         (icon.FontSize, icon.IsTextScaleFactorEnabled) = (28, false);
         return new() { Width = 72, Height = 72, CornerRadius = new(36), HorizontalAlignment = HorizontalAlignment.Left, Style = Part.Style("Soft"), Child = icon };
     }
@@ -140,9 +142,7 @@ internal sealed class ConnectingView : View
 {
     public ConnectingView(MainWindow window) : base(window, "Connecting")
     {
-        var ring = new ProgressRing { Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Left };
-        ring.SpokenName = "Connecting";
-        Add(ring);
+        Add(Part.Ring("Connecting"));
         AddCancel(() => window.Do(new Act.StopAdding()));
     }
 }

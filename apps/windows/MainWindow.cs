@@ -27,6 +27,16 @@ internal abstract record Place
     public record ReplaceKey : Place;
     public record Device(string Id) : Place;
     public record File(string Id, bool IsSending) : Place;
+    public record People : Place;
+    public record Person(string Id) : Place;
+    public record RenamePerson(string Id) : Place;
+    public record PersonDevices(string Id) : Place;
+    public record PersonFiles(string Id) : Place;
+    public record ApprovePeople : Place;
+    public record OwnName : Place;
+    public record Conflict : Place;
+    public record Settle(bool KeepsThis) : Place;
+    public record DeleteIdentity : Place;
 }
 
 /// <summary>The only window. It shows what the engine says, and tells it what the owner wants.</summary>
@@ -62,6 +72,7 @@ public sealed partial class MainWindow : Window
         back.KeyboardAccelerators.Add(new() { Key = VirtualKey.Left, Modifiers = Windows.System.VirtualKeyModifiers.Menu });
         icons.Children.Add(IconButton("History", Glyph.History, () => Go(new Place.History())));
         icons.Children.Add(IconButton("Devices", Glyph.Devices, () => Go(new Place.Devices())));
+        icons.Children.Add(IconButton("People", Glyph.People, () => Go(new Place.People())));
         icons.Children.Add(IconButton("Settings", Glyph.Settings, () => Go(new Place.Settings())));
         busy.SpokenName = "Busy";
         bar.Children.Add(back);
@@ -173,6 +184,12 @@ public sealed partial class MainWindow : Window
         this.pretends = pretends;
         Look();
     }
+
+    internal void GoHome()
+    {
+        path.Clear();
+        Show();
+    }
 #endif
 
     internal void Do(Act act)
@@ -203,10 +220,14 @@ public sealed partial class MainWindow : Window
     {
         // The words come and go by themselves.
         path.RemoveAll(place => shown?.Words is null ? place is Place.CheckWords : place is Place.ReplaceKey);
-        if (path.LastOrDefault() is Place.Device gone && shown?.Home?.Devices.All(device => gone.Id != IdOf(device)) != false) path.RemoveAt(path.Count - 1);
+        path.RemoveAll(IsGone);
         var (next, make) = Choose();
         var isNew = again || !next.Equals(key);
-        if (isNew) (key, view) = (next, make());
+        if (isNew)
+        {
+            view?.Left();
+            (key, view) = (next, make());
+        }
         if (shown is not null) view!.Show(shown);
         back.IsShown = next is Place;
         icons.IsShown = next is "home";
@@ -224,6 +245,24 @@ public sealed partial class MainWindow : Window
             });
         }
         view!.Arrange();
+    }
+
+    /// <summary>Whether a screen is about something that isn't there any more.</summary>
+    private bool IsGone(Place place)
+    {
+        var home = shown?.Home;
+        return place switch
+        {
+            Place.Device(var id) => home?.Devices.Any(device => IdOf(device) == id) != true,
+            Place.Person(var id) => !IsThere(id),
+            Place.RenamePerson(var id) => !IsThere(id),
+            Place.PersonDevices(var id) => !IsThere(id),
+            Place.PersonFiles(var id) => !IsThere(id),
+            Place.ApprovePeople => home?.People.ToApprove is null,
+            Place.Conflict or Place.Settle => home?.Conflict is null,
+            _ => false,
+        };
+        bool IsThere(string id) => home?.People.All.Any(person => IdOf(person) == id) == true;
     }
 
     /// <summary>Recovery words stay out of pictures of the screen.</summary>
@@ -245,6 +284,11 @@ public sealed partial class MainWindow : Window
                 return ("loading", () => new LoadingView(this));
             case { Stage: Stage.Removed }:
                 return ("removed", () => new RemovedView(this));
+            case { Deletion: Deletion.Running }:
+                return ("deleting", () => new DeletingView(this));
+            case { Deletion: Deletion.Stopped(var left) }:
+                // Another try can find other relays.
+                return ($"not deleted: {string.Join(", ", left.Select(relay => relay.Name + relay.Why))}", () => new NotDeletedView(this, left));
             case { Adding: { } adding }:
                 // While its code changes, it's the same screen.
                 object step = adding.Step switch
@@ -261,8 +305,16 @@ public sealed partial class MainWindow : Window
                 return path.LastOrDefault() is Place.CheckWords check ? (check, () => new CheckWordsView(this, words)) : ("words", () => new WordsView(this, words));
             case { Stage: Stage.New }:
                 return path.LastOrDefault() is Place.Name name ? (name, () => new NameView(this, name.Joins)) : ("setup", () => new SetupView(this));
+            case { Home.People.AsksOwnName: true }:
+                return ("own name", () => new OwnNameView(this, true));
+            case { Home.People.NeedsCheck: true }:
+                return ("check people", () => new CheckPeopleView(this));
             case { Choices.HasChosenFolder: false }:
                 return ("folder", () => new FolderView(this));
+            case { Home.People.JustAdded: { } added }:
+                return ($"added {Convert.ToHexString(added.Id)}", () => new AddedPersonView(this, added));
+            case { ToSend.Waits: { } waits }:
+                return (waits, () => new WaitsView(this, waits));
             case { ToSend: { } toSend }:
                 return ("send", () => new SendView(this, toSend, shown.Choices.Hours));
             default:
@@ -278,10 +330,21 @@ public sealed partial class MainWindow : Window
         Place.ReplaceKey => new ReplaceKeyView(this),
         Place.Device(var id) => new DeviceView(this, id),
         Place.File(var id, var isSending) => new FileView(this, id, isSending),
+        Place.People => new PeopleView(this),
+        Place.Person(var id) => new PersonView(this, id),
+        Place.RenamePerson(var id) => new RenamePersonView(this, id),
+        Place.PersonDevices(var id) => new PersonDevicesView(this, id),
+        Place.PersonFiles(var id) => new HistoryView(this, id),
+        Place.ApprovePeople => new ApprovePeopleView(this),
+        Place.OwnName => new OwnNameView(this, false),
+        Place.Conflict => new ConflictView(this),
+        Place.Settle(var keepsThis) => new SettleView(this, keepsThis),
+        Place.DeleteIdentity => new DeleteIdentityView(this),
         _ => new HomeView(this),
     };
 
     internal static string IdOf(ShownDevice device) => Convert.ToHexString(device.Id);
+    internal static string IdOf(ShownPerson person) => Convert.ToHexString(person.Id);
     internal static string IdOf(ShownFile file) => Convert.ToHexString(file.Id);
 
     internal void Go(Place place)
@@ -290,7 +353,7 @@ public sealed partial class MainWindow : Window
         Show();
     }
 
-    private void GoBack()
+    internal void GoBack()
     {
         if (path.Count > 0) path.RemoveAt(path.Count - 1);
         Show();
@@ -365,6 +428,11 @@ public sealed partial class MainWindow : Window
         if (await Ask($"Remove {device.Name}?", "Files it already saved stay on it.", "Remove")) Do(new Act.RemoveDevice(device.Id));
     }
 
+    internal async void RemovePerson(ShownPerson person)
+    {
+        if (await Ask($"Remove {person.Name}?", person.IfRemoved, "Remove")) Do(new Act.RemovePerson(person.Id));
+    }
+
     // Files
 
     /// <summary>Files from Explorer, or dropped on the window.</summary>
@@ -379,13 +447,20 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>A button that picks files or a folder, as Windows has no window for both.</summary>
-    internal void MakeSend(Button button, Func<byte[]?> receiver)
+    /// <param name="before">Comes before the files are looked at.</param>
+    internal void MakeSend(Button button, Func<byte[]?> receiver, Action? before = null)
     {
         var menu = new MenuFlyout();
         void Add(string title, Func<Task<string[]>> choose)
         {
             var item = new MenuFlyoutItem { Text = title };
-            item.Click += async (_, _) => Pick(await choose(), receiver());
+            item.Click += async (_, _) =>
+            {
+                var (files, whom) = (await choose(), receiver());
+                if (files is []) return;
+                before?.Invoke();
+                Pick(files, whom);
+            };
             menu.Items.Add(item);
         }
         Add("Files", async () => [.. (await new FileOpenPicker(AppWindow.Id).PickMultipleFilesAsync()).Select(file => file.Path)]);

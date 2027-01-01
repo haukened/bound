@@ -8,19 +8,20 @@ namespace Bound;
 /// <summary>What goes on now: files that wait for an answer, the devices, and the latest files.</summary>
 internal sealed class HomeView : View
 {
-    private readonly Row paused = new("Sending paused"), key;
+    private readonly Row key;
+    private readonly ConflictCard conflict;
     private readonly Many<ShownFile> waiting, recent;
     private readonly Many<ShownDevice> devices;
     private readonly TextBlock devicesTitle = Part.Text("", "GroupTitle");
     private readonly StackPanel waitingGroup, devicesGroup, recentGroup;
-    private readonly Border pausedCard, keyCard;
+    private readonly Border keyCard;
     private readonly Button send, add, clear;
+    private ShownFile[] files = [];
 
     public HomeView(MainWindow window) : base(window)
     {
         (waiting, recent, devices) = (FileRow.Many(window), FileRow.Many(window), DevicesView.Rows(window));
-        paused.Show("Devices changed twice");
-        pausedCard = Part.Card(paused.Root);
+        conflict = new(window);
         waitingGroup = Part.Group("Waiting", Part.Card(waiting.Root));
         devicesGroup = Part.Stack(8, devicesTitle, Part.Card(devices.Root));
         clear = new() { Style = Part.Style("IconButton"), ContentTemplate = Part.Template("Sweep"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, -8, 0, -8) };
@@ -30,7 +31,7 @@ internal sealed class HomeView : View
         recentGroup = Part.Stack(8, new Grid { Children = { Part.Text("Recent", "GroupTitle"), clear } }, Part.Card(recent.Root));
         key = Row.Opening("Recovery key not saved", () => window.Do(new Act.ShowWords()));
         keyCard = Part.Card(key.Root);
-        Add(pausedCard, waitingGroup, devicesGroup, recentGroup, keyCard);
+        Add(conflict.Root, waitingGroup, devicesGroup, recentGroup, keyCard);
         send = AddButton("Send", () => { }, "MainButton");
         window.MakeSend(send, () => null);
         add = AddButton("Add a device", () => window.Do(new Act.AddDevice()), "MainButton");
@@ -39,11 +40,12 @@ internal sealed class HomeView : View
     public override void Show(Shown shown)
     {
         if (shown.Home is not { } home) return;
+        files = home.Files;
         var others = home.Devices.Where(device => !device.IsThisDevice).ToList();
         var nearby = others.Where(device => device.IsNearby).ToList();
         var (asking, latest) = (home.Files.Where(file => file.Asks).ToList(), home.Files.Where(file => !file.Asks && !file.IsCleared).Take(5).ToList());
         ShowTitle(others.Count == 0 && !home.CanSend ? "No devices" : "Home");
-        pausedCard.IsShown = home.IsInConflict;
+        conflict.Show(home);
         waitingGroup.IsShown = asking.Count > 0;
         waiting.Show(asking);
         devicesGroup.IsShown = others.Count > 0;
@@ -57,15 +59,24 @@ internal sealed class HomeView : View
         send.IsEnabled = !home.IsInConflict;
         add.IsShown = others.Count == 0 && !home.CanSend && home.CanChangeDevices;
     }
+
+    /// <summary>Pictures from people are covered again.</summary>
+    public override void Left()
+    {
+        foreach (var file in files.Where(file => file.Preview is not null)) Window.Do(new Act.Preview(file.Id, false));
+    }
 }
 
-/// <summary>Every file, grouped by day, the latest first.</summary>
+/// <summary>Every file, or those to and from one person, grouped by day, the latest first.</summary>
 internal sealed class HistoryView : View
 {
     private readonly Many<IGrouping<DateTime, ShownFile>> days;
 
-    public HistoryView(MainWindow window) : base(window, "History")
+    private readonly string? person;
+
+    public HistoryView(MainWindow window, string? person = null) : base(window, "History")
     {
+        this.person = person;
         days = new(day => day.Key, day =>
         {
             var files = FileRow.Many(window);
@@ -78,8 +89,9 @@ internal sealed class HistoryView : View
 
     public override void Show(Shown shown)
     {
-        var files = shown.Home?.Files ?? [];
-        ShowTitle(files.Length == 0 ? "No files" : "History");
+        var files = (shown.Home?.Files ?? []).Where(file => person is null || file.Person is { } id && Convert.ToHexString(id) == person).ToList();
+        if (person is null) ShowTitle(files.Count == 0 ? "No files" : "History");
+        else ShowTitle("Files", shown.Home?.People.All.FirstOrDefault(one => MainWindow.IdOf(one) == person)?.Name);
         days.Show(files.GroupBy(file => Dates.Of(file.Sent).Date).OrderByDescending(day => day.Key));
     }
 }
@@ -90,6 +102,9 @@ internal static class Dates
     public static DateTime Of(ulong time) => DateTimeOffset.FromUnixTimeSeconds((long)time).LocalDateTime;
 
     public static string Shown(DateTime day) => day.ToString("MMM d, yyyy");
+
+    /// <summary>The time if it's today, otherwise the day too.</summary>
+    public static string Moment(ulong time) => Of(time).ToString(Of(time).Date == DateTime.Today ? "t" : "MMM d, h:mm tt");
 
     /// <summary>"Today", or the date.</summary>
     public static string Contact(ulong time) => Of(time).Date == DateTime.Today ? "Today" : Shown(Of(time));
@@ -105,6 +120,9 @@ internal sealed class FileRow
     private readonly Progress progress = new();
     private readonly FrameworkElement root;
     private readonly Button? button;
+    /// <summary>A picture that a person sent along. It may be anything, so the owner asks for it first.</summary>
+    private readonly Picture preview = new(160);
+    private Button? showPreview;
     private ShownFile file;
 
     private enum Kind { Plain, Asks, NeedsFolder, Opens, InFolder }
@@ -170,6 +188,14 @@ internal sealed class FileRow
         }
         else
         {
+            if (file.HasPreview)
+            {
+                showPreview = Part.Button("Show preview", () => window.Do(new Act.Preview(file.Id, true)));
+                showPreview.SpokenName = $"Show preview of {file.Name}";
+                preview.Root.SpokenName = "Preview";
+                parts.Children.Add(preview.Root);
+                parts.Children.Add(showPreview);
+            }
             Add("Decline", () => window.Do(new Act.Decline(file.Id)));
             Add("Save", () => window.Do(new Act.Save(file.Id)));
         }
@@ -180,6 +206,11 @@ internal sealed class FileRow
     {
         this.file = file;
         picture.Show(file.Thumbnail, file.IsFolder);
+        if (showPreview is not null)
+        {
+            (preview.Root.IsShown, showPreview.IsShown) = (file.Preview is not null, file.Preview is null);
+            preview.Show(file.Preview, file.IsFolder);
+        }
         name.Show(file.Name);
         status.Style = Part.Style(file.HasFailed || file.NeedsFolder ? "Problem" : "Secondary");
         // A file that was received has no screen of its own, so there's nowhere else for more.

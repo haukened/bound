@@ -201,5 +201,7 @@ internal sealed class ReplaceKeyView : View
         Allow();
     }
 
-    private void Allow() => replace.IsEnabled = !isBusy && words.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length >= 24;
+    private void Allow() => replace.IsEnabled = !isBusy && HasAll(words.Text);
+
+    public static bool HasAll(string words) => words.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length >= 24;
 }
