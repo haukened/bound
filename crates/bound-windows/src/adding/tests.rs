@@ -179,6 +179,29 @@ fn adds_a_device_over_bluetooth_once_it_is_on() {
 }
 
 #[test]
+fn says_that_there_was_no_network() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let pc = Pc::set_up("alone");
+    for reaches in [false, true] {
+        pc.engine.act(Act::AddDevice);
+        pc.digits();
+        let run_out = move |work: &mut Work| {
+            if let Some(visit) = &mut work.adding {
+                visit.has_reached = reaches;
+            }
+            work.adding_ended(PairingEnding::Expired);
+            Ok(())
+        };
+        assert!(pc.engine.events.send(Event::Own(Own::Then(Box::new(run_out)))).is_ok());
+        wait(&[&pc], || matches!(pc.step(), Some(AddingStep::Ended { .. })));
+        let Some(AddingStep::Ended { problem }) = pc.step() else { panic!() };
+        // This computer may have one.
+        let is_alone = !reaches && attached_networks().is_empty();
+        assert_eq!(problem.title, if is_alone { "Not added, no network" } else { "Not added, code expired" });
+    }
+}
+
+#[test]
 fn adds_a_person_over_bluetooth() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (one, two) = (Pc::set_up("her"), Pc::set_up("him"));

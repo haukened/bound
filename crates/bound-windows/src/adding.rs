@@ -54,6 +54,8 @@ pub struct Visit {
     /// How often `Pairing` closed a connection to each.
     closings: BTreeMap<String, u32>,
     is_saving: bool,
+    /// Whether this attempt had a network, or anything connected.
+    has_reached: bool,
 }
 
 struct Connection {
@@ -145,6 +147,7 @@ impl Work {
             trying: BTreeMap::new(),
             closings: BTreeMap::new(),
             is_saving: false,
+            has_reached: false,
         });
         self.choose_entry(Entry::ShowCode);
     }
@@ -212,6 +215,7 @@ impl Work {
         }
         visit.pairing = Some(pairing);
         visit.addresses = attached_networks();
+        visit.has_reached = !visit.addresses.is_empty();
         self.use_bluetooth();
         self.refresh_code();
         Ok(())
@@ -249,6 +253,7 @@ impl Work {
                 Ok(pairing) => {
                     visit.last_typed = Some(pairing.clone());
                     visit.pairing = Some(pairing);
+                    visit.has_reached = !attached_networks().is_empty();
                     work.use_bluetooth();
                     work.connect_to_other();
                 }
@@ -388,6 +393,7 @@ impl Work {
             Link::Bluetooth(stream) => Some(self.net.start_bluetooth(stream)),
         };
         let Some(number) = number else { return };
+        visit.has_reached = true;
         // There's little room on Bluetooth, so nobody may keep it by doing nothing.
         let patience = match (is_bluetooth, name.is_some()) {
             (false, false) => None,
@@ -566,6 +572,10 @@ impl Work {
             PairingEnding::WrongCode => warning("Wrong code", "Check that you're both adding the same thing. Nothing was added."),
             PairingEnding::WrongCodeOthersNear => warning("Wrong code", "Another device nearby answered. Type the code again."),
             PairingEnding::Declined => ended(Problem::new("Not added, declined")),
+            // Over Bluetooth, a PC only finds iPhones and Macs. It can't know what the other device is.
+            PairingEnding::Expired if !visit.has_reached && attached_networks().is_empty() => {
+                ended(Problem::with("Not added, no network", "Connect both devices to the same network, then try again."))
+            }
             PairingEnding::Expired => ended(Problem::new("Not added, code expired")),
             PairingEnding::Unfinished if visit.purpose == Purpose::Person => {
                 ended(Problem::with("Not finished", format!("Add {} again.", visit.name.as_deref().unwrap_or("them"))))

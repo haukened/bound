@@ -217,6 +217,7 @@ Until **Not deleted yet** is settled, nothing is sent or received, and the share
 | Code used by two devices | [Full-screen warning](#code-used-twice) | **Start again** |
 | Wrong code typed | [Full-screen warning](#codes-that-are-wrong-or-used-twice). The next typed code is tried 10 seconds later at the earliest, and until then it says "Connecting" | **Start again** |
 | Code too old | Not added, code expired | **Start again** |
+| The same on a PC that had no network and reached nothing. Over Bluetooth it finds iPhones and Macs, but [no other PC](protocol.md#wi-fi-and-bluetooth) | Not added, no network, then "Connect both devices to the same network, then try again." | **Start again** |
 | Digits typed, others answered, and none gave an answer that could be checked | Not added, another device answered, then "Show a new code, or scan it instead." On a Mac: "Show a new code, or a QR code on this Mac." | **Start again** |
 | Relay can't be reached while adding it | Not added, relay offline | |
 | Relay's code used or too old | Not added, code expired, then "Get a new code from the relay." | |
