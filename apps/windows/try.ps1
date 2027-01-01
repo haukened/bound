@@ -1,6 +1,6 @@
 # Uses the window as a person with a screen reader would: it finds everything by its name. The other device is
 # the engine without a window. Takes pictures on the way.
-param([string]$App, [string]$Engine, [string]$Pictures)
+param([string]$App, [string]$Engine, [string]$Pictures, [switch]$Installed)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @'
@@ -22,6 +22,7 @@ public static class Look {
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr one, IntPtr two);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
     [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
@@ -51,6 +52,12 @@ function Find($parent, $name, $kind, $seconds = 30) {
     }
     if ($window) { Picture 'problem'; Show-All }
     throw "There's no '$name'."
+}
+function Open-Bound {
+    $script:process = Start-Process $App -PassThru
+    $script:window = Find $automation::RootElement 'Bound' 'Window' 60
+    # An installed app may be started by something in between.
+    $script:process = Get-Process -Id $window.Current.ProcessId
 }
 function Press($name) { (Find $window $name 'Button').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 function Fill-In($name, $text) { (Find $window $name 'Edit').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
@@ -92,6 +99,24 @@ function Quit {
     (Find $menu 'Quit' 'MenuItem' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit." }
 }
+# Opens Windows' list of notifications and presses a button there. A build server may not have the list.
+function Press-Notice {
+    foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
+    Start-Sleep 3; Screen '9-notice'
+    $button = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'),
+        [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
+    foreach ($one in $automation::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($one.Current.Name -notmatch 'otification') { continue }
+        $found = $one.FindFirst($scope::Descendants, $button)
+        if (-not $found) { continue }
+        $found.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
+        if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "chosen: first 'Save'") { throw "Bound didn't hear about the notification's button." }
+        Write-Host "Bound heard about the notification's button."
+        return
+    }
+    Write-Host 'There was no notification to press.'
+}
 # Holds the file with the mouse, and lets go of it in the middle of Bound's window.
 function Drop-File($path) {
     $form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
@@ -103,10 +128,10 @@ function Drop-File($path) {
         $script:tick++
         $x = [int]($area.X + $area.Width / 2); $y = [int]($area.Y + $area.Height / 2)
         switch ($script:tick) {
-            2 { $null = [Look]::SetCursorPos(40, 40) }
+            2 { $null = [Look]::SetCursorPos(15, 40); [Look]::mouse_event(1, 1, 0, 0, 0) }
             3 { [Look]::mouse_event(2, 0, 0, 0, 0) }
             { $_ -in 4..9 } { $null = [Look]::SetCursorPos($x, $y - 40 + 4 * $script:tick); [Look]::mouse_event(1, 1, 0, 0, 0) }
-            10 { Screen '5-drag' }
+            10 { Screen '9-drag' }
             11 { [Look]::mouse_event(4, 0, 0, 0, 0) }
             15 { $timer.Stop(); $form.Close() }
         }
@@ -119,9 +144,8 @@ function Run([string[]]$words, $log) {
 
 Get-ChildItem (Split-Path $App) | Where-Object Name -match '^Bound|\.pri$|\.xbf$' | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$process = Start-Process $App -PassThru
 try {
-    $window = Find $automation::RootElement 'Bound' 'Window' 60
+    Open-Bound
     Write-Host "The window was there after $($clock.ElapsedMilliseconds) ms."
     $null = Find $window 'Set up' 'Button'
     Write-Host "It could be used after $($clock.ElapsedMilliseconds) ms."
@@ -158,7 +182,7 @@ try {
     Picture '5-home'; Show-All
     Memory 'after sending'
 
-    # Started again with a file, the Bound that runs gets it. Then one that's dropped.
+    # Started again with a file, the Bound that runs gets it.
     $file = Join-Path $folder 'From Explorer.txt'; Set-Content $file 'Hello from Explorer'
     $again = Start-Process $App -ArgumentList "`"$file`"" -PassThru
     $null = Find $window 'From Explorer.txt'
@@ -167,9 +191,6 @@ try {
     $null = Find $window 'Nearby'; Start-Sleep 1
     Press 'Send'; $receive.WaitForExit()
     if ((Get-Content (Join-Path $other 'Received\From Explorer.txt')) -ne 'Hello from Explorer') { throw 'The file from Explorer changed.' }
-    $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
-    Drop-File $file
-    $null = Find $window 'Dropped.txt'; Picture '5-dropped'
 
     # Closed, it's still there, and gets files. That also works after the PC woke.
     $handle = $window.Current.NativeWindowHandle
@@ -196,8 +217,7 @@ try {
         Write-Host "Light apps: $((Get-ItemProperty $themes).AppsUseLightTheme)"
         $env:BOUND_DARK = $(if ($look -eq 'dark') { '1' } else { $null })
         $clock.Restart()
-        $process = Start-Process $App -PassThru
-        $window = Find $automation::RootElement 'Bound' 'Window' 60
+        Open-Bound
         $null = Find $window 'Second PC'
         Write-Host "Opened again ($look) after $($clock.ElapsedMilliseconds) ms."
         Start-Sleep 2; Memory "opened again, $look"
@@ -210,10 +230,15 @@ try {
     # What the window doesn't use yet.
     Quit
     $env:BOUND_TRY = Join-Path $folder 'parts.log'; $env:BOUND_PICTURE = Join-Path $Pictures '5-home.png'
-    $process = Start-Process $App -PassThru
-    $window = Find $automation::RootElement 'Bound' 'Window' 60
+    Open-Bound
     for ($tries = 0; $tries -lt 100 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'done'; $tries++) { Start-Sleep -Milliseconds 200 }
     Screen '8-parts'
+    $parts = Get-Content $env:BOUND_TRY -Raw
+    if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
+    Press-Notice
+    $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
+    Drop-File $file
+    $null = Find $window 'Dropped.txt'; Picture '9-dropped'
     Quit
 } finally {
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }

@@ -2,11 +2,12 @@
 <Package
     xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
     xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
     xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
     xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-    IgnorableNamespaces="uap desktop desktop2 com rescap">
+    IgnorableNamespaces="uap uap3 desktop desktop2 com rescap">
   <!-- Placeholders. The Store gives Bound its real name, publisher and publisher's name. They're only here.
        It doesn't take a version that starts with 0. The build adds which of Microsoft's packages it needs. -->
   <Identity Name="Placeholder.Bound" Publisher="CN=Placeholder" Version="0.0.0.0" ProcessorArchitecture="x64" />
@@ -30,6 +31,12 @@
         <desktop:Extension Category="windows.startupTask" Executable="Bound.exe" EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="Start" Enabled="false" DisplayName="Bound" />
         </desktop:Extension>
+        <!-- Lets other programs start it as "bound", with files to send. The test does that too. -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="Bound.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="bound.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
         <!-- Starts Bound if it isn't running when one of its notifications is clicked. -->
         <desktop:Extension Category="windows.toastNotificationActivation">
           <desktop:ToastNotificationActivation ToastActivatorCLSID="1F0C7E52-6B0B-4C39-9A52-5D1B6E0B7A11" />

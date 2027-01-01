@@ -126,8 +126,10 @@ fn main() {
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
             wait(&engine, &changes, 30, |shown| shown.to_send.clone());
             engine.act(Act::Send { receiver: device.id, days: 1 });
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
             let size = wait(&engine, &changes, 120, |shown| {
-                shown.home.as_ref()?.files.iter().find(|one| one.is_sending && one.status == "Delivered").map(|one| one.size.clone())
+                let sent = |one: &&ShownFile| one.is_sending && one.name == name && one.status == "Delivered";
+                shown.home.as_ref()?.files.iter().find(sent).map(|one| one.size.clone())
             });
             println!("Encrypted, sent and saved {size} in {:.2} s.", begun.elapsed().as_secs_f64());
         }
