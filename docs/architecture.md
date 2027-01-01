@@ -222,7 +222,7 @@ Both platforms ask the user before local network access. Extensions [share the c
 
 ## Bluetooth permission
 
-Bound uses Bluetooth only while adding a device, and asks the first time. If it's refused, Wi-Fi is used alone. The apps carry the messages with Core Bluetooth. An L2CAP channel gives them a stream of bytes like TCP's, so messages are told apart and limited by the same code in the core. The shared core does the QR, code and channel work, so every platform behaves the same.
+Bound uses Bluetooth only while adding a device, and asks the first time. If it's refused, Wi-Fi is used alone. The apps carry the messages with Core Bluetooth. An L2CAP channel gives them a stream of bytes like TCP's. Windows has no such channels for apps, so with a PC a GATT characteristic carries the same stream in pieces. Either way, messages are told apart and limited by the same code in the core. The shared core does the QR, code and channel work, so every platform behaves the same.
 
 The simulator has no Bluetooth, and a virtual Mac may have none, so there the apps use Wi-Fi alone. It hasn't been tried on real devices yet (P11 in [plan.md](plan.md#m0-prototypes)).
 

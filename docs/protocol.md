@@ -223,18 +223,19 @@ A session is single-use and expires after 5 minutes. Its key and secret are then
 Both carry the same messages, framed as in [LAN](#lan). The connecting device tries both at once and uses the first that works.
 
 - **Wi-Fi:** the showing device listens on TCP, and the other connects to an address in the QR code or finds the session by Bonjour. The service is `_bound-pair._tcp`. Its name is the session ID in hexadecimal for a QR code. For a typed code it is the two public digits, a hyphen and the first 4 bytes of the session ID in hexadecimal. The name only helps to find the device. It proves nothing.
-- **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service and no name, and stops when the session ends. The system's own Bluetooth pairing isn't used.
+- **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service and no name, except that [Windows adds the PC's name](#a-stream-in-pieces), and stops when the session ends. The system's own Bluetooth pairing isn't used.
   - The service's UUID is the session ID. For a typed code it is the first 16 bytes of the SHA-256 of `bound/v2/pairing/bluetooth` followed by the two public digits as ASCII.
-  - The service has one characteristic, which anyone can read: `ABDD3056-28FA-441D-A470-55A75A52553A`, the number (PSM) of an L2CAP channel in two bytes, lowest first. The other device accepts 0x0080 to 0x00FF and opens that channel, without encryption by Bluetooth.
-  - The channel carries the same bytes as a TCP connection, and is closed the same way. It has nothing else of its own.
-  - A showing device holds at most 4 Bluetooth channels, so that strangers leave room for Wi-Fi. It closes one on which nothing arrives for 5 seconds.
+  - On an iPhone or Mac, the service has a characteristic that anyone can read: `ABDD3056-28FA-441D-A470-55A75A52553A`, the number (PSM) of an L2CAP channel in two bytes, lowest first. The other device accepts 0x0080 to 0x00FF and opens that channel, without encryption by Bluetooth.
+  - Every showing device has a second characteristic that carries [a stream in pieces](#a-stream-in-pieces). An iPhone or Mac uses it only if the other device has no channel. Windows gives apps no channels, so a PC always uses it.
+  - Either way, it carries the same bytes as a TCP connection, and nothing else of its own.
+  - A showing device holds at most 4 Bluetooth connections of both kinds together, so that strangers leave room for Wi-Fi. It closes one on which nothing arrives for 5 seconds.
 - If a place accepts the connection but says nothing for 5 seconds, the connecting device goes on to the others and leaves that one alone for 10 seconds.
 - A code without addresses is for Bluetooth alone. That's what a showing device without Wi-Fi shows.
 - Bluetooth is only for adding devices. Files don't travel over it.
 
-**What others nearby see over Bluetooth.** That a device is adding another with Bound now, the session ID or a number that gives away the two public digits, how strong the signal is, and how many bytes go each way. The session's messages are inside the encrypted channel, as on Wi-Fi. Bound sends nothing that outlasts the session. The operating system controls two things that Bound can't: the radio address, which it changes regularly, and its own name for the device, which it may tell any device that connects. What iOS and macOS really give away is checked with P11.
+**What others nearby see over Bluetooth.** That a device is adding another with Bound now, the session ID or a number that gives away the two public digits, how strong the signal is, and how many bytes go each way. Whoever connects also sees whether there's a channel, which tells a PC from an iPhone or Mac. The session's messages are inside the encrypted channel, as on Wi-Fi. Bound sends nothing that outlasts the session. The operating system controls two things that Bound can't: the radio address, which it changes regularly, and its own name for the device, which it may tell any device that connects. What iOS and macOS really give away is checked with P11.
 
-**Bluetooth is unproven.** It's built from Apple's documentation and has never run between real devices. Only the code around the radio is tested. P11 in [plan.md](plan.md#m0-prototypes) stays open until then, and may change this section.
+**Bluetooth is unproven.** It's built from Apple's and Microsoft's documentation and has never run between real devices. Only the code around the radio is tested. P11 in [plan.md](plan.md#m0-prototypes) stays open until then, and may change this section.
 
 | Type | Message | From | Body |
 |---|---|---|---|
@@ -249,6 +250,29 @@ Both carry the same messages, framed as in [LAN](#lan). The connecting device tr
 - Until a connection has proved that it saw the code, a body is at most 4 KiB. A showing device holds at most 8 connections.
 - A connection that sends anything unexpected is closed. The session goes on.
 - `pairing_over` isn't encrypted, so it's treated like a connection that won't come back, and is accepted only on the connection in use.
+
+#### A stream in pieces
+
+The characteristic is `2409E85A-084D-4815-9A70-6DD181391724`. It can be written with a response, and it indicates. It can't be read, and needs no pairing or encryption by Bluetooth. What the connecting device says is written. What the showing device says is indicated, to that one device only.
+
+Each value is one piece: a byte for its kind, a byte with the stream's number, then the bytes that it carries.
+
+| Kind | From | Meaning | Bytes |
+|---|---|---|---|
+| 0 | Connecting | The stream begins | None |
+| 1 | Either | The next bytes | At least 1 |
+| 2 | Either | The sender closes the stream | None |
+
+- **Beginning.** The connecting device first subscribes to indications, then begins a stream with a number that it didn't use for the one before. The first number is random. Subscribing alone begins nothing. An indication can arrive before the answer to the first write.
+- **Ending.** A stream ends with a piece of kind 2, or when the other device unsubscribes, disconnects or begins another. Whoever gets a piece of kind 2 sends nothing more on that stream. Bluetooth itself may stay connected, and a new stream can begin on it.
+- **Keeping devices apart.** The system says which device wrote something. Each has at most one stream, and its number only keeps late pieces of the stream before out of the new one. So two devices can use the same number. The connecting device ignores pieces with another number.
+- **Length.** A value is at most 512 bytes, and short enough for one Bluetooth packet: 3 bytes less than the MTU that the two systems agreed on, so a piece carries 5 less. With the smallest MTU that's 18 bytes. The length can change between two pieces.
+- **Flow control.** The connecting device writes the next piece once the last was answered. An indication has to be confirmed before the next goes out. So nothing is lost if one side is slow, and the showing device answers a write only when it has room for the next.
+- **What's refused.** The showing device answers anything else with the error "request not supported" (0x06). That's any piece with another stream's number, a stream that there's no room for, and anything from a device that hasn't subscribed. A value with an offset, such as the parts of a long or prepared write, or one that isn't a piece also ends the sender's stream. It never answers with an error about encryption or authorization, because a system could then offer its own pairing.
+- Pieces aren't protected. Somebody who changes, drops or repeats one only breaks the connection, as on Wi-Fi.
+- This is slower than a channel, since every piece waits for an answer.
+
+**Windows says more.** According to Microsoft's documentation, it advertises the PC's name together with the service, and gives apps no way to leave it out. So while a PC shows a code, others nearby can learn its name. A PC that connects to another device advertises nothing.
 
 ## Adding a person
 
