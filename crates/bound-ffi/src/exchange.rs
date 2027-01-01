@@ -207,21 +207,21 @@ impl Exchange {
                 self.offered.remove(&id);
                 steps.extend(session.taken(id).into_iter().filter_map(plain));
             } else if let Some(known) = self.known(Direction::Sending, id, other)?.filter(|known| known.state == TransferState::Waiting) {
-                steps.extend(self.give(session, &known, first, other));
+                steps.extend(self.give(session, &known, first, other)?);
             }
         }
         Ok(steps)
     }
 
     /// Starts sending a file that the other device accepted, unless another one has it.
-    fn give(&mut self, session: &mut Session, known: &Transfer, first: u64, other: DeviceId) -> Vec<NearbyStep> {
+    fn give(&mut self, session: &mut Session, known: &Transfer, first: u64, other: DeviceId) -> Result<Vec<NearbyStep>, BoundError> {
         let id = known.id;
-        if known.other.has_several() && !self.transfers.given().give(id, other, self.number, Instant::now()) {
+        if known.other.has_several() && !self.transfers.give(id, other, self.number)? {
             self.offered.remove(&id);
-            return session.taken(id).into_iter().filter_map(plain).collect();
+            return Ok(session.taken(id).into_iter().filter_map(plain).collect());
         }
         self.sending = Some(Outgoing { id, size: known.size, next: first });
-        vec![NearbyStep::Started { transfer: id.0.into() }, NearbyStep::SendMore]
+        Ok(vec![NearbyStep::Started { transfer: id.0.into() }, NearbyStep::SendMore])
     }
 
     /// Says and asks for whatever is new since last time.
@@ -337,7 +337,7 @@ impl Exchange {
                     let ask = |friend: &Friend| NearbyStep::AskTheirRelay { person: friend.id.0.into() };
                     return Ok(vec![self.friend.as_ref().map_or(NearbyStep::AskOwnRelay, ask)]);
                 }
-                Ok(self.give(session, &known, first, other))
+                self.give(session, &known, first, other)
             }
             Step::Settled(all) if self.friend.is_none() => {
                 let has_changed = self.transfers.hear_settled(self.number, self.me, &all)?;

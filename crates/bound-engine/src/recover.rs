@@ -40,7 +40,7 @@ fn find(recovery: &Recovery, web: &Web, cancel: &Cancel) -> Result<Arc<FoundIden
 impl Work {
     /// Finds the owner's identity at their relay. A typo is found before the relay hears anything.
     pub fn find_devices(&mut self, words: &str, address: &str) {
-        if self.stage != Stage::New || self.recovering.is_busy() {
+        if self.stage != Stage::New || self.recovering.is_busy() || !self.can_confirm() {
             return;
         }
         self.stop_recovering();

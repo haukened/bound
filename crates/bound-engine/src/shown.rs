@@ -96,6 +96,9 @@ pub struct AsksOwner {
     pub number: u32,
     /// What it's for, to go after "Confirm to".
     pub what: String,
+    /// Whether their yes has to open their key. If not, nothing is signed, and it's enough that the system says that
+    /// they're there.
+    pub opens_key: bool,
 }
 
 /// What the system said about the owner.
@@ -124,6 +127,8 @@ pub struct Home {
     pub is_in_conflict: bool,
     /// Where this device's keys are.
     pub key_place: String,
+    /// Why the owner can't confirm any change on this phone, and the way on. Nothing if they can, and on a PC.
+    pub cannot_confirm: Option<CannotConfirm>,
     /// This one first.
     pub devices: Vec<ShownDevice>,
     /// Newest first.
@@ -138,6 +143,39 @@ pub struct Home {
     /// The owner's relay, if there's one. Otherwise there's "Add a relay", and `recovery_key_saved` says whether
     /// that's possible yet.
     pub relay: Option<ShownRelay>,
+}
+
+/// A phone that the owner can't confirm changes on.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CannotConfirm {
+    /// What's wrong.
+    pub title: String,
+    /// Why, or what comes of it.
+    pub detail: String,
+    /// What to do about it, if the title doesn't say so.
+    pub way_on: Option<String>,
+    /// The only button, if there's one.
+    pub button: Option<ShownButton>,
+}
+
+/// A button, and what it does.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ShownButton {
+    /// What's on it.
+    pub label: String,
+    /// What to ask the owner first, if there's anything. Only a yes leads to `act`.
+    pub asks: Option<Question>,
+    /// What to ask for.
+    pub act: Act,
+}
+
+/// What the owner has to say yes to before something happens.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Question {
+    /// The question.
+    pub title: String,
+    /// What they have to know for that.
+    pub text: String,
 }
 
 /// The files in the icon's menu.
@@ -204,6 +242,14 @@ pub struct AddingRelay {
 /// How far adding a relay is.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum AddingRelayStep {
+    /// The camera looks for the code from the relay: `Act::TakeScanned`. `Act::TypeRelayCode` is for pasting it instead.
+    /// Only on a phone.
+    Scanning,
+    /// What was scanned can't be used. `Act::AnswerRelay` with no starts again.
+    Wrong {
+        /// Why.
+        title: String,
+    },
     /// The owner pastes the code from the relay: `Act::TakeRelayCode`.
     Code {
         /// What's wrong with the last one. Hide it once the owner changes the text.
@@ -377,6 +423,9 @@ pub struct ShownDevice {
     pub in_hardware: bool,
     /// Whether it may not know yet that another was removed.
     pub is_outdated: bool,
+    /// Whether the owner can send files to it now. If not, there's no "Send". It can still turn out that the two have to be
+    /// near each other first.
+    pub can_send: bool,
     /// What it may do.
     pub sends: bool,
     /// What it may do.
@@ -412,6 +461,8 @@ pub struct ShownFile {
     pub thumbnail: Option<String>,
     /// Where it is on this device, once it was saved.
     pub place: Option<String>,
+    /// Whether that's in the phone's photo library. `place` is the library's name for it then.
+    pub is_in_photos: bool,
     /// Whether it's a folder.
     pub is_folder: bool,
     /// Whether it failed.
@@ -422,6 +473,8 @@ pub struct ShownFile {
     pub can_cancel: bool,
     /// Whether `Act::Retry` can send it again.
     pub can_retry: bool,
+    /// Whether it waits for Wi-Fi, and `Act::GoNow` sends or gets it all the same: "Send now" or "Receive now".
+    pub can_go_now: bool,
     /// Who can get it again once it was picked again, if this one is of no use any more.
     pub send_again_to: Option<Vec<u8>>,
     /// Whether it waits for another folder to be chosen: `Act::UseFolder`.
@@ -550,6 +603,8 @@ pub enum AddingStep {
     },
     /// The owner types the digits that the other device shows: `Act::TypeDigits`.
     Typing,
+    /// The camera looks for the code that the other device shows: `Act::TakeScanned`. Only on a phone.
+    Scanning,
     /// The other device isn't found yet.
     Connecting,
     /// Is this the right one? `Act::Answer`.
@@ -600,6 +655,8 @@ pub enum Entry {
     ShowDigits,
     /// The owner types the digits that the other device shows.
     Type,
+    /// The camera looks for the QR code that the other device shows. Only on a phone.
+    Scan,
 }
 
 /// What the owner chose on this device.
@@ -609,7 +666,8 @@ pub struct Choices {
     pub folder: String,
     /// Whether that folder is there.
     pub has_folder: bool,
-    /// Whether the owner has seen it, and kept or changed it. Setup ends with that.
+    /// Whether the owner has seen it, and kept or changed it. Setup ends with that. Always on a phone, where there's
+    /// nothing to choose.
     pub has_chosen_folder: bool,
     /// Whether files from the owner's devices are saved without asking.
     pub saves_automatically: bool,
@@ -623,6 +681,24 @@ pub struct Choices {
     pub is_logging: bool,
     /// That log's file, if there's one. It has no names, files or addresses.
     pub log: Option<String>,
+    /// How large files may be that go through a relay over a cellular network. Nothing on a PC, which has no such
+    /// choice.
+    pub cellular: Option<Cellular>,
+}
+
+/// How large a file may be to go to or come from a relay over a cellular network without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Cellular {
+    /// Every file waits for Wi-Fi.
+    Off,
+    /// Larger ones wait.
+    UpTo50MB,
+    /// The same. This is what it is until the owner chooses.
+    UpTo200MB,
+    /// The same.
+    UpTo1GB,
+    /// None waits.
+    AnySize,
 }
 
 /// Something that the system tells the owner while they don't look at Bound.
@@ -668,7 +744,7 @@ pub enum Sight {
 }
 
 /// What the owner wants.
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Act {
     /// Start an identity with this device as its first.
     SetUp {
@@ -716,6 +792,12 @@ pub enum Act {
     TypeDigits {
         /// What was typed.
         digits: String,
+    },
+    /// What a QR code says that the camera saw, for a device, a person or a relay. Codes that aren't Bound's change
+    /// nothing, so scanning just goes on.
+    TakeScanned {
+        /// All of it.
+        text: String,
     },
     /// Whether the other device is the right one.
     Answer {
@@ -780,7 +862,7 @@ pub enum Act {
     /// Take files that are over off Home.
     Clear,
 
-    /// Save files in this folder.
+    /// Save files in this folder. Not on a phone.
     UseFolder {
         /// Where it is.
         folder: String,
@@ -796,6 +878,22 @@ pub enum Act {
         hours: u32,
     },
 
+    /// How large files may be that go over a cellular network.
+    UseCellular {
+        /// The largest.
+        most: Cellular,
+    },
+    /// Send or get a file now that waits for Wi-Fi.
+    GoNow {
+        /// Which.
+        file: Vec<u8>,
+    },
+    /// The device went to a cellular network, or left it.
+    Metered {
+        /// Whether it's on one.
+        on: bool,
+    },
+
     /// Have the system tell the owner about files, or not.
     Notify {
         /// Yes or no.
@@ -808,7 +906,8 @@ pub enum Act {
     },
     /// Turn the log off. It's still there to be shared.
     StopLog,
-    /// The owner sees more or less of the window now.
+    /// The owner sees more or less of the window now. On a phone, `Closed` also ends adding a device or a person, so
+    /// don't say that while a screen of the system is in front that Bound opened itself.
     See {
         /// How much.
         sight: Sight,
@@ -821,9 +920,11 @@ pub enum Act {
         /// What was pasted.
         text: String,
     },
+    /// Paste the code from the relay instead of scanning it.
+    TypeRelayCode,
     /// Whether to use the relay that the code is from.
     AnswerRelay {
-        /// Yes or no. After no, another code can be pasted.
+        /// Yes or no. After no, another code can be pasted or scanned.
         yes: bool,
     },
     /// Leave adding a relay.

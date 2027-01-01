@@ -15,7 +15,10 @@ use bound_client::{
 use bound_domain::{DeviceId, DeviceName, DropId, EntryHash, Number, PrekeyId, Problem, SealingKey, TransferId, TransferState};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 
-pub use files::{FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file};
+pub use files::{
+    FileError, PartialFile, copy_file, find_placed, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk,
+    seal_file,
+};
 pub use folders::{CannotPack, FoundFolder, SavedAs, leave_private, seal_folder, settle_private, unpack_folder};
 
 /// Tells Bound's files from other SQLite files: "Bnd2". Those from before v0.5 have another number.

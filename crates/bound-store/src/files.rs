@@ -301,6 +301,47 @@ fn move_over(file: &Path, place: &Path) -> io::Result<()> {
     }
 }
 
+/// Copies a finished file to another disk, under a name that nobody has or sees there. [`place_file`] then moves the
+/// copy to where it belongs in one step. If this fails, nothing is left of the copy.
+pub fn copy_file(file: &Path, copy: &Path) -> Result<(), FileError> {
+    let mut from = File::open(file)?;
+    let mut to = OpenOptions::new().write(true).create_new(true).open(copy)?;
+    // Some disks only say now that they're full.
+    let copied = io::copy(&mut from, &mut to).and_then(|_| to.sync_all());
+    drop(to);
+    Ok(copied.inspect_err(|_| {
+        let _ = fs::remove_file(copy);
+    })?)
+}
+
+/// Finds a file that [`place_file`] moved to this folder, by what's in it.
+pub fn find_placed(file: &Path, folder: &Path, name: &str) -> Option<PathBuf> {
+    for number in 1..10_000 {
+        let place = folder.join(numbered_file_name(name, number));
+        match fs::symlink_metadata(&place) {
+            Ok(about) if about.is_file() && is_same(file, &place).unwrap_or(false) => return Some(place),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn is_same(one: &Path, other: &Path) -> io::Result<bool> {
+    let (mut one, mut other) = (File::open(one)?, File::open(other)?);
+    if one.metadata()?.len() != other.metadata()?.len() {
+        return Ok(false);
+    }
+    loop {
+        let (mut piece, mut same) = (Vec::new(), Vec::new());
+        Read::by_ref(&mut one).take(CHUNK_BYTES).read_to_end(&mut piece)?;
+        Read::by_ref(&mut other).take(CHUNK_BYTES).read_to_end(&mut same)?;
+        if piece != same || piece.is_empty() {
+            return Ok(piece == same);
+        }
+    }
+}
+
 /// Moves a finished file into a folder, under this name, or a numbered one if
 /// it's taken. Never replaces a file. Returns where it is.
 pub fn place_file(file: &Path, folder: &Path, name: &str) -> Result<PathBuf, FileError> {

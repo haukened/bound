@@ -425,7 +425,8 @@ final class OtherDevice {
     }
 
     func stop() {
-        nearby?.stop()
+        // Something that's still being loaded would start it again.
+        goAway()
         leaveRelays()
         clock?.cancel()
         link?.stop()

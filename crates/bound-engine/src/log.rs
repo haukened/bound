@@ -18,6 +18,7 @@ use sha2::Sha256;
 
 use crate::{
     failure::{Done, Failure},
+    platform::OwnersKeyState,
     vault::{hex, now, unhex},
 };
 
@@ -42,10 +43,12 @@ pub enum Detail<'a> {
 
 /// One of a fixed set of cases, without any text from elsewhere.
 pub trait State: Debug {}
+impl State for OwnersKeyState {}
 impl State for RelayProblem {}
 impl State for RelayRefusal {}
 impl State for TransferStatus {}
 impl State for PairingEnding {}
+impl State for CodeError {}
 impl State for NotDeleted {}
 
 /// Writes to the same log as its clones.

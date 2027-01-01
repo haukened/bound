@@ -56,7 +56,8 @@ impl Work {
                         Ok(left) => work.deletion = Some(Deletion::Stopped { left }),
                         Err(error) => {
                             work.deletion = Some(Deletion::Stopped { left: vec![] });
-                            if !matches!(error, Failure::NotConfirmed) {
+                            work.look_at_owners_key();
+                            if work.can_confirm() && !matches!(error, Failure::NotConfirmed) {
                                 work.fail("Not deleted", &error);
                             }
                         }
@@ -68,10 +69,10 @@ impl Work {
         });
     }
 
-    /// Doesn't wait for relays that can't be asked.
+    /// Doesn't wait for relays that can't be asked. This signs nothing.
     pub fn delete_only_here(&mut self) {
         if matches!(self.deletion, Some(Deletion::Stopped { .. })) {
-            self.confirm("delete your identity", "Not deleted", |work, _| work.erase());
+            self.confirm_presence("delete your identity", "Not deleted", |work, _| work.erase());
         }
     }
 
@@ -163,7 +164,7 @@ mod tests {
     fn asks_each_relay_until_nothing_is_left() {
         let folder = std::env::temp_dir().join(format!("bound-deletion-{}", random_name().expect("a name")));
         let mut vault = Vault::new(&folder, &crate::tests::platform()).expect("a folder");
-        let asking = vault.asking();
+        let asking = vault.asking(1);
         vault.create(&asking, "Test PC").expect("an identity");
         let relays = |vault: &Vault| vault.identity().expect("an identity").deletions(vault.signer().expect("a key"));
         assert!(relays(&vault).is_empty());

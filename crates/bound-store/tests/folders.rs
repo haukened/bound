@@ -356,6 +356,22 @@ fn stopped_anywhere_there_is_one_whole_folder_afterwards() {
     disk.unpack().unwrap();
     fs::write(disk.private().join("folder.name"), "Holiday").unwrap();
     one(&disk);
+    // While an empty folder held its place. What somebody put in there meanwhile stays.
+    if cfg!(unix) {
+        for has_more in [false, true] {
+            disk.unpack().unwrap();
+            fs::write(disk.private().join("folder.name"), "Holiday").unwrap();
+            fs::create_dir(disk.at("inbox/Holiday")).unwrap();
+            if has_more {
+                fs::write(disk.at("inbox/Holiday/theirs"), "").unwrap();
+                assert_eq!(disk.save(), Ok(("Holiday (2)".into(), SavedAs::Folder)));
+                assert!(disk.at("inbox/Holiday/theirs").exists());
+                disk.names().iter().for_each(|name| fs::remove_dir_all(disk.at("inbox").join(name)).unwrap());
+            } else {
+                one(&disk);
+            }
+        }
+    }
     // After it left. If it's deleted or renamed meanwhile, it still doesn't come again.
     disk.unpack().unwrap();
     disk.leave().unwrap();

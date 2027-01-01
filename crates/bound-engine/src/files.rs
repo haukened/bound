@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -11,17 +12,18 @@ use std::{
 use bound_ffi::*;
 
 use crate::{
-    failure::Done,
+    failure::{Done, Failure},
     log::Detail,
     near::OtherSide,
     net::has_network,
     people::{other_side, why_paused},
-    platform::System,
+    photos::{Arrived, is_photo},
+    platform::{Platform, System},
     relay::{Relay, too_large},
     settings::Settings,
     shown::*,
     their_relays::TheirRelays,
-    vault::{hex, now, text, unhex},
+    vault::{hex, now, random_name, text, unhex},
     work::{Work, receivers, shown_name},
 };
 
@@ -30,11 +32,16 @@ pub const HOURS: &str = "hours";
 const FOLDER: &str = "folder";
 /// Where each file was saved, by its transfer.
 const SAVED: &str = "saved-";
-const MOST_SAVED: usize = 500;
+pub const MOST_SAVED: usize = 500;
 /// The files that "Clear" took off Home.
 const CLEARED: &str = "cleared";
 /// Where a folder is unpacked, by its transfer.
 const UNPACKING: &str = ".bound-folder-";
+/// Which folder that's in, for as long as it's there.
+const UNPACKS: &str = "unpacks-";
+/// Where a file is copied to on a phone before it gets its name, by its transfer.
+const COPIES: &str = "copies-";
+const COPY: &str = ".bound-";
 /// What the core keeps in there.
 const UNPACKED: &str = "unpacked";
 /// Names whichever of the owner's devices takes a file. No device has this ID.
@@ -60,7 +67,7 @@ pub struct Files {
     usual: PathBuf,
     has_folder: bool,
     /// Whether any device can be near, and when that's looked at again.
-    has_network: bool,
+    pub has_network: bool,
     next_look: Option<Instant>,
 }
 
@@ -113,6 +120,8 @@ enum Reach {
     Unknown,
     /// The clocks of this device and the person's relay differ.
     WrongTime,
+    /// It's too large for a network that costs something.
+    NeedsWifi,
 }
 
 impl Files {
@@ -224,6 +233,15 @@ fn key(file: &TransferInfo) -> String {
     format!("{}{}", hex(&file.id), if file.is_sending { "s" } else { "r" })
 }
 
+/// What to tell the core about a file that couldn't be saved.
+pub fn place_result(error: &Failure) -> PlaceResult {
+    match error {
+        Failure::Bound(BoundError::DiskFull) => PlaceResult::DiskFull,
+        Failure::Bound(BoundError::Damaged) => PlaceResult::Damaged,
+        _ => PlaceResult::Unavailable,
+    }
+}
+
 struct Silent;
 impl SealingProgress for Silent {
     fn sealed(&self, _: u64) -> bool {
@@ -240,13 +258,14 @@ impl Work {
         Choices {
             folder: text(&self.folder()),
             has_folder: self.files.has_folder,
-            has_chosen_folder: self.vault.settings.get(FOLDER).is_some(),
+            has_chosen_folder: self.platform.phone.is_some() || self.vault.settings.get(FOLDER).is_some(),
             saves_automatically: self.saves_automatically(),
             hours: self.vault.settings.get(HOURS).and_then(|hours| hours.parse().ok()).unwrap_or(7 * 24),
             shown_to_people: self.is_shown_to_people(),
             notifies: self.notifies(),
             is_logging: self.log.is_on(),
             log: self.log.file().map(|file| text(&file)),
+            cellular: self.cellular(),
         }
     }
 
@@ -255,6 +274,9 @@ impl Work {
     }
 
     pub fn use_folder(&mut self, folder: &str) -> Done {
+        if self.platform.phone.is_some() {
+            return Ok(());
+        }
         self.vault.settings.set(FOLDER, Some(folder))?;
         self.files.has_folder = self.files.is_there(Path::new(folder));
         // Files that couldn't be saved can now.
@@ -294,7 +316,7 @@ impl Work {
     pub fn tick_files(&mut self) {
         // It only matters for files that are on their way.
         if self.files.next_look.is_none_or(|time| time <= Instant::now()) && self.files.all.iter().any(|file| !is_over(file)) {
-            self.files.has_network = has_network();
+            self.files.has_network = has_network(&self.platform);
             self.files.next_look = Some(Instant::now() + Duration::from_secs(5));
         }
         // The core allows for clocks that differ by 5 minutes. A file that arrives just then goes on, so it isn't
@@ -311,7 +333,7 @@ impl Work {
         if files.is_empty() {
             return;
         }
-        if let Some(problem) = self.why_not() {
+        if let Some(problem) = self.why_not_sent() {
             self.problem = Some(problem);
             return;
         }
@@ -332,7 +354,7 @@ impl Work {
     }
 
     /// Why nothing can be sent now.
-    fn why_not(&self) -> Option<Problem> {
+    pub fn why_not_sent(&self) -> Option<Problem> {
         if self.stage == Stage::Failed {
             return Some(Problem::with("Bound can't open its data", self.platform.wording.restart()));
         }
@@ -575,14 +597,66 @@ impl Work {
 
     /// Puts a file that arrived where the owner keeps them. That can take a while, so `then` hears about it.
     pub fn place(&mut self, transfer: Vec<u8>, path: String, name: String, then: impl FnOnce(&mut Work, PlaceResult) -> Done + Send + 'static) {
-        let saved = self.vault.settings.get(&format!("{SAVED}{}", hex(&transfer))).map(PathBuf::from);
-        // Bound may have stopped after saving it, but before the core knew.
-        let is_saved = saved.is_some_and(|saved| saved.exists());
         let known = self.vault.transfers().and_then(|transfers| Ok(transfers.received(transfer.clone())?));
+        self.place_known(known, Arrived { transfer, path, name }, then);
+    }
+
+    pub fn place_known(
+        &mut self,
+        known: Done<Option<TransferInfo>>,
+        file: Arrived,
+        then: impl FnOnce(&mut Work, PlaceResult) -> Done + Send + 'static,
+    ) {
+        // Bound may have stopped after saving it, but before the core knew.
+        if self.photo(&file.transfer).is_some() {
+            return self.job(|| (), |work, ()| then(work, PlaceResult::Done));
+        }
+        let photos = self.platform.phone.as_ref().map(|phone| phone.photos.clone());
+        match (photos, &known) {
+            (Some(photos), Ok(Some(photo))) if is_photo(photo) && !self.is_in_folder(&file.transfer) => {
+                let media_type = photo.media_type.clone();
+                self.save_in_photos(photos, file, media_type, |work, file, result| match result {
+                    Some(result) => then(work, result),
+                    None => {
+                        work.place_in_folder(known, file, then);
+                        Ok(())
+                    }
+                });
+            }
+            _ => self.place_in_folder(known, file, then),
+        }
+    }
+
+    fn is_in_folder(&self, transfer: &[u8]) -> bool {
+        self.vault.settings.get(&format!("{SAVED}{}", hex(transfer))).is_some_and(|saved| Path::new(saved).exists())
+    }
+
+    fn place_in_folder(
+        &mut self,
+        known: Done<Option<TransferInfo>>,
+        file: Arrived,
+        then: impl FnOnce(&mut Work, PlaceResult) -> Done + Send + 'static,
+    ) {
+        let Arrived { transfer, path, name } = file;
+        // As above.
+        let is_saved = self.is_in_folder(&transfer);
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
-        let (id, system) = (transfer.clone(), self.platform.system.clone());
+        let is_folder = matches!(&known, Ok(Some(file)) if file.is_folder);
+        // What's unfinished there is noted first.
+        let is_copied = !is_folder && self.platform.phone.is_some();
+        let note = format!("{}{}", if is_folder { UNPACKS } else { COPIES }, hex(&transfer));
+        let before = self.vault.settings.get(&note).filter(|_| is_copied).map(PathBuf::from);
+        let copy = if is_copied { random_name().map(|name| Some(folder.join(format!("{COPY}{name}")))) } else { Ok(None) };
+        let noted = copy.and_then(|copy| {
+            if let Some(place) = copy.as_ref().or(is_folder.then_some(&folder)).filter(|_| !is_saved) {
+                self.vault.settings.set(&note, Some(&text(place)))?;
+            }
+            Ok(copy)
+        });
+        let (id, place, system) = (transfer.clone(), folder.clone(), self.platform.system.clone());
         let save = move || {
+            let copy = noted?;
             if is_saved {
                 return Ok(None);
             }
@@ -591,29 +665,34 @@ impl Work {
             }
             match known?.filter(|file| file.is_folder) {
                 Some(file) => save_folder(&system, &id, &path, &file.name, &folder).map(Some),
-                None => save_file(&*system, &path, &name, &folder).map(Some),
+                None => match copy {
+                    Some(copy) => save_copy(&*system, &path, before.as_deref(), &copy, &name, &folder).map(Some),
+                    None => save_file(&*system, &path, &name, &folder).map(Some),
+                },
             }
         };
         self.job(save, move |work, saved| {
             let result = match saved {
-                Ok(place) => {
+                Ok(saved) => {
                     // Nothing about the owner's files may come back once their identity was deleted.
-                    if let Some(place) = place.filter(|_| work.vault.identity().is_ok()) {
-                        work.remember(&transfer, &place)?;
+                    if let Some(saved) = saved.filter(|_| work.vault.identity().is_ok()) {
+                        work.remember(&transfer, &saved)?;
                     }
-                    let _ = fs::remove_dir_all(unpacking_place(&transfer, &work.folder()));
+                    if is_folder {
+                        let _ = fs::remove_dir_all(unpacking_place(&transfer, &place));
+                    }
                     PlaceResult::Done
                 }
                 Err(error) => {
                     work.log.add("storage", "Not saved", &[Detail::Error(&error)]);
-                    match error {
-                        crate::failure::Failure::Bound(BoundError::DiskFull) => PlaceResult::DiskFull,
-                        crate::failure::Failure::Bound(BoundError::Damaged) => PlaceResult::Damaged,
-                        _ => PlaceResult::Unavailable,
-                    }
+                    place_result(&error)
                 }
             };
-            work.files.has_folder = result != PlaceResult::Unavailable || work.files.is_there(&work.folder());
+            if is_folder || is_copied {
+                work.vault.settings.set(&note, None)?;
+            }
+            // Even the usual one can be missing, such as on a disk that isn't there, and then it can't be made.
+            work.files.has_folder = result != PlaceResult::Unavailable || work.folder().is_dir();
             then(work, result)
         });
     }
@@ -632,20 +711,40 @@ impl Work {
     }
 
     pub fn forget_saved_places(&mut self) -> Done {
+        self.forget_photos()?;
+        self.forget_copies(|_, _| true);
         let all: Vec<_> = self.vault.settings.all(SAVED).map(|(name, _)| format!("{SAVED}{name}")).collect();
         all.iter().map(String::as_str).chain([CLEARED]).try_for_each(|name| self.vault.settings.set(name, None))
     }
 
-    /// Cleans up after a Bound that was stopped while it unpacked a folder.
+    /// Cleans up after a Bound that was stopped while it unpacked a folder. It only looks where it noted that it did,
+    /// as other programs use the owner's folder too.
     pub fn settle_leftovers(&mut self) {
-        let folder = self.folder();
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(transfer) = name.strip_prefix(UNPACKING).and_then(unhex) else { continue };
-            if let Some(saved) = settle_private(&text(&entry.path().join(UNPACKED)), &text(&folder)) {
+        let all: Vec<_> = self.vault.settings.all(UNPACKS).map(|(name, folder)| (name.to_owned(), PathBuf::from(folder))).collect();
+        for (name, folder) in all {
+            let Some(transfer) = unhex(&name) else { continue };
+            let hidden = unpacking_place(&transfer, &folder);
+            if let Some(saved) = settle_private(&text(&hidden.join(UNPACKED)), &text(&folder)) {
                 self.note(|work| work.remember(&transfer, &unpacked(&*work.platform.system, saved, &folder)));
             }
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = fs::remove_dir_all(hidden);
+            self.note(|work| work.vault.settings.set(&format!("{UNPACKS}{name}"), None));
+        }
+    }
+
+    /// Cleans up after files that were being copied when Bound was stopped, and that don't come any more. It only tries
+    /// once.
+    pub fn settle_copies(&mut self) {
+        self.forget_copies(|work, id| !work.is_awaited(id));
+    }
+
+    fn forget_copies(&mut self, which: impl Fn(&mut Self, &str) -> bool) {
+        let all: Vec<_> = self.vault.settings.all(COPIES).map(|(id, copy)| (id.to_owned(), copy.to_owned())).collect();
+        for (id, copy) in all {
+            if which(self, &id) {
+                let _ = fs::remove_file(copy);
+                self.note(|work| work.vault.settings.set(&format!("{COPIES}{id}"), None));
+            }
         }
     }
 
@@ -654,7 +753,7 @@ impl Work {
     pub fn shown_files(&self, identity: &Identity) -> Vec<ShownFile> {
         let (near, devices) = (self.near.devices(), identity.devices());
         let cleared: BTreeSet<_> = self.vault.settings.get(CLEARED).unwrap_or_default().split(' ').collect();
-        let (near_people, rules) = (self.near.people(), self.own_rules());
+        let (near_people, rules, limit) = (self.near.people(), self.own_rules(), self.relay_limit());
         let show = |file: &TransferInfo| {
             let person = file.person.as_ref().map(|id| (self.people.find(id), near_people.contains(id)));
             let reach = match &person {
@@ -665,6 +764,8 @@ impl Work {
                 None => reach(file, &devices, &near, &self.relay),
             };
             let reach = if reach == Reach::Away && !self.files.has_network { Reach::NoNetwork } else { reach };
+            let is_held = reach == Reach::Relay && limit.as_ref().is_some_and(|limit| limit.holds(&file.id, file.size));
+            let reach = if is_held { Reach::NeedsWifi } else { reach };
             let elsewhere = file.elsewhere.as_ref().map(|elsewhere| name_of(identity, &elsewhere.device));
             let other = self.other_name(file, identity);
             let moved = self
@@ -677,7 +778,7 @@ impl Work {
                 detail: match person {
                     _ if self.is_zip(file) => Some(format!("This {} can't hold some of its names or links.", self.platform.wording.device)),
                     Some((known, _)) if file.status == TransferStatus::Waiting => self.advice_for_person(file, known, reach),
-                    _ => advice(self.platform.wording.device, file, &other, elsewhere.as_deref(), reach),
+                    _ => advice(&self.platform, file, &other, elsewhere.as_deref(), reach),
                 },
                 has_preview: has_preview(file),
                 preview: file.preview.clone().filter(|_| has_preview(file) && self.files.previews.contains(&file.id)),
@@ -688,6 +789,7 @@ impl Work {
                     text: format!("{} of {}", shown_size(*moved), shown_size(file.size)),
                 }),
                 place: self.place_of(file).map(Into::into),
+                is_in_photos: self.place_of(file).is_some() && self.photo(&file.id).is_some(),
                 size: shown_size(file.size),
                 has_failed: matches!(file.status, TransferStatus::Failed { .. } | TransferStatus::Expired)
                     || file.is_sending && file.status == TransferStatus::Declined,
@@ -696,6 +798,7 @@ impl Work {
                 can_cancel: file.is_sending && file.status == TransferStatus::Waiting,
                 can_retry: file.is_sending && file.status == (TransferStatus::Failed { problem: TransferProblem::NoSpace })
                     || waits_for_person(file) && reach == Reach::RelayFull,
+                can_go_now: is_held && self.can_go_now(file),
                 needs_folder: self.needs_folder(file),
                 is_over: is_over(file),
                 is_cleared: cleared.contains(key(file).as_str()),
@@ -736,7 +839,7 @@ impl Work {
     /// Where a file was saved.
     fn place_of(&self, file: &TransferInfo) -> Option<&str> {
         let is_here = !file.is_sending && file.status == TransferStatus::Delivered;
-        self.vault.settings.get(&format!("{SAVED}{}", hex(&file.id))).filter(|_| is_here)
+        self.photo(&file.id).or_else(|| self.vault.settings.get(&format!("{SAVED}{}", hex(&file.id)))).filter(|_| is_here)
     }
 
     /// A folder that couldn't be unpacked here is saved as it came. One may also be called "Old.zip".
@@ -753,12 +856,12 @@ impl Work {
             Reach::Unknown => Some("Open Bound near each other.".into()),
             Reach::WrongTime => Some(self.platform.wording.check_clock()),
             Reach::TooLarge(_) => Some(format!("Send it when {} is nearby.", person.name)),
-            Reach::NoNetwork => Some(join_network(self.platform.wording.device, &person.name)),
+            Reach::NoNetwork => Some(join_network(&self.platform, &person.name)),
             Reach::Away if person.relay.is_none() => Some(self.near_advice(&format!("{} has no relay.", person.name))),
             Reach::Away => Some(self.near_advice("")),
             Reach::TurnedOff => Some("Change it on another of your devices.".into()),
             Reach::Paused => Some(format!("Open {} in People.", person.name)),
-            Reach::Nearby | Reach::Removed | Reach::Relay | Reach::RelayOffline | Reach::RelayFull | Reach::Gone => None,
+            Reach::Nearby | Reach::Removed | Reach::Relay | Reach::RelayOffline | Reach::RelayFull | Reach::Gone | Reach::NeedsWifi => None,
         }
     }
 
@@ -783,9 +886,11 @@ impl Work {
         }
         let is_over_at_relay = !file.is_sending && file.relay_copy == RelayCopy::Over && reach != Reach::Nearby;
         let way = |yes: &str, no: &str| (if file.is_sending { yes } else { no }).to_owned();
+        let off = if self.platform.phone.is_some() { "Wi-Fi off" } else { "no network" };
         match (&file.status, reach) {
             _ if is_sent(file) => "Sent".into(),
             (TransferStatus::Waiting, Reach::Nearby | Reach::Relay) if file.is_sending => "Sending".into(),
+            (TransferStatus::Waiting, Reach::NeedsWifi) if file.is_sending => "Waiting for Wi-Fi".into(),
             (TransferStatus::Waiting, Reach::RelayOffline) if file.is_sending && file.person.is_some() => {
                 format!("Not sent, {name}'s relay is offline")
             }
@@ -803,7 +908,7 @@ impl Work {
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending && file.is_for_any => "Not sent, sending is turned off".into(),
             (TransferStatus::Waiting, Reach::TurnedOff) if file.is_sending => format!("Not sent, turned off for {name}"),
             (TransferStatus::Waiting, Reach::Paused) if file.is_sending => "Not sent, sending paused".into(),
-            (TransferStatus::Waiting, Reach::NoNetwork) if file.is_sending => "Not sent, no network".into(),
+            (TransferStatus::Waiting, Reach::NoNetwork) if file.is_sending => format!("Not sent, {off}"),
             (TransferStatus::Waiting, _) if file.is_sending && file.is_for_any => "Not sent, no device nearby".into(),
             (TransferStatus::Waiting, _) if file.is_sending => format!("Not sent, {name} not nearby"),
             (TransferStatus::Waiting, Reach::Removed) => "No longer available".into(),
@@ -812,7 +917,8 @@ impl Work {
             (TransferStatus::Accepted, Reach::Removed) => "Not received, no longer available".into(),
             (TransferStatus::Accepted, _) if is_over_at_relay => "Not received, no longer available".into(),
             (TransferStatus::Accepted, Reach::Nearby | Reach::Relay) => "Receiving".into(),
-            (TransferStatus::Accepted, Reach::NoNetwork) => "Not received, no network".into(),
+            (TransferStatus::Accepted, Reach::NeedsWifi) => "Waiting for Wi-Fi".into(),
+            (TransferStatus::Accepted, Reach::NoNetwork) => format!("Not received, {off}"),
             (TransferStatus::Accepted, Reach::RelayOffline) => "Not received, relay offline".into(),
             (TransferStatus::Accepted, Reach::TurnedOff) => format!("Not received, turned off for {name}"),
             (TransferStatus::Accepted, Reach::Paused) => "Not received, sending paused".into(),
@@ -829,8 +935,10 @@ impl Work {
             (TransferStatus::Failed { problem: TransferProblem::Damaged }, _) => way("Not delivered, file damaged", "Not received, file damaged"),
             (TransferStatus::Failed { problem: TransferProblem::NoSpace }, _) if file.is_sending => "Not delivered, storage full".into(),
             (TransferStatus::Failed { problem: TransferProblem::NoSpace }, _) => {
-                // While it's put together, one of its parts is there twice. A folder is unpacked besides.
-                let needed = missing(if file.is_folder { file.size * 2 } else { file.size }, 65 << 20, self.vault.free_space());
+                // While it's put together, one of its parts is there twice. A folder is unpacked besides, and
+                // on a phone, every file is copied.
+                let is_twice = file.is_folder || self.platform.phone.is_some();
+                let needed = missing(if is_twice { file.size * 2 } else { file.size }, 65 << 20, self.vault.free_space());
                 needed.map_or_else(|| "Not saved, storage full".into(), |needed| format!("Not saved, {needed} needed"))
             }
         }
@@ -968,22 +1076,23 @@ fn needs_another(file: &TransferInfo) -> bool {
     file.is_sending && matches!(file.status, TransferStatus::Expired | TransferStatus::Failed { problem: Damaged | CannotOpen })
 }
 
-fn join_network(this: &str, name: &str) -> String {
-    format!("Connect this {this} to a network. It will be sent when {name} is nearby.")
+fn join_network(platform: &Platform, name: &str) -> String {
+    let how = if platform.phone.is_some() { "Turn on Wi-Fi".into() } else { format!("Connect this {} to a network", platform.wording.device) };
+    format!("{how}. It will be sent when {name} is nearby.")
 }
 
-/// Only where there's something to do, or more to know. `this` is what the owner calls this device.
-fn advice(this: &str, file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
+/// Only where there's something to do, or more to know.
+fn advice(platform: &Platform, file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
     if !file.is_sending || is_sent(file) {
         return None;
     }
-    let other = if file.is_for_any { "another of your devices" } else { name };
+    let (this, other) = (platform.wording.device, if file.is_for_any { "another of your devices" } else { name });
     match (&file.status, reach) {
         (TransferStatus::Delivered, _) if file.is_for_any => elsewhere.map(|place| format!("Saved on {place}")),
         _ if needs_another(file) => Some(format!("Choose the {} again. Bound didn't keep a copy.", if file.is_folder { "folder" } else { "file" })),
         (TransferStatus::Waiting, Reach::TurnedOff) if file.is_for_any => Some("Change it on another of your devices.".into()),
         (TransferStatus::Waiting, Reach::TurnedOff) => Some(format!("Change it in {name}, under Devices.")),
-        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(this, other)),
+        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(platform, other)),
         (TransferStatus::Waiting, Reach::Away | Reach::RelayTooOld) => Some(format!("Open Bound on {other} near this {this}. It will be sent then.")),
         (TransferStatus::Waiting, Reach::OnlyNearby) => {
             let which = if file.is_for_any { "some" } else { "one" };
@@ -1096,6 +1205,26 @@ fn save_file(system: &dyn System, path: &str, name: &str, folder: &Path) -> Done
     // It's marked first, so that it's never there without. A copy to another disk may lose that.
     system.mark_as_downloaded(Path::new(path))?;
     let place = PathBuf::from(place_file(path, &text(folder), name)?);
+    let _ = system.mark_as_downloaded(&place);
+    Ok(place)
+}
+
+/// The folder is on another disk than Bound's own files, as it always is on a phone. `before` is the copy of a Bound that
+/// was stopped.
+fn save_copy(system: &dyn System, path: &str, before: Option<&Path>, copy: &Path, name: &str, folder: &Path) -> Done<PathBuf> {
+    let path = Path::new(path);
+    if let Some(before) = before {
+        // If it's gone, it may have left. Whether it can be deleted doesn't matter.
+        if fs::remove_file(before).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            && let Some(place) = find_placed(path, folder, name)
+        {
+            return Ok(place);
+        }
+    }
+    if system.free_space(folder).is_some_and(|free| free < fs::metadata(path).map_or(0, |file| file.len())) {
+        return Err(BoundError::DiskFull.into());
+    }
+    let place = place_copy(path, copy, folder, name)?;
     let _ = system.mark_as_downloaded(&place);
     Ok(place)
 }
@@ -1236,18 +1365,22 @@ pub mod tests {
     #[test]
     fn says_why_the_relay_does_not_have_a_file() {
         let (devices, nobody, mut relay) = ([device(1, true), device(2, true)], BTreeSet::new(), relay(RelayState::Online));
+        let platform = crate::tests::platform();
         let mut file = own_file(true, RelayCopy::Nothing);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::Full);
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::RelayFull);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::TooLarge);
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::TooLarge(None));
-        assert_eq!(advice("PC", &file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
-        assert_eq!(advice("PC", &file, "My Mac", None, Reach::RelayOffline), None);
-        let advised = advice("PC", &file, "My Mac", None, Reach::NoNetwork);
+        assert_eq!(advice(&platform, &file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
+        assert_eq!(advice(&platform, &file, "My Mac", None, Reach::RelayOffline), None);
+        let advised = advice(&platform, &file, "My Mac", None, Reach::NoNetwork);
         assert_eq!(advised.as_deref(), Some("Connect this PC to a network. It will be sent when My Mac is nearby."));
+        let phone = Platform { phone: Some(crate::tests::phone(true).0), ..platform.clone() };
+        let advised = advice(&phone, &file, "My Mac", None, Reach::NoNetwork);
+        assert_eq!(advised.as_deref(), Some("Turn on Wi-Fi. It will be sent when My Mac is nearby."));
         // Nothing is left to do once the relay has it.
         file.relay_copy = RelayCopy::Everything;
-        assert!(is_sent(&file) && advice("PC", &file, "My Mac", None, Reach::Away).is_none());
+        assert!(is_sent(&file) && advice(&platform, &file, "My Mac", None, Reach::Away).is_none());
     }
 
     #[test]

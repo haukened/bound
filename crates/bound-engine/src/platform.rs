@@ -25,6 +25,52 @@ pub struct Platform {
     pub carrier: MakesCarrier,
     /// Bluetooth.
     pub radio: Arc<dyn Radio>,
+    /// What a phone does differently. Nothing on a PC.
+    pub phone: Option<Phone>,
+}
+
+/// What a phone does differently from a PC.
+#[derive(Clone)]
+pub struct Phone {
+    /// Whether it has a camera for codes. If so, that's the first way to enter one.
+    pub scans: bool,
+    /// Whether it's on a cellular network now. Later, [`crate::Act::Metered`] says so.
+    pub is_metered: bool,
+    /// The names of the network interfaces that are cellular now, such as "rmnet_data0". No other device is found there.
+    /// It's asked every time, also by the thread that decides, so it answers at once.
+    pub cellular: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Where photos and videos go. Everything else goes to the folder for files, which the owner doesn't choose on a
+    /// phone.
+    pub photos: Arc<dyn Photos>,
+}
+
+/// The system's photo library. These calls can take long, so they come on threads of their own. Only
+/// [`Photos::state`] and [`Photos::discard`] also come on the one that decides, after Bound was stopped.
+///
+/// An error means that the library can't be used now: the file waits, and is tried again later.
+pub trait Photos: Send + Sync {
+    /// Makes an empty entry that nobody sees yet, and returns what names it from now on. `None` if the library never
+    /// takes such a file, which then goes to the folder for files. Bound may be stopped before it notes the name, so
+    /// the system has to delete what stays unfinished.
+    fn begin(&self, name: &str, media_type: &str) -> Done<Option<String>>;
+    /// Copies a file there, makes sure that all of it is on the disk, and only then shows it. `false` if the library
+    /// can't show such a file.
+    fn finish(&self, place: &str, file: &str) -> Done<bool>;
+    /// What became of an entry.
+    fn state(&self, place: &str) -> Done<Kept>;
+    /// Deletes an entry that isn't finished. It's fine if it's gone already.
+    fn discard(&self, place: &str) -> Done;
+}
+
+/// What became of an entry in the photo library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// It isn't there, or not any more.
+    Gone,
+    /// Nobody sees it yet.
+    Unfinished,
+    /// All of it is there.
+    There,
 }
 
 /// Gets ready to make requests.
@@ -59,14 +105,41 @@ pub trait Safe: Send + Sync {
     fn open_keys(&self, folder: &Path, name: &str) -> Done<Arc<dyn Keys>>;
     /// Deletes them for good, whichever of them are there.
     fn destroy_keys(&self, folder: &Path, name: &str) -> Done;
-    /// Encrypts a secret, so that only this app can open it, and only on this device.
-    fn seal(&self, secret: &[u8]) -> Done<Vec<u8>>;
-    /// Opens it again.
-    fn open(&self, sealed: &[u8]) -> Done<Vec<u8>>;
+    /// Encrypts a secret, so that only this app can open it, and only on this device. The name is where Bound keeps it.
+    /// It never changes, so a system that can should seal it too. Then no secret can take the place of another.
+    fn seal(&self, name: &str, secret: &[u8]) -> Done<Vec<u8>>;
+    /// Opens it again. Fails if it was sealed with another name, where the system can tell.
+    fn open(&self, name: &str, sealed: &[u8]) -> Done<Vec<u8>>;
+    /// The owner is about to be asked to confirm something: the [`crate::AsksOwner`] with this number. This comes exactly
+    /// once for each, before the screen can know of it, and then [`Safe::admin_done`] ends it. So if their yes comes late,
+    /// when this is over or something else is asked, a safe can refuse it. It comes on the thread that decides.
+    fn admin_asked(&self, _number: u32) {}
     /// What the owner was asked to confirm is over: it's done, it failed, they said no, or nobody waits for it any more.
     /// This comes exactly once after each time they're asked, and before they're asked again. [`Keys::sign_as_admin`]
     /// is only called in between. If their yes opened the key, this has to close it. It can come on any thread.
     fn admin_done(&self) {}
+    /// How the owner's key is, out of the keys that were made or opened last. This never asks the owner. Only say that it's
+    /// lost if that's certain: they're told to set up this device again. Nobody asks on a PC.
+    fn owners_key(&self) -> OwnersKeyState {
+        OwnersKeyState::There
+    }
+}
+
+/// What a safe knows of the owner's key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnersKeyState {
+    /// It's there, and the owner can open it. Also if there's none yet and one can be made.
+    #[default]
+    There,
+    /// The phone has no screen lock now, so the owner can't open it, and none can be made.
+    NoScreenLock,
+    /// It's gone for good, or nothing can ever open it again.
+    Lost {
+        /// How that came, for the owner to read, or "The key for that is gone." if that isn't known.
+        why: &'static str,
+    },
+    /// The safe can't tell now. What it said before still counts.
+    Unknown,
 }
 
 /// This device's keys.

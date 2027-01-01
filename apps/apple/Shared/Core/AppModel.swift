@@ -779,9 +779,9 @@ final class AppModel {
         await loadPeople()
         stage = .ready(opened.identity)
         await files.refresh()
-        // Until that's settled, nothing may go to a relay or come from it.
+        // Until that's settled, nothing may go to a relay or come from it. The owner can also begin it during each wait here.
         guard deletion == nil else { return }
-        if let signer = try? await vault.signer(), !inBackground {
+        if let signer = try? await vault.signer(), !inBackground, deletion == nil {
             relay.use(opened.identity, signer: signer)
             peopleRelays.use(opened.identity, signer: signer, people: Set(people?.people.map(\.id) ?? []))
         }
@@ -790,7 +790,7 @@ final class AppModel {
         let hasOthers = opened.identity.hadOthers() || people?.people.isEmpty == false
         guard hasOthers, !inBackground, !isWoken else { return nearby.stop() }
         let known = ShownToPeople.isOn ? await nearbyPeople() : nil
-        if let signer = try? await vault.signer(), let transfers = try? await vault.transfers(), !inBackground {
+        if let signer = try? await vault.signer(), let transfers = try? await vault.transfers(), !inBackground, deletion == nil {
             nearby.use(opened.identity, signer: signer, transfers: transfers, people: known)
         }
     }

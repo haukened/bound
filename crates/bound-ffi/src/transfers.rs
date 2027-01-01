@@ -1,6 +1,6 @@
 //! Files on their way to and from the owner's other devices and people.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -235,6 +235,23 @@ const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
 /// Devices that are getting files, by [who said so](crate::settled).
 type Claims = BTreeMap<u64, BTreeMap<TransferId, DeviceId>>;
 
+/// Which files may go through relays now, for a network where that costs something. For apps in Rust: on an iPhone,
+/// the system itself holds files back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayLimit {
+    /// How large they may be. Without it, none may go.
+    pub most: Option<u64>,
+    /// Larger ones that may go all the same.
+    pub except: BTreeSet<Vec<u8>>,
+}
+
+impl RelayLimit {
+    /// Whether a file of this size has to wait.
+    pub fn holds(&self, transfer: &[u8], size: u64) -> bool {
+        self.most.is_none_or(|most| size > most && !self.except.contains(transfer))
+    }
+}
+
 /// Every transfer that this device knows. Its methods can take long, so call them off the main thread.
 #[derive(uniffi::Object)]
 pub struct Transfers {
@@ -262,6 +279,8 @@ pub struct Transfers {
     /// The people as they were saved last, and the owner's log that they were checked against. Checking
     /// everybody's log again for every message would take too long.
     known: Mutex<Option<(EntryHash, Arc<Known>)>>,
+    /// What may go through relays now. `None` if everything may.
+    limit: Mutex<Option<RelayLimit>>,
 }
 
 #[uniffi::export]
@@ -283,6 +302,7 @@ impl Transfers {
             claimed_elsewhere: Mutex::default(),
             visits: Mutex::default(),
             known: Mutex::default(),
+            limit: Mutex::default(),
         };
         for folder in [&new.outbox, &new.arriving, &new.thumbnails] {
             fs::create_dir_all(folder).map_err(FileError::from)?;
@@ -670,6 +690,19 @@ impl Transfers {
         parts_folder(&self.file(Direction::Receiving, id)).exists()
     }
 
+    /// Holds files back from relays, or doesn't any more. Connections follow with their next
+    /// `update_transfers`, which also stops what's on its way.
+    pub fn limit_relays(&self, limit: Option<RelayLimit>) {
+        *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = limit;
+    }
+
+    /// Whether a file waits for a network where nothing is held back. One that's all here needs none.
+    pub(crate) fn is_held(&self, transfer: &Transfer) -> bool {
+        let limit = self.limit.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_held = limit.as_ref().is_some_and(|limit| limit.holds(&transfer.id.0, transfer.size));
+        is_held && !(transfer.direction == Direction::Receiving && self.is_here(transfer))
+    }
+
     /// Whether a file that the owner wants is all here, except for its place.
     pub(crate) fn is_here(&self, transfer: &Transfer) -> bool {
         bound_store::is_here(&self.file(Direction::Receiving, transfer.id), transfer.size)
@@ -820,6 +853,20 @@ impl Transfers {
 
     pub(crate) fn given(&self) -> MutexGuard<'_, Given> {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives a file that several devices could take to this one. Not if another has it, or if it's over.
+    pub(crate) fn give(&self, id: TransferId, device: DeviceId, connection: u64) -> Result<bool, BoundError> {
+        if !self.given().give(id, device, connection, Instant::now()) {
+            return Ok(false);
+        }
+        // Another connection ends the transfer before it releases the file. So only look after taking it.
+        let known = self.store.lock().transfer(Direction::Sending, id)?;
+        let is_waiting = known.is_some_and(|known| known.state == TransferState::Waiting);
+        if !is_waiting {
+            self.given().release(id);
+        }
+        Ok(is_waiting)
     }
 
     /// Changes whenever a connection may have something to say about a file that several devices could take.
@@ -1114,6 +1161,23 @@ pub fn find_prekey(keys: &[u8], prekey: &[u8]) -> Option<u32> {
 pub fn place_file(path: &str, folder: &str, name: &str) -> Result<String, BoundError> {
     let place = bound_store::place_file(Path::new(path), Path::new(folder), name)?;
     Ok(place.to_string_lossy().into_owned())
+}
+
+/// The same where that folder is on another disk, for apps in Rust. `copy` is a hidden name there that nobody has. Note
+/// it first: if the app is stopped, delete what's there, and look with [`find_placed`] before doing it again. The file
+/// itself stays where it is.
+pub fn place_copy(path: &Path, copy: &Path, folder: &Path, name: &str) -> Result<PathBuf, BoundError> {
+    bound_store::copy_file(path, copy)?;
+    let place = bound_store::place_file(copy, folder, name);
+    if place.is_err() {
+        let _ = fs::remove_file(copy);
+    }
+    Ok(place?)
+}
+
+/// Where [`place_copy`] put a file, if it did, by what's in it.
+pub fn find_placed(path: &Path, folder: &Path, name: &str) -> Option<PathBuf> {
+    bound_store::find_placed(path, folder, name)
 }
 
 /// Where a folder is that was saved.

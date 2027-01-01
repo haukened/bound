@@ -11,13 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperties, TxtProperty};
+use bound_ffi::AttachedNetwork;
+use mdns_sd::{IfKind, IfPredicate, ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperties, TxtProperty};
 
 use crate::{
     bluetooth::{Stream, Writer},
     failure::{Done, Failure},
     hellos::Tags,
-    platform::System,
+    platform::{Platform, System},
 };
 
 /// What a device advertises itself as.
@@ -117,21 +118,42 @@ pub struct Net<C> {
     closing: Option<Sender<(Instant, CutOff)>>,
     last: u64,
     system: Arc<dyn System>,
+    /// Which interfaces are cellular. Nothing on a PC.
+    cellular: Option<Arc<dyn Fn() -> Vec<String> + Send + Sync>>,
 }
 
-/// Where another device on the same network can reach this one. Not over a VPN, or anything else with only two ends.
-pub fn attached_networks() -> Vec<IpAddr> {
+/// The networks that another device could be on. Not a VPN, or anything else with only two ends, and not a cellular one.
+fn networks(platform: &Platform) -> impl Iterator<Item = if_addrs::Interface> {
+    let cellular = platform.phone.as_ref().map(|phone| (phone.cellular)()).unwrap_or_default();
     let all = if_addrs::get_if_addrs().unwrap_or_default();
-    let usable = all.iter().filter(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback() && !one.is_link_local());
-    let mut addresses: Vec<_> = usable.map(|one| one.ip()).collect();
+    all.into_iter().filter(move |one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback() && !cellular.contains(&one.name))
+}
+
+/// Those with an address that another device can use.
+fn usable_networks(platform: &Platform) -> impl Iterator<Item = if_addrs::Interface> {
+    networks(platform).filter(|one| !one.is_link_local())
+}
+
+/// The same with how large they are, to find out which addresses are on them.
+pub fn networks_around(platform: &Platform) -> Vec<AttachedNetwork> {
+    let prefix = |one: &if_addrs::Interface| match &one.addr {
+        if_addrs::IfAddr::V4(address) => address.prefixlen,
+        if_addrs::IfAddr::V6(address) => address.prefixlen,
+    };
+    usable_networks(platform).map(|one| AttachedNetwork { ip: one.ip().to_string(), prefix: prefix(&one) }).collect()
+}
+
+/// Where another device on the same network can reach this one.
+pub fn attached_networks(platform: &Platform) -> Vec<IpAddr> {
+    let mut addresses: Vec<_> = usable_networks(platform).map(|one| one.ip()).collect();
     // A QR code has room for two.
     addresses.sort_by_key(IpAddr::is_ipv6);
     addresses
 }
 
 /// Whether there's any network that another device could be on. Two devices on one cable are enough.
-pub fn has_network() -> bool {
-    if_addrs::get_if_addrs().unwrap_or_default().iter().any(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback())
+pub fn has_network(platform: &Platform) -> bool {
+    networks(platform).next().is_some()
 }
 
 /// The first part of a service's full name.
@@ -149,15 +171,20 @@ fn tags(record: &TxtProperties) -> Tags {
 }
 
 impl<C: Send + 'static> Net<C> {
-    pub fn new(system: Arc<dyn System>) -> Self {
+    pub fn new(platform: &Platform) -> Self {
         // A full queue makes the threads that read wait, which slows the other side down.
         let (events, arriving) = sync_channel(64);
-        Self { daemon: None, events, arriving, open: BTreeMap::new(), closing: None, last: 0, system }
+        let (system, cellular) = (platform.system.clone(), platform.phone.as_ref().map(|phone| phone.cellular.clone()));
+        Self { daemon: None, events, arriving, open: BTreeMap::new(), closing: None, last: 0, system, cellular }
     }
 
     fn daemon(&mut self) -> Done<&ServiceDaemon> {
         if self.daemon.is_none() {
-            self.daemon = Some(ServiceDaemon::new()?);
+            let daemon = ServiceDaemon::new()?;
+            if let Some(cellular) = self.cellular.clone() {
+                daemon.disable_interface(IfKind::Predicate(IfPredicate::new(move |one| cellular().contains(&one.name))))?;
+            }
+            self.daemon = Some(daemon);
         }
         self.daemon.as_ref().ok_or(Failure::Other("mdns", None))
     }
@@ -371,7 +398,7 @@ mod tests {
 
     #[test]
     fn nothing_is_left_of_a_connection_that_ended() {
-        let mut net = Net::<()>::new(crate::tests::platform().system);
+        let mut net = Net::<()>::new(&crate::tests::platform());
         let (_, there): (Vec<_>, Vec<_>) = (0..50).map(|_| connection(&mut net)).unzip();
         let writers: Vec<_> = net.open.values().map(|open| open.orders.clone()).collect();
         drop(there);
@@ -388,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_closed_connection_ends_soon_whatever_the_other_device_does() {
-        let mut net = Net::<()>::new(crate::tests::platform().system);
+        let mut net = Net::<()>::new(&crate::tests::platform());
         // One takes nothing of a lot, and one never closes its end.
         let ((stuck, _there), (open, _also)) = (connection(&mut net), connection(&mut net));
         net.send(stuck, vec![1; 64 << 20]);
@@ -401,7 +428,7 @@ mod tests {
 
     #[test]
     fn what_was_sent_before_closing_arrives() {
-        let mut net = Net::<()>::new(crate::tests::platform().system);
+        let mut net = Net::<()>::new(&crate::tests::platform());
         let (number, mut there) = connection(&mut net);
         let bytes: Vec<_> = (0..3_000_000u32).map(|number| (number / 100) as u8).collect();
         net.send(number, bytes.clone());
@@ -409,6 +436,19 @@ mod tests {
         let mut all = vec![];
         there.read_to_end(&mut all).unwrap();
         assert!(all == bytes);
+    }
+
+    #[test]
+    fn a_cellular_network_is_none() {
+        let mut platform = crate::tests::platform();
+        let here = attached_networks(&platform);
+        let all: Vec<_> = if_addrs::get_if_addrs().unwrap().into_iter().map(|one| one.name).collect();
+        let (mut phone, _) = crate::tests::phone(true);
+        platform.phone = Some(phone.clone());
+        assert_eq!(attached_networks(&platform), here, "none of them is cellular");
+        phone.cellular = Arc::new(move || all.clone());
+        platform.phone = Some(phone);
+        assert!(attached_networks(&platform).is_empty() && networks_around(&platform).is_empty() && !has_network(&platform));
     }
 
     #[test]

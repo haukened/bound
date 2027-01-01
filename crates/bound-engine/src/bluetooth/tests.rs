@@ -269,7 +269,7 @@ fn gives_up_on_a_device_that_takes_nothing() {
 fn a_closed_stream_ends_soon_whatever_the_other_device_does() {
     // It takes nothing.
     let (stream, _, _) = alone();
-    let mut net = crate::net::Net::<()>::new(crate::tests::platform().system);
+    let mut net = crate::net::Net::<()>::new(&crate::tests::platform());
     let number = net.start_bluetooth(stream).unwrap();
     net.send(number, vec![1; 100_000]);
     net.close(number);

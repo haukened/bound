@@ -26,7 +26,7 @@ use crate::{
     net::{Event, Net, on_a_thread},
     notices::Notices,
     people::OwnersPeople,
-    platform::Platform,
+    platform::{OwnersKeyState, Platform},
     recover::Recovering,
     relay::Relay,
     shown::*,
@@ -84,6 +84,8 @@ pub struct Work {
     pub their_relays: TheirRelays,
     /// Connections to relays.
     pub links: Links,
+    /// The device is on a network that costs something.
+    pub is_metered: bool,
     pub recovering: Recovering,
     pub around: Around,
     pub adding: Option<Visit>,
@@ -94,6 +96,8 @@ pub struct Work {
     /// The recovery words, while they're on screen.
     pub words: Option<Vec<String>>,
     pub is_recovery_key_saved: bool,
+    /// What the safe said last.
+    pub owners_key: OwnersKeyState,
     /// Something was saved, so it has to be read again.
     pub is_outdated: bool,
     pending: Option<Pending>,
@@ -124,19 +128,21 @@ impl Work {
             deletion: None,
             log: vault.log.clone(),
             vault,
-            net: Net::new(platform.system.clone()),
+            net: Net::new(&platform),
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),
             relay: Relay::default(),
             their_relays: TheirRelays::default(),
             links: Links::new(platform.carrier.clone()),
+            is_metered: platform.phone.as_ref().is_some_and(|phone| phone.is_metered),
             recovering: Recovering::default(),
             around: Around::default(),
             adding: None,
             problem: None,
             words: None,
             is_recovery_key_saved: true,
+            owners_key: OwnersKeyState::There,
             is_outdated: true,
             pending: None,
             asked: 0,
@@ -191,7 +197,11 @@ impl Work {
         let (mut ticked, mut shown, mut has_news) = (Instant::now(), None::<Instant>, true);
         loop {
             if std::mem::take(&mut self.is_outdated) {
+                let before = self.stage;
                 self.load();
+                if self.stage != before {
+                    self.look_at_owners_key();
+                }
             }
             let now = Instant::now();
             let look = has_news.then(|| shown.map_or(now, |shown| shown + SHORTEST_LOOK));
@@ -306,27 +316,43 @@ impl Work {
 
     /// Has the screen check that the owner is there, and then does this.
     pub fn confirm(&mut self, what: impl Into<String>, failure: &'static str, act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static) {
-        self.ask_owner(what.into(), failure, false, Box::new(act));
+        if self.can_confirm() {
+            self.ask_owner(what.into(), true, failure, false, Box::new(act));
+        }
+    }
+
+    /// The same for something that signs nothing. On a phone whose owner's key can't be used, it goes on without asking if
+    /// there's nothing to ask for.
+    pub fn confirm_presence(
+        &mut self,
+        what: impl Into<String>,
+        failure: &'static str,
+        act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static,
+    ) {
+        self.ask_owner(what.into(), false, failure, false, Box::new(act));
     }
 
     /// The same for adding a device. If the owner isn't there, nothing is added.
     pub fn confirm_adding(&mut self, what: String, act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static) {
         self.pending = None;
-        if !self.ask_owner(what, "Not added", true, Box::new(act)) {
+        if let Some(problem) = self.why_not_confirmed() {
+            return self.give_up_adding(problem);
+        }
+        if !self.ask_owner(what, true, "Not added", true, Box::new(act)) {
             self.cancel_adding();
         }
     }
 
     /// Returns whether they're asked.
-    fn ask_owner(&mut self, what: String, failure: &'static str, is_for_adding: bool, act: Confirmed) -> bool {
+    fn ask_owner(&mut self, what: String, opens_key: bool, failure: &'static str, is_for_adding: bool, act: Confirmed) -> bool {
         // One thing at a time. What was confirmed before may still go on, and its yes isn't for this.
         if self.pending.is_some() || !self.is_asking_over.load(Ordering::Acquire) {
             return false;
         }
         self.asked += 1;
-        let asking = self.vault.asking();
+        let asking = self.vault.asking(self.asked);
         self.is_asking_over = asking.is_over();
-        self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what }, failure, is_for_adding, act, asking });
+        self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what, opens_key }, failure, is_for_adding, act, asking });
         true
     }
 
@@ -337,13 +363,24 @@ impl Work {
 
     fn confirmed(&mut self, number: u32, presence: Presence) {
         let Some(pending) = self.pending.take_if(|pending| pending.asks.number == number) else { return };
+        let opens_key = pending.asks.opens_key;
+        if presence != Presence::Confirmed {
+            self.look_at_owners_key();
+        }
+        // Without a screen lock, nobody could ever say yes. This signs nothing.
+        let can_do_without = presence == Presence::NoPin && !opens_key && self.owners_key != OwnersKeyState::There;
+        let presence = if can_do_without { Presence::Confirmed } else { presence };
         match presence {
             Presence::Confirmed => {
                 let result = (pending.act)(self, &pending.asking);
                 // Only now, or later if a job has it too.
                 drop(pending.asking);
+                if result.is_err() {
+                    self.look_at_owners_key();
+                }
                 match result {
                     Ok(()) => {}
+                    Err(_) if opens_key && self.why_not_confirmed().is_some() => self.say_why_not(pending.is_for_adding),
                     Err(Failure::NotConfirmed) if pending.is_for_adding => self.cancel_adding(),
                     Err(Failure::NotConfirmed) => {}
                     Err(error) if pending.is_for_adding => {
@@ -353,6 +390,7 @@ impl Work {
                     Err(error) => self.fail(pending.failure, &error),
                 }
             }
+            Presence::Refused | Presence::NoPin if opens_key && self.why_not_confirmed().is_some() => self.say_why_not(pending.is_for_adding),
             // The owner cancelled, so there's nothing to tell them.
             Presence::Refused if pending.is_for_adding => self.cancel_adding(),
             Presence::Refused => {}
@@ -361,6 +399,14 @@ impl Work {
                 let problem = Problem::with(format!("{}, {}", pending.failure, wording.nothing_to_confirm_with), wording.how_to_confirm);
                 if pending.is_for_adding { self.give_up_adding(problem) } else { self.problem = Some(problem) }
             }
+        }
+    }
+
+    /// What they were asked for needs their key, and that can't be used.
+    fn say_why_not(&mut self, is_for_adding: bool) {
+        match self.why_not_confirmed() {
+            Some(problem) if is_for_adding => self.give_up_adding(problem),
+            problem => self.problem = problem,
         }
     }
 
@@ -416,6 +462,7 @@ impl Work {
             Act::AddDevice => self.add_device(),
             Act::ChooseEntry { entry } => self.choose_entry(entry),
             Act::TypeDigits { digits } => self.type_digits(digits),
+            Act::TakeScanned { text } => self.take_scanned(&text),
             Act::Answer { yes } => {
                 if yes {
                     self.accept_adding()
@@ -437,6 +484,9 @@ impl Work {
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
             Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
+            Act::UseCellular { most } => self.attempt("Not changed", |work| work.use_cellular(most)),
+            Act::GoNow { file } => self.attempt("Not changed", |work| work.go_now(&file)),
+            Act::Metered { on } => self.note_metered(on),
             Act::Notify { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::notices::IS_QUIET, !on)),
             Act::See { sight } => {
                 let (before, now) = (self.notices.sight == Sight::Closed, sight == Sight::Closed);
@@ -444,11 +494,19 @@ impl Work {
                     self.log.add("app", if now { "Left the screen" } else { "On screen" }, &[]);
                 }
                 self.notices.sight = sight;
+                if before && !now {
+                    self.look_at_owners_key();
+                }
+                // While the system asks the owner to confirm something, Bound isn't on screen either.
+                if now && self.platform.phone.is_some() && self.pending.is_none() {
+                    self.left_adding();
+                }
             }
             Act::StartLog { version } => self.attempt("Not changed", |work| work.log.start(&version)),
             Act::StopLog => self.attempt("Not changed", |work| work.log.stop()),
             Act::AddRelay => self.add_relay(),
             Act::TakeRelayCode { text } => self.take_relay_code(&text),
+            Act::TypeRelayCode => self.type_relay_code(),
             Act::AnswerRelay { yes } => self.answer_relay(yes),
             Act::StopAddingRelay => self.stop_adding_relay(),
             Act::RemoveRelay => self.remove_relay(),
@@ -515,6 +573,8 @@ impl Work {
                 self.stage = Stage::Ready;
                 self.resume_deleting();
                 self.refresh_files();
+                self.settle_photos();
+                self.settle_copies();
                 self.load_people();
                 // Nothing may come or go while the owner's identity is being deleted.
                 if self.deletion.is_none() {
@@ -546,7 +606,7 @@ impl Work {
         }
     }
 
-    fn now_shown(&self) -> Shown {
+    pub fn now_shown(&self) -> Shown {
         Shown {
             stage: self.stage,
             is_busy: self.pending.is_some() || self.files.is_busy() || self.relay.is_registering || self.recovering.is_busy(),
@@ -578,6 +638,7 @@ impl Work {
             conflict: identity.conflict().map(|conflict| crate::conflict::shown(conflict, self.platform.wording.device)),
             people: self.shown_people(identity),
             key_place: self.vault.key_place(),
+            cannot_confirm: self.cannot_confirm(),
             devices,
             menu: crate::menu::menu(&self.files.all, &files),
             files,
@@ -590,6 +651,12 @@ impl Work {
         !receivers(identity).is_empty() || self.receiving_people().iter().any(|person| person.status == PersonStatus::Ready)
     }
 
+    /// Whether `Act::Send` can send to this one of the owner's devices now.
+    fn can_send_to_device(&self, device: &[u8]) -> bool {
+        let can_receive = |identity: &Arc<Identity>| receivers(identity).iter().any(|one| one.id == device);
+        self.why_not_sent().is_none() && self.identity.as_ref().is_some_and(can_receive)
+    }
+
     pub fn shown_device(&self, device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
         ShownDevice {
             name: shown_name(&device),
@@ -598,6 +665,7 @@ impl Work {
             added: device.added,
             last_contact: device.last_contact,
             in_hardware: device.in_hardware,
+            can_send: self.can_send_to_device(&device.id),
             is_outdated: device.may_miss_a_removal || self.people.is_outdated_on(&device.id),
             sends: device.rules.sends,
             receives: device.rules.receives,

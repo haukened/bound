@@ -11,6 +11,7 @@ extern crate self as bound_engine;
 mod adding;
 mod bluetooth;
 mod carrier;
+mod cellular;
 mod code;
 mod conflict;
 mod deletion;
@@ -24,7 +25,9 @@ mod near;
 mod net;
 mod notices;
 mod owner;
+mod owners_key;
 mod people;
+mod photos;
 pub mod platform;
 mod recover;
 mod relay;
@@ -138,8 +141,9 @@ impl Engine {
 }
 
 impl Engine {
-    /// Keeps everything in `folder`, and saves files in `received` until the owner chooses another. Makes both. The app
-    /// for each system calls this with what it has.
+    /// Keeps everything in `folder`, and saves files in `received` until the owner chooses another. Makes both once
+    /// they're needed. `received` may be full of other files, and Bound touches none of them. The app for each system calls
+    /// this with what it has.
     pub fn start(folder: String, received: String, screen: Arc<dyn Screen>, platform: Platform) -> Result<Arc<Self>, EngineError> {
         let shown = Arc::new(Mutex::new(Shown::default()));
         let mut work = Work::new(PathBuf::from(folder), PathBuf::from(received), shown.clone(), screen, platform)

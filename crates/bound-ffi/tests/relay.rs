@@ -756,6 +756,123 @@ fn a_file_arrives_through_the_relay() {
     assert_eq!((sent.id, sent.status, sent.relay_copy), (file.id, TransferStatus::Delivered, RelayCopy::Over));
 }
 
+/// Answers what the connection asks, until it does something else that `wanted` looks for.
+fn until(
+    relay: &TestRelay,
+    connection: &RelayConnection,
+    mac: Option<&Mac>,
+    mut steps: Vec<RelayStep>,
+    wanted: fn(&RelayStep) -> bool,
+) -> Option<RelayStep> {
+    while !steps.is_empty() {
+        let step = steps.remove(0);
+        if wanted(&step) {
+            assert!(!steps.iter().any(wanted), "one at a time");
+            return Some(step);
+        }
+        match step {
+            RelayStep::Ask { request } if request.waits > 0 => {}
+            RelayStep::Ask { request } => {
+                let (status, body) = relay.ask(&request);
+                steps.extend(connection.answered(request.number, status, &body));
+            }
+            RelayStep::Connected => steps.extend(connection.update_transfers(vec![])),
+            RelayStep::OpenFileKey { key } => {
+                let mac = mac.unwrap();
+                let opened = open_file_key(mac.app.first_key, &mac.prekeys, &key);
+                steps.extend(connection.file_key_opened(key.transfer, opened, true).unwrap());
+            }
+            RelayStep::Ended { problem } => panic!("{problem:?}"),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn large_files_wait_while_the_network_costs_something() {
+    let relay = TestRelay::new("limit");
+    let (phone, outbox, mut mac) = ready(&relay, "limit");
+    let limit = |most, except: &[&TransferInfo]| Some(RelayLimit { most, except: except.iter().map(|file| file.id.clone()).collect() });
+    let large = outbox.send(&phone, &mac.app, 65 * MIB).unwrap();
+    let connection = RelayConnection::open(&phone.identity(), Arc::new(TestSigner(phone.first_key)), outbox.transfers.clone()).unwrap();
+    let hex = |id: &[u8]| id.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let is_upload = |step: &RelayStep| matches!(step, RelayStep::Upload { .. });
+    let part = |step: Option<RelayStep>| match step {
+        Some(RelayStep::Upload { upload }) => upload,
+        _ => panic!("no upload"),
+    };
+    let first = part(until(&relay, &connection, None, connection.start(), is_upload));
+    let (status, body) = relay.upload(&first);
+    let second = part(until(&relay, &connection, None, connection.answered(first.number, status, &body), is_upload));
+
+    // What's on its way stops, and a smaller one goes instead.
+    outbox.transfers.limit_relays(limit(Some(MIB as u64), &[]));
+    let small = outbox.send(&phone, &mac.app, MIB).unwrap();
+    let steps = connection.update_transfers(vec![]);
+    assert!(steps.contains(&RelayStep::Stop { number: second.number }));
+    let mut next = until(&relay, &connection, None, steps, is_upload);
+    while let Some(step) = next {
+        let upload = part(Some(step));
+        assert!(upload.url.contains(&hex(&small.id)));
+        let (status, body) = relay.upload(&upload);
+        next = until(&relay, &connection, None, connection.answered(upload.number, status, &body), is_upload);
+    }
+    assert_eq!((outbox.copy(&small.id), outbox.copy(&large.id)), (RelayCopy::Everything, RelayCopy::Something));
+    // Nothing goes if the owner wants that, not even what was an exception.
+    outbox.transfers.limit_relays(limit(None, &[&large, &small]));
+    assert!(until(&relay, &connection, None, connection.update_transfers(vec![]), is_upload).is_none());
+    // It goes on where it stopped, each time.
+    for _ in 0..2 {
+        outbox.transfers.limit_relays(limit(Some(1), &[&large]));
+        let again = part(until(&relay, &connection, None, connection.update_transfers(vec![]), is_upload));
+        assert_eq!((again.part, again.bytes), (second.part, second.bytes));
+        outbox.transfers.limit_relays(limit(Some(1), &[]));
+        let steps = connection.update_transfers(vec![]);
+        assert!(steps.contains(&RelayStep::Stop { number: again.number }));
+        assert!(until(&relay, &connection, None, steps, is_upload).is_none());
+    }
+    connection.close();
+    outbox.transfers.limit_relays(None);
+    relay.visit_with(&phone, &outbox.transfers, vec![], usize::MAX);
+
+    // The same for what arrives.
+    let connection = RelayConnection::open(&mac.app.identity(), Arc::new(TestSigner(mac.app.first_key)), mac.inbox.transfers.clone()).unwrap();
+    let is_download = |step: &RelayStep| matches!(step, RelayStep::Download { .. });
+    mac.inbox.transfers.limit_relays(limit(Some(MIB as u64), &[]));
+    let Some(RelayStep::Download { request, .. }) = until(&relay, &connection, Some(&mac), connection.start(), is_download) else { panic!() };
+    assert!(request.url.contains(&hex(&small.id)));
+    let (_, body) = relay.download(&request, 0);
+    let steps = connection.arrived(request.number, &body);
+    assert!(steps.iter().any(|step| matches!(step, RelayStep::PlaceFile { .. })));
+    assert!(until(&relay, &connection, Some(&mac), connection.placed(PlaceResult::Done), is_download).is_none());
+
+    mac.inbox.transfers.limit_relays(None);
+    let steps = connection.update_transfers(vec![]);
+    let Some(RelayStep::Download { request, from: 0 }) = until(&relay, &connection, Some(&mac), steps, is_download) else { panic!() };
+    let (_, body) = relay.download(&request, 0);
+    connection.arrived(request.number, &body[..3 * MIB]);
+    mac.inbox.transfers.limit_relays(limit(Some(MIB as u64), &[]));
+    let steps = connection.update_transfers(vec![]);
+    assert!(steps.contains(&RelayStep::Stop { number: request.number }));
+    assert!(until(&relay, &connection, Some(&mac), steps, is_download).is_none());
+    assert!(connection.arrived(request.number, &body[3 * MIB..]).is_empty());
+    // "Receive now" goes on with what's here.
+    mac.inbox.transfers.limit_relays(limit(Some(MIB as u64), &[&large]));
+    let steps = connection.update_transfers(vec![]);
+    let Some(RelayStep::Download { request, from }) = until(&relay, &connection, Some(&mac), steps, is_download) else { panic!() };
+    assert_eq!(from, 2 * (MIB as u64 + 16));
+    let steps = connection.arrived(request.number, &relay.download(&request, from).1);
+    assert!(steps.iter().any(|step| matches!(step, RelayStep::PlaceFile { .. })));
+    // What's all here needs no network.
+    mac.inbox.transfers.limit_relays(limit(None, &[]));
+    assert!(!connection.update_transfers(vec![]).iter().any(|step| matches!(step, RelayStep::Stop { .. })));
+    until(&relay, &connection, Some(&mac), connection.placed(PlaceResult::Done), is_download);
+    connection.close();
+    assert_eq!(mac.status(), [TransferStatus::Delivered, TransferStatus::Delivered]);
+    assert_eq!(mac.visit(usize::MAX, 0), (vec![], vec![]));
+}
+
 #[test]
 fn the_owner_decides_about_a_file_from_the_relay() {
     let relay = TestRelay::new("decides");

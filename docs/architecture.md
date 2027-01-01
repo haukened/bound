@@ -160,7 +160,7 @@ docs/
 | `bound-store` | `bound-client`, `bound-domain` | Database and hashing only |
 | `bound-ffi` | `bound-client`, `bound-lan`, `bound-store`, `bound-domain` | As needed |
 | `bound-relay` | `bound-relay-core`, `bound-domain`, `bound-wire` | As needed |
-| `bound-engine` | `bound-ffi` | For the local network, and pictures of QR codes. What differs between systems is behind its traits |
+| `bound-engine` | `bound-ffi` | For the local network, and pictures of QR codes. What differs between systems is behind its traits, and what only phones do is in `Phone` |
 | `bound-stand-ins` | `bound-engine` | Keys in software |
 | `bound-windows` | `bound-engine`, and `bound-stand-ins` on other systems than Windows | Windows only |
 | `apps/apple` | `bound-ffi` bindings only | As needed |

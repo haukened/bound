@@ -238,6 +238,12 @@ impl Running {
                 };
                 self.incoming.offers.insert(transfer.id, offer);
             }
+            if self.is_arriving(transfer.id) && self.incoming.transfers.is_held(transfer) {
+                steps.extend(self.stop_download());
+                // Another device may get it meanwhile.
+                self.asked.retain(|_, purpose| !matches!(purpose, Purpose::Incoming(InboxPurpose::Claim(id)) if *id == transfer.id));
+                steps.push(self.release(transfer.id));
+            }
             match transfer.state {
                 TransferState::Accepted if !self.incoming.transfers.has_expired(transfer, unix_now()) => steps.extend(self.go_on_with(transfer.id)?),
                 TransferState::Declined | TransferState::Delivered => {
@@ -450,6 +456,18 @@ impl Running {
         Ok(steps)
     }
 
+    /// The first file in the queue that isn't held back.
+    fn next_in_queue(&mut self) -> Result<Option<(TransferId, Opened)>, RelayProblem> {
+        let mut at = None;
+        for (place, (id, _)) in self.incoming.queue.iter().enumerate() {
+            if !self.incoming.find(*id)?.is_some_and(|known| self.incoming.transfers.is_held(&known)) {
+                at = Some(place);
+                break;
+            }
+        }
+        Ok(at.and_then(|at| self.incoming.queue.remove(at)))
+    }
+
     /// Asks for the next file, if none is arriving.
     fn start_next(&mut self) -> Steps {
         if self.incoming.by_system.is_some() {
@@ -458,7 +476,7 @@ impl Running {
         if self.incoming.arriving.is_some() || self.incoming.placing.is_some() || self.is_in_conflict()? {
             return Ok(Vec::new());
         }
-        while let Some((id, opened)) = self.incoming.queue.pop_front() {
+        while let Some((id, opened)) = self.next_in_queue()? {
             let (name, size) = (bound_client::safe_file_name(&opened.manifest.name), opened.manifest.size);
             // It may be arriving directly, or may have arrived. Only look after claiming it.
             let Some(mut claim) = self.incoming.transfers.claim(id) else { continue };
