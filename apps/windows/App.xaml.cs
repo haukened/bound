@@ -17,7 +17,8 @@ public partial class App : Application
 
     public App()
     {
-        UnhandledException += (_, what) => Note(what.Exception);
+        UnhandledException += (_, what) => Note(what.Exception, what.Message);
+        step = "reading App.xaml";
         InitializeComponent();
         // Windows decides. A build server's never says dark, so the test does.
         if (Environment.GetEnvironmentVariable("BOUND_DARK") is not null) RequestedTheme = ApplicationTheme.Dark;
@@ -25,15 +26,24 @@ public partial class App : Application
         HighContrastAdjustment = ApplicationHighContrastAdjustment.None;
     }
 
+    /// <summary>What Bound was doing last. Errors from Windows often don't say where they come from.</summary>
+    private static string step = "starting";
+
     /// <summary>Windows only says that the app ended. This says why.</summary>
-    public static void Note(object what)
+    /// <param name="message">What XAML said about it, which can be more than the error has.</param>
+    public static void Note(object what, string? message = null)
     {
-        if (Environment.GetEnvironmentVariable("BOUND_FOLDER") is { } folder) File.WriteAllText($"{folder}-crash.log", what.ToString());
+        if (Environment.GetEnvironmentVariable("BOUND_FOLDER") is not { } folder) return;
+        var error = what as Exception;
+        var more = error?.Data.Cast<System.Collections.DictionaryEntry>().Select(one => $"{one.Key}: {one.Value}") ?? [];
+        File.AppendAllText($"{folder}-crash.log", $"{DateTime.Now:HH:mm:ss.fff}, {step}: {message}, 0x{error?.HResult:X8}\n{what}\n{string.Join('\n', more)}\n");
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        step = "making the window";
         window = new MainWindow();
+        step = "making the icon";
         // Files arrive without a window too, so closing it only hides it.
         window.AppWindow.Closing += (_, closing) =>
         {
@@ -62,7 +72,9 @@ public partial class App : Application
         });
         // The window needn't wait for that.
         Task.Run(() => Notices.Listen(chosen => Soon(() => Answer(chosen))));
+        step = "opening the window";
         if (!Program.IsQuiet) Open(Program.Files);
+        step = "running";
 #if TESTING
         _ = Try.All(window, Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
 #endif

@@ -434,6 +434,34 @@ $toShow = Join-Path $folder 'Picture.png'
 $image = [System.Drawing.Bitmap]::new(900, 600); $paint = [System.Drawing.Graphics]::FromImage($image)
 $paint.Clear([System.Drawing.Color]::SteelBlue); $paint.FillEllipse([System.Drawing.Brushes]::Gold, 300, 150, 300, 300); $image.Save($toShow)
 $clock = [Diagnostics.Stopwatch]::StartNew()
+# TEMPORARY: where Bound ends if Windows changes its colors meanwhile.
+$dumps = Join-Path $folder 'dumps'; $null = New-Item -ItemType Directory $dumps
+$keep = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\Bound.exe'
+$null = New-Item -Force $keep; Set-ItemProperty $keep DumpFolder $dumps; Set-ItemProperty $keep DumpType 2 -Type DWord; Set-ItemProperty $keep DumpCount 4 -Type DWord
+$usual = $env:BOUND_FOLDER; $env:BOUND_FOLDER = Join-Path $folder 'colors'; $ended = 0
+[Look]::Contrast($true); [Look]::Tell(); Start-Sleep 3
+foreach ($round in 1..24) {
+    [Look]::Contrast($round % 2 -eq 0); if ($round % 3) { [Look]::Tell() }
+    Start-Sleep -Milliseconds (($round % 4) * 150)
+    $started = Start-Process $App -PassThru; $clock.Restart()
+    while (-not $started.HasExited -and -not $started.MainWindowHandle -and $clock.ElapsedMilliseconds -lt 15000) { Start-Sleep -Milliseconds 50; $started.Refresh() }
+    # An installed app may be started by something in between.
+    if ($started.HasExited -and -not $started.ExitCode) { $started = Get-Process Bound -ErrorAction Ignore | Select-Object -First 1 }
+    if (-not $started) { Write-Host "COLORS ${round}: it's gone"; $ended++; continue }
+    $there = $clock.ElapsedMilliseconds
+    # While the window is open too.
+    if (-not $started.HasExited -and $round -gt 12) { foreach ($on in ($round % 2), (1 - $round % 2)) { [Look]::Contrast([bool]$on); [Look]::Tell(); Start-Sleep -Milliseconds 400 } }
+    Start-Sleep 1
+    if ($started.HasExited) { $ended++; Write-Host ("COLORS ${round}: ended with {0:x} after $there ms" -f $started.ExitCode) } else { Write-Host "COLORS ${round}: there after $there ms"; Stop-Process $started; $started.WaitForExit() }
+}
+Write-Host "COLORS ended $ended times."
+Get-Content "$($env:BOUND_FOLDER)-crash.log" -ErrorAction Ignore | ForEach-Object { Write-Host "COLORS $_" }
+$env:BOUND_FOLDER = $usual; [Look]::Contrast($false); [Look]::Tell(); Start-Sleep 5
+$cdb = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction Ignore
+Write-Host "COLORS cdb: $cdb, dumps: $((Get-ChildItem $dumps).Count)"
+if ($cdb) { Get-ChildItem $dumps | Select-Object -First 2 | ForEach-Object { & $cdb -z $_.FullName -y "srv*$folder\symbols*https://msdl.microsoft.com/download/symbols" -c '.ecxr; !analyze -v; k 60; ~*k 30; q' 2>&1 | Select-Object -First 700 | ForEach-Object { Write-Host "DUMP $_" } } }
+Remove-Item $keep; Remove-Item -Recurse $dumps, (Join-Path $folder 'symbols') -ErrorAction Ignore
+$clock.Restart()
 try {
     Open-Bound
     Write-Host "The window was there after $($clock.ElapsedMilliseconds) ms."
