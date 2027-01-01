@@ -1,4 +1,4 @@
-//! Everything Bound keeps on this PC: keys with Windows, secrets sealed by it, and the rest in SQLite.
+//! Everything Bound keeps on this device: keys with the system, secrets sealed by it, and the rest in SQLite.
 //! `Vault.swift` does the same on Apple's devices.
 use std::{
     collections::BTreeMap,
@@ -14,20 +14,20 @@ use bound_ffi::*;
 use crate::{
     failure::{Done, Failure},
     log::{Detail, Log},
+    platform::{Keys, Platform, Safe, System},
     secrets::Secrets,
     settings::Settings,
-    system::{self, Keys},
 };
 
 /// Lets the core prove to the owner's other devices that it runs on this one.
-struct Signer(Arc<Keys>, Log);
+struct Signer(Arc<dyn Keys>, Log);
 impl DeviceSigner for Signer {
     fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
         timed(&self.1, "Signed, in ms", || self.0.sign(&message)).ok()
     }
 }
 
-/// How long this takes differs between PCs.
+/// How long this takes differs between devices.
 fn timed<T>(log: &Log, what: &'static str, work: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let result = work();
@@ -37,18 +37,20 @@ fn timed<T>(log: &Log, what: &'static str, work: impl FnOnce() -> T) -> T {
 
 pub struct Vault {
     folder: PathBuf,
+    safe: Arc<dyn Safe>,
+    system: Arc<dyn System>,
     pub log: Log,
     secrets: Secrets,
     pub settings: Settings,
-    keys: Option<Arc<Keys>>,
+    keys: Option<Arc<dyn Keys>>,
     /// This device's keys while it joins an identity, with their name. They're saved once it has.
-    joining: Option<(String, Arc<Keys>)>,
+    joining: Option<(String, Arc<dyn Keys>)>,
     store: Option<Arc<BoundStore>>,
     transfers: Option<Arc<Transfers>>,
     identity: Option<Arc<Identity>>,
 }
 
-/// The name that Windows knows the keys by.
+/// The name that the system knows the keys by.
 const KEYS: &str = "device-keys";
 const SECRET: &str = "owner-secret-";
 const WORDS: &str = "recovery-words-";
@@ -87,13 +89,15 @@ const NOT_SET_UP: Failure = Failure::Bound(BoundError::Unavailable);
 
 impl Vault {
     /// Uses this folder, and makes it.
-    pub fn new(folder: &Path) -> Done<Self> {
+    pub fn new(folder: &Path, platform: &Platform) -> Done<Self> {
         fs::create_dir_all(folder)?;
         delete_old(folder)?;
         Ok(Self {
             folder: folder.into(),
+            safe: platform.safe.clone(),
+            system: platform.system.clone(),
             log: Log::new(folder.join("debug-log")),
-            secrets: Secrets::new(folder.join("secrets")),
+            secrets: Secrets::new(folder.join("secrets"), platform.safe.clone()),
             settings: Settings::open(folder.join("settings")),
             keys: None,
             joining: None,
@@ -117,14 +121,14 @@ impl Vault {
         for name in self.secrets.names(SECRET)? {
             secrets.extend(self.secrets.read(&name)?);
         }
-        self.identity = self.store()?.identity(public(&keys)?, secrets)?;
+        self.identity = self.store()?.identity(public(&*keys)?, secrets)?;
         Ok(self.identity.clone())
     }
 
-    fn saved_keys(&mut self) -> Done<Option<Arc<Keys>>> {
+    fn saved_keys(&mut self) -> Done<Option<Arc<dyn Keys>>> {
         if self.keys.is_none() {
             let Some(name) = self.secrets.read(KEYS)? else { return Ok(None) };
-            self.keys = Some(Arc::new(Keys::open(&self.key_folder(), &String::from_utf8_lossy(&name))?));
+            self.keys = Some(self.safe.open_keys(&self.key_folder(), &String::from_utf8_lossy(&name))?);
         }
         Ok(self.keys.clone())
     }
@@ -138,7 +142,7 @@ impl Vault {
         self.identity.clone().ok_or(NOT_SET_UP)
     }
 
-    fn own_keys(&self) -> Done<Arc<Keys>> {
+    fn own_keys(&self) -> Done<Arc<dyn Keys>> {
         self.keys.clone().ok_or(NOT_SET_UP)
     }
 
@@ -147,8 +151,8 @@ impl Vault {
     }
 
     /// Where the keys are, for the owner to read.
-    pub fn key_place(&self) -> &'static str {
-        self.keys.as_ref().map_or("", |keys| keys.place())
+    pub fn key_place(&self) -> String {
+        self.keys.as_ref().map_or_else(String::new, |keys| keys.place())
     }
 
     pub fn store(&mut self) -> Done<Arc<BoundStore>> {
@@ -185,7 +189,7 @@ impl Vault {
     pub fn create(&mut self, name: &str) -> Done<Vec<String>> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
-        let new = new_identity(public(&keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
+        let new = new_identity(public(&*keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
         let signature = keys.sign_as_admin(&new.change.to_sign())?;
         // The log comes last. If anything before it fails, this device isn't set up.
         self.keep_keys(&key_name, keys)?;
@@ -201,7 +205,7 @@ impl Vault {
     pub fn prepare_to_join(&mut self, name: &str) -> Done<Arc<PairingParty>> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
-        let party = PairingParty::new_device(public(&keys)?, name.into(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
+        let party = PairingParty::new_device(public(&*keys)?, name.into(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
         self.joining = Some((key_name, keys));
         Ok(party)
     }
@@ -211,7 +215,7 @@ impl Vault {
     pub fn rejoin(&mut self, found: &FoundIdentity, name: &str, lost: Vec<Vec<u8>>) -> Done<bool> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
-        let new = found.join(public(&keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
+        let new = found.join(public(&*keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
         let signature = keys.sign_as_admin(&new.change.to_sign())?;
         self.keep_keys(&key_name, keys)?;
         for secret in &new.secrets {
@@ -228,15 +232,15 @@ impl Vault {
         Ok(all)
     }
 
-    fn make_keys(&self) -> Done<(String, Arc<Keys>)> {
+    fn make_keys(&self) -> Done<(String, Arc<dyn Keys>)> {
         let name = random_name()?;
         // Before they're made, so that they're deleted if Bound is stopped here.
         self.secrets.save(&format!("{MADE}{name}"), b"made")?;
-        let keys = Keys::make(&self.key_folder(), &name)?;
-        Ok((name, Arc::new(keys)))
+        let keys = self.safe.make_keys(&self.key_folder(), &name)?;
+        Ok((name, keys))
     }
 
-    fn keep_keys(&mut self, name: &str, keys: Arc<Keys>) -> Done {
+    fn keep_keys(&mut self, name: &str, keys: Arc<dyn Keys>) -> Done {
         self.secrets.save(KEYS, name.as_bytes())?;
         self.keys = Some(keys);
         Ok(())
@@ -421,7 +425,7 @@ impl Vault {
     }
 
     /// Each private key does its part here, and the core joins the two results. Returns nothing if this wasn't
-    /// sealed for this device, or somebody altered it. Fails if Windows refuses.
+    /// sealed for this device, or somebody altered it. Fails if the system refuses.
     fn unseal(&self, purpose: SealedFor, share: &[u8], ciphertext: &[u8], context: &[u8]) -> Done<Option<Vec<u8>>> {
         let keys = self.own_keys()?;
         let Some((for_ml_kem, for_p256)) = share.split_at_checked(1088) else { return Ok(None) };
@@ -454,7 +458,7 @@ impl Vault {
     pub const MOST_NEARBY: usize = MOST_BATCHES;
     pub const MOST_THROUGH_RELAY: usize = MOST_BATCHES - 20;
 
-    /// Returns nothing if the prekey is gone. Fails if Windows refuses, and the file must wait.
+    /// Returns nothing if the prekey is gone. Fails if the system refuses, and the file must wait.
     pub fn open_file_key(&self, key: &SealedFileKey) -> Done<Option<OpenedFileKey>> {
         let open = || {
             let inner = self.unseal(SealedFor::FileKey, &key.encapsulated_key, &key.ciphertext, &key.context)?;
@@ -484,8 +488,8 @@ impl Vault {
         Ok(None)
     }
 
-    /// Destroys the private halves of prekeys that have done their work, so that nobody who gets into this PC
-    /// later can open those files again. A device that was off for long must first see what waits for it, so
+    /// Destroys the private halves of prekeys that have done their work, so that nobody who gets into this
+    /// device later can open those files again. A device that was off for long must first see what waits for it, so
     /// fallbacks go only after that.
     pub fn destroy_spent_prekeys(&mut self, also_fallbacks: bool) -> Done {
         let (transfers, identity) = (self.transfers()?, self.identity()?);
@@ -562,7 +566,7 @@ impl Vault {
             thread::sleep(Duration::from_millis(20));
         }
         for made in self.secrets.names(MADE)? {
-            Keys::destroy(&self.key_folder(), made.trim_start_matches(MADE))?;
+            self.safe.destroy_keys(&self.key_folder(), made.trim_start_matches(MADE))?;
         }
         self.secrets.delete_all()?;
         // Something may still have a file open, and Windows doesn't delete those. Under another name, nothing new
@@ -573,7 +577,7 @@ impl Vault {
         delete_old(&self.folder)
     }
 
-    /// Deletes everything about the owner on this PC, but not the files that were saved.
+    /// Deletes everything about the owner on this device, but not the files that were saved.
     pub fn erase(&mut self) -> Done {
         self.settings.turn(ERASING, true)?;
         self.clear()?;
@@ -581,7 +585,7 @@ impl Vault {
     }
 
     pub fn free_space(&self) -> Option<u64> {
-        system::free_space(&self.folder)
+        self.system.free_space(&self.folder)
     }
 }
 
@@ -603,10 +607,9 @@ pub fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn public(keys: &Keys) -> Done<DeviceKeys> {
+fn public(keys: &dyn Keys) -> Done<DeviceKeys> {
     let agreement = [keys.ml_kem_public()?, keys.point()?].concat();
-    // Isolated from Windows is less than secure hardware, so others are told that it's software.
-    Ok(DeviceKeys { signing: keys.signing_public()?, agreement, admin: keys.admin_public()?, in_hardware: false })
+    Ok(DeviceKeys { signing: keys.signing_public()?, agreement, admin: keys.admin_public()?, in_hardware: keys.in_hardware() })
 }
 
 #[cfg(test)]
@@ -620,7 +623,7 @@ mod tests {
         fs::create_dir_all(folder.join("before-1/files")).unwrap();
         fs::write(folder.join("before-1/files/a"), "a").unwrap();
         fs::create_dir_all(folder.join("data")).unwrap();
-        let _vault = Vault::new(&folder).unwrap();
+        let _vault = Vault::new(&folder, &crate::tests::platform()).unwrap();
         assert!(!folder.join("before-1").exists() && folder.join("data").exists());
         fs::remove_dir_all(folder).unwrap();
     }

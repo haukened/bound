@@ -9,6 +9,7 @@ use std::{
     os::windows::{ffi::OsStrExt, io::AsRawSocket},
     path::Path,
     ptr::{null, null_mut},
+    sync::Arc,
 };
 
 use windows_sys::Win32::{
@@ -23,11 +24,11 @@ use windows_sys::Win32::{
     System::IO::CancelIoEx,
 };
 
-use crate::failure::{Done, Failure};
+use bound_engine::platform::{Done, Failure, Keys, Safe, System};
 
 const SILENT: u32 = 0x40;
 
-pub struct Keys {
+struct WindowsKeys {
     signing: Key,
     admin: Key,
     ml_kem: Key,
@@ -131,9 +132,8 @@ fn sign(key: &Key, message: &[u8]) -> Done<Vec<u8>> {
     Ok(signature)
 }
 
-impl Keys {
-    /// Makes new keys, which belong to this name.
-    pub fn make(_: &Path, name: &str) -> Done<Self> {
+impl WindowsKeys {
+    fn make(name: &str) -> Done<Self> {
         let provider = Provider::open()?;
         let all = |flags| {
             provider.make(&named(name, "signing"), "ML-DSA", Some("65"), flags)?;
@@ -142,14 +142,14 @@ impl Keys {
         };
         // A PC that can't isolate keys has them in software.
         if all(NCRYPT_USE_VIRTUAL_ISOLATION_FLAG).is_err() {
-            Self::destroy(Path::new(""), name)?;
+            Self::destroy(name)?;
             all(0)?;
         }
         provider.make(&named(name, "p256"), "ECDH_P256", None, 0)?;
-        Self::open(Path::new(""), name)
+        Self::open(name)
     }
 
-    pub fn open(_: &Path, name: &str) -> Done<Self> {
+    fn open(name: &str) -> Done<Self> {
         let provider = Provider::open()?;
         let find = |what| provider.find(&named(name, what));
         let (signing, admin, ml_kem, p256) = (find("signing")?, find("admin")?, find("ml-kem")?, find("p256")?);
@@ -162,8 +162,8 @@ impl Keys {
         Ok(Self { signing, admin, ml_kem, p256, provider, is_isolated })
     }
 
-    /// Deletes them for good, whichever of them are there.
-    pub fn destroy(_: &Path, name: &str) -> Done {
+    /// Deletes whichever of them are there.
+    fn destroy(name: &str) -> Done {
         let provider = Provider::open()?;
         for what in ["signing", "admin", "ml-kem", "p256"] {
             let Ok(key) = provider.find(&named(name, what)) else { continue };
@@ -173,31 +173,37 @@ impl Keys {
         }
         Ok(())
     }
+}
 
-    pub fn place(&self) -> &'static str {
-        if self.is_isolated { "isolated from Windows" } else { "in Windows, in software" }
+impl Keys for WindowsKeys {
+    fn place(&self) -> String {
+        if self.is_isolated { "isolated from Windows" } else { "in Windows, in software" }.into()
     }
-    pub fn signing_public(&self) -> Done<Vec<u8>> {
+    /// Isolated from Windows is less than secure hardware, so others are told that it's software.
+    fn in_hardware(&self) -> bool {
+        false
+    }
+    fn signing_public(&self) -> Done<Vec<u8>> {
         export(&self.signing, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952))
     }
-    pub fn admin_public(&self) -> Done<Vec<u8>> {
+    fn admin_public(&self) -> Done<Vec<u8>> {
         export(&self.admin, "PQDSAPUBLICBLOB").and_then(|blob| ending(blob, 1952))
     }
-    pub fn ml_kem_public(&self) -> Done<Vec<u8>> {
+    fn ml_kem_public(&self) -> Done<Vec<u8>> {
         export(&self.ml_kem, "MLKEMPUBLICBLOB").and_then(|blob| ending(blob, 1184))
     }
-    pub fn point(&self) -> Done<Vec<u8>> {
+    fn point(&self) -> Done<Vec<u8>> {
         let ends = export(&self.p256, "ECCPUBLICBLOB").and_then(|blob| ending(blob, 64))?;
         Ok([vec![4], ends].concat())
     }
-    pub fn sign(&self, message: &[u8]) -> Done<Vec<u8>> {
+    fn sign(&self, message: &[u8]) -> Done<Vec<u8>> {
         sign(&self.signing, message)
     }
-    pub fn sign_as_admin(&self, message: &[u8]) -> Done<Vec<u8>> {
+    fn sign_as_admin(&self, message: &[u8]) -> Done<Vec<u8>> {
         sign(&self.admin, message)
     }
 
-    pub fn decapsulate(&self, share: &[u8]) -> Done<Vec<u8>> {
+    fn decapsulate(&self, share: &[u8]) -> Done<Vec<u8>> {
         let (mut secret, mut size) = (vec![0; 32], 0);
         // SAFETY: the function has these parameters in ncrypt.h, and the buffers have the lengths given.
         unsafe {
@@ -211,8 +217,7 @@ impl Keys {
         Ok(secret)
     }
 
-    /// Returns nothing if that isn't a point.
-    pub fn agree(&self, point: &[u8]) -> Done<Option<Vec<u8>>> {
+    fn agree(&self, point: &[u8]) -> Done<Option<Vec<u8>>> {
         let Some((4, ends)) = point.split_first().filter(|_| point.len() == 65) else { return Ok(None) };
         let blob = [&BCRYPT_ECDH_PUBLIC_P256_MAGIC.to_le_bytes()[..], &32u32.to_le_bytes(), ends].concat();
         let (kind, raw) = (wide("ECCPUBLICBLOB"), wide("TRUNCATE"));
@@ -235,19 +240,36 @@ impl Keys {
     }
 }
 
-/// Has Windows encrypt a secret, so that only the same user on the same PC can open it.
-pub fn seal(secret: &[u8]) -> Done<Vec<u8>> {
-    protect(secret, |from, to| {
-        // SAFETY: both point to valid blobs for the whole call.
-        unsafe { CryptProtectData(from, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
-    })
-}
+pub struct WindowsSafe;
 
-pub fn open(sealed: &[u8]) -> Done<Vec<u8>> {
-    protect(sealed, |from, to| {
-        // SAFETY: both point to valid blobs for the whole call.
-        unsafe { CryptUnprotectData(from, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
-    })
+/// Windows keeps the keys itself, so nothing here needs the folder.
+impl Safe for WindowsSafe {
+    fn make_keys(&self, _: &Path, name: &str) -> Done<Arc<dyn Keys>> {
+        Ok(Arc::new(WindowsKeys::make(name)?))
+    }
+
+    fn open_keys(&self, _: &Path, name: &str) -> Done<Arc<dyn Keys>> {
+        Ok(Arc::new(WindowsKeys::open(name)?))
+    }
+
+    fn destroy_keys(&self, _: &Path, name: &str) -> Done {
+        WindowsKeys::destroy(name)
+    }
+
+    /// Only the same Windows user on the same PC can open it.
+    fn seal(&self, secret: &[u8]) -> Done<Vec<u8>> {
+        protect(secret, |from, to| {
+            // SAFETY: both point to valid blobs for the whole call.
+            unsafe { CryptProtectData(from, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
+        })
+    }
+
+    fn open(&self, sealed: &[u8]) -> Done<Vec<u8>> {
+        protect(sealed, |from, to| {
+            // SAFETY: both point to valid blobs for the whole call.
+            unsafe { CryptUnprotectData(from, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) }
+        })
+    }
 }
 
 fn protect(bytes: &[u8], act: impl Fn(*const CRYPT_INTEGER_BLOB, *mut CRYPT_INTEGER_BLOB) -> i32) -> Done<Vec<u8>> {
@@ -266,70 +288,74 @@ fn protect(bytes: &[u8], act: impl Fn(*const CRYPT_INTEGER_BLOB, *mut CRYPT_INTE
     }
 }
 
-/// How much more this user may put on the disk that has this folder.
-pub fn free_space(folder: &Path) -> Option<u64> {
-    let (folder, mut free) = (wide_path(folder), 0);
-    // SAFETY: the path ends with a zero, and Windows takes null for what nobody asks.
-    (unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) } != 0).then_some(free)
-}
-
-/// Has Windows warn before it opens a file that came from elsewhere. A disk that can't note this, such as many
-/// USB sticks, is fine too.
-pub fn mark_as_downloaded(file: &Path) -> io::Result<()> {
-    let mut mark = file.as_os_str().to_owned();
-    mark.push(":Zone.Identifier");
-    match fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") {
-        // ERROR_INVALID_NAME, which is what such a disk says.
-        Err(error) if error.raw_os_error() == Some(123) => Ok(()),
-        result => result,
-    }
-}
-
 /// A path as Windows takes it.
 fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-/// Keeps a folder out of sight. It doesn't matter if the disk can't.
-pub fn hide(folder: &Path) {
-    let folder = wide_path(folder);
-    // SAFETY: the path ends with a zero.
-    unsafe { SetFileAttributesW(folder.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
-}
+pub struct WindowsSystem;
 
-/// Makes a folder that only the owner can open, besides administrators and Windows itself, whatever the one that it's
-/// in allows. A disk that knows no rights, such as many USB sticks, makes a usual one.
-pub fn private_folder(folder: &Path) -> io::Result<()> {
-    // In this form, a path can be of any length.
-    let parent = folder.parent().and_then(|parent| fs::canonicalize(parent).ok());
-    let folder = wide_path(&parent.zip(folder.file_name()).map_or(folder.into(), |(parent, name)| parent.join(name)));
-    let (rights, mut descriptor) = (wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"), null_mut());
-    // SAFETY: the strings end with a zero, and what Windows makes of the rights stays until it's freed below.
-    unsafe {
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let attributes =
-            SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
-        let made = if CreateDirectoryW(folder.as_ptr(), &attributes) == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
-        LocalFree(descriptor);
-        made
+impl System for WindowsSystem {
+    /// How much more this user may put on the disk that has this folder.
+    fn free_space(&self, folder: &Path) -> Option<u64> {
+        let (folder, mut free) = (wide_path(folder), 0);
+        // SAFETY: the path ends with a zero, and Windows takes null for what nobody asks.
+        (unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) } != 0).then_some(free)
     }
-}
 
-/// Gives something that was moved here, and all that's in it, the rights of the folder that it's in now. If that isn't
-/// possible, it stays the owner's alone.
-pub fn inherit_rights(moved: &Path) {
-    let moved = wide_path(&fs::canonicalize(moved).unwrap_or(moved.into()));
-    let none = ACL { AclRevision: ACL_REVISION as u8, Sbz1: 0, AclSize: size_of::<ACL>() as u16, AceCount: 0, Sbz2: 0 };
-    let what = DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
-    // SAFETY: the path ends with a zero, the list has the length that it says, and null is for what doesn't change.
-    unsafe { SetNamedSecurityInfoW(moved.as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), &none, null()) };
-}
+    /// Has Windows warn before it opens a file that came from elsewhere. A disk that can't note this, such as many
+    /// USB sticks, is fine too.
+    fn mark_as_downloaded(&self, file: &Path) -> io::Result<()> {
+        let mut mark = file.as_os_str().to_owned();
+        mark.push(":Zone.Identifier");
+        match fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+            // ERROR_INVALID_NAME, which is what such a disk says.
+            Err(error) if error.raw_os_error() == Some(123) => Ok(()),
+            result => result,
+        }
+    }
 
-/// Ends a connection at once, also for threads that wait for it.
-pub fn cut_off(stream: &TcpStream) {
-    let _ = stream.shutdown(Shutdown::Both);
-    // SAFETY: the socket stays open for the whole call, and null stands for everything that waits for it.
-    unsafe { CancelIoEx(stream.as_raw_socket() as HANDLE, null()) };
+    /// Keeps a folder out of sight. It doesn't matter if the disk can't.
+    fn hide(&self, folder: &Path) {
+        let folder = wide_path(folder);
+        // SAFETY: the path ends with a zero.
+        unsafe { SetFileAttributesW(folder.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+    }
+
+    /// Makes a folder that only the owner can open, besides administrators and Windows itself, whatever the one that it's
+    /// in allows. A disk that knows no rights, such as many USB sticks, makes a usual one.
+    fn private_folder(&self, folder: &Path) -> io::Result<()> {
+        // In this form, a path can be of any length.
+        let parent = folder.parent().and_then(|parent| fs::canonicalize(parent).ok());
+        let folder = wide_path(&parent.zip(folder.file_name()).map_or(folder.into(), |(parent, name)| parent.join(name)));
+        let (rights, mut descriptor) = (wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"), null_mut());
+        // SAFETY: the strings end with a zero, and what Windows makes of the rights stays until it's freed below.
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(rights.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let attributes =
+                SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+            let made = if CreateDirectoryW(folder.as_ptr(), &attributes) == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
+            LocalFree(descriptor);
+            made
+        }
+    }
+
+    /// Gives something that was moved here, and all that's in it, the rights of the folder that it's in now. If that isn't
+    /// possible, it stays the owner's alone.
+    fn inherit_rights(&self, moved: &Path) {
+        let moved = wide_path(&fs::canonicalize(moved).unwrap_or(moved.into()));
+        let none = ACL { AclRevision: ACL_REVISION as u8, Sbz1: 0, AclSize: size_of::<ACL>() as u16, AceCount: 0, Sbz2: 0 };
+        let what = DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
+        // SAFETY: the path ends with a zero, the list has the length that it says, and null is for what doesn't change.
+        unsafe { SetNamedSecurityInfoW(moved.as_ptr(), SE_FILE_OBJECT, what, null_mut(), null_mut(), &none, null()) };
+    }
+
+    /// Ends a connection at once, also for threads that wait for it.
+    fn cut_off(&self, stream: &TcpStream) {
+        let _ = stream.shutdown(Shutdown::Both);
+        // SAFETY: the socket stays open for the whole call, and null stands for everything that waits for it.
+        unsafe { CancelIoEx(stream.as_raw_socket() as HANDLE, null()) };
+    }
 }

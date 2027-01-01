@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 using Windows.ApplicationModel;
 using Windows.System;
 

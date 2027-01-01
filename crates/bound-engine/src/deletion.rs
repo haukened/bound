@@ -1,5 +1,5 @@
 //! Deleting the owner's identity: first at the relays that may have it, as that takes the keys, and then everything
-//! on this PC. `AppModel.swift` has the same rules.
+//! on this device. `AppModel.swift` has the same rules.
 use std::sync::Arc;
 
 use bound_ffi::*;
@@ -96,7 +96,7 @@ impl Work {
         self.stop_recovering();
     }
 
-    /// Leaves nothing of the owner on this PC but the files that were saved. Bound is as if new then.
+    /// Leaves nothing of the owner on this device but the files that were saved. Bound is as if new then.
     fn erase(&mut self) -> Done {
         self.stop_everything();
         // Whatever comes of it, what's shown is what's still there.
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn asks_each_relay_until_nothing_is_left() {
         let folder = std::env::temp_dir().join(format!("bound-deletion-{}", random_name().expect("a name")));
-        let mut vault = Vault::new(&folder).expect("a folder");
+        let mut vault = Vault::new(&folder, &crate::tests::platform()).expect("a folder");
         vault.create("Test PC").expect("an identity");
         let relays = |vault: &Vault| vault.identity().expect("an identity").deletions(vault.signer().expect("a key"));
         assert!(relays(&vault).is_empty());

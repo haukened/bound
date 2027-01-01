@@ -1,9 +1,6 @@
 //! Carries requests to a relay, and nothing the relay didn't ask to know.
 //!
 //! Each call takes its thread until the relay has answered. Another thread can end it with its [`Cancel`].
-#[cfg_attr(windows, path = "web_windows.rs")]
-#[cfg_attr(not(windows), path = "web_elsewhere.rs")]
-mod carrier;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests;
@@ -17,14 +14,15 @@ use std::{
 };
 
 use bound_ffi::{RelayRequest, RelayUpload};
-use carrier::{Carrier, Exchange};
+
+use crate::platform::{Carrier, Exchange};
 
 /// Tests run relays on this computer, without a certificate. A release never does, and can't be told to.
-const TESTS: bool = cfg!(any(debug_assertions, feature = "testing"));
+pub const TESTS: bool = cfg!(any(debug_assertions, feature = "testing"));
 /// More than any answer takes, apart from files.
 const LARGEST_ANSWER: usize = 2 << 20;
 /// How much of a file is in memory at a time.
-const PIECE: usize = 64 << 10;
+pub const PIECE: usize = 64 << 10;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answer {
@@ -85,16 +83,20 @@ impl Cancel {
 
 /// Where a request goes.
 #[derive(Debug, PartialEq, Eq)]
-struct Place {
-    host: String,
-    port: u16,
-    path: String,
+pub struct Target {
+    /// Its name or address.
+    pub host: String,
+    /// Usually 443.
+    pub port: u16,
+    /// The path goes out as it is, since it was signed like that.
+    pub path: String,
     /// Without TLS. Only in tests, and only to this computer.
-    is_plain: bool,
+    pub is_plain: bool,
 }
 
-impl Place {
-    fn read(url: &str) -> Option<Self> {
+impl Target {
+    /// Returns nothing if Bound doesn't ask there.
+    pub fn read(url: &str) -> Option<Self> {
         let (rest, is_plain) = match url.strip_prefix("https://") {
             Some(rest) => (rest, false),
             None if TESTS => (url.strip_prefix("http://")?, true),
@@ -113,28 +115,30 @@ impl Place {
 }
 
 /// What a request starts with.
-struct Head<'a> {
-    method: &'a str,
-    place: Place,
+pub struct Head<'a> {
+    /// Such as "GET".
+    pub method: &'a str,
+    /// Where it goes.
+    pub target: Target,
     /// Each ends its line.
-    headers: String,
+    pub headers: String,
     /// How long the body is.
-    length: u64,
+    pub length: u64,
     /// How long nothing may move.
-    patience: Duration,
+    pub patience: Duration,
 }
 
 /// Any number of threads can use it at the same time.
 pub struct Web {
-    carrier: Carrier,
+    carrier: Box<dyn Carrier>,
     /// Where tests have the owner's relay, and another person's.
     test_relays: [Option<String>; 2],
 }
 
 impl Web {
-    pub fn new() -> Result<Self, Failure> {
+    pub fn new(carrier: Box<dyn Carrier>) -> Self {
         let test_relay = |name| if TESTS { std::env::var(name).ok() } else { None };
-        Ok(Self { carrier: Carrier::new()?, test_relays: [test_relay("BOUND_TEST_RELAY"), test_relay("BOUND_TEST_THEIR_RELAY")] })
+        Self { carrier, test_relays: [test_relay("BOUND_TEST_RELAY"), test_relay("BOUND_TEST_THEIR_RELAY")] }
     }
 
     pub fn send(&self, request: RelayRequest, cancel: &Cancel) -> Result<Answer, Failure> {
@@ -206,10 +210,10 @@ impl Web {
     }
 
     fn head<'a>(&self, method: &'a str, url: &str, (name, proof): (&str, &str), patience: Duration) -> Result<Head<'a>, Failure> {
-        let place = Place::read(&self.place_of(url)).ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
+        let target = Target::read(&self.place_of(url)).ok_or(io::Error::from(io::ErrorKind::InvalidInput))?;
         // Compressed, byte numbers would mean something else.
         let headers = format!("Accept-Encoding: identity\r\n{name}: {proof}\r\n");
-        Ok(Head { method, place, headers, length: 0, patience })
+        Ok(Head { method, target, headers, length: 0, patience })
     }
 
     fn place_of(&self, url: &str) -> String {
@@ -222,18 +226,24 @@ impl Web {
     }
 
     /// Does one request, until it's over or cancelled.
-    fn exchange<T>(&self, head: &Head, body: Vec<u8>, cancel: &Cancel, talk: impl FnOnce(&mut Exchange) -> Result<T, Failure>) -> Result<T, Failure> {
+    fn exchange<T>(
+        &self,
+        head: &Head,
+        body: Vec<u8>,
+        cancel: &Cancel,
+        talk: impl FnOnce(&mut dyn Exchange) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         let mut exchange = self.carrier.open(head, body)?;
         cancel.wakes(Some(exchange.wake()?));
         // It may have been cancelled before that.
-        let result = if cancel.is_cancelled() { Err(Failure::Cancelled) } else { talk(&mut exchange) };
+        let result = if cancel.is_cancelled() { Err(Failure::Cancelled) } else { talk(&mut *exchange) };
         cancel.wakes(None);
         if cancel.is_cancelled() { Err(Failure::Cancelled) } else { result }
     }
 }
 
 /// The rest of an answer, which can't be long.
-fn rest(exchange: &mut Exchange, length: Option<u64>) -> Result<Vec<u8>, Failure> {
+fn rest(exchange: &mut dyn Exchange, length: Option<u64>) -> Result<Vec<u8>, Failure> {
     if length.is_some_and(|length| length > LARGEST_ANSWER as u64) {
         return Err(Failure::TooLarge);
     }
@@ -245,7 +255,7 @@ fn rest(exchange: &mut Exchange, length: Option<u64>) -> Result<Vec<u8>, Failure
     Ok(body)
 }
 
-fn pieces(exchange: &mut Exchange, length: Option<u64>, mut take: impl FnMut(Vec<u8>) -> Result<(), Failure>) -> Result<(), Failure> {
+fn pieces(exchange: &mut dyn Exchange, length: Option<u64>, mut take: impl FnMut(Vec<u8>) -> Result<(), Failure>) -> Result<(), Failure> {
     let mut came = 0;
     loop {
         let bytes = exchange.read()?;

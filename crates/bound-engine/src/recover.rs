@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bound_ffi::*;
 
 use crate::{
+    platform::Wording,
     shown::*,
     vault::now,
     web::{Cancel, Web},
@@ -80,7 +81,7 @@ impl Work {
         if error == RecoveryError::WrongAddress {
             self.recovering.shown = Some(RecoveryStep::Asking { address_problem: Some("Not an address".into()) });
         } else {
-            self.problem = Some(why_not_found(error));
+            self.problem = Some(why_not_found(error, self.platform.wording));
         }
     }
 
@@ -106,13 +107,13 @@ impl Work {
     }
 }
 
-fn why_not_found(error: RecoveryError) -> Problem {
+fn why_not_found(error: RecoveryError, wording: Wording) -> Problem {
     match error {
         RecoveryError::WrongWords => Problem::new("Wrong words"),
         RecoveryError::NotFound => Problem::with("No devices found", "Check the address and your 24 words. If both are right, set up Bound again."),
         RecoveryError::Offline => Problem::with("Relay offline", "Check the address, or try again later."),
         RecoveryError::TooOld => Problem::with("Relay too old", "Update your relay. A recovery key from before version 0.5.0 no longer works."),
-        RecoveryError::WrongTime => Problem::with("Clock is wrong", "Check the date and time on this PC."),
+        RecoveryError::WrongTime => Problem::with("Clock is wrong", wording.check_clock()),
         RecoveryError::WrongAddress | RecoveryError::Damaged => Problem::with("Not a Bound relay", "Check the address."),
     }
 }

@@ -3,5 +3,5 @@
 "People.people" = "all"
 
 # Nor the name of another case of the same enum.
-[bindings.csharp.rename.bound_windows]
+[bindings.csharp.rename.bound_engine]
 "AddingStep.Digits.digits" = "number"

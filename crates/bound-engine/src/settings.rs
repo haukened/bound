@@ -1,4 +1,4 @@
-//! What the owner chose on this PC, and a few notes that are no secrets. A text file with a line for each.
+//! What the owner chose on this device, and a few notes that are no secrets. A text file with a line for each.
 use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 
 use crate::failure::Done;
@@ -28,7 +28,7 @@ impl Settings {
         self.all.iter().filter_map(move |(name, value)| Some((name.strip_prefix(beginning)?, value.as_str())))
     }
 
-    /// A value has no line breaks: what Windows gives as a path or a number never does.
+    /// A value has no line breaks: what the system gives as a path or a number never does.
     pub fn set(&mut self, name: &str, value: Option<&str>) -> Done {
         match value {
             Some(value) => self.all.insert(name.into(), value.replace(['\n', '\r'], " ")),

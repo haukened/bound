@@ -18,7 +18,7 @@ use windows_sys::{
     core::BOOL,
 };
 
-use super::{Head, PIECE, TESTS};
+use bound_engine::platform::{Carrier, Exchange, Head, PIECE, TESTS};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -62,9 +62,9 @@ impl Drop for Handle {
 }
 
 /// Keeps connections for the next request.
-pub struct Carrier(Handle);
+pub struct Session(Handle);
 
-impl Carrier {
+impl Session {
     pub fn new() -> io::Result<Self> {
         let name = wide("Bound");
         // SAFETY: the name ends with a zero and outlives the call.
@@ -77,14 +77,14 @@ impl Carrier {
         Ok(Self(session))
     }
 
-    pub fn open(&self, head: &Head, body: Vec<u8>) -> io::Result<Exchange> {
-        let Head { method, place, headers, length, patience } = head;
+    fn begin(&self, head: &Head, body: Vec<u8>) -> io::Result<Request> {
+        let Head { method, target, headers, length, patience } = head;
         let length = u32::try_from(*length).map_err(|_| io::ErrorKind::InvalidInput)?;
-        let (host, method, path, headers) = (wide(&place.host), wide(method), wide(&place.path), wide(headers));
+        let (host, method, path, headers) = (wide(&target.host), wide(method), wide(&target.path), wide(headers));
         // The path goes out as it was signed.
-        let flags = WINHTTP_FLAG_ESCAPE_DISABLE | if TESTS && place.is_plain { 0 } else { WINHTTP_FLAG_SECURE };
+        let flags = WINHTTP_FLAG_ESCAPE_DISABLE | if TESTS && target.is_plain { 0 } else { WINHTTP_FLAG_SECURE };
         // SAFETY: the session is open, and the name ends with a zero and outlives the call.
-        let connection = Handle::new(unsafe { WinHttpConnect(self.0.0, host.as_ptr(), place.port, 0) })?;
+        let connection = Handle::new(unsafe { WinHttpConnect(self.0.0, host.as_ptr(), target.port, 0) })?;
         // SAFETY: the connection is open, and the strings end with a zero and outlive the call.
         let request = unsafe { WinHttpOpenRequest(connection.0, method.as_ptr(), path.as_ptr(), null(), null(), null(), flags) };
         let request = Handle::new(request)?;
@@ -113,7 +113,13 @@ impl Carrier {
             drop(unsafe { Arc::from_raw(context as *const Shared) });
             return Err(error);
         }
-        Ok(Exchange { request, _connection: connection, shared, length, patience: *patience })
+        Ok(Request { request, _connection: connection, shared, length, patience: *patience })
+    }
+}
+
+impl Carrier for Session {
+    fn open(&self, head: &Head, body: Vec<u8>) -> io::Result<Box<dyn Exchange>> {
+        Ok(Box::new(self.begin(head, body)?))
     }
 }
 
@@ -137,7 +143,7 @@ struct Told {
     result: Option<io::Result<u32>>,
 }
 
-// SAFETY: all but `piece` can be shared anyway. That's only used by the thread with the `Exchange`, and not while
+// SAFETY: all but `piece` can be shared anyway. That's only used by the thread with the `Request`, and not while
 // Windows is busy with it.
 unsafe impl Send for Shared {}
 // SAFETY: as above.
@@ -183,7 +189,7 @@ unsafe extern "system" fn told(_: *mut c_void, context: usize, event: u32, about
     }
     let result = match event {
         WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING => {
-            // SAFETY: this is the share that `open` gave away, and the last that's heard of this request.
+            // SAFETY: this is the share that `begin` gave away, and the last that's heard of this request.
             drop(unsafe { Arc::from_raw(shared) });
             return;
         }
@@ -202,7 +208,7 @@ unsafe extern "system" fn told(_: *mut c_void, context: usize, event: u32, about
     unsafe { &*shared }.finished(result);
 }
 
-pub struct Exchange {
+struct Request {
     // The request has to go before its connection.
     request: Handle,
     _connection: Handle,
@@ -212,13 +218,7 @@ pub struct Exchange {
     patience: Duration,
 }
 
-impl Exchange {
-    /// Ends whatever it waits for.
-    pub fn wake(&self) -> io::Result<Box<dyn FnOnce() + Send>> {
-        let shared = self.shared.clone();
-        Ok(Box::new(move || shared.cancel()))
-    }
-
+impl Request {
     /// Has Windows do something with these bytes, and waits for it. Returns them, and how many bytes it was.
     fn ask(&mut self, piece: Vec<u8>, start: impl FnOnce(*mut c_void, *mut c_void, u32) -> io::Result<()>) -> io::Result<(Vec<u8>, u32)> {
         {
@@ -244,30 +244,6 @@ impl Exchange {
         Ok((std::mem::take(unsafe { &mut *self.shared.piece.get() }), count))
     }
 
-    /// Sends the head, and the body it was opened with.
-    pub fn send(&mut self) -> io::Result<()> {
-        let (shared, all) = (self.shared.clone(), self.length);
-        let (body, length) = (shared.body.as_ptr(), shared.body.len() as u32);
-        let context = Arc::as_ptr(&shared) as usize;
-        // SAFETY: the request is open, and Windows has a share of what the body is in.
-        self.ask(vec![], |request, _, _| check(unsafe { WinHttpSendRequest(request, null(), 0, body.cast(), length, all, context) }))?;
-        Ok(())
-    }
-
-    pub fn write(&mut self, piece: Vec<u8>) -> io::Result<()> {
-        // SAFETY: the request is open, and the bytes stay until Windows has finished.
-        let (piece, count) = self.ask(piece, |request, bytes, length| check(unsafe { WinHttpWriteData(request, bytes, length, null_mut()) }))?;
-        if count as usize == piece.len() { Ok(()) } else { Err(io::ErrorKind::WriteZero.into()) }
-    }
-
-    /// The status, and how long the body is, if that's known.
-    pub fn answer(&mut self) -> io::Result<(u16, Option<u64>)> {
-        // SAFETY: the request is open.
-        self.ask(vec![], |request, _, _| check(unsafe { WinHttpReceiveResponse(request, null_mut()) }))?;
-        let status = self.header(WINHTTP_QUERY_STATUS_CODE).and_then(|status| status.parse().ok()).ok_or(io::ErrorKind::InvalidData)?;
-        Ok((status, self.header(WINHTTP_QUERY_CONTENT_LENGTH).and_then(|length| length.parse().ok())))
-    }
-
     /// Only short ones.
     fn header(&self, which: u32) -> Option<String> {
         let mut text = [0u16; 32];
@@ -276,9 +252,37 @@ impl Exchange {
         let found = unsafe { WinHttpQueryHeaders(self.request.0, which, null(), text.as_mut_ptr().cast(), &mut bytes, null_mut()) };
         if found == 0 { None } else { String::from_utf16(text.get(..bytes as usize / 2)?).ok() }
     }
+}
 
-    /// Some of the body. Nothing once that's over.
-    pub fn read(&mut self) -> io::Result<Vec<u8>> {
+impl Exchange for Request {
+    fn wake(&self) -> io::Result<Box<dyn FnOnce() + Send>> {
+        let shared = self.shared.clone();
+        Ok(Box::new(move || shared.cancel()))
+    }
+
+    fn send(&mut self) -> io::Result<()> {
+        let (shared, all) = (self.shared.clone(), self.length);
+        let (body, length) = (shared.body.as_ptr(), shared.body.len() as u32);
+        let context = Arc::as_ptr(&shared) as usize;
+        // SAFETY: the request is open, and Windows has a share of what the body is in.
+        self.ask(vec![], |request, _, _| check(unsafe { WinHttpSendRequest(request, null(), 0, body.cast(), length, all, context) }))?;
+        Ok(())
+    }
+
+    fn write(&mut self, piece: Vec<u8>) -> io::Result<()> {
+        // SAFETY: the request is open, and the bytes stay until Windows has finished.
+        let (piece, count) = self.ask(piece, |request, bytes, length| check(unsafe { WinHttpWriteData(request, bytes, length, null_mut()) }))?;
+        if count as usize == piece.len() { Ok(()) } else { Err(io::ErrorKind::WriteZero.into()) }
+    }
+
+    fn answer(&mut self) -> io::Result<(u16, Option<u64>)> {
+        // SAFETY: the request is open.
+        self.ask(vec![], |request, _, _| check(unsafe { WinHttpReceiveResponse(request, null_mut()) }))?;
+        let status = self.header(WINHTTP_QUERY_STATUS_CODE).and_then(|status| status.parse().ok()).ok_or(io::ErrorKind::InvalidData)?;
+        Ok((status, self.header(WINHTTP_QUERY_CONTENT_LENGTH).and_then(|length| length.parse().ok())))
+    }
+
+    fn read(&mut self) -> io::Result<Vec<u8>> {
         // This takes what's here. `WinHttpReadData` would wait until the piece is full.
         let (mut piece, count) = self.ask(vec![0; PIECE], |request, bytes, length| {
             // SAFETY: the request is open, and the bytes stay until Windows has finished.
@@ -296,15 +300,17 @@ impl Exchange {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{super::Place, *};
+    use bound_engine::platform::Target;
+
+    use super::*;
 
     /// Otherwise every request would leave something behind.
     #[test]
     fn windows_gives_back_its_share() {
-        let place = Place::read("http://127.0.0.1:9/").unwrap();
-        let head = Head { method: "GET", place, headers: "A: b\r\n".into(), length: 0, patience: Duration::from_millis(50) };
+        let target = Target::read("http://127.0.0.1:9/").unwrap();
+        let head = Head { method: "GET", target, headers: "A: b\r\n".into(), length: 0, patience: Duration::from_millis(50) };
         for is_sent in [false, true] {
-            let mut exchange = Carrier::new().unwrap().open(&head, vec![]).unwrap();
+            let mut exchange = Session::new().unwrap().begin(&head, vec![]).unwrap();
             let share = Arc::downgrade(&exchange.shared);
             if is_sent {
                 assert!(exchange.send().is_err());
@@ -322,11 +328,11 @@ mod tests {
     #[test]
     #[ignore]
     fn real_certificates_and_http_2_work() {
-        let carrier = Carrier::new().unwrap();
+        let session = Session::new().unwrap();
         let ask = |url: &str| {
-            let place = Place::read(url).unwrap();
-            let head = Head { method: "GET", place, headers: "Accept-Encoding: identity\r\n".into(), length: 0, patience: Duration::from_secs(20) };
-            let mut exchange = carrier.open(&head, vec![]).unwrap();
+            let target = Target::read(url).unwrap();
+            let head = Head { method: "GET", target, headers: "Accept-Encoding: identity\r\n".into(), length: 0, patience: Duration::from_secs(20) };
+            let mut exchange = session.begin(&head, vec![]).unwrap();
             exchange.send()?;
             let (status, length) = exchange.answer()?;
             let mut count = 0;

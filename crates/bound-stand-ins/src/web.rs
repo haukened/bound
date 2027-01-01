@@ -5,31 +5,27 @@ use std::{
     net::{IpAddr, Shutdown, TcpStream},
 };
 
-use super::{Head, PIECE};
+use bound_engine::platform::{Carrier, Exchange, Head, PIECE};
 
-pub struct Carrier;
+pub struct ToThisComputer;
 
-impl Carrier {
-    pub fn new() -> io::Result<Self> {
-        Ok(Self)
-    }
-
-    pub fn open(&self, head: &Head, body: Vec<u8>) -> io::Result<Exchange> {
-        let Head { method, place, headers, length, patience } = head;
-        let ip = place.host.parse().ok().filter(|ip: &IpAddr| place.is_plain && ip.is_loopback()).ok_or(io::ErrorKind::Unsupported)?;
-        let stream = TcpStream::connect_timeout(&(ip, place.port).into(), *patience)?;
+impl Carrier for ToThisComputer {
+    fn open(&self, head: &Head, body: Vec<u8>) -> io::Result<Box<dyn Exchange>> {
+        let Head { method, target, headers, length, patience } = head;
+        let ip = target.host.parse().ok().filter(|ip: &IpAddr| target.is_plain && ip.is_loopback()).ok_or(io::ErrorKind::Unsupported)?;
+        let stream = TcpStream::connect_timeout(&(ip, target.port).into(), *patience)?;
         stream.set_read_timeout(Some(*patience))?;
         stream.set_write_timeout(Some(*patience))?;
         // Before 1.1, an answer simply ended with the connection.
-        let mut first = format!("{method} {} HTTP/1.0\r\nHost: {}:{}\r\nUser-Agent: Bound\r\n{headers}", place.path, place.host, place.port);
+        let mut first = format!("{method} {} HTTP/1.0\r\nHost: {}:{}\r\nUser-Agent: Bound\r\n{headers}", target.path, target.host, target.port);
         if *length > 0 || *method != "GET" {
             first += &format!("Content-Length: {length}\r\n");
         }
-        Ok(Exchange { stream, first: [first.as_bytes(), b"\r\n", &body].concat(), arrived: vec![], left: None })
+        Ok(Box::new(Plain { stream, first: [first.as_bytes(), b"\r\n", &body].concat(), arrived: vec![], left: None }))
     }
 }
 
-pub struct Exchange {
+struct Plain {
     stream: TcpStream,
     /// The head, and the body if it's short.
     first: Vec<u8>,
@@ -44,25 +40,22 @@ fn in_time<T>(result: io::Result<T>) -> io::Result<T> {
     result.map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { io::ErrorKind::TimedOut.into() } else { error })
 }
 
-impl Exchange {
-    /// Ends whatever it waits for.
-    pub fn wake(&self) -> io::Result<Box<dyn FnOnce() + Send>> {
+impl Exchange for Plain {
+    fn wake(&self) -> io::Result<Box<dyn FnOnce() + Send>> {
         let stream = self.stream.try_clone()?;
         Ok(Box::new(move || drop(stream.shutdown(Shutdown::Both))))
     }
 
-    /// Sends the head, and the body it was opened with.
-    pub fn send(&mut self) -> io::Result<()> {
+    fn send(&mut self) -> io::Result<()> {
         let first = std::mem::take(&mut self.first);
         self.write(first)
     }
 
-    pub fn write(&mut self, piece: Vec<u8>) -> io::Result<()> {
+    fn write(&mut self, piece: Vec<u8>) -> io::Result<()> {
         in_time(self.stream.write_all(&piece))
     }
 
-    /// The status, and how long the body is, if that's known.
-    pub fn answer(&mut self) -> io::Result<(u16, Option<u64>)> {
+    fn answer(&mut self) -> io::Result<(u16, Option<u64>)> {
         let mut all = vec![];
         let end = loop {
             if let Some(end) = all.windows(4).position(|end| end == b"\r\n\r\n") {
@@ -83,8 +76,7 @@ impl Exchange {
         Ok((status, self.left))
     }
 
-    /// Some of the body. Nothing once that's over.
-    pub fn read(&mut self) -> io::Result<Vec<u8>> {
+    fn read(&mut self) -> io::Result<Vec<u8>> {
         let mut piece = std::mem::take(&mut self.arrived);
         if piece.is_empty() && self.left != Some(0) {
             piece.resize(PIECE, 0);

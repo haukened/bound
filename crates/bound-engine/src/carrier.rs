@@ -8,6 +8,7 @@ use crate::{
     failure::{Done, Failure},
     log::Detail,
     net::Event,
+    platform::MakesCarrier,
     web::{self, Answer, Cancel, Web},
     work::{Own, Work},
 };
@@ -38,19 +39,23 @@ struct Link {
     requests: BTreeMap<u32, Cancel>,
 }
 
-#[derive(Default)]
 pub struct Links {
+    make: MakesCarrier,
     all: BTreeMap<u64, Link>,
     last: u64,
     web: Option<Arc<Web>>,
 }
 
 impl Links {
+    pub fn new(make: MakesCarrier) -> Self {
+        Self { make, all: BTreeMap::new(), last: 0, web: None }
+    }
+
     pub fn web(&mut self) -> Done<Arc<Web>> {
         if let Some(web) = &self.web {
             return Ok(web.clone());
         }
-        let web = Arc::new(Web::new()?);
+        let web = Arc::new(Web::new((self.make)()?));
         self.web = Some(web.clone());
         Ok(web)
     }
@@ -132,7 +137,7 @@ impl Work {
             RelayStep::Progress { transfer, bytes, .. } => self.files.note_moved(transfer, bytes),
             RelayStep::TransfersChanged => self.refresh_files(),
             RelayStep::OpenNoteKey { keys, context } => {
-                // If Windows refuses now, the note waits for the next connection.
+                // If the system refuses now, the note waits for the next connection.
                 self.try_to(whose.category(), "Note not opened", |work| {
                     let opened = work.vault.open_note_key(&keys, &context)?;
                     work.ask_link(link, move |connection| connection.note_key_opened(opened));

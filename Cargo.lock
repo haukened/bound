@@ -281,6 +281,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "bound-engine"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bound-ffi",
+ "bound-relay",
+ "bound-relay-core",
+ "bound-wire",
+ "getrandom 0.4.4",
+ "h2",
+ "hmac",
+ "hpke",
+ "if-addrs",
+ "mdns-sd",
+ "ml-dsa",
+ "p256",
+ "qrcode",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "shake",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "uniffi",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "bound-ffi"
 version = "0.1.0"
 dependencies = [
@@ -362,6 +394,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bound-stand-ins"
+version = "0.1.0"
+dependencies = [
+ "bound-engine",
+ "getrandom 0.4.4",
+ "hpke",
+ "ml-dsa",
+ "p256",
+]
+
+[[package]]
 name = "bound-store"
 version = "0.1.0"
 dependencies = [
@@ -378,24 +421,21 @@ name = "bound-windows"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bound-engine",
  "bound-ffi",
  "bound-relay",
  "bound-relay-core",
+ "bound-stand-ins",
  "bound-wire",
  "getrandom 0.4.4",
  "h2",
- "hmac",
  "hpke",
- "if-addrs",
- "mdns-sd",
  "ml-dsa",
  "p256",
- "qrcode",
  "ring",
  "rusqlite",
  "rustls",
  "serde_json",
- "sha2",
  "shake",
  "tokio",
  "tokio-rustls",

@@ -1,6 +1,6 @@
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 
 namespace Bound;
 

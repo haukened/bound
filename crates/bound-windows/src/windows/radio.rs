@@ -1,4 +1,4 @@
-//! Bluetooth, as Windows gives it to apps. It decides nothing: see `bluetooth.rs`. Errors here are for the log,
+//! Bluetooth, as Windows gives it to apps. It decides nothing: see `bluetooth.rs` of the engine. Errors here are for the log,
 //! and never say which device it was.
 use std::{
     sync::{Arc, mpsc::channel},
@@ -15,16 +15,7 @@ use windows::{
     core::{Error, GUID, Result as Answer, RuntimeType},
 };
 
-use crate::{
-    bluetooth::{Inbox, Line},
-    failure::{Done, Failure},
-};
-
-/// Where a device nearby is. It changes this regularly.
-pub struct Place {
-    pub address: u64,
-    kind: BluetoothAddressType,
-}
+use bound_engine::platform::{Done, Failed, Failure, Found, Inbox, Line, Place, Radio, Watch};
 
 /// The characteristic that carries the stream.
 const STREAM: GUID = GUID::from_u128(0x2409E85A_084D_4815_9A70_6DD181391724);
@@ -75,17 +66,17 @@ fn adapter() -> Done<BluetoothAdapter> {
     if state.is_some_and(|state| state != RadioState::On) { Err(other("bluetooth off")) } else { Ok(adapter) }
 }
 
-/// Looks until it's dropped.
-pub struct Watch(BluetoothLEAdvertisementWatcher);
+struct Looking(BluetoothLEAdvertisementWatcher);
 
-impl Drop for Watch {
+impl Watch for Looking {}
+
+impl Drop for Looking {
     fn drop(&mut self) {
         let _ = self.0.Stop();
     }
 }
 
-/// Says which services are advertised nearby, and where, again and again. Connects to nothing.
-pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: impl Fn(Failure) + Send + Sync + 'static) -> Done<Watch> {
+fn look(found: Found, failed: Failed) -> Done<Looking> {
     if !adapter()?.IsCentralRoleSupported().map_err(said)? {
         return Err(other("bluetooth cannot connect"));
     }
@@ -96,7 +87,7 @@ pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: imp
             let seen = seen.ok()?;
             let services = seen.Advertisement()?.ServiceUuids()?;
             for index in 0..services.Size()? {
-                let place = Place { address: seen.BluetoothAddress()?, kind: seen.BluetoothAddressType()? };
+                let place = Place { address: seen.BluetoothAddress()?, kind: seen.BluetoothAddressType()?.0 };
                 found(place, services.GetAt(index)?.to_u128().to_be_bytes());
             }
             Ok(())
@@ -111,7 +102,7 @@ pub fn look(found: impl Fn(Place, [u8; 16]) + Send + Sync + 'static, failed: imp
             },
         ))?;
         watcher.Start()?;
-        Ok(Watch(watcher))
+        Ok(Looking(watcher))
     };
     start().map_err(said)
 }
@@ -146,14 +137,13 @@ impl Line for ToServer {
     }
 }
 
-/// Connects to a device and listens to its stream. What it says goes to `inbox`.
-pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Done<Box<dyn Line>> {
+fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Done<ToServer> {
     // 1 is that it wasn't reached, 2 an error from the other device, and 3 that Windows doesn't allow it.
     let done = |what: &'static str, status: Answer<GattCommunicationStatus>| match status.map_err(said)? {
         GattCommunicationStatus::Success => Ok(()),
         status => Err(Failure::Other(what, Some(status.0 as u32))),
     };
-    let device = wait(BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(place.address, place.kind), SLOW)?;
+    let device = wait(BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(place.address, BluetoothAddressType(place.kind)), SLOW)?;
     let wish = BluetoothLEPreferredConnectionParameters::ThroughputOptimized().and_then(|fast| device.RequestPreferredConnectionParameters(&fast));
     let session = wait(device.BluetoothDeviceId().and_then(|id| GattSession::FromDeviceIdAsync(&id)), SLOW)?;
     session.SetMaintainConnection(true).map_err(said)?;
@@ -182,5 +172,17 @@ pub fn connect(place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Done<Box<
     listen().map_err(said)?;
     let notify = GattClientCharacteristicConfigurationDescriptorValue::Notify;
     done("bluetooth listening", Ok(wait(line.stream.WriteClientCharacteristicConfigurationDescriptorAsync(notify), SLOW)?))?;
-    Ok(Box::new(line))
+    Ok(line)
+}
+
+pub struct WindowsRadio;
+
+impl Radio for WindowsRadio {
+    fn look(&self, found: Found, failed: Failed) -> Done<Box<dyn Watch>> {
+        Ok(Box::new(look(found, failed)?))
+    }
+
+    fn connect(&self, place: &Place, service: [u8; 16], inbox: Arc<Inbox>) -> Done<Box<dyn Line>> {
+        Ok(Box::new(connect(place, service, inbox)?))
+    }
 }

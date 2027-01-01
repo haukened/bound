@@ -1,4 +1,4 @@
-//! The log that the owner can turn on, read and share, for finding out what's wrong. It stays on this PC unless they
+//! The log that the owner can turn on, read and share, for finding out what's wrong. It stays on this device unless they
 //! do. `Log.swift` writes the same entries, so that what two devices say can be compared.
 //!
 //! People attach it to public bug reports. So an entry is made of fixed text and details of a few kinds, and there's
@@ -89,7 +89,7 @@ impl Log {
         place.about.is_some().then(|| place.folder.join(FILE))
     }
 
-    /// Starts a new one, in place of any before. `version` says which Bound and which Windows this is.
+    /// Starts a new one, in place of any before. `version` says which Bound and which system this is.
     pub fn start(&self, version: &str) -> Done {
         let mut place = self.place();
         place.forget();

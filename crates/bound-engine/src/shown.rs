@@ -1,6 +1,6 @@
 //! What the screens show, and what they can ask for. Screens hold no rules: whatever depends on one is here.
 
-/// How far Bound is on this PC.
+/// How far Bound is on this device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum Stage {
     /// Nothing is known yet.
@@ -12,7 +12,7 @@ pub enum Stage {
     Ready,
     /// Another device removed this one.
     Removed,
-    /// The data on this PC can't be opened.
+    /// The data on this device can't be opened.
     Failed,
 }
 
@@ -43,7 +43,7 @@ pub struct Shown {
     pub is_busy: bool,
     /// What went wrong last. `Act::SawProblem` takes it away.
     pub problem: Option<Problem>,
-    /// Have Windows check that the owner is there, for this reason, and answer with `Act::Confirm`. Ask once for
+    /// Have the system check that the owner is there, for this reason, and answer with `Act::Confirm`. Ask once for
     /// each number.
     pub asks_owner: Option<AsksOwner>,
     /// The recovery words, only while they're on screen.
@@ -54,7 +54,7 @@ pub struct Shown {
     pub to_send: Option<ToSend>,
     /// Only while this device belongs to an owner.
     pub home: Option<Home>,
-    /// What the owner chose on this PC.
+    /// What the owner chose on this device.
     pub choices: Choices,
 
     /// Adding a relay, while that's on screen. Bound opens it by itself after the owner's second device was added.
@@ -89,7 +89,7 @@ pub struct RelayLeft {
     pub why: String,
 }
 
-/// Something that the owner has to confirm with Windows Hello.
+/// Something that the owner has to confirm, for example with Windows Hello.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct AsksOwner {
     /// Tells it from the one before.
@@ -98,14 +98,14 @@ pub struct AsksOwner {
     pub what: String,
 }
 
-/// What Windows said about the owner.
+/// What the system said about the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Presence {
     /// They're there.
     Confirmed,
     /// They cancelled, or it was somebody else.
     Refused,
-    /// This PC has no PIN to ask for.
+    /// There's no PIN to ask for.
     NoPin,
 }
 
@@ -184,7 +184,7 @@ pub enum RelayState {
     Refused,
     /// It doesn't know the owner any more.
     Unknown,
-    /// This PC's clock is wrong, or the relay's.
+    /// This device's clock is wrong, or the relay's.
     WrongTime,
     /// The owner has to update it.
     TooOld,
@@ -233,12 +233,12 @@ pub enum RecoveryStep {
         /// What's wrong with the address. Hide it once the owner changes it.
         address_problem: Option<String>,
     },
-    /// The owner names this PC and says which devices are lost: `Act::Recover`.
+    /// The owner names this device and says which devices are lost: `Act::Recover`.
     Found {
         /// All that there are.
         devices: Vec<FoundDevice>,
     },
-    /// This PC is one of the owner's devices. `Act::StopRecovering` closes this.
+    /// This device is one of the owner's devices. `Act::StopRecovering` closes this.
     Recovered,
 }
 
@@ -365,7 +365,7 @@ pub struct ShownDevice {
     pub id: Vec<u8>,
     /// What the owner calls it.
     pub name: String,
-    /// Whether it's this PC.
+    /// Whether it's this device.
     pub is_this_device: bool,
     /// Whether it can be reached directly now.
     pub is_nearby: bool,
@@ -410,7 +410,7 @@ pub struct ShownFile {
     pub sent: u64,
     /// A small picture of it, if there's one.
     pub thumbnail: Option<String>,
-    /// Where it is on this PC, once it was saved.
+    /// Where it is on this device, once it was saved.
     pub place: Option<String>,
     /// Whether it's a folder.
     pub is_folder: bool,
@@ -594,15 +594,15 @@ pub enum AddingStep {
 /// How a code is shown or entered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Entry {
-    /// This PC shows a QR code.
+    /// This device shows a QR code.
     ShowCode,
-    /// This PC shows eight digits.
+    /// This device shows eight digits.
     ShowDigits,
     /// The owner types the digits that the other device shows.
     Type,
 }
 
-/// What the owner chose on this PC.
+/// What the owner chose on this device.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct Choices {
     /// Where files go.
@@ -615,9 +615,9 @@ pub struct Choices {
     pub saves_automatically: bool,
     /// How long a file waits to be delivered, in hours.
     pub hours: u32,
-    /// Whether people nearby can see this PC.
+    /// Whether people nearby can see this device.
     pub shown_to_people: bool,
-    /// Whether Windows tells the owner about files.
+    /// Whether the system tells the owner about files.
     pub notifies: bool,
     /// Whether the log for finding out what's wrong is on.
     pub is_logging: bool,
@@ -625,7 +625,7 @@ pub struct Choices {
     pub log: Option<String>,
 }
 
-/// Something that Windows tells the owner while they don't look at Bound.
+/// Something that the system tells the owner while they don't look at Bound.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Notice {
     /// The file that it's about, as in `ShownFile::id`.
@@ -691,7 +691,7 @@ pub enum Act {
         /// The current ones.
         words: String,
     },
-    /// What Windows said about the owner.
+    /// What the system said about the owner.
     Confirm {
         /// The one from `AsksOwner`.
         number: u32,
@@ -700,7 +700,7 @@ pub enum Act {
     },
     /// The owner saw the problem.
     SawProblem,
-    /// Try again to open the data on this PC.
+    /// Try again to open the data on this device.
     OpenAgain,
     /// Set this device up again, after another one removed it.
     StartAgain,
@@ -796,14 +796,14 @@ pub enum Act {
         hours: u32,
     },
 
-    /// Have Windows tell the owner about files, or not.
+    /// Have the system tell the owner about files, or not.
     Notify {
         /// Yes or no.
         on: bool,
     },
     /// Start a new log, in place of any before. It ends after 24 hours.
     StartLog {
-        /// Which Bound and which Windows this is, for its first line.
+        /// Which Bound and which system this is, for its first line.
         version: String,
     },
     /// Turn the log off. It's still there to be shared.
@@ -839,7 +839,7 @@ pub enum Act {
         /// Where the relay is.
         address: String,
     },
-    /// Make this PC one of the devices that were found.
+    /// Make this device one of the devices that were found.
     Recover {
         /// What to call this device.
         name: String,
@@ -849,7 +849,7 @@ pub enum Act {
     /// Leave recovering.
     StopRecovering,
 
-    /// The PC was asleep.
+    /// The device was asleep.
     Woke,
 
     /// Show or cover the small picture that a person sent along.
@@ -896,7 +896,7 @@ pub enum Act {
     },
     /// The owner saw who was just added.
     FinishAddingPerson,
-    /// Let people nearby see this PC, or not.
+    /// Let people nearby see this device, or not.
     ShowToPeople {
         /// Yes or no.
         on: bool,

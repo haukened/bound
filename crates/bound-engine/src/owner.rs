@@ -9,7 +9,7 @@ use crate::{
 
 impl Work {
     pub fn set_up(&mut self, name: String) {
-        self.confirm("set up this PC", "Not set up", move |work| {
+        self.confirm(format!("set up this {}", self.platform.wording.device), "Not set up", move |work| {
             work.words = Some(work.vault.create(&name)?);
             work.is_outdated = true;
             Ok(())
@@ -74,7 +74,7 @@ impl Work {
         if self.stage != Stage::Removed && !self.is_in_conflict_for_good() {
             return;
         }
-        self.confirm("set up this PC again", "Not changed", |work| {
+        self.confirm(format!("set up this {} again", self.platform.wording.device), "Not changed", |work| {
             work.stop_near();
             work.forget_relay();
             work.stop_their_relays();

@@ -15,7 +15,7 @@ use crate::{
     failure::{Done, Failure},
     log::Detail,
     net::{Event, attached_networks, on_a_thread},
-    radio::{self, Place},
+    platform::{Place, Watch},
     shown::{AddingStep, Problem},
     work::{Own, Then, Work},
 };
@@ -85,7 +85,7 @@ pub trait Line: Send + Sync {
     fn put(&self, value: &[u8], is_answered: bool) -> bool;
 }
 
-/// What both directions of one stream know. A piece that's lost, repeated or out of order ends it, and the session
+/// What both directions of one stream know, and where the system hands over what arrives. A piece that's lost, repeated or out of order ends it, and the session
 /// goes on over a new one.
 pub struct Inbox {
     stream: u8,
@@ -187,10 +187,13 @@ impl Inbox {
 
 /// An open stream to another device.
 pub struct Stream {
+    /// What comes from there.
     pub reader: Reader,
+    /// What goes there.
     pub writer: Writer,
 }
 
+/// One end of a stream.
 pub struct Reader {
     arriving: Receiver<Vec<u8>>,
     inbox: Arc<Inbox>,
@@ -200,6 +203,7 @@ pub struct Reader {
     count: usize,
 }
 
+/// The other one.
 pub struct Writer {
     line: Arc<dyn Line>,
     inbox: Arc<Inbox>,
@@ -227,8 +231,7 @@ impl Stream {
         self.reader.inbox.clone()
     }
 
-    /// The other end of one, and where what's sent to it arrives. A PC has that only without a real radio.
-    #[cfg(any(not(windows), test))]
+    /// The other end of one, and where what's sent to it arrives. Bound only has that without a real radio.
     pub fn answer(inbox: &Inbox, line: Box<dyn Line>) -> (Arc<Inbox>, Self) {
         let (there, arriving) = Inbox::new(inbox.stream);
         (there.clone(), Self::new(line.into(), there, arriving))
@@ -298,7 +301,7 @@ impl Drop for Writer {
 #[derive(Default)]
 pub struct Bluetooth {
     /// It looks until it's dropped.
-    watch: Option<radio::Watch>,
+    watch: Option<Box<dyn Watch>>,
     /// The UUIDs of services nearby, whatever they're for.
     pub services: BTreeSet<[u8; 16]>,
     /// Tells what was started last from what was before.
@@ -310,8 +313,8 @@ pub struct Bluetooth {
 }
 
 impl Work {
-    /// Looks around, or for the other device once there's a code. A PC never advertises over Bluetooth, as Windows
-    /// would add its name. So it connects, whichever side shows the code. Without Bluetooth, the network still does.
+    /// Looks around, or for the other device once there's a code. A device never advertises over Bluetooth here, as
+    /// Windows would add its name. So it connects, whichever side shows the code. Without Bluetooth, the network still does.
     pub fn use_bluetooth(&mut self) {
         let Some(visit) = &mut self.adding else { return };
         visit.bluetooth.watch = None;
@@ -340,8 +343,9 @@ impl Work {
                 }));
             }
         };
+        let radio = self.platform.radio.clone();
         self.job(
-            move || radio::look(found, failed),
+            move || radio.look(Box::new(found), Box::new(failed)),
             move |work, watch| match watch {
                 Ok(watch) => {
                     if let Some(visit) = work.bluetooth_now(now) {
@@ -397,8 +401,9 @@ impl Work {
         // Any but the last one, so that it says nothing.
         visit.bluetooth.last = visit.bluetooth.last.wrapping_add((getrandom::u32().unwrap_or_default() % 255) as u8 + 1);
         let number = visit.bluetooth.last;
+        let radio = self.platform.radio.clone();
         self.job(
-            move || Stream::begin(number, |inbox| radio::connect(&place, service, inbox)),
+            move || Stream::begin(number, |inbox| radio.connect(&place, service, inbox)),
             move |work, stream| {
                 if work.bluetooth_now(now).is_none() {
                     // Hanging up can wait for the other device.

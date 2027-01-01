@@ -13,6 +13,7 @@ use crate::{
     failure::Done,
     files::{decimal_size, shown_size},
     log::Detail,
+    platform::Wording,
     shown::*,
     vault::{Vault, now},
     web::Cancel,
@@ -190,7 +191,7 @@ impl Work {
         self.relay.retry = Some(Instant::now() + Duration::from_secs_f64(seconds * (0.8 + 0.4 * random_part())));
     }
 
-    /// Windows didn't open a key. The next connection asks for it again.
+    /// The system didn't open a key. The next connection asks for it again.
     pub fn try_keys_again(&mut self) {
         if self.relay.link.is_some() && self.relay.retry.is_none() {
             self.connect_again(60.0);
@@ -451,7 +452,7 @@ impl Work {
                     }
                     let problem = answer.map_or(Some(RelayProblem::Offline), |answer| registration_problem(answer.status, &answer.body));
                     match problem {
-                        Some(problem) => work.problem = Some(why_not_added(problem)),
+                        Some(problem) => work.problem = Some(why_not_added(problem, work.platform.wording)),
                         None => work.confirm(format!("use {}", code.name()), "Not added", move |work| {
                             work.vault.use_relay(&code)?;
                             work.show_relay_added(code.name());
@@ -515,7 +516,7 @@ impl Work {
         Some(ShownRelay {
             state,
             status: status(state).into(),
-            help: help(state).map(Into::into),
+            help: help(state, self.platform.wording),
             storage: self.relay.usage.as_ref().map(storage),
             note: self.relay.has_people_off.then(|| "This relay only takes files from your own devices".into()),
             remove_title: format!("Remove {address}?"),
@@ -554,11 +555,11 @@ fn code_problem(error: RelayCodeError) -> &'static str {
     }
 }
 
-fn why_not_added(problem: RelayProblem) -> Problem {
+fn why_not_added(problem: RelayProblem, wording: Wording) -> Problem {
     match problem {
         RelayProblem::Offline => Problem::new("Not added, relay offline"),
         RelayProblem::CodeUsed => Problem::with("Not added, code expired", "Get a new code from the relay."),
-        RelayProblem::WrongTime => Problem::with("Not added, clock is wrong", "Check the date and time on this PC."),
+        RelayProblem::WrongTime => Problem::with("Not added, clock is wrong", wording.check_clock()),
         RelayProblem::TooOld => Problem::with("Not added, relay too old", "Update your relay, then get a new code from it."),
         RelayProblem::Refused | RelayProblem::Damaged | RelayProblem::Unknown => Problem::new("Not added, relay refused"),
     }
@@ -577,17 +578,18 @@ fn status(state: RelayState) -> &'static str {
     }
 }
 
-fn help(state: RelayState) -> Option<&'static str> {
-    match state {
-        RelayState::Refused => Some("Remove the relay, then add it again with a new code."),
+fn help(state: RelayState, wording: Wording) -> Option<String> {
+    let help = match state {
+        RelayState::Refused => "Remove the relay, then add it again with a new code.",
         RelayState::Unknown => {
-            Some("If you deleted your identity on another device, delete it here too. If not, remove the relay, then add it again with a new code.")
+            "If you deleted your identity on another device, delete it here too. If not, remove the relay, then add it again with a new code."
         }
-        RelayState::TurnedOff => Some("Another of your devices turned it off for this PC."),
-        RelayState::WrongTime => Some("Check the date and time on this PC."),
-        RelayState::TooOld => Some("Update your relay. Then remove it here, and add it again with a new code."),
-        RelayState::Connecting | RelayState::Online | RelayState::Offline => None,
-    }
+        RelayState::TurnedOff => return Some(format!("Another of your devices turned it off for this {}.", wording.device)),
+        RelayState::WrongTime => return Some(wording.check_clock()),
+        RelayState::TooOld => "Update your relay. Then remove it here, and add it again with a new code.",
+        RelayState::Connecting | RelayState::Online | RelayState::Offline => return None,
+    };
+    Some(help.into())
 }
 
 /// Such as "1.2 of 20 GB".

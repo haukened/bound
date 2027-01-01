@@ -16,10 +16,10 @@ use crate::{
     near::OtherSide,
     net::has_network,
     people::{other_side, why_paused},
+    platform::System,
     relay::{Relay, too_large},
     settings::Settings,
     shown::*,
-    system,
     their_relays::TheirRelays,
     vault::{hex, now, text, unhex},
     work::{Work, receivers, shown_name},
@@ -90,7 +90,7 @@ struct ToGo {
 enum Reach {
     Nearby,
     Away,
-    /// This PC isn't on any network, and nothing else would do.
+    /// This device isn't on any network, and nothing else would do.
     NoNetwork,
     /// Through the owner's relay.
     Relay,
@@ -111,7 +111,7 @@ enum Reach {
     Gone,
     /// The person's relay doesn't know this side. Their devices may not have been there yet.
     Unknown,
-    /// The clocks of this PC and the person's relay differ.
+    /// The clocks of this device and the person's relay differ.
     WrongTime,
 }
 
@@ -334,10 +334,10 @@ impl Work {
     /// Why nothing can be sent now.
     fn why_not(&self) -> Option<Problem> {
         if self.stage == Stage::Failed {
-            return Some(Problem::with("Bound can't open its data", "Restart this PC, then try again."));
+            return Some(Problem::with("Bound can't open its data", self.platform.wording.restart()));
         }
         let Some(identity) = self.identity.as_ref().filter(|_| self.stage == Stage::Ready) else {
-            return Some(Problem::with("Not set up", "Set up this PC, then try again."));
+            return Some(Problem::with("Not set up", format!("Set up this {}, then try again.", self.platform.wording.device)));
         };
         if self.deletion.is_some() {
             return Some(Problem::with("Sending paused", "Open Bound to go on."));
@@ -405,7 +405,7 @@ impl Work {
             let why_cut_off = match &person.relay {
                 _ if person.status != PersonStatus::Ready || is_nearby => None,
                 None => Some(format!("{} has no relay.", person.name)),
-                Some(_) => self.own_rules().filter(|rules| !rules.uses_relay).map(|_| "The relay is off for this PC.".into()),
+                Some(_) => self.own_rules().filter(|rules| !rules.uses_relay).map(|_| self.relay_is_off()),
             };
             Receiver {
                 id: person.id.clone(),
@@ -424,6 +424,10 @@ impl Work {
         });
         let receivers = any.into_iter().chain(shown).chain(people).collect();
         Some(ToSend { title, detail, thumbnail, left_out, has_folder: !folders.is_empty(), receiver, receivers, only_own_devices, waits })
+    }
+
+    fn relay_is_off(&self) -> String {
+        format!("The relay is off for this {}.", self.platform.wording.device)
     }
 
     fn person_name(&self, person: &[u8]) -> String {
@@ -518,15 +522,16 @@ impl Work {
     }
 
     fn why_unsent(&self, error: BoundError, receiver: &[u8], is_person: bool, is_folder: bool) -> Problem {
+        let this = self.platform.wording.device;
         match error {
             // Something changed since they were chosen.
             BoundError::NotAllowed if is_person => Problem::new(format!("Not sent, sending to {} paused", self.person_name(receiver))),
             BoundError::NoPrekeys if receiver == ANY => {
-                Problem::with("Not sent, no device nearby", "Open Bound on another of your devices near this PC, then try again.")
+                Problem::with("Not sent, no device nearby", format!("Open Bound on another of your devices near this {this}, then try again."))
             }
             BoundError::NoPrekeys => {
                 let name = self.identity.as_ref().map_or_else(String::new, |identity| name_of(identity, receiver));
-                Problem::with(format!("Not sent, {name} not nearby"), format!("Open Bound on {name} near this PC, then try again."))
+                Problem::with(format!("Not sent, {name} not nearby"), format!("Open Bound on {name} near this {this}, then try again."))
             }
             BoundError::Changed => Problem::new(if is_folder { "Not sent, folder changed" } else { "Not sent, file changed" }),
             error => why_unreadable(&error).unwrap_or_else(|| self.problem_with("Not sent", &error.into())),
@@ -576,7 +581,7 @@ impl Work {
         let known = self.vault.transfers().and_then(|transfers| Ok(transfers.received(transfer.clone())?));
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
-        let id = transfer.clone();
+        let (id, system) = (transfer.clone(), self.platform.system.clone());
         let save = move || {
             if is_saved {
                 return Ok(None);
@@ -585,8 +590,8 @@ impl Work {
                 fs::create_dir_all(&folder)?;
             }
             match known?.filter(|file| file.is_folder) {
-                Some(file) => save_folder(&id, &path, &file.name, &folder).map(Some),
-                None => save_file(&path, &name, &folder).map(Some),
+                Some(file) => save_folder(&system, &id, &path, &file.name, &folder).map(Some),
+                None => save_file(&*system, &path, &name, &folder).map(Some),
             }
         };
         self.job(save, move |work, saved| {
@@ -638,7 +643,7 @@ impl Work {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(transfer) = name.strip_prefix(UNPACKING).and_then(unhex) else { continue };
             if let Some(saved) = settle_private(&text(&entry.path().join(UNPACKED)), &text(&folder)) {
-                self.note(|work| work.remember(&transfer, &unpacked(saved, &folder)));
+                self.note(|work| work.remember(&transfer, &unpacked(&*work.platform.system, saved, &folder)));
             }
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -670,9 +675,9 @@ impl Work {
             ShownFile {
                 status: self.status(file, &other, elsewhere.as_deref(), reach),
                 detail: match person {
-                    _ if self.is_zip(file) => Some("This PC can't hold some of its names or links.".into()),
+                    _ if self.is_zip(file) => Some(format!("This {} can't hold some of its names or links.", self.platform.wording.device)),
                     Some((known, _)) if file.status == TransferStatus::Waiting => self.advice_for_person(file, known, reach),
-                    _ => advice(file, &other, elsewhere.as_deref(), reach),
+                    _ => advice(self.platform.wording.device, file, &other, elsewhere.as_deref(), reach),
                 },
                 has_preview: has_preview(file),
                 preview: file.preview.clone().filter(|_| has_preview(file) && self.files.previews.contains(&file.id)),
@@ -743,12 +748,12 @@ impl Work {
     fn advice_for_person(&self, file: &TransferInfo, person: Option<&PersonInfo>, reach: Reach) -> Option<String> {
         let person = person.filter(|_| file.is_sending && !is_sent(file))?;
         match reach {
-            Reach::OnlyNearby => Some(self.near_advice("The relay is off for this PC.")),
+            Reach::OnlyNearby => Some(self.near_advice(&self.relay_is_off())),
             Reach::RelayTooOld => Some(self.near_advice("Their relay has to be updated.")),
             Reach::Unknown => Some("Open Bound near each other.".into()),
-            Reach::WrongTime => Some("Check the date and time on this PC.".into()),
+            Reach::WrongTime => Some(self.platform.wording.check_clock()),
             Reach::TooLarge(_) => Some(format!("Send it when {} is nearby.", person.name)),
-            Reach::NoNetwork => Some(join_network(&person.name)),
+            Reach::NoNetwork => Some(join_network(self.platform.wording.device, &person.name)),
             Reach::Away if person.relay.is_none() => Some(self.near_advice(&format!("{} has no relay.", person.name))),
             Reach::Away => Some(self.near_advice("")),
             Reach::TurnedOff => Some("Change it on another of your devices.".into()),
@@ -963,12 +968,12 @@ fn needs_another(file: &TransferInfo) -> bool {
     file.is_sending && matches!(file.status, TransferStatus::Expired | TransferStatus::Failed { problem: Damaged | CannotOpen })
 }
 
-fn join_network(name: &str) -> String {
-    format!("Connect this PC to a network. It will be sent when {name} is nearby.")
+fn join_network(this: &str, name: &str) -> String {
+    format!("Connect this {this} to a network. It will be sent when {name} is nearby.")
 }
 
-/// Only where there's something to do, or more to know.
-fn advice(file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
+/// Only where there's something to do, or more to know. `this` is what the owner calls this device.
+fn advice(this: &str, file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach) -> Option<String> {
     if !file.is_sending || is_sent(file) {
         return None;
     }
@@ -978,11 +983,11 @@ fn advice(file: &TransferInfo, name: &str, elsewhere: Option<&str>, reach: Reach
         _ if needs_another(file) => Some(format!("Choose the {} again. Bound didn't keep a copy.", if file.is_folder { "folder" } else { "file" })),
         (TransferStatus::Waiting, Reach::TurnedOff) if file.is_for_any => Some("Change it on another of your devices.".into()),
         (TransferStatus::Waiting, Reach::TurnedOff) => Some(format!("Change it in {name}, under Devices.")),
-        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(other)),
-        (TransferStatus::Waiting, Reach::Away | Reach::RelayTooOld) => Some(format!("Open Bound on {other} near this PC. It will be sent then.")),
+        (TransferStatus::Waiting, Reach::NoNetwork) => Some(join_network(this, other)),
+        (TransferStatus::Waiting, Reach::Away | Reach::RelayTooOld) => Some(format!("Open Bound on {other} near this {this}. It will be sent then.")),
         (TransferStatus::Waiting, Reach::OnlyNearby) => {
             let which = if file.is_for_any { "some" } else { "one" };
-            Some(format!("The relay is off for {which} of your devices. Open Bound on {other} near this PC."))
+            Some(format!("The relay is off for {which} of your devices. Open Bound on {other} near this {this}."))
         }
         (TransferStatus::Waiting, Reach::TooLarge(_)) => Some(format!("Send it when {other} is nearby.")),
         _ => None,
@@ -1087,11 +1092,11 @@ fn why_unreadable(error: &BoundError) -> Option<Problem> {
     }
 }
 
-fn save_file(path: &str, name: &str, folder: &Path) -> Done<PathBuf> {
+fn save_file(system: &dyn System, path: &str, name: &str, folder: &Path) -> Done<PathBuf> {
     // It's marked first, so that it's never there without. A copy to another disk may lose that.
-    system::mark_as_downloaded(Path::new(path))?;
+    system.mark_as_downloaded(Path::new(path))?;
     let place = PathBuf::from(place_file(path, &text(folder), name)?);
-    let _ = system::mark_as_downloaded(&place);
+    let _ = system.mark_as_downloaded(&place);
     Ok(place)
 }
 
@@ -1103,41 +1108,42 @@ fn unpacking_place(transfer: &[u8], folder: &Path) -> PathBuf {
 /// the owner can open it, also where others can write. The caller notes where
 /// it is, and only then deletes what's left of the other. If Bound is stopped before that, doing it again never
 /// makes a second one.
-fn save_folder(transfer: &[u8], path: &str, name: &str, folder: &Path) -> Done<PathBuf> {
+fn save_folder(system: &Arc<dyn System>, transfer: &[u8], path: &str, name: &str, folder: &Path) -> Done<PathBuf> {
     let hidden = unpacking_place(transfer, folder);
     let private = text(&hidden.join(UNPACKED));
     if let Some(saved) = settle_private(&private, &text(folder)) {
-        return Ok(unpacked(saved, folder));
+        return Ok(unpacked(&**system, saved, folder));
     }
     // The packed one stays until the other is whole.
-    if system::free_space(folder).is_some_and(|free| free < fs::metadata(path).map_or(0, |file| file.len())) {
+    if system.free_space(folder).is_some_and(|free| free < fs::metadata(path).map_or(0, |file| file.len())) {
         return Err(BoundError::DiskFull.into());
     }
     let _ = fs::remove_dir_all(&hidden);
-    system::private_folder(&hidden)?;
-    system::hide(&hidden);
-    let saved = unpack_folder(path, name, &private, Some(Arc::new(Marking))).and_then(|()| leave_private(&private, &text(folder), name));
+    system.private_folder(&hidden)?;
+    system.hide(&hidden);
+    let saved =
+        unpack_folder(path, name, &private, Some(Arc::new(Marking(system.clone())))).and_then(|()| leave_private(&private, &text(folder), name));
     if saved.is_err() {
         let _ = fs::remove_dir_all(&hidden);
     }
-    Ok(unpacked(saved?, folder))
+    Ok(unpacked(&**system, saved?, folder))
 }
 
 /// Where it is now. Whoever can open other things there can open this too, and nobody else.
-fn unpacked(saved: SavedFolder, folder: &Path) -> PathBuf {
+fn unpacked(system: &dyn System, saved: SavedFolder, folder: &Path) -> PathBuf {
     let place = folder.join(saved.name);
-    system::inherit_rights(&place);
+    system.inherit_rights(&place);
     place
 }
 
-struct Marking;
+struct Marking(Arc<dyn System>);
 
 impl UnpackingProgress for Marking {
     fn made(&self, path: String) -> bool {
         let path = Path::new(&path);
         // The sender hears "Delivered" after this, so it has to be on the disk.
         let keep = || fs::OpenOptions::new().write(true).open(path)?.sync_all();
-        !path.is_file() || system::mark_as_downloaded(path).and_then(|()| keep()).is_ok()
+        !path.is_file() || self.0.mark_as_downloaded(path).and_then(|()| keep()).is_ok()
     }
 }
 
@@ -1235,13 +1241,13 @@ pub mod tests {
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::RelayFull);
         relay.not_taken.insert(file.id.clone(), RelayRefusal::TooLarge);
         assert!(reach(&file, &devices, &nobody, &relay) == Reach::TooLarge(None));
-        assert_eq!(advice(&file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
-        assert_eq!(advice(&file, "My Mac", None, Reach::RelayOffline), None);
-        let advised = advice(&file, "My Mac", None, Reach::NoNetwork);
+        assert_eq!(advice("PC", &file, "My Mac", None, Reach::TooLarge(None)).as_deref(), Some("Send it when My Mac is nearby."));
+        assert_eq!(advice("PC", &file, "My Mac", None, Reach::RelayOffline), None);
+        let advised = advice("PC", &file, "My Mac", None, Reach::NoNetwork);
         assert_eq!(advised.as_deref(), Some("Connect this PC to a network. It will be sent when My Mac is nearby."));
         // Nothing is left to do once the relay has it.
         file.relay_copy = RelayCopy::Everything;
-        assert!(is_sent(&file) && advice(&file, "My Mac", None, Reach::Away).is_none());
+        assert!(is_sent(&file) && advice("PC", &file, "My Mac", None, Reach::Away).is_none());
     }
 
     #[test]

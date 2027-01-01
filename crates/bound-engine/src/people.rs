@@ -15,7 +15,7 @@ use crate::{
     work::Work,
 };
 
-/// Set if the owner doesn't want people nearby to see this PC.
+/// Set if the owner doesn't want people nearby to see this device.
 const HIDDEN: &str = "hidden-from-people";
 /// Which changes to each person's devices the owner has seen.
 const SEEN: &str = "seen-devices";

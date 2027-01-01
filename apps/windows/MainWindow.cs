@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Windows.Storage.Pickers;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 using Windows.Storage;
 using WinRT;
 using WinRT.Interop;
@@ -163,7 +163,7 @@ public sealed partial class MainWindow : Window
         var bell = new Bell(DispatcherQueue, Look);
         try
         {
-            started.SetResult(await Task.Run(() => Engine.Start(folder, received, bell)));
+            started.SetResult(await Task.Run(() => uniffi.bound_windows.BoundWindowsMethods.Start(folder, received, bell)));
             Do(new Act.See(sight));
             Look();
         }

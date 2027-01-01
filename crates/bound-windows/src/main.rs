@@ -11,7 +11,7 @@ use std::{
 
 use bound_windows::{
     Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Notice, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown,
-    ShownDevice, ShownFile, ShownPerson, ShownRelay, Stage,
+    ShownDevice, ShownFile, ShownPerson, ShownRelay, Stage, start,
 };
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
@@ -103,7 +103,7 @@ fn main() {
     let [folder, action, ref rest @ ..] = arguments[..] else { fail(HELP) };
     let (bell, changes) = channel();
     let received = Path::new(folder).join("Received").to_string_lossy().into_owned();
-    let engine = Engine::start(folder.into(), received, Arc::new(Bell(bell))).unwrap_or_else(|error| fail(&error.to_string()));
+    let engine = start(folder.into(), received, Arc::new(Bell(bell))).unwrap_or_else(|error| fail(&error.to_string()));
     let stage = wait(&engine, &changes, 10, |shown| (shown.stage != Stage::Loading).then_some(shown.stage));
     // Tests print it if something goes wrong.
     if !engine.shown().choices.is_logging {

@@ -23,7 +23,7 @@ impl Pc {
         let folder = std::env::temp_dir().join(format!("bound-work-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
-        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody)).unwrap();
+        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), crate::tests::platform()).unwrap();
         Self(folder, engine)
     }
 

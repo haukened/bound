@@ -459,7 +459,7 @@ impl Work {
         self.retry(name);
     }
 
-    /// This PC has too much to do now.
+    /// This device has too much to do now.
     fn cannot_carry(&mut self, error: &Failure, name: Option<String>) {
         self.log.add("nearby", "Not connected", &[Detail::Error(error)]);
         name.into_iter().for_each(|name| self.not_connected(name));
@@ -655,7 +655,7 @@ impl Work {
             NearbyStep::PeopleChanged => self.is_outdated = true,
             NearbyStep::TransfersChanged => self.refresh_files(),
             NearbyStep::OpenFileKey { key } => {
-                // If Windows refuses now, the file waits.
+                // If the system refuses now, the file waits.
                 let opened = self.vault.open_file_key(&key)?;
                 return Ok(connection.file_key_opened(key.transfer, opened, self.saves_automatically())?);
             }

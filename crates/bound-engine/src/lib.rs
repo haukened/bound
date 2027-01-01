@@ -1,8 +1,13 @@
-//! Everything of the Windows app below its screens: it holds the keys, finds the owner's devices, adds them, and
-//! sends and saves files.
+//! Everything of the apps for Windows and Android below their screens: it looks after the keys, finds the owner's
+//! devices, adds them, and sends and saves files.
 //!
 //! A screen gets a [`Shown`] whenever something changed, and says what the owner wants with an [`Act`]. It needs
 //! nothing else of Bound, and holds no rules. All of them are on one thread here.
+//!
+//! What only the system can do is behind the traits in [`platform`].
+#[cfg(test)]
+extern crate self as bound_engine;
+
 mod adding;
 mod bluetooth;
 mod carrier;
@@ -20,16 +25,14 @@ mod net;
 mod notices;
 mod owner;
 mod people;
-#[cfg_attr(all(windows, not(test)), path = "radio_windows.rs")]
-#[cfg_attr(any(not(windows), test), path = "radio_elsewhere.rs")]
-mod radio;
+pub mod platform;
 mod recover;
 mod relay;
 mod secrets;
 mod settings;
 mod shown;
-#[allow(missing_docs)]
-mod system;
+#[cfg(test)]
+mod tests;
 mod their_relays;
 mod vault;
 mod web;
@@ -47,6 +50,7 @@ use std::{
 
 pub use code::*;
 use net::{Event, on_a_thread};
+use platform::Platform;
 pub use shown::*;
 use work::{Asked, Asks, Own, Work};
 
@@ -57,13 +61,13 @@ uniffi::setup_scaffolding!();
 pub trait Screen: Send + Sync {
     /// Look at `Engine::shown` again.
     fn changed(&self);
-    /// Have Windows tell the owner this. It takes the place of any other about the same file.
+    /// Have the system tell the owner this. It takes the place of any other about the same file.
     fn tell(&self, notice: Notice);
-    /// Take back what Windows told them about a file that they got.
+    /// Take back what the system told them about a file that they got.
     fn take_back(&self, file: Vec<u8>);
 }
 
-/// Bound on this PC.
+/// Bound on this device.
 #[derive(uniffi::Object)]
 pub struct Engine {
     shown: Arc<Mutex<Shown>>,
@@ -82,7 +86,7 @@ const LONGEST_GOODBYE: Duration = Duration::from_secs(5);
 pub enum EngineError {
     /// Its folder can't be used.
     CannotStart {
-        /// What Windows said.
+        /// What the system said.
         reason: String,
     },
 }
@@ -110,23 +114,6 @@ pub fn are_recovery_words(words: String) -> bool {
 
 #[uniffi::export]
 impl Engine {
-    /// Keeps everything in `folder`, and saves files in `received` until the owner chooses another. Makes both.
-    #[uniffi::constructor]
-    pub fn start(folder: String, received: String, screen: Arc<dyn Screen>) -> Result<Arc<Self>, EngineError> {
-        let shown = Arc::new(Mutex::new(Shown::default()));
-        let mut work = Work::new(PathBuf::from(folder), PathBuf::from(received), shown.clone(), screen)
-            .map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
-        let (events, asks, proof) = (work.net.events(), work.asks.clone(), work.notices.proof.clone());
-        let (ending, end) = channel();
-        let started = on_a_thread(move || {
-            work.run();
-            drop(work);
-            drop(ending);
-        });
-        started.map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
-        Ok(Arc::new(Self { shown, events, asks, proof, end: Mutex::new(end) }))
-    }
-
     /// What to show now.
     pub fn shown(&self) -> Shown {
         self.shown.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -150,6 +137,23 @@ impl Engine {
 }
 
 impl Engine {
+    /// Keeps everything in `folder`, and saves files in `received` until the owner chooses another. Makes both. The app
+    /// for each system calls this with what it has.
+    pub fn start(folder: String, received: String, screen: Arc<dyn Screen>, platform: Platform) -> Result<Arc<Self>, EngineError> {
+        let shown = Arc::new(Mutex::new(Shown::default()));
+        let mut work = Work::new(PathBuf::from(folder), PathBuf::from(received), shown.clone(), screen, platform)
+            .map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
+        let (events, asks, proof) = (work.net.events(), work.asks.clone(), work.notices.proof.clone());
+        let (ending, end) = channel();
+        let started = on_a_thread(move || {
+            work.run();
+            drop(work);
+            drop(ending);
+        });
+        started.map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
+        Ok(Arc::new(Self { shown, events, asks, proof, end: Mutex::new(end) }))
+    }
+
     /// Never waits, as the window does meanwhile.
     fn ask(&self, asked: Asked) {
         self.asks.lock().unwrap_or_else(PoisonError::into_inner).push_back(asked);

@@ -10,8 +10,9 @@ Status: draft
 | iOS app and share extension | Swift, SwiftUI | Setup, sending, outbox, devices, settings |
 | macOS app | Swift, SwiftUI, menu bar | Receiving, inbox folder, devices, settings |
 | Relay | Rust, SQLite, local disk | Hold encrypted transfers and identity logs |
-| Android app (later) | Kotlin, Jetpack Compose | Same role as iOS, calling the shared core |
-| Windows app (later) | To be decided | Calls the shared core; the core doesn't depend on this choice |
+| Engine | Rust | What the Windows and Android apps do below their screens: when to connect, what goes where, and the words that are shown. It calls the shared core |
+| Windows app | C#, WinUI 3, notification area | Same role as macOS. Shows what the engine says |
+| Android app (later) | Kotlin, Jetpack Compose | Same role as iOS. Shows what the engine says |
 
 Minimum versions: iOS 26 and macOS 26.
 
@@ -132,13 +133,16 @@ crates/
   bound-client/      use cases, transfer states, ports, effects
   bound-lan/         direct connections: greeting, TLS, comparing logs; no I/O
   bound-store/       The client's data in SQLite, and its files on disk
-  bound-ffi/         Swift and Kotlin bindings; chooses the client's adapters
+  bound-ffi/         what the apps call; Swift bindings; chooses the client's adapters
+  bound-engine/      what the Windows and Android apps do below their screens; traits for what only the system can
+  bound-stand-ins/   in place of a system, for tests and trying out; never in an app
+  bound-windows/     the engine with Windows' keys, requests, Bluetooth and rights; C# bindings
   bound-relay-core/  relay rules and ports
   bound-relay/       HTTP, SQLite, disk and push adapters, start-up, container file
 apps/
   apple/           iOS app, share extension, macOS app, shared Swift package
   android/         added when work starts
-  windows/         added when work starts
+  windows/         Windows app
 test-vectors/      protocol fixtures every implementation must pass
 prototypes/        M0 experiments; not shipped
 docs/
@@ -156,7 +160,11 @@ docs/
 | `bound-store` | `bound-client`, `bound-domain` | Database and hashing only |
 | `bound-ffi` | `bound-client`, `bound-lan`, `bound-store`, `bound-domain` | As needed |
 | `bound-relay` | `bound-relay-core`, `bound-domain`, `bound-wire` | As needed |
-| `apps/*` | `bound-ffi` bindings only | As needed |
+| `bound-engine` | `bound-ffi` | For the local network, and pictures of QR codes. What differs between systems is behind its traits |
+| `bound-stand-ins` | `bound-engine` | Keys in software |
+| `bound-windows` | `bound-engine`, and `bound-stand-ins` on other systems than Windows | Windows only |
+| `apps/apple` | `bound-ffi` bindings only | As needed |
+| `apps/windows` | `bound-windows` bindings only | As needed |
 
 CI fails if these are broken. Checking dependencies isn't enough, because Rust's standard library can open files and sockets and read the clock. So:
 

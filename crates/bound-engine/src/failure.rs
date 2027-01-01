@@ -3,6 +3,7 @@ use std::{fmt, io};
 
 use bound_ffi::{BoundError, CodeError};
 
+/// Why something didn't work.
 #[derive(Debug)]
 pub enum Failure {
     /// The core refused.
@@ -11,7 +12,7 @@ pub enum Failure {
     Code(CodeError),
     /// The disk or the network refused.
     Io(io::Error),
-    /// Another part of Windows or a library did, with its number if it gave one.
+    /// Another part of the system or a library did, with its number if it gave one.
     Other(&'static str, Option<u32>),
 }
 
@@ -73,4 +74,5 @@ impl From<crate::web::Failure> for Failure {
     }
 }
 
+/// How something went.
 pub type Done<T = ()> = Result<T, Failure>;

@@ -69,8 +69,12 @@ fn relay(answer: impl Fn(Asked) + Send + Sync + 'static) -> Web {
     at(&address)
 }
 
+fn new() -> Web {
+    Web::new((crate::tests::platform().carrier)().unwrap())
+}
+
 fn at(address: &str) -> Web {
-    Web { test_relays: [Some(address.into()), None], ..Web::new().unwrap() }
+    Web { test_relays: [Some(address.into()), None], ..new() }
 }
 
 fn request(method: &str, body: &[u8]) -> RelayRequest {
@@ -433,7 +437,7 @@ fn half_an_answer_is_none() {
 
 #[test]
 fn nothing_goes_elsewhere_without_tls() {
-    let read = |url| Place::read(url).map(|place| (place.host, place.port, place.path, place.is_plain));
+    let read = |url| Target::read(url).map(|place| (place.host, place.port, place.path, place.is_plain));
     assert_eq!(read("https://relay.example/v2/a?b=c"), Some(("relay.example".into(), 443, "/v2/a?b=c".into(), false)));
     assert_eq!(read("https://relay.example:8443/"), Some(("relay.example".into(), 8443, "/".into(), false)));
     assert_eq!(read("https://[2001:db8::1]/"), Some(("[2001:db8::1]".into(), 443, "/".into(), false)));
@@ -441,7 +445,7 @@ fn nothing_goes_elsewhere_without_tls() {
     for bad in ["http://relay.example/", "http://192.0.2.1/", "ftp://127.0.0.1/", "https://relay.example", "https://relay.example:x/", ""] {
         assert_eq!(read(bad), None, "{bad}");
     }
-    let web = Web { test_relays: [Some("http://192.0.2.1".into()), Some("http://127.0.0.1:1".into())], ..Web::new().unwrap() };
+    let web = Web { test_relays: [Some("http://192.0.2.1".into()), Some("http://127.0.0.1:1".into())], ..new() };
     assert!(
         matches!(web.send(request("GET", b""), &Cancel::default()), Err(Failure::NoAnswer(error)) if error.kind() == io::ErrorKind::InvalidInput)
     );

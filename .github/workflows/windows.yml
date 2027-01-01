@@ -3,7 +3,7 @@ name: Windows
 
 on:
   push:
-    branches: ['feature/windows*']
+    branches: ['feature/windows*', 'feature/*engine*']
   pull_request:
     paths:
       - .cargo/**
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [bound-domain bound-wire bound-client, bound-lan, bound-store, bound-windows, bound-ffi --lib, bound-ffi --test ffi, bound-ffi --test people, bound-ffi --test people_nearby, bound-ffi --test relay]
+        part: [bound-domain bound-wire bound-client, bound-lan, bound-store, bound-engine, bound-windows, bound-ffi --lib, bound-ffi --test ffi, bound-ffi --test people, bound-ffi --test people_nearby, bound-ffi --test relay]
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
-      - run: cargo clippy --locked -p bound-windows -p bound-store --all-targets -- -D warnings
+      - run: cargo clippy --locked -p bound-engine -p bound-stand-ins -p bound-windows -p bound-store --all-targets -- -D warnings
 
   # Two devices on one PC: they find each other, and a file goes each way. Without a window, then with one.
   app:
@@ -63,12 +63,18 @@ jobs:
           dotnet restore apps/windows -r win-x64 -p:Platform=x64
           python scripts/licenses.py --check --nuget "$USERPROFILE/.nuget/packages"
       - run: cargo build --locked --release -p bound-windows
+      # What stands in for Windows elsewhere must never be in the app. The second text shows that looking works.
+      - run: |
+          for file in target/release/bound_windows.{dll,lib}; do
+            if grep -q "Set up a PIN, then try again" $file; then echo "$file has the stand-ins"; exit 1; fi
+            grep -q "Set up a PIN in Windows settings" $file
+          done
       - run: crates/bound-windows/try.sh target/release/bound-engine.exe
         timeout-minutes: 5
       - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
       - run: |
           uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
-          mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
+          mkdir generated; cp "$RUNNER_TEMP"/generated/bound_{engine,windows}.cs generated/
           # One for the test, which nobody else gets, and one without what only the test needs.
           for test in true false; do
             dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForTest=$test -o "$RUNNER_TEMP/Bound-$test"
@@ -99,7 +105,7 @@ jobs:
       - run: cargo install --locked --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2 uniffi-bindgen-cs
       - run: |
           uniffi-bindgen-cs --config ../../crates/bound-windows/uniffi.toml --library ../../target/release/bound_windows.dll --out-dir "$RUNNER_TEMP/generated"
-          mkdir generated; cp "$RUNNER_TEMP/generated/bound_windows.cs" generated/
+          mkdir generated; cp "$RUNNER_TEMP"/generated/bound_{engine,windows}.cs generated/
           for test in true false; do
             dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:ForTest=$test -p:AppxPackageDir="$RUNNER_TEMP\\Store-$test\\" -o "$RUNNER_TEMP/out-$test"
           done

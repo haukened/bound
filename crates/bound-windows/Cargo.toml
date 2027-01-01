@@ -1,6 +1,6 @@
 [package]
 name = "bound-windows"
-description = "Everything the Windows app does below its screens: keys, storage, network, and what comes next."
+description = "The engine for the Windows app, with what only Windows can do."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,16 +16,10 @@ path = "src/main.rs"
 
 [features]
 # A release build that tests can send to a relay on the same computer, without TLS. Never ship it.
-testing = []
+testing = ["bound-engine/testing"]
 
 [dependencies]
-bound-ffi = { path = "../bound-ffi" }
-getrandom = "0.4"
-hmac = { version = "0.13", default-features = false }
-if-addrs = "0.15"
-mdns-sd = "0.20"
-qrcode = { version = "0.14", default-features = false }
-sha2 = { version = "0.11", default-features = false }
+bound-engine = { path = "../bound-engine" }
 uniffi = "0.32.2"
 
 [target.'cfg(windows)'.dependencies]
@@ -33,18 +27,18 @@ uniffi = "0.32.2"
 windows = { version = "0.101", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Radios", "Foundation_Collections", "Storage_Streams"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
-# Elsewhere it's only for trying out the rest, so the keys are in a file.
+# Elsewhere it's only for trying out the rest. A library for Windows never has this.
 [target.'cfg(not(windows))'.dependencies]
-hpke = { version = "0.15", default-features = false, features = ["mlkem", "nistp"] }
-ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
-p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+bound-stand-ins = { path = "../bound-stand-ins" }
 
 # A real relay, as in the tests of bound-ffi.
 [dev-dependencies]
+bound-ffi = { path = "../bound-ffi" }
 bound-relay = { path = "../bound-relay" }
 bound-relay-core = { path = "../bound-relay-core" }
 bound-wire = { path = "../bound-wire" }
 axum = { version = "0.8.9", default-features = false }
+getrandom = "0.4"
 h2 = "0.4"
 hpke = { version = "0.15", default-features = false, features = ["mlkem", "nistp"] }
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }

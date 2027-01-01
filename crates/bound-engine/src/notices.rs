@@ -1,4 +1,4 @@
-//! What Windows tells the owner about files while they don't look at Bound. `Notices.swift` and `SentState.swift` have
+//! What the system tells the owner about files while they don't look at Bound. `Notices.swift` and `SentState.swift` have
 //! the same rules.
 use std::collections::BTreeMap;
 
@@ -67,7 +67,7 @@ impl Notices {
     }
 }
 
-/// How a file fared that this PC sent.
+/// How a file fared that this device sent.
 fn sent(file: &TransferInfo, before: &State, now: &State, name: &str) -> Option<News> {
     let title = match now.status {
         TransferStatus::Waiting if now.is_sent && !before.is_sent => format!("Sent to {name}"),

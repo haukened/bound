@@ -17,7 +17,7 @@ use crate::{
     bluetooth::{Stream, Writer},
     failure::{Done, Failure},
     hellos::Tags,
-    system,
+    platform::System,
 };
 
 /// What a device advertises itself as.
@@ -102,7 +102,7 @@ struct Open {
     cut_off: CutOff,
 }
 
-/// This PC may have no room for another thread, which is no reason to stop.
+/// This device may have no room for another thread, which is no reason to stop.
 pub fn on_a_thread(act: impl FnOnce() + Send + 'static) -> Done {
     Ok(thread::Builder::new().spawn(act).map(drop)?)
 }
@@ -116,6 +116,7 @@ pub struct Net<C> {
     /// Those that were closed, and when to cut them off.
     closing: Option<Sender<(Instant, CutOff)>>,
     last: u64,
+    system: Arc<dyn System>,
 }
 
 /// Where another device on the same network can reach this one. Not over a VPN, or anything else with only two ends.
@@ -128,7 +129,7 @@ pub fn attached_networks() -> Vec<IpAddr> {
     addresses
 }
 
-/// Whether there's any network that another device could be on. Two PCs on one cable are enough.
+/// Whether there's any network that another device could be on. Two devices on one cable are enough.
 pub fn has_network() -> bool {
     if_addrs::get_if_addrs().unwrap_or_default().iter().any(|one| one.is_oper_up() && !one.is_p2p() && !one.is_loopback())
 }
@@ -148,10 +149,10 @@ fn tags(record: &TxtProperties) -> Tags {
 }
 
 impl<C: Send + 'static> Net<C> {
-    pub fn new() -> Self {
+    pub fn new(system: Arc<dyn System>) -> Self {
         // A full queue makes the threads that read wait, which slows the other side down.
         let (events, arriving) = sync_channel(64);
-        Self { daemon: None, events, arriving, open: BTreeMap::new(), closing: None, last: 0 }
+        Self { daemon: None, events, arriving, open: BTreeMap::new(), closing: None, last: 0, system }
     }
 
     fn daemon(&mut self) -> Done<&ServiceDaemon> {
@@ -201,7 +202,7 @@ impl<C: Send + 'static> Net<C> {
 
     /// Also gives a name that's there already other tags.
     pub fn advertise(&mut self, service: Service, name: &str, port: u16, tags: &Tags) -> Done {
-        // Two PCs mustn't have the same.
+        // Two devices mustn't have the same.
         let mut host = [0; 8];
         getrandom::fill(&mut host)?;
         let host = format!("bound-{:016x}.local.", u64::from_le_bytes(host));
@@ -248,13 +249,13 @@ impl<C: Send + 'static> Net<C> {
         let _ = stream.set_nodelay(true);
         stream.set_write_timeout(Some(LONGEST_WAIT))?;
         let stream = Arc::new(stream);
-        let (reading, weak) = (stream.clone(), Arc::downgrade(&stream));
+        let (reading, weak, system) = (stream.clone(), Arc::downgrade(&stream), self.system.clone());
         let mut buffer = vec![0; 1 << 18];
         let read = move || match reading.as_ref().read(&mut buffer) {
             Ok(count @ 1..) => buffer.get(..count).map(Into::into),
             _ => None,
         };
-        self.carry(read, stream, Arc::new(move || weak.upgrade().iter().for_each(|stream| system::cut_off(stream))))
+        self.carry(read, stream, Arc::new(move || weak.upgrade().iter().for_each(|stream| system.cut_off(stream))))
     }
 
     pub fn start_bluetooth(&mut self, stream: Stream) -> Done<u64> {
@@ -370,7 +371,7 @@ mod tests {
 
     #[test]
     fn nothing_is_left_of_a_connection_that_ended() {
-        let mut net = Net::<()>::new();
+        let mut net = Net::<()>::new(crate::tests::platform().system);
         let (_, there): (Vec<_>, Vec<_>) = (0..50).map(|_| connection(&mut net)).unzip();
         let writers: Vec<_> = net.open.values().map(|open| open.orders.clone()).collect();
         drop(there);
@@ -387,7 +388,7 @@ mod tests {
 
     #[test]
     fn a_closed_connection_ends_soon_whatever_the_other_device_does() {
-        let mut net = Net::<()>::new();
+        let mut net = Net::<()>::new(crate::tests::platform().system);
         // One takes nothing of a lot, and one never closes its end.
         let ((stuck, _there), (open, _also)) = (connection(&mut net), connection(&mut net));
         net.send(stuck, vec![1; 64 << 20]);
@@ -400,7 +401,7 @@ mod tests {
 
     #[test]
     fn what_was_sent_before_closing_arrives() {
-        let mut net = Net::<()>::new();
+        let mut net = Net::<()>::new(crate::tests::platform().system);
         let (number, mut there) = connection(&mut net);
         let bytes: Vec<_> = (0..3_000_000u32).map(|number| (number / 100) as u8).collect();
         net.send(number, bytes.clone());

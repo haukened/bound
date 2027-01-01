@@ -1,4 +1,4 @@
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 using Windows.Security.Credentials.UI;
 
 namespace Bound;

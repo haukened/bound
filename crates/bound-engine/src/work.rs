@@ -22,6 +22,7 @@ use crate::{
     net::{Event, Net, on_a_thread},
     notices::Notices,
     people::OwnersPeople,
+    platform::Platform,
     recover::Recovering,
     relay::Relay,
     shown::*,
@@ -60,6 +61,7 @@ struct Pending {
 }
 
 pub struct Work {
+    pub platform: Platform,
     pub vault: Vault,
     pub net: Net<Own>,
     pub log: Log,
@@ -102,8 +104,8 @@ const SECOND: Duration = Duration::from_secs(1);
 const SHORTEST_LOOK: Duration = Duration::from_millis(50);
 
 impl Work {
-    pub fn new(folder: PathBuf, received: PathBuf, shown: Arc<Mutex<Shown>>, screen: Arc<dyn Screen>) -> Done<Self> {
-        let vault = Vault::new(&folder)?;
+    pub fn new(folder: PathBuf, received: PathBuf, shown: Arc<Mutex<Shown>>, screen: Arc<dyn Screen>, platform: Platform) -> Done<Self> {
+        let vault = Vault::new(&folder, &platform)?;
         Ok(Self {
             files: Files::new(received, &vault.settings),
             notices: Notices::new(random_name()?),
@@ -111,13 +113,13 @@ impl Work {
             deletion: None,
             log: vault.log.clone(),
             vault,
-            net: Net::new(),
+            net: Net::new(platform.system.clone()),
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),
             relay: Relay::default(),
             their_relays: TheirRelays::default(),
-            links: Links::default(),
+            links: Links::new(platform.carrier.clone()),
             recovering: Recovering::default(),
             around: Around::default(),
             adding: None,
@@ -132,6 +134,7 @@ impl Work {
             asks: Asks::default(),
             shown,
             screen,
+            platform,
         })
     }
 
@@ -285,10 +288,10 @@ impl Work {
         if matches!(error, Failure::Bound(BoundError::DiskFull)) {
             return Problem::new(format!("{failure}, storage full"));
         }
-        Problem::with(failure, "Restart this PC, then try again.")
+        Problem::with(failure, self.platform.wording.restart())
     }
 
-    /// Has Windows check that the owner is there, and then does this.
+    /// Has the screen check that the owner is there, and then does this.
     pub fn confirm(&mut self, what: impl Into<String>, failure: &'static str, act: impl FnOnce(&mut Self) -> Done + Send + 'static) {
         self.ask_owner(what.into(), failure, false, Box::new(act));
     }
@@ -326,7 +329,8 @@ impl Work {
             Presence::Refused if pending.is_for_adding => self.cancel_adding(),
             Presence::Refused => {}
             Presence::NoPin => {
-                let problem = Problem::with(format!("{}, no PIN", pending.failure), "Set up a PIN in Windows settings, then try again.");
+                let wording = self.platform.wording;
+                let problem = Problem::with(format!("{}, {}", pending.failure, wording.nothing_to_confirm_with), wording.how_to_confirm);
                 if pending.is_for_adding { self.give_up_adding(problem) } else { self.problem = Some(problem) }
             }
         }
@@ -342,7 +346,7 @@ impl Work {
         }));
     }
 
-    /// Does this on another thread, as soon as Windows has room for one. An error in Bound itself counts here too.
+    /// Does this on another thread, as soon as the system has room for one. An error in Bound itself counts here too.
     pub fn spawn(&mut self, act: Box<dyn FnOnce() + Send>) {
         let (events, act) = (self.net.events(), Arc::new(Mutex::new(Some(act))));
         let take = move || act.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -543,9 +547,9 @@ impl Work {
             can_change_devices: identity.can_change_devices(),
             can_send: self.can_send(identity),
             is_in_conflict: identity.conflict().is_some(),
-            conflict: identity.conflict().map(crate::conflict::shown),
+            conflict: identity.conflict().map(|conflict| crate::conflict::shown(conflict, self.platform.wording.device)),
             people: self.shown_people(identity),
-            key_place: self.vault.key_place().into(),
+            key_place: self.vault.key_place(),
             devices,
             menu: crate::menu::menu(&self.files.all, &files),
             files,

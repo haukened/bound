@@ -7,6 +7,8 @@ on:
       - .cargo/**
       - apps/apple/**
       - crates/**
+      - '!crates/bound-engine/**'
+      - '!crates/bound-stand-ins/**'
       - '!crates/bound-windows/**'
       - test-vectors/**
       - Cargo.*

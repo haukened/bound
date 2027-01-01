@@ -518,7 +518,7 @@ impl Work {
                 PairingStep::Sign { bytes } => {
                     visit.step = AddingStep::Working;
                     let what = match visit.purpose {
-                        Purpose::ThisDevice => "add this PC".into(),
+                        Purpose::ThisDevice => format!("add this {}", self.platform.wording.device),
                         _ => format!("add {}", visit.name.as_deref().unwrap_or("a device")),
                     };
                     let pairing = pairing.clone();
@@ -599,7 +599,7 @@ impl Work {
             PairingEnding::WrongCode => warning("Wrong code", "Check that you're both adding the same thing. Nothing was added."),
             PairingEnding::WrongCodeOthersNear => warning("Wrong code", "Another device nearby answered. Type the code again."),
             PairingEnding::Declined => ended(Problem::new("Not added, declined")),
-            // Over Bluetooth, a PC only finds iPhones and Macs. It can't know what the other device is.
+            // Over Bluetooth, this only finds iPhones and Macs. It can't know what the other device is.
             PairingEnding::Expired if !visit.has_reached && attached_networks().is_empty() => {
                 ended(Problem::with("Not added, no network", "Connect both devices to the same network, then try again."))
             }
@@ -611,7 +611,10 @@ impl Work {
                 let detail = format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"));
                 AddingStep::Ended { problem: Problem::with("Not finished", detail), can_start_again: false }
             }
-            PairingEnding::AnotherAnswered => ended(Problem::with("Not added, another device answered", "Show a new code, or a QR code on this PC.")),
+            PairingEnding::AnotherAnswered => ended(Problem::with(
+                "Not added, another device answered",
+                format!("Show a new code, or a QR code on this {}.", self.platform.wording.device),
+            )),
             PairingEnding::Yourself => ended(Problem::new("Not added, that's you")),
             PairingEnding::TooManyPeople => ended(Problem::with("Not added, 500 people at most", "Remove somebody first.")),
             PairingEnding::TwoHistories => ended(Problem::with("Not added, their devices changed twice", "They have to settle it in Bound.")),

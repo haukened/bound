@@ -1,5 +1,5 @@
 //! Two PCs that add each other with Bluetooth alone, where one of them shows the code and the other enters it. Neither
-//! advertises, so a device between them does, and passes everything on. The radio is the one of `radio_elsewhere.rs`.
+//! advertises, so a device between them does, and passes everything on. The radio is the one of `bound-stand-ins`.
 use std::{
     path::PathBuf,
     sync::{Mutex, PoisonError, atomic::Ordering::SeqCst, mpsc::channel},
@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
-    radio,
+    tests::{platform, stand_ins::radio},
     work::Own,
 };
 
@@ -34,7 +34,7 @@ impl Pc {
         let folder = std::env::temp_dir().join(format!("bound-adding-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
-        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody)).unwrap();
+        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), platform()).unwrap();
         // It believes that it listens on the network already, so it neither does nor looks there.
         let prepare = |work: &mut Work| {
             work.around.port = Some(9);
