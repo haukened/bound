@@ -2,7 +2,7 @@
 //! `PairingLink.swift` have the same rules.
 use std::{
     collections::{BTreeMap, VecDeque},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, TcpStream},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,7 +10,9 @@ use std::{
 use bound_ffi::*;
 
 use crate::{
+    bluetooth::{Bluetooth, Stream},
     failure::{Done, Failure},
+    log::Log,
     net::{Event, Service, attached_networks},
     shown::{Adding, AddingStep, Entry, Problem, Purpose},
     vault::now,
@@ -21,7 +23,6 @@ use crate::{
 #[derive(Default)]
 pub struct Around {
     port: Option<u16>,
-    since: Option<Instant>,
     /// The names of those that show a code, and where.
     names: BTreeMap<String, Vec<SocketAddr>>,
     /// After a wrong typed code, the next is only tried then, also if adding was left meanwhile. So nobody nearby
@@ -32,13 +33,14 @@ pub struct Around {
 /// One visit to "Add a device", which may take several attempts.
 pub struct Visit {
     purpose: Purpose,
-    entry: Entry,
-    step: AddingStep,
+    pub entry: Entry,
+    pub step: AddingStep,
     /// This device's side. It's the same for every attempt.
     party: Arc<PairingParty>,
     /// Tells this attempt from others.
-    attempt: u32,
-    pairing: Option<Arc<Pairing>>,
+    pub attempt: u32,
+    pub pairing: Option<Arc<Pairing>>,
+    pub bluetooth: Bluetooth,
     /// What this device is found as, while it shows a code.
     service: Option<String>,
     addresses: Vec<IpAddr>,
@@ -48,17 +50,38 @@ pub struct Visit {
     name: Option<String>,
     connections: BTreeMap<u64, Connection>,
     /// Names that are connected to, or were a moment ago.
-    trying: BTreeMap<String, u32>,
+    pub trying: BTreeMap<String, u32>,
     /// How often `Pairing` closed a connection to each.
     closings: BTreeMap<String, u32>,
     is_saving: bool,
 }
 
-#[derive(Default)]
 struct Connection {
     /// Whom this device connected to.
     name: Option<String>,
     has_answered: bool,
+    is_bluetooth: bool,
+    opened: Instant,
+    /// When bytes last came or went, and how many did.
+    last: Instant,
+    sent: usize,
+    received: usize,
+}
+
+impl Connection {
+    /// How it went, without the time in which nothing came or went at the end.
+    fn note(&self, log: &Log) {
+        let Self { sent, received: received @ 1.., opened, last, .. } = self else { return };
+        let what = if self.is_bluetooth { "Used Bluetooth" } else { "Used the network" };
+        let time = last.duration_since(*opened).as_millis();
+        log.note(what, &format!("{sent} bytes sent, {received} received, in {time} ms"));
+    }
+}
+
+/// An open way to another device that adds one.
+pub enum Link {
+    Network(TcpStream),
+    Bluetooth(Stream),
 }
 
 /// How long to look around before digits are shown. Two devices mustn't show the same.
@@ -113,6 +136,7 @@ impl Work {
             party,
             attempt: 0,
             pairing: None,
+            bluetooth: Bluetooth::default(),
             service: None,
             addresses: vec![],
             last_typed: None,
@@ -147,8 +171,8 @@ impl Work {
             Entry::Type => {}
             Entry::ShowCode => self.note(show),
             Entry::ShowDigits => {
-                let looked = self.around.since.map_or(Duration::ZERO, |since| since.elapsed());
-                self.after(LOOK.saturating_sub(looked), show);
+                self.use_bluetooth();
+                self.after(LOOK, show);
             }
         }
     }
@@ -165,7 +189,6 @@ impl Work {
         if self.around.port.is_none() {
             self.around.port = Some(self.net.listen(Service::Pairing)?);
             self.net.browse(Service::Pairing)?;
-            self.around.since = Some(Instant::now());
         }
         Ok(())
     }
@@ -179,7 +202,7 @@ impl Work {
             Pairing::show_digits(
                 &visit.party,
                 self.around.names.keys().filter_map(|name| name.strip_prefix(&mark).map(Into::into)).collect(),
-                vec![],
+                visit.bluetooth.services.iter().map(Into::into).collect(),
             )?
         };
         if let (Some(name), Some(port)) = (pairing.service_name(), self.around.port) {
@@ -189,6 +212,7 @@ impl Work {
         }
         visit.pairing = Some(pairing);
         visit.addresses = attached_networks();
+        self.use_bluetooth();
         self.refresh_code();
         Ok(())
     }
@@ -225,6 +249,7 @@ impl Work {
                 Ok(pairing) => {
                     visit.last_typed = Some(pairing.clone());
                     visit.pairing = Some(pairing);
+                    work.use_bluetooth();
                     work.connect_to_other();
                 }
                 Err(_) => work.end_adding(ended(Problem::new("Not added, code damaged"))),
@@ -266,7 +291,7 @@ impl Work {
     }
 
     /// Stays on screen until the owner closes it or starts again.
-    fn end_adding(&mut self, step: AddingStep) {
+    pub fn end_adding(&mut self, step: AddingStep) {
         self.end_attempt();
         if let Some(visit) = &mut self.adding {
             visit.step = step;
@@ -277,13 +302,14 @@ impl Work {
         self.forget_confirming_adding();
         let Some(visit) = &mut self.adding else { return };
         visit.attempt += 1;
-        (visit.pairing, visit.is_saving) = (None, false);
+        (visit.pairing, visit.is_saving, visit.bluetooth) = (None, false, Bluetooth::default());
         visit.trying.clear();
         visit.closings.clear();
         if let Some(name) = visit.service.take() {
             self.net.stop_advertising(Service::Pairing, &name);
         }
-        for number in std::mem::take(&mut visit.connections).into_keys() {
+        for (number, connection) in std::mem::take(&mut visit.connections) {
+            connection.note(&self.log);
             self.net.close(number);
         }
     }
@@ -313,7 +339,7 @@ impl Work {
             Event::Accepted(_, stream) => {
                 // Only whoever shows a code is connected to.
                 if self.adding.as_ref().is_some_and(|visit| visit.service.is_some()) {
-                    self.adding_opened(stream, None);
+                    self.adding_opened(Link::Network(stream), None);
                 }
             }
             Event::Connected(_, name, stream) => {
@@ -321,7 +347,7 @@ impl Work {
                     return;
                 }
                 match stream {
-                    Some(stream) => self.adding_opened(stream, Some(name)),
+                    Some(stream) => self.adding_opened(Link::Network(stream), Some(name)),
                     None => self.try_later(name, Duration::from_millis(500)),
                 }
             }
@@ -342,7 +368,8 @@ impl Work {
         }
     }
 
-    fn try_later(&mut self, name: String, time: Duration) {
+    /// A device that was found over Bluetooth is found again if it's still there.
+    pub fn try_later(&mut self, name: String, time: Duration) {
         let Some(attempt) = self.adding.as_ref().map(|visit| visit.attempt) else { return };
         self.after(time, move |work| {
             if let Some(visit) = work.adding.as_mut().filter(|visit| visit.attempt == attempt) {
@@ -353,15 +380,26 @@ impl Work {
         });
     }
 
-    fn adding_opened(&mut self, stream: std::net::TcpStream, name: Option<String>) {
+    pub fn adding_opened(&mut self, link: Link, name: Option<String>) {
         let Some((visit, pairing)) = self.adding.as_mut().and_then(|visit| visit.pairing.clone().map(|pairing| (visit, pairing))) else { return };
-        let Some(number) = self.net.start(stream) else { return };
-        let is_other = name.is_some();
-        visit.connections.insert(number, Connection { name, has_answered: false });
-        self.go_on_adding(&pairing, pairing.opened(number));
-        if is_other {
+        let is_bluetooth = matches!(link, Link::Bluetooth(_));
+        let number = match link {
+            Link::Network(stream) => self.net.start(stream),
+            Link::Bluetooth(stream) => Some(self.net.start_bluetooth(stream)),
+        };
+        let Some(number) = number else { return };
+        // There's little room on Bluetooth, so nobody may keep it by doing nothing.
+        let patience = match (is_bluetooth, name.is_some()) {
+            (false, false) => None,
+            (true, true) => Some(10),
+            _ => Some(5),
+        };
+        let now = Instant::now();
+        visit.connections.insert(number, Connection { name, has_answered: false, is_bluetooth, opened: now, last: now, sent: 0, received: 0 });
+        self.go_on_adding(&pairing, if is_bluetooth { pairing.opened_over_bluetooth(number) } else { pairing.opened(number) });
+        if let Some(seconds) = patience {
             // Something else may be at an old address. If it says nothing, it mustn't always be first.
-            self.after(Duration::from_secs(5), move |work| {
+            self.after(Duration::from_secs(seconds), move |work| {
                 let Some(visit) = &mut work.adding else { return Ok(()) };
                 if visit.connections.get(&number).is_none_or(|connection| connection.has_answered) {
                     return Ok(());
@@ -380,7 +418,8 @@ impl Work {
     pub fn adding_received(&mut self, number: u64, bytes: &[u8]) {
         let Some(visit) = &mut self.adding else { return };
         if let Some(connection) = visit.connections.get_mut(&number) {
-            connection.has_answered = true;
+            (connection.has_answered, connection.last) = (true, Instant::now());
+            connection.received += bytes.len();
         }
         if let Some(pairing) = visit.pairing.clone() {
             self.go_on_adding(&pairing, pairing.received(number, bytes));
@@ -390,6 +429,8 @@ impl Work {
     pub fn adding_closed(&mut self, number: u64) {
         let Some(visit) = &mut self.adding else { return };
         let connection = visit.connections.remove(&number);
+        connection.iter().for_each(|connection| connection.note(&self.log));
+        self.net.close(number);
         if let Some(pairing) = &visit.pairing {
             pairing.closed(number);
         }
@@ -408,11 +449,19 @@ impl Work {
                 return;
             };
             match step {
-                PairingStep::Send { connection, bytes } => self.net.send(connection, bytes),
+                PairingStep::Send { connection, bytes } => {
+                    if let Some(connection) = visit.connections.get_mut(&connection) {
+                        connection.last = Instant::now();
+                        connection.sent += bytes.len();
+                    }
+                    self.net.send(connection, bytes);
+                }
                 PairingStep::Close { connection } => {
                     self.net.close(connection);
                     // The device may still be the right one.
-                    if let Some(name) = visit.connections.remove(&connection).and_then(|connection| connection.name) {
+                    let connection = visit.connections.remove(&connection);
+                    connection.iter().for_each(|connection| connection.note(&self.log));
+                    if let Some(name) = connection.and_then(|connection| connection.name) {
                         let before = visit.closings.entry(name.clone()).or_default();
                         let time = Duration::from_millis((500 << (*before).min(4)).min(5000));
                         *before += 1;
@@ -480,13 +529,18 @@ impl Work {
 
     fn finish_adding(&mut self) {
         self.forget_confirming_adding();
-        let Some(visit) = self.adding.take() else { return };
+        let Some(mut visit) = self.adding.take() else { return };
+        // What's open stays.
+        visit.bluetooth = Bluetooth::default();
         if let Some(name) = visit.service {
             self.net.stop_advertising(Service::Pairing, &name);
         }
         // A new device's last message must still arrive.
         self.after(Duration::from_secs(5), move |work| {
-            visit.connections.into_keys().for_each(|number| work.net.close(number));
+            for (number, connection) in visit.connections {
+                connection.note(&work.log);
+                work.net.close(number);
+            }
             Ok(())
         });
         if let Some(added) = visit.pairing.as_ref().and_then(|pairing| pairing.added_person()) {
@@ -535,3 +589,7 @@ impl From<CodeError> for Failure {
         Self::System(error.to_string())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests;

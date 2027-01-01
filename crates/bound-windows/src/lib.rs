@@ -4,6 +4,7 @@
 //! A screen gets a [`Shown`] whenever something changed, and says what the owner wants with an [`Act`]. It needs
 //! nothing else of Bound, and holds no rules. All of them are on one thread here.
 mod adding;
+mod bluetooth;
 mod carrier;
 mod conflict;
 mod deletion;
@@ -15,6 +16,9 @@ mod near;
 mod net;
 mod owner;
 mod people;
+#[cfg_attr(all(windows, not(test)), path = "radio_windows.rs")]
+#[cfg_attr(any(not(windows), test), path = "radio_elsewhere.rs")]
+mod radio;
 mod recover;
 mod relay;
 mod secrets;

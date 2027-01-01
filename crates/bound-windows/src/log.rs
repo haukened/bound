@@ -1,4 +1,4 @@
-//! Errors, for whoever looks into a problem. Never names, words, keys or anything else about the owner.
+//! Errors and how adding went, for whoever looks into a problem. Never names, words, keys or anything else about the owner.
 use std::{
     fmt::Display,
     fs::{self, OpenOptions},

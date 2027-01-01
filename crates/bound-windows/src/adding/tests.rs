@@ -1,0 +1,156 @@
+//! Two PCs that add each other with Bluetooth alone. It's the one of `radio_elsewhere.rs`.
+use std::{
+    path::PathBuf,
+    sync::{PoisonError, atomic::Ordering::SeqCst},
+    thread::sleep,
+};
+
+use super::*;
+use crate::{Act, Engine, Home, Presence, Screen, Shown, radio, work::Own};
+
+/// The air is the same for all tests.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct Nobody;
+impl Screen for Nobody {
+    fn changed(&self) {}
+}
+
+struct Pc {
+    folder: PathBuf,
+    engine: Arc<Engine>,
+}
+
+impl Pc {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("bound-adding-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
+        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody)).unwrap();
+        // It believes that it listens on the network already, so it neither does nor looks there.
+        let prepare = |work: &mut Work| {
+            work.around.port = Some(9);
+            Ok(())
+        };
+        assert!(engine.events.send(Event::Own(Own::Then(Box::new(prepare)))).is_ok());
+        Self { folder, engine }
+    }
+
+    fn set_up(name: &str) -> Self {
+        let pc = Self::new(name);
+        pc.engine.act(Act::SetUp { name: name.into() });
+        wait(&[&pc], || pc.shown().words.is_some());
+        pc.engine.act(Act::WordsSaved);
+        wait(&[&pc], || pc.home().is_some_and(|home| home.recovery_key_saved));
+        pc
+    }
+
+    fn shown(&self) -> Shown {
+        self.engine.shown()
+    }
+
+    fn home(&self) -> Option<Home> {
+        self.shown().home
+    }
+
+    fn step(&self) -> Option<AddingStep> {
+        self.shown().adding.map(|adding| adding.step)
+    }
+
+    /// Shows new ones.
+    fn digits(&self) -> String {
+        let digits = || if let Some(AddingStep::Digits { digits }) = self.step() { Some(digits) } else { None };
+        let before = digits();
+        self.engine.act(Act::ChooseEntry { entry: Entry::ShowDigits });
+        wait(&[self], || digits().is_some_and(|now| Some(now) != before));
+        digits().unwrap()
+    }
+
+    fn type_digits(&self, digits: String) {
+        self.engine.act(Act::ChooseEntry { entry: Entry::Type });
+        self.engine.act(Act::TypeDigits { digits });
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.folder.join("log")).unwrap_or_default()
+    }
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        self.engine.stop();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Agrees to everything until this is so.
+fn wait(pcs: &[&Pc], is_so: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !is_so() {
+        for pc in pcs {
+            let shown = pc.shown();
+            if let Some(asks) = shown.asks_owner {
+                pc.engine.act(Act::Confirm { number: asks.number, presence: Presence::Confirmed });
+            }
+            if let Some(AddingStep::Asking { .. }) = pc.step() {
+                pc.engine.act(Act::Answer { yes: true });
+            }
+        }
+        let shown = || pcs.iter().map(|pc| format!("{:?}\n{}", pc.shown(), pc.log())).collect::<Vec<_>>().join("\n");
+        assert!(Instant::now() < end, "Time ran out.\n{}", shown());
+        sleep(Duration::from_millis(50));
+    }
+}
+
+fn used_bluetooth(pcs: &[&Pc]) {
+    wait(pcs, || pcs.iter().all(|pc| pc.log().contains("Used Bluetooth: ")));
+    for pc in pcs {
+        assert!(!pc.log().contains("Used the network"), "{}", pc.log());
+    }
+}
+
+#[test]
+fn adds_a_device_over_bluetooth_once_it_is_on() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let one = Pc::set_up("one");
+    let two = Pc::new("two");
+    two.engine.act(Act::Join { name: "two".into() });
+    wait(&[&two], || two.step().is_some());
+
+    radio::IS_OFF.store(true, SeqCst);
+    two.engine.act(Act::ChooseEntry { entry: Entry::ShowDigits });
+    wait(&[&two], || matches!(two.step(), Some(AddingStep::Digits { .. } | AddingStep::Ended { .. })));
+    if attached_networks().is_empty() {
+        let Some(AddingStep::Ended { problem }) = two.step() else { panic!("{:?}", two.step()) };
+        assert_eq!(problem.title, "Not added, Wi-Fi and Bluetooth off");
+    } else {
+        // The network still does. It's tried again in between, and said once.
+        sleep(Duration::from_secs(6));
+        assert!(matches!(two.step(), Some(AddingStep::Digits { .. })));
+    }
+    assert_eq!(two.log().matches("Bluetooth isn't used: Bluetooth is off").count(), 1, "{}", two.log());
+    radio::IS_OFF.store(false, SeqCst);
+
+    let digits = two.digits();
+    one.engine.act(Act::AddDevice);
+    one.type_digits(digits);
+    let has_both = |pc: &Pc| pc.step().is_none() && pc.home().is_some_and(|home| home.devices.len() == 2);
+    wait(&[&one, &two], || has_both(&one) && has_both(&two));
+    used_bluetooth(&[&one, &two]);
+}
+
+#[test]
+fn adds_a_person_over_bluetooth() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (one, two) = (Pc::set_up("her"), Pc::set_up("him"));
+    for (pc, name) in [(&one, "Ada"), (&two, "Ben")] {
+        pc.engine.act(Act::AddPerson);
+        wait(&[pc], || pc.home().is_some_and(|home| home.people.asks_own_name));
+        pc.engine.act(Act::SetOwnName { name: name.into() });
+        wait(&[pc], || pc.step().is_some());
+    }
+    one.type_digits(two.digits());
+    let added = |pc: &Pc| pc.step().is_none().then(|| pc.home()?.people.just_added).flatten().map(|added| added.name);
+    wait(&[&one, &two], || added(&one).as_deref() == Some("Ben") && added(&two).as_deref() == Some("Ada"));
+    used_bluetooth(&[&one, &two]);
+}

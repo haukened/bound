@@ -10,7 +10,10 @@ use std::{
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo, TxtProperties, TxtProperty};
 
-use crate::hellos::Tags;
+use crate::{
+    bluetooth::{Stream, Writer},
+    hellos::Tags,
+};
 
 /// What a device advertises itself as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +53,36 @@ enum Order {
     Send(Vec<u8>),
     SayWhenDrained,
     Close,
+}
+
+/// The end of a connection that's written to, which may take a while.
+trait Writing: Send + 'static {
+    /// Returns `false` if the connection is gone.
+    fn write(&mut self, bytes: &[u8]) -> bool;
+    /// Closes the connection once the other device has everything.
+    fn finish(self);
+}
+
+impl Writing for TcpStream {
+    fn write(&mut self, bytes: &[u8]) -> bool {
+        self.write_all(bytes).is_ok()
+    }
+
+    fn finish(self) {
+        let _ = self.shutdown(Shutdown::Write);
+        thread::sleep(Duration::from_secs(1));
+        let _ = self.shutdown(Shutdown::Both);
+    }
+}
+
+impl Writing for Writer {
+    fn write(&mut self, bytes: &[u8]) -> bool {
+        Writer::write(self, bytes)
+    }
+
+    fn finish(self) {
+        Writer::finish(self);
+    }
 }
 
 pub struct Net<C> {
@@ -168,14 +201,28 @@ impl<C: Send + 'static> Net<C> {
 
     pub fn start(&mut self, stream: TcpStream) -> Option<u64> {
         let _ = stream.set_nodelay(true);
-        let (mut reading, mut writing) = (stream.try_clone().ok()?, stream);
+        let mut reading = stream.try_clone().ok()?;
+        let mut buffer = vec![0; 1 << 18];
+        let read = move || match reading.read(&mut buffer) {
+            Ok(count @ 1..) => buffer.get(..count).map(Into::into),
+            _ => None,
+        };
+        Some(self.carry(read, stream))
+    }
+
+    pub fn start_bluetooth(&mut self, stream: Stream) -> u64 {
+        let Stream { mut reader, writer } = stream;
+        self.carry(move || reader.read(), writer)
+    }
+
+    /// Passes on what's read until there's nothing more, and has the writer do what it's told.
+    fn carry(&mut self, mut read: impl FnMut() -> Option<Vec<u8>> + Send + 'static, mut writing: impl Writing) -> u64 {
         self.last += 1;
         let number = self.last;
         let events = self.events.clone();
         thread::spawn(move || {
-            let mut buffer = vec![0; 1 << 18];
-            while let Ok(count @ 1..) = reading.read(&mut buffer) {
-                if events.send(Event::Received(number, buffer.get(..count).unwrap_or_default().to_vec())).is_err() {
+            while let Some(bytes) = read() {
+                if events.send(Event::Received(number, bytes)).is_err() {
                     return;
                 }
             }
@@ -187,24 +234,19 @@ impl<C: Send + 'static> Net<C> {
             while let Ok(order) = queue.recv() {
                 match order {
                     Order::Send(bytes) => {
-                        if writing.write_all(&bytes).is_err() {
+                        if !writing.write(&bytes) {
                             return;
                         }
                     }
                     Order::SayWhenDrained => {
                         let _ = events.send(Event::Drained(number));
                     }
-                    Order::Close => {
-                        let _ = writing.shutdown(Shutdown::Write);
-                        thread::sleep(Duration::from_secs(1));
-                        let _ = writing.shutdown(Shutdown::Both);
-                        return;
-                    }
+                    Order::Close => return writing.finish(),
                 }
             }
         });
         self.writers.insert(number, orders);
-        Some(number)
+        number
     }
 
     pub fn send(&self, number: u64, bytes: Vec<u8>) {
