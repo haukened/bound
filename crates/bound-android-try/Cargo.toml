@@ -1,0 +1,23 @@
+[package]
+name = "bound-android-try"
+description = "Stands in for bound-android, which has what only Android can do, until the app's screens are on top of that."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+# A build that tests can send to a relay on the same device, without TLS. Never ship it.
+testing = ["bound-engine/testing"]
+
+[dependencies]
+bound-engine = { path = "../bound-engine" }
+bound-stand-ins = { path = "../bound-stand-ins" }
+uniffi = "0.32.2"
+
+[lints]
+workspace = true

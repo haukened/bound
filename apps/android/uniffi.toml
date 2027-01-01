@@ -1,8 +1,3 @@
-# The same name for every crate that the engine is in, so that no import has to change.
-[crates.bound_windows.bindings.kotlin]
-android = true
-package_name = "us.hauken.bound.engine"
-
 [crates.bound_ffi.bindings.kotlin]
 android = true
 
@@ -10,3 +5,12 @@ android = true
 [crates.bound_ffi.bindings.kotlin.rename]
 "NearbyConnection.close" = "end"
 "RelayConnection.close" = "end"
+
+[crates.bound_engine.bindings.kotlin]
+android = true
+package_name = "us.hauken.bound.engine"
+
+# LATER: bound_android.
+[crates.bound_android_try.bindings.kotlin]
+android = true
+package_name = "us.hauken.bound.android"

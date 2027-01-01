@@ -63,6 +63,7 @@ class Window : Activity() {
     private var isLeaving = false
 
     val shown get() = Bound.shown
+    val picker get() = path.picker
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -74,7 +75,34 @@ class Window : Activity() {
         goingBack = GoingBack(this)
         Bound.watcher = ::look
         Bound.start()
+        picker.window = this
+        if (saved == null) take(intent)
         if (Bound.shown != null) look() else render()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        take(intent)
+        if (page != null) render()
+    }
+
+    /** Another app shared something, or the owner tapped a notification. */
+    private fun take(intent: Intent) {
+        // Android brings the same again when Bound is opened from the list of recent apps.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        picker.takeShared(intent)
+        intent.getStringExtra(FILE)?.let { openFile(it, intent.getBooleanExtra(IS_SENDING, false)) }
+        this.intent = Intent()
+    }
+
+    private fun openFile(id: String, isSending: Boolean) {
+        path.tab = Tab.HOME
+        path.places.apply { clear(); add(Place(Where.FILE, id, isSending)) }
+    }
+
+    override fun onActivityResult(request: Int, result: Int, intent: Intent?) {
+        super.onActivityResult(request, result, intent)
+        if (result == RESULT_OK && intent != null) picker.takePicked(request, intent)
     }
 
     override fun onStart() {
@@ -197,13 +225,12 @@ class Window : Activity() {
         before = now
         now?.asksOwner?.let { if (it.number != asked) { asked = it.number; confirm(it) } }
         if (now?.problem != seen) showProblem(now?.problem)
+        picker.look(now)
         mayAskForNetwork()
+        mayAskForNotices()
     }
 
-    fun act(act: Act) {
-        Bound.act(act)
-        Later.hear(act)
-    }
+    fun act(act: Act) = Bound.act(act)
 
     fun render() {
         val (next, make) = choose(this, shown, path.places)
@@ -231,7 +258,7 @@ class Window : Activity() {
         tabs.show(path.tab)
         showTabs()
         root.requestApplyInsets()
-        busy.isThere = shown != null && shown.isBusy && shown.asksOwner == null
+        busy.isThere = shown != null && shown.isBusy && !picker.isPreparing && shown.asksOwner == null
         goingBack.follow()
     }
 
@@ -253,7 +280,11 @@ class Window : Activity() {
         }
     }
 
-    private fun say(text: String) { voice.contentDescription = text }
+    private fun say(text: String) {
+        voice.contentDescription = text
+        // Once it's said, TalkBack shouldn't come across it.
+        voice.postDelayed({ if (voice.contentDescription == text) voice.contentDescription = null }, 3000)
+    }
 
     // Going from screen to screen
 
@@ -398,6 +429,33 @@ class Window : Activity() {
 
     val hasLocalNetwork get() = Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
+    /** What Android's settings call it. */
+    val localNetworkName by lazy { packageManager.getPermissionGroupInfo("android.permission-group.NEARBY_DEVICES", 0).loadLabel(packageManager).toString() }
+
+    val mayNotify get() = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+
+    /** Asks once the first file is on its way, as it's clear then what for. */
+    private fun mayAskForNotices() {
+        val now = shown ?: return
+        if (Build.VERSION.SDK_INT < 33 || hasAskedForNotices || question != null || isLeaving || mayNotify || !now.choices.notifies) return
+        if (now.home?.files?.any { !it.isOver } != true) return
+        hasAskedForNotices = true
+        isLeaving = true
+        requestPermissions(arrayOf(NOTICES), 2)
+    }
+
+    /** The owner wants them. If Android doesn't ask any more, its settings are the only way. */
+    fun allowNotices() {
+        if (mayNotify) return
+        if (Build.VERSION.SDK_INT >= 33 && !hasAskedForNotices) {
+            hasAskedForNotices = true
+            isLeaving = true
+            requestPermissions(arrayOf(NOTICES), 2)
+        } else {
+            open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
+    }
+
     override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(request, names, results)
         isLeaving = false
@@ -410,9 +468,10 @@ class Window : Activity() {
 
     fun openPage(address: String) = open(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
 
-    fun open(intent: Intent) {
+    /** @param request if something comes back to [onActivityResult]. */
+    fun open(intent: Intent, request: Int = -1) {
         try {
-            startActivity(intent)
+            startActivityForResult(intent, request)
             isLeaving = true
         } catch (error: android.content.ActivityNotFoundException) {
             Bound.note("Nothing opens it", error)
@@ -420,11 +479,16 @@ class Window : Activity() {
         }
     }
 
-    private companion object {
-        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+    companion object {
+        /** For a notification: opens the file with this ID in hex, and whether it goes from here. */
+        const val FILE = "file"
+        const val IS_SENDING = "sending"
+        private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         /** Each is asked once, also if the window is made again meanwhile. */
-        var asked = 0u
-        var hasAskedForNetwork = false
+        private var asked = 0u
+        private var hasAskedForNetwork = false
+        private var hasAskedForNotices = false
+        private const val NOTICES = "android.permission.POST_NOTIFICATIONS"
     }
 }
 

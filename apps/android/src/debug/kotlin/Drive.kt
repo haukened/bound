@@ -4,9 +4,17 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
 import android.app.UiAutomation
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Shader
 import android.net.LocalServerSocket
 import android.os.Bundle
+import android.os.Parcel
+import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
@@ -56,8 +64,36 @@ class Drive : Instrumentation() {
             "fill" -> done(at?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, asked.getString("text"))
             }))
+            "photo" -> done(makePhoto(asked.getString("text")))
+            "saves" -> JSONObject().put("text", saves())
             "pretend" -> done(Pretend.start(asked.getString("text")))
             else -> done(false)
+        }
+    }
+
+    /** Puts a picture in the photo library. */
+    private fun makePhoto(name: String): Boolean {
+        val picture = Bitmap.createBitmap(1200, 900, Bitmap.Config.ARGB_8888)
+        val sky = LinearGradient(0f, 0f, 1200f, 900f, 0xff1b3cdc.toInt(), 0xffffb45e.toInt(), Shader.TileMode.CLAMP)
+        Canvas(picture).drawPaint(Paint().apply { shader = sky })
+        val all = targetContext.contentResolver
+        val place = all.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+        }) ?: return false
+        return all.openOutputStream(place)!!.use { picture.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+    }
+
+    /** Everything that Android would keep to make the window again, as text. Names and typed text show up in it as they are. */
+    private fun saves(): String {
+        val kept = Bundle()
+        runOnMainSync { Pretend.window?.let { callActivityOnSaveInstanceState(it, kept) } }
+        val parcel = Parcel.obtain()
+        try {
+            parcel.writeBundle(kept)
+            return String(parcel.marshall(), Charsets.ISO_8859_1).filter { it in ' '..'~' }
+        } finally {
+            parcel.recycle()
         }
     }
 

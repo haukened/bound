@@ -3,14 +3,20 @@ package us.hauken.bound
 import android.content.Context
 import android.os.Build
 import android.view.Gravity
+import android.view.View
 import android.widget.PopupMenu
 import us.hauken.bound.engine.Act
+import us.hauken.bound.engine.Cellular
 import us.hauken.bound.engine.Shown
 
 class SettingsPage(window: Window) : Page(window, "Settings") {
     private val saves = SwitchRow(window, "Save automatically") { window.act(Act.SaveAutomatically(it)) }
-    private val expires = ExpiryRow(window, "Files expire after") { window.act(Act.ExpireAfter(it)) }
-    private val notifies = SwitchRow(window, "Notifications") { window.act(Act.Notify(it)) }
+    private val expires = MenuRow.expiry(window, "Files expire after") { window.act(Act.ExpireAfter(it)) }
+    private val cellular = MenuRow.cellular(window) { window.act(Act.UseCellular(it)) }
+    private val notifies = SwitchRow(window, "Notifications") {
+        window.act(Act.Notify(it))
+        if (it) window.allowNotices()
+    }
     private val isShown = SwitchRow(window, "Show me to people nearby") { window.act(Act.ShowToPeople(it)) }
     private val isHidden = window.text("People can reach you only through your relay.", Type.SECONDARY)
     private val logs = SwitchRow(window, "Debug logging") { window.act(if (it) Act.StartLog(version(true)) else Act.StopLog) }
@@ -18,7 +24,7 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
     init {
         val version = Row(window, "Version").apply { show(value = version(false)) }
         add(
-            window.card(saves, expires.row, notifies),
+            window.card(saves, expires.root, cellular.root, notifies),
             window.stack(Space.SMALL, window.card(isShown), isHidden),
             window.card(page("Help", "help"), page("Privacy policy", "privacy"), logs, version),
         )
@@ -32,7 +38,12 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
         val now = shown.choices
         saves.show(now.savesAutomatically, "Only from your own devices")
         expires.show(now.hours)
-        notifies.show(now.notifies)
+        cellular.show(now.cellular, when (now.cellular) {
+            Cellular.ANY_SIZE -> null
+            Cellular.OFF -> "Files wait for Wi-Fi"
+            else -> "Larger files wait for Wi-Fi"
+        })
+        notifies.show(now.notifies && window.mayNotify, if (now.notifies && !window.mayNotify) "Turned off in Android's settings" else null)
         isShown.show(now.shownToPeople, "On this phone")
         isHidden.isThere = !now.shownToPeople
         logs.show(now.isLogging, if (now.isLogging) "Off after 24 hours" else null)
@@ -43,27 +54,35 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
 fun version(isLong: Boolean) = "Bound ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), Android ${Build.VERSION.RELEASE}" +
     if (isLong) " (${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}, ${Build.SUPPORTED_ABIS.first()}" else ""
 
-/** How long a file may take to arrive. */
-class ExpiryRow(context: Context, title: String, private val chosen: (UInt) -> Unit) {
-    var hours = 0u
+/** A row that opens a menu of what it can be. */
+class MenuRow<T>(context: Context, title: String, private val choices: List<Pair<T, String>>, private val wanted: (T) -> Unit) {
+    var chosen: T? = null
         private set
-    val row: Row = Row.opening(context, title) { open() }
+    val root: Row = Row.opening(context, title) { open() }
 
-    private fun open() {
-        PopupMenu(row.context, row, Gravity.END).apply {
-            choices.forEachIndexed { place, (hours, name) -> menu.add(0, place, place, name).isChecked = hours == this@ExpiryRow.hours }
-            menu.setGroupCheckable(0, true, true)
-            setOnMenuItemClickListener { chosen(choices[it.itemId].first); true }
-            show()
-        }
+    private fun open() = root.menu(choices.map { it.second }, choices.indexOfFirst { it.first == chosen }) { wanted(choices[it].first) }
+
+    fun show(chosen: T?, detail: String? = null) {
+        this.chosen = chosen
+        root.show(detail, choices.find { it.first == chosen }?.second)
     }
 
-    fun show(hours: UInt) {
-        this.hours = hours
-        row.show(value = choices.find { it.first == hours }?.second)
-    }
+    companion object {
+        /** How long a file may take to arrive. */
+        fun expiry(context: Context, title: String, wanted: (UInt) -> Unit) =
+            MenuRow(context, title, listOf(1u to "1 hour", 24u to "1 day", 7u * 24u to "7 days", 30u * 24u to "30 days"), wanted)
 
-    private companion object {
-        val choices = listOf(1u to "1 hour", 24u to "1 day", 7u * 24u to "7 days", 30u * 24u to "30 days")
+        fun cellular(context: Context, wanted: (Cellular) -> Unit) = MenuRow(context, "Cellular use", listOf(
+            Cellular.OFF to "Off", Cellular.UP_TO50_MB to "Up to 50 MB", Cellular.UP_TO200_MB to "Up to 200 MB",
+            Cellular.UP_TO1_GB to "Up to 1 GB", Cellular.ANY_SIZE to "Any size",
+        ), wanted)
     }
+}
+
+/** A menu that belongs to a row or button. [marked] has the mark of what's chosen now. */
+fun View.menu(titles: List<String>, marked: Int? = null, chosen: (Int) -> Unit) = PopupMenu(context, this, Gravity.END).run {
+    titles.forEachIndexed { place, title -> menu.add(0, place, place, title).isChecked = place == marked }
+    if (marked != null) menu.setGroupCheckable(0, true, true)
+    setOnMenuItemClickListener { chosen(it.itemId); true }
+    show()
 }

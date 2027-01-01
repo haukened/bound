@@ -86,6 +86,20 @@ fun Context.icon(id: Int, tint: Tint = Tint.TEXT, size: Int = 24) = ImageView(th
     hide()
 }
 
+/** A group whose title has a button at the end. The title stays where it would be without, though the button is taller. */
+fun Context.group(title: String, end: ImageView, content: View): LinearLayout {
+    val name = text(title, Type.GROUP)
+    val line = stack(0, name, end, isLine = true).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        // Also while there's no button.
+        minimumHeight = dp(Space.TOUCH)
+    }
+    (name.layoutParams as LayoutParams).apply { width = 0; weight = 1f }
+    // Its icon ends where the card does.
+    end.setPaddingRelative(dp(24), 0, 0, 0)
+    return stack(0, line, content).apply { layoutParams = LayoutParams(FILL, WRAP).apply { topMargin = -dp(10) } }
+}
+
 /** TalkBack doesn't stop at it. */
 fun View.hide() { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
 
@@ -368,8 +382,13 @@ class Field(context: Context, val label: String, entry: Typed, changed: () -> Un
         // Keyboards don't learn from it.
         if (entry == Typed.WORD || entry == Typed.WORDS || entry == Typed.CODE) {
             box.imeOptions = box.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            box.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            box.inputType = box.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
+        // Nothing else hears what's typed: no service that fills in forms, and not what Android writes down about a
+        // window to make it again. The window does that itself, in memory.
+        box.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        box.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        box.isSaveEnabled = false
         box.setOnFocusChangeListener { _, _ -> draw() }
         box.changed {
             say(null)

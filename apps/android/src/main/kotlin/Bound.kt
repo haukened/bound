@@ -1,8 +1,9 @@
 package us.hauken.bound
 
 import android.app.Application
-import android.content.Context
+import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -24,8 +25,8 @@ class App : Application() {
 
 /** What Android does for the engine, apart from the screens. */
 interface Platform {
-    /** Before the engine starts, such as to give it the keys. */
-    fun prepare(app: Application)
+    /** Starts the engine with what Android has for it. It keeps its own things in [folder], and saves files in [received]. */
+    fun start(app: Application, folder: String, received: String, screen: Screen): Engine
     fun tell(notice: Notice)
     fun takeBack(file: ByteArray)
     /** The owner's identity is gone, and with it everything that Android still shows or does for it. */
@@ -43,6 +44,8 @@ object Bound : Screen {
     private var nearby: WifiManager.MulticastLock? = null
     private val isLooking = AtomicBoolean()
 
+    val hasCamera get() = app.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+
     /** Hears after each change, on the main thread. */
     var watcher: (() -> Unit)? = null
     var shown: Shown? = null
@@ -57,10 +60,10 @@ object Bound : Screen {
         if (engine != null) return@execute
         try {
             prepareTry(app)
-            platform.prepare(app)
             // Without it, Wi-Fi hardware may drop what other devices say about themselves.
             nearby = app.getSystemService(WifiManager::class.java).createMulticastLock("bound").apply { acquire() }
-            engine = Engine.start(File(app.noBackupFilesDir, "bound").path, File(app.getExternalFilesDir(null), "Received").path, this)
+            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            engine = platform.start(app, File(app.noBackupFilesDir, "bound").path, downloads.path, this)
             hasFailed = false
         } catch (error: Exception) {
             note("The engine didn't start", error)
@@ -90,13 +93,8 @@ object Bound : Screen {
     override fun tell(notice: Notice) = platform.tell(notice)
     override fun takeBack(file: ByteArray) = platform.takeBack(file)
 
+    fun onScreen(act: () -> Unit) { main.post(act) }
+
     fun note(what: String, error: Exception) { Log.w("Bound", what, error) }
 }
 
-/** Until there's the real one: no keys of its own, and notices are only said to Android's log. */
-object PlainPlatform : Platform {
-    override fun prepare(app: Application) {}
-    override fun tell(notice: Notice) { Log.i("Bound", "Notice: ${notice.title}, ${notice.text}") }
-    override fun takeBack(file: ByteArray) {}
-    override fun forget() {}
-}

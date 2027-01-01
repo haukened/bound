@@ -37,6 +37,7 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
         column.pad(Space.EDGE, Space.SMALL, Space.MEDIUM)
         scroller.isFillViewport = true
         scroller.defaultFocusHighlightEnabled = false
+        scroller.setOnScrollChangeListener { _, _, y, _, _ -> if (y + 2 * scroller.height > scroller.getChildAt(0).height) nearsEnd() }
         scroller.addView(FrameLayout(window).apply { addView(Narrow(window, column)) }, FrameLayout.LayoutParams(FILL, WRAP))
         buttons.pad(Space.EDGE, Space.SMALL, Space.MEDIUM)
         root.addView(scroller, LayoutParams(FILL, 0, 1f))
@@ -49,6 +50,9 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
 
     /** Shows how things are now. */
     open fun show(shown: Shown) {}
+
+    /** There's less than a screen left below. */
+    open fun nearsEnd() {}
 
     /** Another screen takes its place. */
     open fun left() {}

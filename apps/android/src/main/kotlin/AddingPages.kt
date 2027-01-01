@@ -31,7 +31,8 @@ fun chooseAdding(window: Window, adding: Adding): Pair<Any, () -> Page> = when (
     is AddingStep.Added -> "added ${step.name}" to { AddedPage(window, step.name) }
     is AddingStep.Warning -> step to { WarningPage(window, adding, step) }
     is AddingStep.Ended -> step to { EndedPage(window, adding, step) }
-    else -> if (Later.isScanning(adding)) "scan" to { ScanPage(window, adding) } else when (adding.entry) {
+    else -> when (adding.entry) {
+        Entry.SCAN -> adding.entry to { ScanPage(window, adding) }
         Entry.SHOW_CODE -> adding.entry to { CodePage(window, adding) }
         Entry.SHOW_DIGITS -> adding.entry to { DigitsPage(window, adding) }
         Entry.TYPE -> adding.entry to { TypingPage(window, adding) }
@@ -66,7 +67,7 @@ class CodePage(window: Window, adding: Adding) :
 
     init {
         add(code)
-        addButton(if (adding.isPerson) "Scan their code" else "Scan a code") { Later.scan() }
+        if (Bound.hasCamera) addChoice(if (adding.isPerson) "Scan their code" else "Scan a code", Entry.SCAN)
         addChoice("Use a code instead", Entry.SHOW_DIGITS)
         addCancel()
     }

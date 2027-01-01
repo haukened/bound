@@ -7,7 +7,7 @@
 # APP=only leaves the engine as it was built last.
 set -euo pipefail
 cd "$(dirname "$0")"; here=$PWD
-kind=${2:-release} crate=bound-windows
+kind=${2:-release} crate=bound-android-try
 case ${1:-} in
   phone) target=aarch64-linux-android abi=arm64-v8a ;;
   emulator) target=x86_64-linux-android abi=x86_64 ;;
@@ -22,6 +22,8 @@ if [ "${APP:-}" != only ]; then
   cd ../..
   features=(); [ "$kind" = debug ] && features=(--features testing)
   cargo rustc --locked --release -p $crate --lib --crate-type cdylib --target $target "${features[@]}"
+  # What an older engine left. Git ignores both folders, and this deletes nothing else.
+  (cd "$here" && git clean -fdXq src/generated src/main/jniLibs)
   library=${CARGO_TARGET_DIR:-$PWD/target}/$target/release/$file
   cargo run --locked -q -p bound-ffi --features bindgen --bin uniffi-bindgen -- \
     generate "$library" --language kotlin --no-format --config "$here/uniffi.toml" --out-dir "$here/src/generated"

@@ -2,8 +2,10 @@
 """Uses the app on two phones as people with TalkBack would: it finds everything by what it says. Takes pictures.
 
     try.py FIRST SECOND PICTURES [part ...]     FIRST and SECOND as in `adb devices`
+    try.py release PHONE                        starts the release build, as shrinking it can break what debug builds do
 
-Needs a debug build on both, and a screen lock with the PIN 1234. It deletes the app's data first.
+Needs a debug build on both, or the release build on one, and a screen lock with the PIN 1234. It deletes the app's data
+first.
 """
 import json, os, re, socket, subprocess, sys, threading, time
 
@@ -78,7 +80,7 @@ class Phone:
             # A button and its text may say the same. What can be pressed counts then.
             pressed = [place for place in hits if self.all[place].get("click")]
             hits = pressed or hits
-            if len(hits) > nth:
+            if hits and len(hits) > nth:
                 return hits[nth]
             if time.time() > end:
                 raise Wrong(self, f"nothing says {what!r}")
@@ -110,6 +112,21 @@ class Phone:
             if time.time() > end:
                 raise Wrong(self, f"still says {what!r}")
             time.sleep(0.1)
+
+    def turn(self, on):
+        """Puts the phone on its side, or back, and waits until the app fills the screen that way."""
+        self.shell(f"settings put system accelerometer_rotation 0; settings put system user_rotation {int(on)}")
+        until(self, lambda: self.see() and (self.all[0]["box"][2] > self.all[0]["box"][3]) == on, f"the screen to turn, {on}")
+        time.sleep(0.5)
+
+    def touch(self, what, nth=0, wait=10):
+        """As a finger would, and not TalkBack."""
+        place = self.find(what, nth, wait)
+        # Until what slides in has arrived.
+        while (box := self.all[place]["box"]) != self.all[place := self.find(what, nth, wait)]["box"]:
+            pass
+        left, top, right, bottom = box
+        self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
 
     def back(self):
         self.shell("input keyevent BACK")
@@ -227,6 +244,8 @@ def set_up(one, two):
     one.shot("wrong-words")
     for number in asked:
         one.fill(f"Word {number}", found[number])
+    saved = one.ask(do="saves")["text"]
+    assert not any(word in saved for word in set(found.values()) | {"wrong"} if len(word) > 3), f"Android would keep words: {saved}"
     one.tap("Continue")
     one.wait("No devices")
     one.shot("no-devices"), one.check("no-devices")
@@ -246,12 +265,12 @@ def name_second(one, two):
     time.sleep(1)
     two.wait("Second phone")
     two.shot("name-dark")
-    two.shell("cmd uimode night no; settings put system accelerometer_rotation 0; settings put system user_rotation 1")
-    time.sleep(1.5)
+    two.shell("cmd uimode night no")
+    time.sleep(1)
+    two.turn(True)
     two.wait("Second phone")
     two.shot("name-wide"), two.check("name-wide")
-    two.shell("settings put system user_rotation 0")
-    time.sleep(1)
+    two.turn(False)
     two.tap("Continue")
 
 
@@ -327,6 +346,143 @@ def screens(one, two):
     one.ask(do="pretend", text="")
 
 
+def touched(one, two):
+    """What was pressed doesn't stay marked. Only a keyboard has such a mark."""
+    for tab in "People", "History", "You", "Home":
+        one.touch(tab)
+        time.sleep(0.3)
+        assert not [words(thing) for thing in one.see() if thing.get("focused")], tab
+    one.shot("touched")
+
+
+def files(one, two):
+    """Sends a file, a photo and a folder, by Android's pickers and from another app."""
+    one.shell("mkdir -p /sdcard/Documents/Trip/Day; echo Hello > /sdcard/Documents/Trip/Plan.txt; echo Sun > /sdcard/Documents/Trip/Day/One.txt; echo Hello > /sdcard/Documents/Notes.txt")
+    two.shell("rm -rf /sdcard/Download/Notes.txt /sdcard/Download/Trip")
+    assert one.ask(do="photo", text="Photo.jpg")["done"]
+
+    one.tap("Send")
+    one.wait("Folder")
+    one.shot("send-menu")
+    one.tap("File")
+    pick(one, "Documents", "Notes.txt")
+    one.wait("Send to")
+    one.shot("send-to"), one.check("send-to")
+    one.tap("Expires")
+    one.tap("1 day")
+    one.tap("Send")
+    allow(one)
+    allow(two)
+    two.wait("Waiting", 20)
+    two.shot("waiting"), two.check("waiting")
+    two.tap("Notes.txt")
+    two.wait("From First phone")
+    two.shot("file-asks"), two.check("file-asks")
+    two.tap("Save")
+    two.wait("Saved in Downloads")
+    two.shot("file-saved"), two.check("file-saved")
+    assert two.shell("cat /sdcard/Download/Notes.txt") == "Hello"
+    one.tap("Notes.txt, Delivered")
+    one.wait("To Second phone")
+    one.shot("file-delivered")
+    one.tap("Back")
+
+    two.tap("Share")
+    until(two, lambda: two.see() and two.all[0]["app"] != APP, "Android's own screen for sharing")
+    time.sleep(1)
+    two.shot("share")
+    two.back()
+    two.wait("Saved in Downloads")
+    two.tap("Back")
+
+    one.tap("Send")
+    one.tap("Photo")
+    photo(one)
+    one.wait("Send to")
+    one.shot("send-photo")
+    one.tap("Send")
+    two.wait("Waiting", 20)
+    two.tap("Save ")
+    found = until(two, lambda: [text for text in two.words() if re.search(r"jpg, Received", text)], "the photo")
+    two.tap(found[0])
+    two.wait("Saved in Photos")
+    time.sleep(0.5)
+    two.shot("photo-saved"), two.check("photo-saved")
+    two.tap("Back")
+
+    one.tap("Send")
+    one.tap("Folder")
+    pick(one, "Documents", "Trip", isFolder=True)
+    one.tap("USE THIS FOLDER")
+    one.tap("ALLOW")
+    one.wait("Send to")
+    one.wait("Trip")
+    one.shot("send-folder")
+    one.tap("Send")
+    two.tap("Decline Trip", wait=20)
+    one.wait("Trip, Not delivered, declined", 20)
+    one.shot("recent"), one.check("recent")
+    one.tap("History")
+    one.wait("Today")
+    one.shot("history"), one.check("history")
+    one.tap("Home")
+    one.tap("Clear")
+    one.gone("Trip")
+
+
+def allow(phone):
+    """Android asks about notifications once the first file is on its way."""
+    phone.wait("Allow Bound to send you notifications?", 20)
+    phone.tap("Allow")
+    phone.wait("Home")
+
+
+def moving(one, two):
+    """A large file, from an app that shares it, on its way and then cancelled."""
+    one.shell("dd if=/dev/urandom of=/sdcard/Documents/Large.bin bs=1048576 count=300")
+    two.tap("You"), two.tap("Settings"), two.tap("Save automatically"), two.tap("Home")
+    share(one, "Large.bin")
+    one.wait("Preparing")
+    one.shot("preparing"), one.check("preparing")
+    one.wait("Send to", 60)
+    one.tap("Send")
+    one.wait("Large.bin, Sending", 60)
+    one.shot("home-sending"), one.check("home-sending")
+    one.tap("Large.bin, Sending")
+    one.wait("Progress")
+    one.shot("file-sending"), one.check("file-sending")
+    two.find("Large.bin", wait=20)
+    two.shot("home-receiving")
+    one.tap("Cancel")
+    one.wait("Cancelled", 20)
+    one.shot("file-cancelled")
+    one.tap("Back")
+    one.shell("rm /sdcard/Documents/Large.bin")
+
+
+def share(phone, name):
+    """What another app does when somebody chooses Bound in its list for sharing."""
+    found = phone.shell(f"content query --uri content://media/external/file --projection _id --where \"_display_name='{name}'\"")
+    place = "content://media/external/file/" + re.findall(r"_id=(\d+)", found)[-1]
+    phone.shell(f"am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM {place} -d {place} --grant-read-uri-permission -n {APP}/us.hauken.bound.Window")
+
+
+def pick(phone, *names, isFolder=False):
+    """Opens these in Android's picker for files, one inside the other, from the top. The one for folders starts there."""
+    if not isFolder:
+        phone.tap("Show roots", wait=20)
+        phone.tap("sdk_gphone")
+    for name in names:
+        # Its title may say the same, above the list.
+        phone.touch(name, -1, wait=20)
+
+
+def photo(phone):
+    """Takes the newest in Android's picker for photos."""
+    phone.tap("Photo taken", wait=20)
+    phone.tap("Done")
+
+
 def permission(one, two):
     """Without the local network, Bound says so."""
     one.shell(f"pm revoke {APP} android.permission.ACCESS_LOCAL_NETWORK")
@@ -335,16 +491,67 @@ def permission(one, two):
     one.wait("Allow", 20)
     one.shot("network-asks")
     one.tap(next(text for text in one.words() if re.match("Don.t allow", text)))
-    one.wait("Local Network is off")
+    one.wait('"Nearby devices" is off')
     one.shot("network-off"), one.check("network-off")
     one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
 
 
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, settings, permission, devices, screens]
-NAMES = ["setup", "join", "settings", "permission", "devices", "screens"]
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, touched, files, moving, settings, permission, devices, screens]
+NAMES = ["setup", "join", "touched", "files", "moving", "settings", "permission", "devices", "screens"]
+
+
+def release(serial):
+    """The release build has nothing for tests, so Android's own tool looks at the screen."""
+    import xml.etree.ElementTree as Tree
+    app = "us.hauken.bound"
+    phone = Phone(serial, "release", 0, "/tmp")
+
+    def find(what, seconds=30):
+        end = time.time() + seconds
+        while time.time() < end:
+            text = phone.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
+            if "<" in text:
+                for one in Tree.fromstring(text[:text.rfind(">") + 1]).iter("node"):
+                    if what in (one.get("text"), one.get("content-desc")):
+                        return [int(number) for number in re.findall(r"\d+", one.get("bounds"))]
+        raise AssertionError(f"nothing says {what!r}: {text[-3000:]}\n{phone.log()[-3000:]}")
+
+    def tap(what):
+        left, top, right, bottom = find(what)
+        phone.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+    def is_secret():
+        found = re.search(rf"Window #\d+ Window{{\S+ \S+ {app}/\S+}}:.*?(?=Window #|\Z)", phone.shell("dumpsys window windows"), re.S)
+        return "SECURE" in re.search(r"fl=.*", found[0])[0]
+
+    phone.shell(f"pm clear {app}; logcat -c; am start -W -n {app}/us.hauken.bound.Window")
+    tap("Set up")
+    find("Name this phone")
+    assert not is_secret()
+    tap("Continue")
+    find("Enter")
+    time.sleep(0.5)
+    for key in "1", "2", "3", "4", "Enter":
+        tap(key)
+    find("Recovery key")
+    assert is_secret(), "anybody can take pictures of the recovery words"
+    # One color compresses to next to nothing.
+    print(f"a picture of the recovery words has {len(phone.adb('exec-out', 'screencap', '-p'))} bytes")
+    tap("Continue")
+    find("Continue")
+    time.sleep(1)
+    assert is_secret(), "anybody can take pictures of the words that are asked"
+    typing = phone.shell("dumpsys input_method")
+    kind, more = (int(re.search(rf"{name}=0x([0-9a-f]+)", typing)[1], 16) for name in ("inputType", "imeOptions"))
+    assert kind & 0x80090 == 0x80090 and more & 0x1000000, f"the keyboard suggests or learns: {kind:x}, {more:x}"
+    phone.shell(f"am force-stop {app}")
+    assert "AndroidRuntime" not in phone.log(), phone.log()
+    say("release build")
 
 
 def main():
+    if sys.argv[1] == "release":
+        return release(sys.argv[2])
     first, second, pictures, *wanted = sys.argv[1:]
     os.makedirs(pictures, exist_ok=True)
     one, two = Phone(first, "first", 7601, pictures), Phone(second, "second", 7602, pictures)

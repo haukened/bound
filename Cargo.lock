@@ -249,6 +249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bound-android-try"
+version = "0.1.0"
+dependencies = [
+ "bound-engine",
+ "bound-stand-ins",
+ "uniffi",
+]
+
+[[package]]
 name = "bound-client"
 version = "0.1.0"
 dependencies = [

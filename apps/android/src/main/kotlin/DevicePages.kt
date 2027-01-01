@@ -42,12 +42,13 @@ fun counted(count: Int): String = NumberFormat.getIntegerInstance().format(count
 /** A row for each device, which opens its screen. */
 class DeviceList(private val window: Window) {
     private val rows = Many<ShownDevice>(window.card(), { it.id.toHexString() + it.name }) { device ->
+        // Bound doesn't know what kind of device it is.
         val row = if (device.isThisDevice) Row(window, "This phone", R.drawable.phone)
-        else Row.opening(window, device.name, R.drawable.computer) { window.go(Where.DEVICE, device.id.toHexString()) }
+        else Row.opening(window, device.name, R.drawable.devices) { window.go(Where.DEVICE, device.id.toHexString()) }
         row to { row.show(if (it.isOutdated) "Not updated" else if (it.inHardware) null else "Software keys", "Nearby".takeIf { _ -> it.isNearby }) }
     }
     /** Without it, no device can be found. */
-    private val network = Row(window, "Local Network is off", valueType = Type.LINK) { window.openSettings() }
+    private val network = Row(window, "\"${window.localNetworkName}\" is off", valueType = Type.LINK) { window.openSettings() }
     private val networkCard = window.card(network)
     val root = window.stack(Space.SMALL, rows.root, networkCard)
 

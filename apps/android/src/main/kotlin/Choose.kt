@@ -22,6 +22,9 @@ fun choose(window: Window, shown: Shown?, places: List<Place>, tab: Tab = window
             if (place?.where == Where.CHECK_WORDS) place to { CheckWordsPage(window, words) } else "words" to { WordsPage(window, words, home?.id ?: "") }
         }
         shown.stage == Stage.NEW -> chooseSetup(window, shown.recovery, places.lastOrNull())
+        window.picker.isPreparing -> "preparing" to { PreparingPage(window) }
+        shown.toSend?.waits != null -> shown.toSend!!.waits!!.let { it to { WaitsPage(window, it) } }
+        shown.toSend != null -> "send" to { SendPage(window, shown.toSend!!, shown.choices.hours) }
         else -> places.lastOrNull()?.let { it to { make(window, it) } } ?: when (tab) {
             Tab.HOME -> tab to { HomePage(window) }
             Tab.PEOPLE -> tab to { PeoplePage(window) }
@@ -39,6 +42,7 @@ private fun chooseSetup(window: Window, recovery: RecoveryStep?, place: Place?):
 }
 
 private fun make(window: Window, place: Place): Page = when (place.where) {
+    Where.FILE -> FilePage(window, place.id, place.flag)
     Where.DEVICE -> DevicePage(window, place.id)
     Where.SETTINGS -> SettingsPage(window)
     Where.REPLACE_KEY -> ReplaceKeyPage(window)

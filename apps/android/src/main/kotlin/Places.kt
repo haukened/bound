@@ -34,6 +34,9 @@ class Path {
     var words = ""
     var name = ""
 
+    /** What the owner picks outlives the window too. */
+    val picker = Picker()
+
     /** What was typed or chosen on the last screen, and which one that was. */
     var kept: Pair<Any, Map<String, Any?>>? = null
 
@@ -64,6 +67,7 @@ class Path {
             Where.REPLACE_KEY -> shown.words != null
             Where.LOST_DEVICES -> shown.recovery !is RecoveryStep.Found
             Where.RELAY -> home?.relay == null
+            Where.FILE -> home?.files?.any { it.isSending == place.flag && it.id.toHexString() == place.id } != true
             Where.DEVICE -> home?.devices?.any { it.id.toHexString() == place.id } != true
             Where.PERSON, Where.RENAME_PERSON, Where.PERSON_DEVICES, Where.PERSON_FILES -> !hasPerson()
             Where.APPROVE_PEOPLE -> home?.people?.toApprove == null
