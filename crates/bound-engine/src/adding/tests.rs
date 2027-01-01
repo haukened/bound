@@ -121,8 +121,9 @@ impl Pc {
 
     /// Shows a QR code, and returns what it says.
     fn code(&self) -> String {
-        let code = || if let Some(AddingStep::Code { text }) = self.step() { Some(text) } else { None };
         self.engine.act(Act::ChooseEntry { entry: Entry::ShowCode });
+        // A PC shows one right away, which ends with this. `shown` can still have that.
+        let code = || if let Some(AddingStep::Code { text }) = self.now().adding.map(|adding| adding.step) { Some(text) } else { None };
         wait(&[self], || code().is_some());
         code().unwrap()
     }
