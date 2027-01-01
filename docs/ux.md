@@ -161,7 +161,7 @@ From v0.4, from an own device. It waits as "Folder, 1.2 GB" and is saved like a 
 The Windows app has the Mac app's screens and texts, with "PC" for "Mac". These differ:
 
 - **Start with Windows** takes the place of "Open at login". The Microsoft Store updates Bound, so there's nothing about updates.
-- The icon's menu has only **Open Bound** and **Quit**. Files that wait are in the notification and the window.
+- The icon in the notification area has a menu of lines: "From My iPhone" with the file, **Save** and **Decline** while one waits, otherwise "Recent" with three files. One that was sent opens its screen, and one that was saved its folder. **Open Bound** and **Quit** are always there, and a person's preview only in the window.
 - Files that were saved are shown in their folder, with **Show in folder** in the notification.
 - **Share** opens Windows' Share window, and **Print** the one for printing. If that fails, it's "Not shared" or "Not printed".
 

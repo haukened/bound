@@ -126,6 +126,8 @@ pub struct Home {
     pub devices: Vec<ShownDevice>,
     /// Newest first.
     pub files: Vec<ShownFile>,
+    /// What the icon's menu is about.
+    pub menu: Menu,
     /// Somebody else, with devices of their own.
     pub people: ShownPeople,
     /// What changed in two places, if that's so. `Act::Settle` ends it.
@@ -134,6 +136,15 @@ pub struct Home {
     /// The owner's relay, if there's one. Otherwise there's "Add a relay", and `recovery_key_saved` says whether
     /// that's possible yet.
     pub relay: Option<ShownRelay>,
+}
+
+/// The files in the icon's menu.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Menu {
+    /// Asks for an answer, before anything else.
+    pub waiting: Option<ShownFile>,
+    /// Otherwise the latest ones.
+    pub recent: Vec<ShownFile>,
 }
 
 /// The owner's relay.

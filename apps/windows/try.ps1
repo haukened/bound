@@ -83,8 +83,16 @@ public static class Look {
         }
         return IntPtr.Zero;
     }
-    public static string Words(IntPtr window, uint item) {
-        var text = new System.Text.StringBuilder(100); GetMenuStringW(Inside(window), item, text, 100, 0x400); return text.ToString();
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint how);
+    // All of its lines, from the top. What can't be chosen has a - in front.
+    public static string[] Words(IntPtr window) {
+        var menu = Inside(window); var all = new string[GetMenuItemCount(menu)];
+        for (var item = 0; item < all.Length; item++) {
+            var text = new System.Text.StringBuilder(200); GetMenuStringW(menu, (uint)item, text, 200, 0x400);
+            all[item] = ((GetMenuState(menu, (uint)item, 0x400) & 3) != 0 ? "-" : "") + text;
+        }
+        return all;
     }
     // With the mouse.
     public static void Click(IntPtr window, uint item) {
@@ -232,7 +240,7 @@ function Show-All {
 }
 # Every screen that's always there, as it looks now.
 function Look-Around($look) {
-    function Keep($name) { Picture "$look-$name"; Write-Host "$look, $name`:"; Show-All }
+    function Keep($name) { Picture "$look-$name"; Write-Host "$look, $name`:"; Show-All; if ($look -eq 'light') { Memory "on $name" } }
     Keep '1-home'
     Press 'History'; $null = Find $window 'Today' 'Text'; Keep '2-history'
     Use (Find-Like '^From here.txt,'); $null = Find $window 'To Second PC' 'Text'; Keep '3-file'; Press 'Back'; $null = Find $window 'Today' 'Text'; Press 'Back'
@@ -258,7 +266,7 @@ function Look-Around($look) {
 function Memory($when) {
     $private = (Get-Counter "\Process V2(Bound:$($process.Id))\Working Set - Private").CounterSamples[0].CookedValue
     $now = Get-Process -Id $process.Id
-    Write-Host "Memory $when`: $([int]($private / 1MB)) MB private, $([int]($now.WorkingSet64 / 1MB)) MB with what's shared, $($now.Modules.Count) libraries."
+    Write-Host "Memory $when`: $([int]($private / 1MB)) MB private, $([int]($now.PrivateMemorySize64 / 1MB)) MB asked for, $([int]($now.WorkingSet64 / 1MB)) MB with what's shared, $($now.Modules.Count) libraries, $($now.Threads.Count) threads."
 }
 function Screen($name) {
     $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -272,9 +280,25 @@ function Open-Menu {
     $menu = [IntPtr]::Zero
     for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
     if ($menu -eq [IntPtr]::Zero) { Screen 'problem'; throw "The icon's menu didn't come up. In front: $([Look]::Front())." }
-    $names = 0, 1 | ForEach-Object { [Look]::Words($menu, $_) }
-    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw "The menu has other things: $names" }
     $menu
+}
+# Opens the menu, and chooses the line that starts with this.
+function Use-Menu($what) {
+    $menu = Open-Menu; $lines = [Look]::Words($menu)
+    $place = 0; while ($place -lt $lines.Count -and -not $lines[$place].StartsWith($what)) { $place++ }
+    if ($place -eq $lines.Count) { Screen 'problem'; throw "The menu has no '$what': $($lines -join ' | ')" }
+    [Look]::Click($menu, $place)
+}
+# What the menu has has to be this. Escape closes it.
+function Check-Menu([string[]]$expected, $name) {
+    $lines = @()
+    # The engine may be a moment behind.
+    for ($tries = 0; $tries -lt 20 -and ($lines -join "`n") -ne ($expected -join "`n"); $tries++) {
+        Start-Sleep -Milliseconds 300; $menu = Open-Menu; $lines = [Look]::Words($menu)
+        if ($name) { Screen $name }
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 300
+    }
+    if (($lines -join "`n") -ne ($expected -join "`n")) { $script:wrong += "The menu is '$($lines -join ' | ')' instead of '$($expected -join ' | ')'." }
 }
 # Presses what opens one of Windows' own windows, which is in front then, and closes that again.
 function Look-At-Theirs($button, $name) {
@@ -302,11 +326,11 @@ function Hold-Menu {
         if (-not [Look]::IsWindowVisible($menu)) { Show-All; throw "The menu went away after $tries tenths of a second." }
         if ($tries -eq 80) { Stop-Process $receive }
     }
-    [Look]::Click($menu, 0); Start-Sleep 1
+    [Look]::Click($menu, [Look]::Words($menu).IndexOf('Open Bound')); Start-Sleep 1
     if ([Look]::IsWindowVisible($menu)) { throw 'The menu stayed.' }
 }
 function Quit {
-    [Look]::Click((Open-Menu), 1)
+    Use-Menu 'Quit'
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
 }
 # Opens Windows' list of notifications and presses Save in the one about a file. The buttons are only there once it's
@@ -395,6 +419,7 @@ try {
     Write-Host "It could be used after $($clock.ElapsedMilliseconds) ms."
     Picture 'setup-1'; Show-All
     Memory 'at the start'
+    Check-Menu '-Not set up', '', 'Open Bound', 'Quit'
 
     # Getting devices back finds typos before it asks anyone, and says when a relay doesn't answer.
     Press 'Use recovery key'; $null = Find $window 'Enter your 24 words' 'Text'
@@ -440,12 +465,14 @@ try {
     # From the other device to this one, which asks first. Then the reverse, picking in Windows' own windows.
     $there = Join-Path $folder 'From there.bin'; [IO.File]::WriteAllBytes($there, [byte[]]::new(30000000))
     $send = Run @($other, 'send', $there) 'send.log'
-    $null = Find $window 'Save From there.bin' 'Button'; Picture 'files-1-asks'; Show-All; Press 'Save From there.bin'
+    $null = Find $window 'Save From there.bin' 'Button'; Picture 'files-1-asks'; Show-All
+    Check-Menu '-From Second PC', "-From there.bin`tBIN, 28.6 MB", 'Save', 'Decline', '', 'Open Bound', 'Quit' 'menu-1-waiting'
+    Press 'Save From there.bin'
     $null = Find-Like '^From there.bin, Received, Second PC'; Wait-For $send
     if ((Get-Item (Join-Path $env:BOUND_FOLDER 'Received\From there.bin')).Length -ne 30000000) { throw 'The file changed.' }
     $unwanted = Join-Path $folder 'Unwanted.txt'; Set-Content $unwanted 'Hello'
     $send = Run @($other, 'send', $unwanted) 'send-unwanted.log'
-    Press 'Decline Unwanted.txt'; Wait-For $send
+    $null = Find $window 'Decline Unwanted.txt' 'Button'; Use-Menu 'Decline'; Wait-For $send
     Memory 'after receiving'
 
     $receive = Run @($other, 'receive') 'receive.log'
@@ -518,12 +545,16 @@ try {
     $null = $process.CloseMainWindow(); Start-Sleep 2
     if ($process.HasExited -or [Look]::IsWindowVisible($handle)) { throw "Closing the window didn't just hide it." }
     Screen 'files-4-closed'; Memory 'with its window closed'
+    # It lets go of much once it's calm.
+    Start-Sleep 30; Memory 'with its window closed for 30 seconds'
     [Look]::Say(0x218, 0x12, 0)
     $late = Join-Path $folder 'While closed.txt'; Set-Content $late 'Hello'
     Wait-For (Run @($other, 'send', $late) 'send-closed.log')
     [Look]::Say(0x8001, 0, 0x400)
     $window = Find $automation::RootElement 'Bound' 'Window'
-    $null = Find-Like '^While closed.txt, Received'
+    $null = Find-Like '^While closed.txt, Received'; Memory 'with its window back'
+    Check-Menu '-Recent', "While closed.txt`tReceived", "From Kim.txt`tReceived", "For Kim.txt`tDelivered", '', 'Open Bound', 'Quit' 'menu-2-recent'
+    Use-Menu 'For Kim.txt'; $null = Find $window 'To Kim' 'Text'; Press 'Back'
     Write-Host 'It got a file while its window was closed, and a click on its icon opened it.'
     Hold-Menu
 

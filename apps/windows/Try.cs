@@ -1,4 +1,6 @@
 #if TESTING
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Windows.AppNotifications;
 using uniffi.bound_windows;
 
@@ -172,6 +174,68 @@ internal static class Try
             ("problem", shown => shown with { Problem = new("Not sent, names too long", "Use shorter names or fewer folders inside each other.") }),
         ];
     }
+
+    /// <summary>Notes what the program's own memory is used for.</summary>
+    public static unsafe void Measure(string when)
+    {
+        if (Environment.GetEnvironmentVariable("BOUND_FOLDER") is not { } folder) return;
+        static string MB(double bytes) => $"{bytes / (1 << 20):0.0}";
+        using var process = Process.GetCurrentProcess();
+        var net = GC.GetGCMemoryInfo();
+        var heaps = new nint[64];
+        var texts = new List<string>();
+        foreach (var heap in heaps.Take((int)GetProcessHeaps(64, heaps)))
+        {
+            var what = new HeapUse { Size = (uint)sizeof(HeapUse) };
+            if (HeapSummary(heap, 0, &what) != 0) texts.Add($"{MB(what.Used)} of {MB(what.Committed)}");
+        }
+        // All that only this program has, by how large its parts are. What has a guard page is a thread's.
+        var (at, large, small, stacks) = (0UL, new Dictionary<ulong, ulong>(), 0UL, 0UL);
+        Region region;
+        var guarded = new HashSet<ulong>();
+        var all = new List<Region>();
+        while (VirtualQuery(at, &region, (nuint)sizeof(Region)) != 0)
+        {
+            if (region is { State: 0x1000, Type: 0x20000 }) all.Add(region);
+            if ((region.Protect & 0x100) != 0) guarded.Add(region.Whole);
+            at = region.Start + region.Size;
+        }
+        foreach (var one in all)
+        {
+            if (guarded.Contains(one.Whole)) stacks += one.Size; else large[one.Whole] = large.GetValueOrDefault(one.Whole) + one.Size;
+        }
+        foreach (var size in large.Values.Where(size => size < 1 << 20)) small += size;
+        File.AppendAllText($"{folder}-memory.log", $"""
+            {DateTime.Now:HH:mm:ss} {when}: {MB(process.PrivateMemorySize64)} MB private, {process.Threads.Count} threads, {process.HandleCount} handles
+              .NET: {MB(GC.GetTotalMemory(false))} used, {MB(net.TotalCommittedBytes)} kept, {GC.CollectionCount(0)}, {GC.CollectionCount(1)} and {GC.CollectionCount(2)} collections
+              Windows' heaps: {string.Join(", ", texts)}
+              Stacks: {MB(stacks)}. Parts under 1 MB: {MB(small)}. Larger ones: {string.Join(", ", large.Values.Where(size => size >= 1 << 20).OrderDescending().Select(size => MB(size)))}
+
+            """);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HeapUse
+    {
+        public uint Size;
+        public nuint Used, Committed, Reserved, Most;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Region
+    {
+        public ulong Start, Whole;
+        public uint FirstProtect, Partition;
+        public ulong Size;
+        public uint State, Protect, Type, End;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetProcessHeaps(uint count, [Out] nint[] heaps);
+    [DllImport("kernel32.dll")]
+    private static extern unsafe int HeapSummary(nint heap, uint flags, HeapUse* use);
+    [DllImport("kernel32.dll")]
+    private static extern unsafe nuint VirtualQuery(ulong at, Region* region, nuint size);
 
     private static async Task Part(string name, Func<Task<string>> part)
     {

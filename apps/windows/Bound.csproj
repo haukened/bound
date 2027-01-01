@@ -39,6 +39,8 @@
     <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
     <WarningsAsErrors>$(WarningsAsErrors);CsWinRT1034;CsWinRT1035</WarningsAsErrors>
     <OptimizationPreference>Size</OptimizationPreference>
+    <!-- It would only add a thread. Bound has little to clean up. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <SatelliteResourceLanguages>en-US</SatelliteResourceLanguages>
     <!-- The generated code calls the engine through pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

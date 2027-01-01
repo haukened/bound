@@ -26,6 +26,9 @@ internal abstract class View
     /// <summary>What gets the keyboard first. Otherwise the main button does.</summary>
     protected TextBox? First { get; init; }
 
+    /// <summary>Whether the owner can type something here.</summary>
+    public bool HasFields => First is not null;
+
     /// <summary>What Escape does, unless it goes back.</summary>
     public Action? Cancel { get; protected set; }
 

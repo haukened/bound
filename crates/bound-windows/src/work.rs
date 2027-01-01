@@ -447,6 +447,7 @@ impl Work {
         let near = self.near.devices();
         let mut devices: Vec<_> = identity.devices().into_iter().map(|device| self.shown_device(device, &near)).collect();
         devices.sort_by_key(|device| !device.is_this_device);
+        let files = self.shown_files(identity);
         Home {
             id: shown_id(&identity.id()),
             recovery_key_saved: self.is_recovery_key_saved,
@@ -457,7 +458,8 @@ impl Work {
             people: self.shown_people(identity),
             key_place: self.vault.key_place().into(),
             devices,
-            files: self.shown_files(identity),
+            menu: crate::menu::menu(&self.files.all, &files),
+            files,
             relay: self.shown_relay(),
         }
     }

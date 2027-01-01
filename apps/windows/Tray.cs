@@ -6,11 +6,13 @@ namespace Bound;
 internal sealed unsafe class Tray
 {
     private const uint Clicked = 0x8001, RightClicked = 0x7b, Chosen = 0x400, ChosenByKey = 0x401;
-    private const uint Add = 0, Delete = 2, SetVersion = 4;
+    private const uint Add = 0, Modify = 1, Delete = 2, SetVersion = 4;
 
     private readonly nint window, icon;
+    private string name = "Bound";
 
-    public Tray(HiddenWindow hidden, Action open, Action quit)
+    /// <param name="items">What the menu has now, from the top. It's called on another thread.</param>
+    public Tray(HiddenWindow hidden, Action open, Func<List<Item>> items)
     {
         window = hidden.Handle;
         var size = GetSystemMetrics(49);
@@ -27,16 +29,41 @@ internal sealed unsafe class Tray
                     open();
                     break;
                 case RightClicked:
-                    var choice = Ask((short)one, (short)(one >> 16));
-                    if (choice == 1) open();
-                    if (choice == 2) quit();
+                    var all = items();
+                    if (Ask(all, (short)one, (short)(one >> 16)) is var choice and > 0) all[choice - 1].Chosen!();
                     break;
             }
         };
         Show();
     }
 
+    /// <summary>A line of the menu. It can only be chosen if something happens then.</summary>
+    /// <param name="Detail">Goes at the end of the line.</param>
+    public readonly record struct Item(string Text, Action? Chosen = null, string? Detail = null, bool IsMain = false)
+    {
+        public static Item Line => new("");
+
+        /// <summary>A name can be long, and menus give some characters a meaning.</summary>
+        public string Shown
+        {
+            get
+            {
+                var text = Text.Length <= 48 ? Text : $"{Text[..32]}…{Text[^15..]}";
+                return (Detail is null ? Clean(text) : $"{Clean(text)}\t{Clean(Detail)}");
+                static string Clean(string text) => text.Replace('\t', ' ').Replace("&", "&&");
+            }
+        }
+    }
+
     public void Hide() => Tell(Delete);
+
+    /// <summary>What a screen reader says for the icon, and what's shown below the mouse.</summary>
+    public void Call(string name)
+    {
+        if (name == this.name) return;
+        this.name = name;
+        Tell(Modify);
+    }
 
     private void Show()
     {
@@ -48,18 +75,22 @@ internal sealed unsafe class Tray
     {
         // The flags: it says when it's clicked, has an icon, and has a name that's shown.
         var data = new Data { Size = (uint)sizeof(Data), Window = window, Flags = 0x87, Message = Clicked, Icon = icon, Version = 4 };
-        "Bound".CopyTo(new Span<char>(data.Name, 128));
+        name.CopyTo(new Span<char>(data.Name, 128));
         Shell_NotifyIconW(what, &data);
     }
 
     /// <summary>Returns 0 if nothing was chosen.</summary>
-    private int Ask(int x, int y)
+    private int Ask(List<Item> items, int x, int y)
     {
         var menu = CreatePopupMenu();
-        AppendMenuW(menu, 0, 1, "Open Bound");
-        AppendMenuW(menu, 0, 2, "Quit");
-        // What a click on the icon does is bold, as in other menus here.
-        SetMenuDefaultItem(menu, 1, 0);
+        for (var place = 0; place < items.Count; place++)
+        {
+            const uint gray = 1, line = 0x800;
+            var item = items[place];
+            AppendMenuW(menu, item == Item.Line ? line : item.Chosen is null ? gray : 0, (nuint)place + 1, item.Shown);
+            // What a click on the icon does is bold, as in other menus here.
+            if (item.IsMain) SetMenuDefaultItem(menu, (uint)place + 1, 0);
+        }
         // Otherwise a click elsewhere wouldn't close the menu.
         SetForegroundWindow(window);
         var choice = TrackPopupMenuEx(menu, 0x102, x, y, window, 0);

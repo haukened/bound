@@ -13,6 +13,7 @@ mod failure;
 mod files;
 mod hellos;
 mod log;
+mod menu;
 mod near;
 mod net;
 mod notices;
