@@ -159,7 +159,7 @@ public sealed partial class MainWindow : Window
         // Tests stay out of the owner's folders.
         var test = Environment.GetEnvironmentVariable("BOUND_FOLDER");
         var folder = test ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bound");
-        var received = test is null ? Path.Combine(UserDataPaths.GetDefault().Downloads, "Bound") : Path.Combine(test, "Received");
+        var received = test is null ? UserDataPaths.GetDefault().Downloads : Path.Combine(test, "Received");
         var bell = new Bell(DispatcherQueue, Look);
         try
         {

@@ -57,7 +57,8 @@ struct FolderRow: View {
     var body: some View {
         let folder = bookmark == nil ? FolderInbox.usual : deviceInbox.folder
         let name = folder?.lastPathComponent
-        let parent = folder?.deletingLastPathComponent().lastPathComponent
+        // Everybody knows where Downloads is.
+        let parent = bookmark == nil ? nil : folder?.deletingLastPathComponent().lastPathComponent
         let detail = folder == nil ? "Folder missing" : title == nil ? parent : [parent, name].compactMap { $0 }.joined(separator: ", ")
         Row(title: title ?? name ?? "Inbox folder", detail: detail, symbol: title == nil ? "folder" : nil) {
             ChooseFolderButton(label: folder == nil ? "Choose folder" : "Change")

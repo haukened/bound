@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using uniffi.bound_windows;
 using Windows.ApplicationModel;
+using Windows.Storage;
 using Windows.System;
 
 namespace Bound;
@@ -113,6 +114,8 @@ internal sealed class FolderRow
         var (own, parent) = (Path.GetFileName(choices.Folder), Path.GetFileName(Path.GetDirectoryName(choices.Folder)));
         // A whole disk has neither.
         if (own == "") own = choices.Folder;
+        // Everybody knows where Downloads is.
+        if (choices.Folder == UserDataPaths.GetDefault().Downloads) parent = null;
         if (row is null || name != (title ?? own))
         {
             name = title ?? own;

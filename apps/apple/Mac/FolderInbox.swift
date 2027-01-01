@@ -1,14 +1,14 @@
 import AppKit
 import Synchronization
 
-/// Saves files in a folder of the owner's choice, at first `Bound` in Downloads.
+/// Saves files in a folder of the owner's choice, at first Downloads.
 struct FolderInbox: Inbox {
     enum Failure: Error { case missing }
 
     nonisolated(unsafe) static let settings = profile.map { UserDefaults(suiteName: "us.hauken.bound.\($0)")! } ?? .standard
 
     /// Where files go until the owner chooses. Tests stay out of Downloads.
-    static let usual = profile.map { URL.temporaryDirectory.appending(path: "\($0)/Downloads/Bound") } ?? .downloadsDirectory.appending(path: "Bound")
+    static let usual = profile.map { URL.temporaryDirectory.appending(path: "\($0)/Downloads") } ?? .downloadsDirectory
 
     enum Setting {
         static let folder = "inboxFolder"
