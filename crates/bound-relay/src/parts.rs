@@ -95,12 +95,12 @@ impl DiskParts {
     }
 }
 
-/// Works on the disk to the end, even if nobody waits for it anymore.
 /// Makes sure that the names in a folder are on the disk. Windows doesn't do that for folders.
 fn sync_folder(folder: &Path) -> io::Result<()> {
     if cfg!(unix) { fs::File::open(folder)?.sync_all() } else { Ok(()) }
 }
 
+/// Works on the disk to the end, even if nobody waits for it anymore.
 async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, NotSaved> + Send + 'static) -> Result<T, NotSaved> {
     tokio::task::spawn_blocking(work).await.unwrap_or(Err(NotSaved::Broken))
 }
