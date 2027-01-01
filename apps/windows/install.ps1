@@ -16,5 +16,5 @@ foreach ($name in $identity.Name, 'Microsoft.WindowsAppRuntime.2') {
     Write-Host "$name takes $([int](($files | Measure-Object Length -Sum).Sum / 1KB)) KB."
     if ($name -eq $identity.Name) { $files | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" } }
 }
-Write-Host (Get-NetFirewallRule | Where-Object { "$($_.DisplayName) $($_.Name) $($_.Description)" -match 'Bound' } | Format-Table DisplayName, Direction, Profile, Enabled, Action | Out-String)
+Write-Host (Get-NetFirewallRule | Where-Object { $_.DisplayName -cmatch '\bBound\b' } | Format-Table DisplayName, Direction, Profile, Enabled, Action | Out-String)
 Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\bound.exe'

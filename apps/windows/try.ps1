@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @'
 using System; using System.Runtime.InteropServices;
+#pragma warning disable
 public static class Look {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Setting { public uint Size, Flags; public string Scheme; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -21,9 +22,76 @@ public static class Look {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr one, IntPtr two);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    [DllImport("user32.dll")] static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Id; public uint Kind; }
+    [StructLayout(LayoutKind.Sequential)] struct Start { public int Size; IntPtr a, b, c; int d, e, f, g, h, i, j; int k; IntPtr l, m, n, o; }
+    [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr one);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool CreateRestrictedToken(IntPtr token, uint flags, uint a, IntPtr b, uint c, IntPtr d, uint e, IntPtr f, out IntPtr made);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSidToSidW(string text, out IntPtr id);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint version, out IntPtr rights, IntPtr size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr rights, out bool has, out IntPtr list, out bool isUsual);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int what, ref IntPtr value, int size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int what, ref Label value, int size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int what, out int value, int size, out int needed);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateProcessAsUserW(IntPtr token, string app, string line, IntPtr a, IntPtr b, bool inherits, uint flags, IntPtr c, string folder, ref Start start, out Started started);
+    static void Check(bool worked) { if (!worked) throw new System.ComponentModel.Win32Exception(); }
+    // Starts a program without administrator rights, as Windows does for everybody. Build servers have them always.
+    public static int StartPlain(string line) {
+        IntPtr token, plain, id, rights, list; bool has, usual; Started started;
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+        Check(OpenProcessToken(GetCurrentProcess(), 0xf01ff, out token));
+        Check(CreateRestrictedToken(token, 4, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out plain));
+        // What it makes belongs to the user, not to administrators.
+        Check(ConvertStringSidToSidW(user, out id)); Check(SetTokenInformation(plain, 4, ref id, IntPtr.Size));
+        Check(ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;" + user + ")(A;;GA;;;SY)", 1, out rights, IntPtr.Zero));
+        Check(GetSecurityDescriptorDacl(rights, out has, out list, out usual)); Check(SetTokenInformation(plain, 6, ref list, IntPtr.Size));
+        Check(ConvertStringSidToSidW("S-1-16-8192", out id));
+        var label = new Label { Id = id, Kind = 0x20 };
+        Check(SetTokenInformation(plain, 25, ref label, Marshal.SizeOf<Label>()));
+        var start = new Start { Size = Marshal.SizeOf<Start>() };
+        Check(CreateProcessAsUserW(plain, null, line, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref start, out started));
+        CloseHandle(started.Process); CloseHandle(started.Thread); CloseHandle(plain); CloseHandle(token);
+        return started.Id;
+    }
+    public static bool IsElevated(IntPtr process) {
+        IntPtr token; int value, size;
+        Check(OpenProcessToken(process, 8, out token)); Check(GetTokenInformation(token, 20, out value, 4, out size)); CloseHandle(token);
+        return value != 0;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr one, IntPtr two, uint how, uint wait, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr menu, uint item, System.Text.StringBuilder text, int size, uint how);
+    [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", SetLastError = true)] static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, out Area area);
+    static IntPtr Inside(IntPtr window) { IntPtr menu; SendMessageTimeoutW(window, 0x1e1, IntPtr.Zero, IntPtr.Zero, 2, 2000, out menu); return menu; }
+    // The menu that this program shows, or 0.
+    public static IntPtr Menu(int process) {
+        for (var one = IntPtr.Zero; (one = FindWindowExW(IntPtr.Zero, one, "#32768", null)) != IntPtr.Zero;) {
+            int owner; GetWindowThreadProcessId(one, out owner);
+            if (owner == process && IsWindowVisible(one) && Inside(one) != IntPtr.Zero) return one;
+        }
+        return IntPtr.Zero;
+    }
+    public static string Words(IntPtr window, uint item) {
+        var text = new System.Text.StringBuilder(100); GetMenuStringW(Inside(window), item, text, 100, 0x400); return text.ToString();
+    }
+    // With the mouse.
+    public static void Click(IntPtr window, uint item) {
+        Area area; Check(GetMenuItemRect(IntPtr.Zero, Inside(window), item, out area));
+        SetCursorPos((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2); mouse_event(1, 1, 0, 0, IntPtr.Zero);
+        System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+    }
+    public static string Front() { int owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner); return System.Diagnostics.Process.GetProcessById(owner).ProcessName; }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
         if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
@@ -53,8 +121,8 @@ function Find($parent, $name, $kind, $seconds = 30) {
     if ($window) { Picture 'problem'; Show-All }
     throw "There's no '$name'."
 }
-function Open-Bound {
-    $script:process = Start-Process $App -PassThru
+function Open-Bound([bool]$plain) {
+    $script:process = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$App`"")) } else { Start-Process $App -PassThru }
     $script:window = Find $automation::RootElement 'Bound' 'Window' 60
     # An installed app may be started by something in between.
     $script:process = Get-Process -Id $window.Current.ProcessId
@@ -91,13 +159,17 @@ function Screen($name) {
 # From the menu of the icon in the notification area.
 function Quit {
     [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
-    $type = [System.Windows.Automation.PropertyCondition]::new($automation::ClassNameProperty, '#32768')
-    $menu = $null
-    for ($tries = 0; -not $menu -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = $automation::RootElement.FindFirst($scope::Children, $type) }
-    if (-not $menu) { Screen 'problem'; throw "The icon's menu didn't come up." }
-    $null = Find $menu 'Open Bound' 'MenuItem' 5
-    (Find $menu 'Quit' 'MenuItem' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit." }
+    $menu = [IntPtr]::Zero
+    for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
+    if ($menu -eq [IntPtr]::Zero) { Screen 'problem'; throw "The icon's menu didn't come up. In front: $([Look]::Front())." }
+    $names = 0, 1 | ForEach-Object { [Look]::Words($menu, $_) }
+    Write-Host "The icon's menu: $($names -join ', '). In front: $([Look]::Front())."
+    foreach ($one in $automation::FromHandle($menu).FindAll($scope::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
+        Write-Host "  $($one.Current.ControlType.ProgrammaticName) '$($one.Current.Name)'"
+    }
+    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw 'The menu has other things.' }
+    [Look]::Click($menu, 1)
+    if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
 }
 # Opens Windows' list of notifications and presses a button there. A build server may not have the list.
 function Press-Notice {
@@ -117,26 +189,41 @@ function Press-Notice {
     }
     Write-Host 'There was no notification to press.'
 }
-# Holds the file with the mouse, and lets go of it in the middle of Bound's window.
-function Drop-File($path) {
-    $form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
-    $form.add_MouseDown({ $null = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($path)), 'Copy') })
-    $area = $window.Current.BoundingRectangle
-    $script:tick = 0
-    $timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
-    $timer.add_Tick({
-        $script:tick++
-        $x = [int]($area.X + $area.Width / 2); $y = [int]($area.Y + $area.Height / 2)
-        switch ($script:tick) {
-            2 { $null = [Look]::SetCursorPos(15, 40); [Look]::mouse_event(1, 1, 0, 0, 0) }
-            3 { [Look]::mouse_event(2, 0, 0, 0, 0) }
-            { $_ -in 4..9 } { $null = [Look]::SetCursorPos($x, $y - 40 + 4 * $script:tick); [Look]::mouse_event(1, 1, 0, 0, 0) }
-            10 { Screen '9-drag' }
-            11 { [Look]::mouse_event(4, 0, 0, 0, 0) }
-            15 { $timer.Stop(); $form.Close() }
+# Holds a file with the mouse, and lets go of it in the middle of Bound's window. It's a program of its own, as it
+# needs the same rights as Bound.
+$dragging = @'
+param([string]$Path, [int]$X, [int]$Y, [string]$Picture)
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+$mouse = Add-Type -PassThru -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);'
+$form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
+$form.add_MouseDown({ $script:taken = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($Path)), 'Copy') })
+$script:tick = 0; $script:taken = 'not held'
+$timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
+$timer.add_Tick({
+    $script:tick++
+    switch ($script:tick) {
+        2 { $null = $mouse::SetCursorPos(15, 40) }
+        3 { $mouse::mouse_event(2, 0, 0, 0, 0) }
+        { $_ -in 4..9 } { $null = $mouse::SetCursorPos($X, $Y - 40 + 4 * $script:tick); $mouse::mouse_event(1, 1, 0, 0, 0) }
+        10 {
+            $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $image = [System.Drawing.Bitmap]::new($all.Width, $all.Height)
+            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size); $image.Save($Picture)
         }
-    })
-    $timer.Start(); $null = $form.ShowDialog(); $form.Dispose()
+        11 { $mouse::mouse_event(4, 0, 0, 0, 0) }
+        15 { $timer.Stop(); $form.Close() }
+    }
+})
+$timer.Start(); $null = $form.ShowDialog()
+Set-Content "$Path.log" "Dropping: $script:taken"
+'@
+function Drop-File($path, [bool]$plain) {
+    $script = Join-Path $folder 'drag.ps1'; Set-Content $script $dragging
+    $area = $window.Current.BoundingRectangle
+    $words = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Path `"$path`" -X $([int]($area.X + $area.Width / 2)) -Y $([int]($area.Y + $area.Height / 2)) -Picture `"$(Join-Path $Pictures "files-3-drag-$(if ($plain) { 'plain' } else { 'elevated' }).png")`""
+    $shell = (Get-Process -Id $PID).Path
+    $drag = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$shell`" $words")) } else { Start-Process $shell $words -PassThru -WindowStyle Hidden }
+    if (-not $drag.WaitForExit(60000)) { Screen 'problem'; throw "It's still dragging." }
 }
 function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
@@ -227,17 +314,26 @@ try {
         Picture "7-$look-code"; Press 'Cancel'
     }
 
-    # What the window doesn't use yet.
+    # What the window doesn't use yet, started as people start it. Windows shows no notifications of a program with
+    # administrator rights, and gives it no files that are dropped on it.
     Quit
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    foreach ($one in $folder, $Pictures) { $null = icacls $one /grant "${user}:(OI)(CI)F" }
+    if (-not $Installed) { $null = icacls (Split-Path $App) /grant "${user}:(OI)(CI)F" }
     $env:BOUND_TRY = Join-Path $folder 'parts.log'; $env:BOUND_PICTURE = Join-Path $Pictures '5-home.png'
-    Open-Bound
+    Open-Bound $true
+    Write-Host "Bound has administrator rights: $([Look]::IsElevated($process.Handle))."
     for ($tries = 0; $tries -lt 100 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'done'; $tries++) { Start-Sleep -Milliseconds 200 }
     Screen '8-parts'
     $parts = Get-Content $env:BOUND_TRY -Raw
     if ($parts -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
     Press-Notice
+    $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
+    $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
+    $null = Find $window 'Started plain.txt'
+    if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
     $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
-    Drop-File $file
+    Drop-File $file $true
     $null = Find $window 'Dropped.txt'; Picture '9-dropped'
     Quit
 } finally {
