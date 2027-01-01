@@ -77,6 +77,10 @@ class Window : Activity() {
         hadContrast = wantsContrast()
         @Suppress("DEPRECATION")
         path = lastNonConfigurationInstance as Path? ?: Path().apply { saved?.getStringArrayList("path")?.let { restore(it) } }
+        // Nothing else hears what's on the screen: no service that fills in forms, and none that learns from it. Android
+        // tells the first of each window as a whole, so it's not enough to leave out the fields.
+        window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         make()
         goingBack = GoingBack(this)
         Bound.watcher = ::look

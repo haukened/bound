@@ -427,10 +427,7 @@ class Field(context: Context, val label: String, entry: Typed, changed: () -> Un
             box.imeOptions = box.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             box.inputType = box.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
-        // Nothing else hears what's typed: no service that fills in forms, and not what Android writes down about a
-        // window to make it again. The window does that itself, in memory.
-        box.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        box.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        // Android doesn't write it down to make the window again. The window does that itself, in memory.
         box.isSaveEnabled = false
         box.setOnFocusChangeListener { _, _ -> draw() }
         box.changed {
