@@ -125,8 +125,13 @@ class Picker {
             Bound.onScreen {
                 if (number != mine) return@onScreen
                 isDone = true
-                show(false)
-                if (picked == null) fail() else ready = Act.Pick(picked, receiver)
+                if (picked == null) {
+                    show(false)
+                    fail()
+                } else {
+                    // It still says that it's preparing until the engine has looked at them.
+                    ready = Act.Pick(picked, receiver)
+                }
                 look(Bound.shown)
             }
         }
@@ -155,6 +160,10 @@ class Picker {
 
     /** The owner doesn't want to send it after all. */
     fun stop() {
+        if (isWithEngine) {
+            isUnwanted = true
+            return
+        }
         number++
         isDone = true
         ready = null
@@ -173,15 +182,22 @@ class Picker {
             Bound.act(it)
             return
         }
-        if (isWithEngine && shown.toSend != null) hasSeen = true
+        if (isWithEngine && shown.toSend != null) {
+            hasSeen = true
+            if (isUnwanted) Bound.act(Act.Unpick) else show(false)
+        }
         if (isWithEngine && shown.toSend == null && !shown.isBusy && (hasSeen || shown.problem != null)) {
             isWithEngine = false
             hasSeen = false
+            isUnwanted = false
+            show(false)
             clear()
         }
     }
 
     private var hasSeen = false
+    /** The owner changed their mind while the engine was looking at them. */
+    private var isUnwanted = false
 
     /** One file to copy. */
     private class Part(val from: Uri, val to: File, val size: Long)
