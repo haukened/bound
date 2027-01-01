@@ -21,6 +21,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] words)
     {
+        AppDomain.CurrentDomain.UnhandledException += (_, what) => App.Note(what.ExceptionObject);
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Files = Explorer.Files(words);
         // The main thread mustn't wait for Windows, so another one does.

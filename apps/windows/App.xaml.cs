@@ -14,7 +14,6 @@ public partial class App : Application
     public App()
     {
         UnhandledException += (_, what) => Note(what.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, what) => Note(what.ExceptionObject);
         InitializeComponent();
         // Windows decides. A build server's never says dark, so the test does.
         if (Environment.GetEnvironmentVariable("BOUND_DARK") is not null) RequestedTheme = ApplicationTheme.Dark;
@@ -23,7 +22,7 @@ public partial class App : Application
     }
 
     /// <summary>Windows only says that the app ended. This says why.</summary>
-    private static void Note(object what)
+    public static void Note(object what)
     {
         if (Environment.GetEnvironmentVariable("BOUND_FOLDER") is { } folder) File.WriteAllText($"{folder}-crash.log", what.ToString());
     }

@@ -1,10 +1,11 @@
 # Uses the window as a person with a screen reader would: it finds everything by its name. The other device is
 # the engine without a window. Takes pictures on the way.
-param([string]$App, [string]$Engine, [string]$Pictures)
+param([string]$App, [string]$Engine, [string]$Pictures, [switch]$Installed)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @'
 using System; using System.Runtime.InteropServices;
+#pragma warning disable
 public static class Look {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Setting { public uint Size, Flags; public string Scheme; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -62,6 +63,35 @@ public static class Look {
         Check(OpenProcessToken(process, 8, out token)); Check(GetTokenInformation(token, 20, out value, 4, out size)); CloseHandle(token);
         return value != 0;
     }
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr one, IntPtr two, uint how, uint wait, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuStringW(IntPtr menu, uint item, System.Text.StringBuilder text, int size, uint how);
+    [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", SetLastError = true)] static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, out Area area);
+    static IntPtr Inside(IntPtr window) { IntPtr menu; SendMessageTimeoutW(window, 0x1e1, IntPtr.Zero, IntPtr.Zero, 2, 2000, out menu); return menu; }
+    // The menu that this program shows, or 0.
+    public static IntPtr Menu(int process) {
+        for (var one = IntPtr.Zero; (one = FindWindowExW(IntPtr.Zero, one, "#32768", null)) != IntPtr.Zero;) {
+            int owner; GetWindowThreadProcessId(one, out owner);
+            if (owner == process && IsWindowVisible(one) && Inside(one) != IntPtr.Zero) return one;
+        }
+        return IntPtr.Zero;
+    }
+    public static string Words(IntPtr window, uint item) {
+        var text = new System.Text.StringBuilder(100); GetMenuStringW(Inside(window), item, text, 100, 0x400); return text.ToString();
+    }
+    // With the mouse.
+    public static void Click(IntPtr window, uint item) {
+        Area area; Check(GetMenuItemRect(IntPtr.Zero, Inside(window), item, out area));
+        SetCursorPos((area.Left + area.Right) / 2, (area.Top + area.Bottom) / 2); mouse_event(1, 1, 0, 0, IntPtr.Zero);
+        System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+    }
+    public static string Front() { int owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner); return System.Diagnostics.Process.GetProcessById(owner).ProcessName; }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
         if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
@@ -90,6 +120,12 @@ function Find($parent, $name, $kind, $seconds = 30) {
     }
     if ($window) { Picture 'problem'; Show-All }
     throw "There's no '$name'."
+}
+function Open-Bound([bool]$plain) {
+    $script:process = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$App`"")) } else { Start-Process $App -PassThru }
+    $script:window = Find $automation::RootElement 'Bound' 'Window' 60
+    # An installed app may be started by something in between.
+    $script:process = Get-Process -Id $window.Current.ProcessId
 }
 # The first whose name is like this.
 function Find-Like($pattern, $kind = 'Button', $seconds = 30) {
@@ -208,13 +244,35 @@ function Screen($name) {
 # From the menu of the icon in the notification area.
 function Quit {
     [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
-    $type = [System.Windows.Automation.PropertyCondition]::new($automation::ClassNameProperty, '#32768')
-    $menu = $null
-    for ($tries = 0; -not $menu -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = $automation::RootElement.FindFirst($scope::Children, $type) }
-    if (-not $menu) { Screen 'problem'; throw "The icon's menu didn't come up." }
-    $null = Find $menu 'Open Bound' 'MenuItem' 5
-    (Find $menu 'Quit' 'MenuItem' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit." }
+    $menu = [IntPtr]::Zero
+    for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
+    if ($menu -eq [IntPtr]::Zero) { Screen 'problem'; throw "The icon's menu didn't come up. In front: $([Look]::Front())." }
+    $names = 0, 1 | ForEach-Object { [Look]::Words($menu, $_) }
+    Write-Host "The icon's menu: $($names -join ', '). In front: $([Look]::Front())."
+    foreach ($one in $automation::FromHandle($menu).FindAll($scope::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
+        Write-Host "  $($one.Current.ControlType.ProgrammaticName) '$($one.Current.Name)'"
+    }
+    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw 'The menu has other things.' }
+    [Look]::Click($menu, 1)
+    if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
+}
+# Opens Windows' list of notifications and presses a button there. A build server may not have the list.
+function Press-Notice {
+    foreach ($what in 0, 2) { [Look]::keybd_event(0x5b, 0, $what, 0); [Look]::keybd_event(0x4e, 0, $what, 0) }
+    Start-Sleep 3; Screen '9-notice'
+    $button = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Save'),
+        [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
+    foreach ($one in $automation::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($one.Current.Name -notmatch 'otification') { continue }
+        $found = $one.FindFirst($scope::Descendants, $button)
+        if (-not $found) { continue }
+        $found.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
+        if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "chosen: first 'Save'") { throw "Bound didn't hear about the notification's button." }
+        Write-Host "Bound heard about the notification's button."
+        return
+    }
+    Write-Host 'There was no notification to press.'
 }
 # Holds a file with the mouse, and lets go of it in the middle of Bound's window. It's a program of its own, as it
 # needs the same rights as Bound.
@@ -229,7 +287,7 @@ $timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
 $timer.add_Tick({
     $script:tick++
     switch ($script:tick) {
-        2 { $null = $mouse::SetCursorPos(40, 40) }
+        2 { $null = $mouse::SetCursorPos(15, 40) }
         3 { $mouse::mouse_event(2, 0, 0, 0, 0) }
         { $_ -in 4..9 } { $null = $mouse::SetCursorPos($X, $Y - 40 + 4 * $script:tick); $mouse::mouse_event(1, 1, 0, 0, 0) }
         10 {
@@ -262,9 +320,8 @@ $toShow = Join-Path $folder 'Picture.png'
 $image = [System.Drawing.Bitmap]::new(900, 600); $paint = [System.Drawing.Graphics]::FromImage($image)
 $paint.Clear([System.Drawing.Color]::SteelBlue); $paint.FillEllipse([System.Drawing.Brushes]::Gold, 300, 150, 300, 300); $image.Save($toShow)
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$process = Start-Process $App -PassThru
 try {
-    $window = Find $automation::RootElement 'Bound' 'Window' 60
+    Open-Bound
     Write-Host "The window was there after $($clock.ElapsedMilliseconds) ms."
     $null = Find $window 'Set up' 'Button'
     Write-Host "It could be used after $($clock.ElapsedMilliseconds) ms."
@@ -401,8 +458,7 @@ try {
         [Look]::Contrast($look -eq 'contrast'); [Look]::Tell()
         $env:BOUND_DARK = $(if ($look -eq 'dark') { '1' } else { $null })
         $clock.Restart()
-        $process = Start-Process $App -PassThru
-        $window = Find $automation::RootElement 'Bound' 'Window' 60
+        Open-Bound
         $null = Find-Like '^Second PC'
         Write-Host "Opened again ($look) after $($clock.ElapsedMilliseconds) ms."
         Start-Sleep 2; Memory "opened again, $look"
@@ -413,11 +469,15 @@ try {
     if (-not (Is-On 'Save automatically')) { throw 'It forgot what the owner chose.' }
     $null = Find $window 'Files expire after, 1 day'; Press 'Back'
 
-    # Parts that the window doesn't use yet, and screens that are hard to bring about.
+    # Parts that the window doesn't use yet, and screens that are hard to bring about, started as people start it.
+    # Windows shows no notifications of a program with administrator rights, and gives it no files that are dropped.
     Quit
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    foreach ($one in $folder, $Pictures) { $null = icacls $one /grant "${user}:(OI)(CI)F" }
+    if (-not $Installed) { $null = icacls (Split-Path $App) /grant "${user}:(OI)(CI)F" }
     $env:BOUND_TRY = Join-Path $folder 'parts.log'; $env:BOUND_PICTURE = $toShow
-    $process = Start-Process $App -PassThru
-    $window = Find $automation::RootElement 'Bound' 'Window' 60
+    Open-Bound $true
+    Write-Host "Bound has administrator rights: $([Look]::IsElevated($process.Handle))."
     for ($tries = 0; $tries -lt 300 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'done'; $tries++) {
         Start-Sleep -Milliseconds 200
         $screen = Get-Content "$($env:BOUND_TRY).screen" -ErrorAction Ignore
@@ -428,25 +488,17 @@ try {
     }
     if ($tries -eq 300) { throw "The parts weren't done." }
     Screen 'parts'
+    if ((Get-Content $env:BOUND_TRY -Raw) -notmatch "installed: $([bool]$Installed)") { throw "Windows doesn't know whether it's installed." }
+    Press-Notice
+    $file = Join-Path $folder 'Started plain.txt'; Set-Content $file 'Hello'
+    $again = Get-Process -Id ([Look]::StartPlain("`"$App`" `"$file`""))
+    $null = Find $window 'Started plain.txt'
+    if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
+    Press 'Cancel'; $null = Find $window 'Home' 'Text'
+    $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
+    Drop-File $file $true
+    $null = Find $window 'Dropped.txt'; Picture 'files-3-dropped'; Press 'Cancel'
     $env:BOUND_TRY = $null
-
-    # A file that's dropped on the window. Windows gives none to a WinUI program with administrator rights.
-    Quit
-    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    foreach ($one in $folder, $Pictures, (Split-Path $App)) { $null = icacls $one /grant "${user}:(OI)(CI)F" }
-    foreach ($plain in $false, $true) {
-        $process = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$App`"")) } else { Start-Process $App -PassThru }
-        $window = Find $automation::RootElement 'Bound' 'Window' 60; $null = Find-Like '^Second PC'
-        Write-Host "Bound has administrator rights: $([Look]::IsElevated($process.Handle))."
-        $file = Join-Path $folder "Dropped $plain.txt"; Set-Content $file 'Hello'
-        Drop-File $file $plain
-        if ($plain) { $null = Find $window "Dropped $plain.txt"; Picture 'files-3-dropped'; Press 'Cancel' }
-        else {
-            Start-Sleep 3
-            $came = $window.FindFirst($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, "Dropped $plain.txt"))
-            Write-Host "A file dropped on it came: $([bool]$came)."; Quit
-        }
-    }
 
     # Removing a device asks first.
     $null = Find $window 'Home'; Press 'Devices'; Use (Find-Like '^Second PC'); Press 'Remove'
