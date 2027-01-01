@@ -17,11 +17,12 @@ path = "src/main.rs"
 [dependencies]
 bound-ffi = { path = "../bound-ffi" }
 getrandom = "0.4"
+if-addrs = "0.15"
 mdns-sd = "0.20"
 uniffi = "0.32.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
 
 # Elsewhere it's only for trying out the rest, so the keys are in a file.
 [target.'cfg(not(windows))'.dependencies]

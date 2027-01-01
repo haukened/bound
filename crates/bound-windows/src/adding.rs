@@ -1,0 +1,514 @@
+//! Adding one of the owner's devices, with a code that one of the two shows. `PairingModel.swift` and
+//! `PairingLink.swift` have the same rules.
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bound_ffi::*;
+
+use crate::{
+    failure::{Done, Failure},
+    net::{Event, Service, attached_networks},
+    shown::{Adding, AddingStep, Entry, Problem, Purpose},
+    vault::now,
+    work::{Own, Work},
+};
+
+/// What's there of other devices that add one, whether or not this one does.
+#[derive(Default)]
+pub struct Around {
+    port: Option<u16>,
+    since: Option<Instant>,
+    /// The names of those that show a code, and where.
+    names: BTreeMap<String, Vec<SocketAddr>>,
+    /// After a wrong typed code, the next is only tried then, also if adding was left meanwhile. So nobody nearby
+    /// gets many guesses.
+    next_try: Option<Instant>,
+}
+
+/// One visit to "Add a device", which may take several attempts.
+pub struct Visit {
+    purpose: Purpose,
+    entry: Entry,
+    step: AddingStep,
+    /// This device's side. It's the same for every attempt.
+    party: Arc<PairingParty>,
+    /// Tells this attempt from others.
+    attempt: u32,
+    pairing: Option<Arc<Pairing>>,
+    /// What this device is found as, while it shows a code.
+    service: Option<String>,
+    addresses: Vec<IpAddr>,
+    /// The last one with typed digits. If the same are typed again, the core tries another device first.
+    last_typed: Option<Arc<Pairing>>,
+    /// The other device.
+    name: Option<String>,
+    connections: BTreeMap<u64, Connection>,
+    /// Names that are connected to, or were a moment ago.
+    trying: BTreeMap<String, u32>,
+    /// How often `Pairing` closed a connection to each.
+    closings: BTreeMap<String, u32>,
+    is_saving: bool,
+}
+
+#[derive(Default)]
+struct Connection {
+    /// Whom this device connected to.
+    name: Option<String>,
+    has_answered: bool,
+}
+
+/// How long to look around before digits are shown. Two devices mustn't show the same.
+const LOOK: Duration = Duration::from_millis(800);
+
+impl Visit {
+    pub fn shown(&self) -> Adding {
+        Adding { purpose: self.purpose, step: self.step.clone() }
+    }
+}
+
+/// Bound in a simulator puts something before every name of a device that shows a code. Tests set the same here.
+fn mark() -> String {
+    std::env::var("BOUND_MARK").unwrap_or_default()
+}
+
+fn ended(problem: Problem) -> AddingStep {
+    AddingStep::Ended { problem }
+}
+
+impl Work {
+    /// Adds another device to this one's identity.
+    pub fn add_device(&mut self) {
+        let Some(identity) = self.identity.clone() else { return };
+        let most = most_devices();
+        if identity.devices().len() >= most as usize {
+            self.problem = Some(Problem::with(format!("Not added, {most} devices at most"), "Remove one that you no longer use."));
+            return;
+        }
+        self.attempt("Not added", |work| {
+            work.begin_adding(Purpose::OwnDevice, PairingParty::existing(identity)?);
+            Ok(())
+        });
+    }
+
+    /// Adds this device to an identity on another one.
+    pub fn join(&mut self, name: String) {
+        self.attempt("Not added", |work| {
+            let party = work.vault.prepare_to_join(&name)?;
+            work.begin_adding(Purpose::ThisDevice, party);
+            Ok(())
+        });
+    }
+
+    fn begin_adding(&mut self, purpose: Purpose, party: Arc<PairingParty>) {
+        self.stop_adding();
+        self.adding = Some(Visit {
+            purpose,
+            entry: Entry::ShowCode,
+            step: AddingStep::Preparing,
+            party,
+            attempt: 0,
+            pairing: None,
+            service: None,
+            addresses: vec![],
+            last_typed: None,
+            name: None,
+            connections: BTreeMap::new(),
+            trying: BTreeMap::new(),
+            closings: BTreeMap::new(),
+            is_saving: false,
+        });
+        self.choose_entry(Entry::ShowCode);
+    }
+
+    /// Starts again, showing or taking this kind of code.
+    pub fn choose_entry(&mut self, entry: Entry) {
+        self.end_attempt();
+        if let Err(error) = self.look_around() {
+            let problem = self.problem_with("Not added", &error);
+            return self.end_adding(ended(problem));
+        }
+        let Some(visit) = &mut self.adding else { return };
+        (visit.entry, visit.name) = (entry, None);
+        visit.step = if entry == Entry::Type { AddingStep::Typing } else { AddingStep::Preparing };
+        let attempt = visit.attempt;
+        let show = move |work: &mut Self| {
+            if let Err(error) = work.show_code(attempt) {
+                let problem = work.problem_with("Not added", &error);
+                work.end_adding(ended(problem));
+            }
+            Ok(())
+        };
+        match entry {
+            Entry::Type => {}
+            Entry::ShowCode => self.note(show),
+            Entry::ShowDigits => {
+                let looked = self.around.since.map_or(Duration::ZERO, |since| since.elapsed());
+                self.after(LOOK.saturating_sub(looked), show);
+            }
+        }
+    }
+
+    fn look_around(&mut self) -> Done {
+        if self.around.port.is_none() {
+            self.around.port = Some(self.net.listen(Service::Pairing)?);
+            self.net.browse(Service::Pairing)?;
+            self.around.since = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    fn show_code(&mut self, attempt: u32) -> Done {
+        let Some(visit) = self.adding.as_mut().filter(|visit| visit.attempt == attempt) else { return Ok(()) };
+        let mark = mark();
+        let pairing = if visit.entry == Entry::ShowCode {
+            Pairing::show_code(&visit.party)?
+        } else {
+            Pairing::show_digits(
+                &visit.party,
+                self.around.names.keys().filter_map(|name| name.strip_prefix(&mark).map(Into::into)).collect(),
+                vec![],
+            )?
+        };
+        if let (Some(name), Some(port)) = (pairing.service_name(), self.around.port) {
+            let name = mark + &name;
+            self.net.advertise(Service::Pairing, &name, port)?;
+            visit.service = Some(name);
+        }
+        visit.pairing = Some(pairing);
+        visit.addresses = attached_networks();
+        self.refresh_code();
+        Ok(())
+    }
+
+    /// The code on screen changes every few seconds.
+    fn refresh_code(&mut self) {
+        let Some(visit) = &mut self.adding else { return };
+        let Some(pairing) = visit.pairing.as_ref().filter(|_| visit.entry != Entry::Type) else { return };
+        if !matches!(visit.step, AddingStep::Preparing | AddingStep::Code { .. } | AddingStep::Digits { .. }) {
+            return;
+        }
+        if visit.entry == Entry::ShowDigits {
+            if let Some(digits) = pairing.digits() {
+                visit.step = AddingStep::Digits { digits };
+            }
+            return;
+        }
+        let port = self.around.port.unwrap_or_default();
+        let addresses = visit.addresses.iter().map(|ip| PairingAddress { ip: ip.to_string(), port }).collect();
+        if let Some(text) = pairing.code_text(addresses) {
+            visit.step = AddingStep::Code { text };
+        }
+    }
+
+    pub fn type_digits(&mut self, digits: String) {
+        let Some(visit) = self.adding.as_mut().filter(|visit| visit.step == AddingStep::Typing) else { return };
+        visit.step = AddingStep::Connecting;
+        let attempt = visit.attempt;
+        let wait = self.around.next_try.map_or(Duration::ZERO, |next| next.saturating_duration_since(Instant::now()));
+        self.after(wait, move |work| {
+            // The owner may have left or started again meanwhile.
+            let Some(visit) = work.adding.as_mut().filter(|visit| visit.attempt == attempt) else { return Ok(()) };
+            match Pairing::typed(&visit.party, &digits, visit.last_typed.clone()) {
+                Ok(pairing) => {
+                    visit.last_typed = Some(pairing.clone());
+                    visit.pairing = Some(pairing);
+                    work.connect_to_other();
+                }
+                Err(_) => work.end_adding(ended(Problem::new("Not added, code damaged"))),
+            }
+            Ok(())
+        });
+    }
+
+    pub fn accept_adding(&mut self) {
+        let Some(visit) = self.adding.as_mut().filter(|visit| matches!(visit.step, AddingStep::Asking { .. })) else { return };
+        visit.step = AddingStep::Working;
+        if let Some(pairing) = visit.pairing.clone() {
+            self.go_on_adding(&pairing, pairing.accept(now()));
+        }
+    }
+
+    /// Says no, and leaves nothing behind.
+    pub fn stop_adding(&mut self) {
+        if self.adding.is_none() {
+            return;
+        }
+        self.cancel_adding();
+        self.end_attempt();
+        self.adding = None;
+        // The device may be saved already.
+        self.is_outdated = true;
+    }
+
+    /// The owner didn't confirm.
+    pub fn cancel_adding(&mut self) {
+        if let Some(pairing) = self.adding.as_ref().and_then(|visit| visit.pairing.clone()) {
+            self.go_on_adding(&pairing, pairing.cancel());
+        }
+    }
+
+    pub fn give_up_adding(&mut self, problem: Problem) {
+        self.cancel_adding();
+        self.end_adding(ended(problem));
+    }
+
+    /// Stays on screen until the owner closes it or starts again.
+    fn end_adding(&mut self, step: AddingStep) {
+        self.end_attempt();
+        if let Some(visit) = &mut self.adding {
+            visit.step = step;
+        }
+    }
+
+    fn end_attempt(&mut self) {
+        self.forget_confirming_adding();
+        let Some(visit) = &mut self.adding else { return };
+        visit.attempt += 1;
+        (visit.pairing, visit.is_saving) = (None, false);
+        visit.trying.clear();
+        visit.closings.clear();
+        if let Some(name) = visit.service.take() {
+            self.net.stop_advertising(Service::Pairing, &name);
+        }
+        for number in std::mem::take(&mut visit.connections).into_keys() {
+            self.net.close(number);
+        }
+    }
+
+    pub fn tick_adding(&mut self) {
+        self.refresh_code();
+        if let Some(pairing) = self.adding.as_ref().and_then(|visit| visit.pairing.clone()) {
+            self.go_on_adding(&pairing, pairing.tick());
+        }
+    }
+
+    // MARK: The network
+
+    pub fn is_adding_on(&self, number: u64) -> bool {
+        self.adding.as_ref().is_some_and(|visit| visit.connections.contains_key(&number))
+    }
+
+    pub fn adding_network(&mut self, event: Event<Own>) {
+        match event {
+            Event::Found(_, name, places) => {
+                self.around.names.insert(name, places);
+                self.connect_to_other();
+            }
+            Event::Gone(_, name) => {
+                self.around.names.remove(&name);
+            }
+            Event::Accepted(_, stream) => {
+                // Only whoever shows a code is connected to.
+                if self.adding.as_ref().is_some_and(|visit| visit.service.is_some()) {
+                    self.adding_opened(stream, None);
+                }
+            }
+            Event::Connected(_, name, stream) => {
+                if self.adding.as_ref().is_none_or(|visit| !visit.trying.contains_key(&name)) {
+                    return;
+                }
+                match stream {
+                    Some(stream) => self.adding_opened(stream, Some(name)),
+                    None => self.try_later(name, Duration::from_millis(500)),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Connects to every device that may have shown the typed digits.
+    fn connect_to_other(&mut self) {
+        let Some(visit) = self.adding.as_mut().filter(|visit| visit.entry == Entry::Type) else { return };
+        let Some(pairing) = &visit.pairing else { return };
+        let mark = mark();
+        for (name, places) in &self.around.names {
+            if !visit.trying.contains_key(name) && name.strip_prefix(&mark).is_some_and(|name| pairing.may_be_other(name)) {
+                visit.trying.insert(name.clone(), visit.attempt);
+                self.net.connect(Service::Pairing, name, places);
+            }
+        }
+    }
+
+    fn try_later(&mut self, name: String, time: Duration) {
+        let Some(attempt) = self.adding.as_ref().map(|visit| visit.attempt) else { return };
+        self.after(time, move |work| {
+            if let Some(visit) = work.adding.as_mut().filter(|visit| visit.attempt == attempt) {
+                visit.trying.remove(&name);
+                work.connect_to_other();
+            }
+            Ok(())
+        });
+    }
+
+    fn adding_opened(&mut self, stream: std::net::TcpStream, name: Option<String>) {
+        let Some((visit, pairing)) = self.adding.as_mut().and_then(|visit| visit.pairing.clone().map(|pairing| (visit, pairing))) else { return };
+        let Some(number) = self.net.start(stream) else { return };
+        let is_other = name.is_some();
+        visit.connections.insert(number, Connection { name, has_answered: false });
+        self.go_on_adding(&pairing, pairing.opened(number));
+        if is_other {
+            // Something else may be at an old address. If it says nothing, it mustn't always be first.
+            self.after(Duration::from_secs(5), move |work| {
+                let Some(visit) = &mut work.adding else { return Ok(()) };
+                if visit.connections.get(&number).is_none_or(|connection| connection.has_answered) {
+                    return Ok(());
+                }
+                let name = visit.connections.remove(&number).and_then(|connection| connection.name);
+                work.net.close(number);
+                pairing.closed(number);
+                if let Some(name) = name {
+                    work.try_later(name, Duration::from_secs(10));
+                }
+                Ok(())
+            });
+        }
+    }
+
+    pub fn adding_received(&mut self, number: u64, bytes: &[u8]) {
+        let Some(visit) = &mut self.adding else { return };
+        if let Some(connection) = visit.connections.get_mut(&number) {
+            connection.has_answered = true;
+        }
+        if let Some(pairing) = visit.pairing.clone() {
+            self.go_on_adding(&pairing, pairing.received(number, bytes));
+        }
+    }
+
+    pub fn adding_closed(&mut self, number: u64) {
+        let Some(visit) = &mut self.adding else { return };
+        let connection = visit.connections.remove(&number);
+        if let Some(pairing) = &visit.pairing {
+            pairing.closed(number);
+        }
+        if let Some(name) = connection.and_then(|connection| connection.name) {
+            self.try_later(name, Duration::from_millis(500));
+        }
+    }
+
+    // MARK: What the core says is next
+
+    fn go_on_adding(&mut self, pairing: &Arc<Pairing>, steps: Vec<PairingStep>) {
+        let mut steps = VecDeque::from(steps);
+        while let Some(step) = steps.pop_front() {
+            // An attempt that's over does nothing more.
+            let Some(visit) = self.adding.as_mut().filter(|visit| visit.pairing.as_ref().is_some_and(|own| Arc::ptr_eq(own, pairing))) else {
+                return;
+            };
+            match step {
+                PairingStep::Send { connection, bytes } => self.net.send(connection, bytes),
+                PairingStep::Close { connection } => {
+                    self.net.close(connection);
+                    // The device may still be the right one.
+                    if let Some(name) = visit.connections.remove(&connection).and_then(|connection| connection.name) {
+                        let before = visit.closings.entry(name.clone()).or_default();
+                        let time = Duration::from_millis((500 << (*before).min(4)).min(5000));
+                        *before += 1;
+                        self.try_later(name, time);
+                    }
+                }
+                PairingStep::HideCode => visit.step = AddingStep::Connecting,
+                PairingStep::AskToAdd { name, in_hardware } => {
+                    visit.name = Some(name.clone());
+                    let keys = if in_hardware { "" } else { " Its keys are in software." };
+                    visit.step = AddingStep::Asking {
+                        title: format!("Add {name}?"),
+                        detail: Some(format!("It joins your devices.{keys}")),
+                        yes: "Add".into(),
+                    };
+                }
+                PairingStep::AskToJoin { name } => {
+                    visit.name = Some(name.clone());
+                    visit.step = AddingStep::Asking { title: format!("Join {name}?"), detail: None, yes: "Join".into() };
+                }
+                // Only a code for adding a person leads to this.
+                PairingStep::AskToAddPerson { .. } => {}
+                PairingStep::WaitFor { name } => {
+                    visit.name = Some(name.clone());
+                    visit.step = AddingStep::WaitingFor { name };
+                }
+                PairingStep::Sign { bytes } => {
+                    visit.step = AddingStep::Working;
+                    let what = match visit.purpose {
+                        Purpose::ThisDevice => "add this PC".into(),
+                        _ => format!("add {}", visit.name.as_deref().unwrap_or("a device")),
+                    };
+                    let pairing = pairing.clone();
+                    self.confirm_adding(what, move |work| {
+                        let signature = work.vault.sign_change(&bytes)?;
+                        work.go_on_adding(&pairing, pairing.signed(signature));
+                        Ok(())
+                    });
+                }
+                PairingStep::Save { secrets } => {
+                    (visit.step, visit.is_saving) = (AddingStep::Working, true);
+                    match self.vault.finish_pairing(pairing, &secrets) {
+                        Ok(more) => more.into_iter().rev().for_each(|step| steps.push_front(step)),
+                        Err(error) => {
+                            if let Some(visit) = &mut self.adding {
+                                visit.is_saving = false;
+                            }
+                            let problem = self.problem_with("Not added", &error);
+                            return self.give_up_adding(problem);
+                        }
+                    }
+                }
+                PairingStep::Finished => return self.finish_adding(),
+                PairingStep::Ended { ending } => return self.adding_ended(ending),
+            }
+        }
+    }
+
+    fn finish_adding(&mut self) {
+        self.forget_confirming_adding();
+        let Some(visit) = self.adding.take() else { return };
+        if let Some(name) = visit.service {
+            self.net.stop_advertising(Service::Pairing, &name);
+        }
+        // A new device's last message must still arrive.
+        self.after(Duration::from_secs(5), move |work| {
+            visit.connections.into_keys().for_each(|number| work.net.close(number));
+            Ok(())
+        });
+        self.is_outdated = true;
+    }
+
+    fn adding_ended(&mut self, ending: PairingEnding) {
+        let Some(visit) = &self.adding else { return };
+        let is_wrong = matches!(ending, PairingEnding::WrongCode | PairingEnding::WrongCodeOthersNear);
+        if visit.entry == Entry::Type && is_wrong {
+            self.around.next_try = Some(Instant::now() + Duration::from_secs(10));
+        }
+        // What is being saved stays, even if the other side left meanwhile.
+        let ending = if visit.is_saving && visit.purpose != Purpose::ThisDevice { PairingEnding::Unfinished } else { ending };
+        let warning = |title: &str, detail: &str| AddingStep::Warning { title: title.into(), detail: detail.into() };
+        let step = match ending {
+            PairingEnding::CodeUsedTwice => warning("Someone else used this code", "Someone may be interfering. Nothing was added."),
+            PairingEnding::WrongCode => warning("Wrong code", "Check that you're both adding the same thing. Nothing was added."),
+            PairingEnding::WrongCodeOthersNear => warning("Wrong code", "Another device nearby answered. Type the code again."),
+            PairingEnding::Declined => ended(Problem::new("Not added, declined")),
+            PairingEnding::Expired => ended(Problem::new("Not added, code expired")),
+            PairingEnding::Unfinished => {
+                ended(Problem::with("Not finished", format!("Remove {}, then add it again.", visit.name.as_deref().unwrap_or("the device"))))
+            }
+            PairingEnding::AnotherAnswered => ended(Problem::with("Not added, another device answered", "Show a new code, or a QR code on this PC.")),
+            // The last three are only for people.
+            PairingEnding::Cancelled
+            | PairingEnding::Failed
+            | PairingEnding::Yourself
+            | PairingEnding::TooManyPeople
+            | PairingEnding::TwoHistories => ended(Problem::new("Not added")),
+        };
+        self.end_adding(step);
+        self.is_outdated = true;
+    }
+}
+
+impl From<CodeError> for Failure {
+    fn from(error: CodeError) -> Self {
+        Self::System(error.to_string())
+    }
+}

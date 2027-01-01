@@ -380,6 +380,7 @@ dependencies = [
  "bound-ffi",
  "getrandom 0.4.4",
  "hpke",
+ "if-addrs",
  "mdns-sd",
  "ml-dsa",
  "p256",

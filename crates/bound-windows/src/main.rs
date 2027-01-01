@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bound_windows::{Adding, Engine, FileState, Screen, Shown};
+use bound_windows::{Act, AddingStep, Engine, Entry, Picked, Presence, Screen, Shown, ShownDevice, Stage};
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
 bound-engine FOLDER join NAME      show digits, and join the device that types them
@@ -24,20 +24,35 @@ impl Screen for Bell {
     }
 }
 
-/// Waits until something is shown.
+/// Waits until something is shown, and confirms whatever the owner would.
 fn wait<T>(engine: &Engine, changes: &Receiver<()>, seconds: u64, is_there: impl Fn(&Shown) -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(seconds);
+    let (end, mut confirmed) = (Instant::now() + Duration::from_secs(seconds), 0);
     loop {
         let shown = engine.shown();
+        if let Some(asks) = shown.asks_owner.as_ref().filter(|asks| asks.number != confirmed) {
+            confirmed = asks.number;
+            engine.act(Act::Confirm { number: asks.number, presence: Presence::Confirmed });
+        }
         if let Some(found) = is_there(&shown) {
             return found;
         }
         if let Some(problem) = shown.problem {
-            fail(&problem);
+            fail(&format!("{problem:?}"));
+        }
+        if let Some(AddingStep::Warning { .. } | AddingStep::Ended { .. }) = step(&shown) {
+            fail(&format!("{:?}", shown.adding));
         }
         let left = end.checked_duration_since(Instant::now()).unwrap_or_else(|| fail(&format!("Time ran out. Shown: {:?}", engine.shown())));
         let _ = changes.recv_timeout(left);
     }
+}
+
+fn step(shown: &Shown) -> Option<AddingStep> {
+    shown.adding.as_ref().map(|adding| adding.step.clone())
+}
+
+fn devices(shown: &Shown) -> &[ShownDevice] {
+    shown.home.as_ref().map_or(&[], |home| &home.devices)
 }
 
 fn fail(reason: &str) -> ! {
@@ -50,42 +65,53 @@ fn main() {
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     let [folder, action, ref rest @ ..] = arguments[..] else { fail(HELP) };
     let (bell, changes) = channel();
-    let engine = Engine::start(folder.into(), Arc::new(Bell(bell))).unwrap_or_else(|error| fail(&error.to_string()));
-    println!("Keys are {}.", engine.shown().key_place);
+    let received = Path::new(folder).join("Received").to_string_lossy().into_owned();
+    let engine = Engine::start(folder.into(), received, Arc::new(Bell(bell))).unwrap_or_else(|error| fail(&error.to_string()));
+    let stage = wait(&engine, &changes, 10, |shown| (shown.stage != Stage::Loading).then_some(shown.stage));
+    if let Some(home) = engine.shown().home {
+        println!("Keys are {}.", home.key_place);
+    }
     match (action, rest) {
-        ("setup", [name]) => {
-            engine.set_up((*name).into());
-            wait(&engine, &changes, 10, |shown| shown.is_set_up.then_some(()));
-            println!("Set up as {name}.");
+        ("setup", [name]) if stage == Stage::New => {
+            engine.act(Act::SetUp { name: (*name).into() });
+            let words = wait(&engine, &changes, 20, |shown| shown.words.clone().filter(|_| shown.home.is_some()));
+            println!("Set up as {name}, with {} recovery words.", words.len());
+            engine.act(Act::WordsSaved);
+            wait(&engine, &changes, 10, |shown| shown.home.as_ref().filter(|home| home.recovery_key_saved).map(|_| ()));
         }
-        ("join", [name]) => {
-            engine.show_digits((*name).into());
-            let digits =
-                wait(&engine, &changes, 10, |shown| if let Some(Adding::Digits { code }) = &shown.adding { Some(code.clone()) } else { None });
+        ("join", [name]) if stage == Stage::New => {
+            engine.act(Act::Join { name: (*name).into() });
+            wait(&engine, &changes, 20, |shown| if let Some(AddingStep::Code { .. }) = step(shown) { Some(()) } else { None });
+            engine.act(Act::ChooseEntry { entry: Entry::ShowDigits });
+            let digits = wait(&engine, &changes, 10, |shown| if let Some(AddingStep::Digits { digits }) = step(shown) { Some(digits) } else { None });
             println!("Digits: {digits}");
             agree(&engine, &changes);
         }
         ("add", [digits]) => {
-            engine.type_digits((*digits).into(), String::new());
+            engine.act(Act::AddDevice);
+            engine.act(Act::ChooseEntry { entry: Entry::Type });
+            engine.act(Act::TypeDigits { digits: (*digits).into() });
             agree(&engine, &changes);
         }
         ("send", [file]) => {
             let path = Path::new(file).canonicalize().unwrap_or_else(|error| fail(&error.to_string()));
-            let device = wait(&engine, &changes, 60, |shown| shown.devices.iter().find(|device| device.is_nearby).cloned());
+            let device = wait(&engine, &changes, 60, |shown| devices(shown).iter().find(|device| device.is_nearby).cloned());
             println!("{} is nearby.", device.name);
             // The other device's keys come right after that.
             std::thread::sleep(Duration::from_secs(1));
             let begun = Instant::now();
-            engine.send(device.id, path.to_string_lossy().into());
-            let sent = |shown: &Shown| shown.files.iter().find(|one| one.is_sending && one.state == FileState::Done).map(|one| one.size);
-            let size = wait(&engine, &changes, 120, sent);
-            let took = begun.elapsed().as_secs_f64();
-            println!("Encrypted, sent and saved {size} bytes in {took:.2} s, {:.0} MB/s.", size as f64 / 1e6 / took);
+            engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
+            wait(&engine, &changes, 30, |shown| shown.to_send.clone());
+            engine.act(Act::Send { receiver: device.id, days: 1 });
+            let size = wait(&engine, &changes, 120, |shown| {
+                shown.home.as_ref()?.files.iter().find(|one| one.is_sending && one.status == "Delivered").map(|one| one.size.clone())
+            });
+            println!("Encrypted, sent and saved {size} in {:.2} s.", begun.elapsed().as_secs_f64());
         }
         ("receive", []) => {
-            let saved = |shown: &Shown| shown.files.iter().find(|one| !one.is_sending && one.state == FileState::Done).map(|one| one.name.clone());
-            let name = wait(&engine, &changes, 180, saved);
-            println!("Saved {name}.");
+            engine.act(Act::SaveAutomatically { on: true });
+            let place = wait(&engine, &changes, 180, |shown| shown.home.as_ref()?.files.iter().find_map(|one| one.place.clone()));
+            println!("Saved {}.", Path::new(&place).file_name().unwrap_or_default().to_string_lossy());
             // The other device still has to hear that.
             std::thread::sleep(Duration::from_secs(3));
         }
@@ -96,11 +122,13 @@ fn main() {
 
 /// Says yes to the other device, and waits until it's added.
 fn agree(engine: &Engine, changes: &Receiver<()>) {
-    let name = wait(engine, changes, 60, |shown| if let Some(Adding::Asking { name }) = &shown.adding { Some(name.clone()) } else { None });
-    println!("Agreed to {name}.");
-    engine.answer(true);
-    let names = |shown: &Shown| shown.devices.iter().map(|device| device.name.clone()).collect::<Vec<_>>().join(", ");
-    let all = wait(engine, changes, 60, |shown| (shown.adding.is_none() && shown.devices.len() > 1).then(|| names(shown)));
+    let title = wait(engine, changes, 60, |shown| if let Some(AddingStep::Asking { title, .. }) = step(shown) { Some(title) } else { None });
+    println!("{title} Yes.");
+    engine.act(Act::Answer { yes: true });
+    let all = wait(engine, changes, 60, |shown| {
+        let names: Vec<_> = devices(shown).iter().map(|device| device.name.clone()).collect();
+        (shown.adding.is_none() && names.len() > 1).then(|| names.join(", "))
+    });
     println!("Devices: {all}");
     // The other device may not have finished.
     std::thread::sleep(Duration::from_secs(3));

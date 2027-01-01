@@ -130,6 +130,7 @@ try {
     Press 'Set up'; Fill-In 'Name' 'Work PC'; Picture '2-name'; Press 'Continue'
 
     Press 'Add device'
+    $null = Find $window 'Code, 8 digits' 'Edit'
     $join = Run @($other, 'join', 'Second PC') 'join.log'
     $digits = $null
     while (-not $digits) {
@@ -208,10 +209,10 @@ try {
 
     # What the window doesn't use yet.
     Quit
-    $env:BOUND_TRY = Join-Path $folder 'parts.log'
+    $env:BOUND_TRY = Join-Path $folder 'parts.log'; $env:BOUND_PICTURE = Join-Path $Pictures '5-home.png'
     $process = Start-Process $App -PassThru
     $window = Find $automation::RootElement 'Bound' 'Window' 60
-    for ($tries = 0; $tries -lt 100 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'hello:'; $tries++) { Start-Sleep -Milliseconds 200 }
+    for ($tries = 0; $tries -lt 100 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'done'; $tries++) { Start-Sleep -Milliseconds 200 }
     Screen '8-parts'
     Quit
 } finally {

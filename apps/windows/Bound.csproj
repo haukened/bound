@@ -13,6 +13,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Bound.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!-- For the test on a build server. Never ship it. -->
+    <DefineConstants Condition="'$(ForTest)' == 'true'">$(DefineConstants);TESTING</DefineConstants>
     <!-- In the Store's package, Windows brings Microsoft's toolkit, which apps share. A folder has its own copy. -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsPackageType Condition="'$(ForStore)' == 'true'">MSIX</WindowsPackageType>
@@ -33,6 +35,8 @@
     <!-- The whole Windows App SDK would bring its AI, search and widgets along. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" />
+    <!-- Says which of Microsoft's shared packages the Store's has to come with. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" Condition="'$(ForStore)' == 'true'" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\Bound.ico" CopyToOutputDirectory="PreserveNewest" />

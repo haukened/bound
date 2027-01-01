@@ -7,17 +7,17 @@ internal static class Power
 {
     public static void Listen(HiddenWindow window, Action woke, Action ending)
     {
-        WTSRegisterSessionNotification(window.Handle, 0);
+        // A PC that only rests with its screen off tells just those who ask. Locking it isn't sleep: files go on.
+        RegisterSuspendResumeNotification(window.Handle, 0);
         window.Heard += (message, one, _) =>
         {
-            // A PC that only rests with its screen off may not say that it woke. Its owner unlocks it, though.
-            const uint power = 0x218, wokeUp = 0x12, session = 0x2b1, unlocked = 8, ends = 0x16;
-            if (message == power && one == wokeUp || message == session && one == unlocked) woke();
+            const uint power = 0x218, wokeUp = 0x12, ends = 0x16;
+            if (message == power && one == wokeUp) woke();
             // For signing out, and for updating Bound.
             if (message == ends && one != 0) ending();
         };
     }
 
-    [DllImport("wtsapi32.dll")]
-    private static extern int WTSRegisterSessionNotification(nint window, uint whose);
+    [DllImport("user32.dll")]
+    private static extern nint RegisterSuspendResumeNotification(nint window, uint how);
 }
