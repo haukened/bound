@@ -90,7 +90,7 @@ public static class Look {
         var menu = Inside(window); var all = new string[GetMenuItemCount(menu)];
         for (var item = 0; item < all.Length; item++) {
             var text = new System.Text.StringBuilder(200); GetMenuStringW(menu, (uint)item, text, 200, 0x400);
-            all[item] = ((GetMenuState(menu, (uint)item, 0x400) & 3) != 0 ? "-" : "") + text;
+            all[item] = (text.Length > 0 && (GetMenuState(menu, (uint)item, 0x400) & 3) != 0 ? "-" : "") + text;
         }
         return all;
     }
@@ -264,7 +264,11 @@ function Look-Around($look) {
 }
 # Private is what only Bound uses, as Task Manager shows it. The whole also counts parts of Windows that other apps share.
 function Memory($when) {
-    $private = (Get-Counter "\Process V2(Bound:$($process.Id))\Working Set - Private").CounterSamples[0].CookedValue
+    # Right after something else started or ended, Windows may have no numbers.
+    for ($tries = 0; -not $counted; $tries++) {
+        try { $counted = Get-Counter "\Process V2(Bound:$($process.Id))\Working Set - Private" } catch { if ($tries -eq 5) { throw }; Start-Sleep 1 }
+    }
+    $private = $counted.CounterSamples[0].CookedValue
     $now = Get-Process -Id $process.Id
     Write-Host "Memory $when`: $([int]($private / 1MB)) MB private, $([int]($now.PrivateMemorySize64 / 1MB)) MB asked for, $([int]($now.WorkingSet64 / 1MB)) MB with what's shared, $($now.Modules.Count) libraries, $($now.Threads.Count) threads."
 }
@@ -579,6 +583,12 @@ try {
     Press 'Settings'
     if (-not (Is-On 'Save automatically')) { throw 'It forgot what the owner chose.' }
     $null = Find $window 'Files expire after, 1 day'; Press 'Back'
+
+    # What the window takes, and what closing it gives back.
+    Quit
+    $env:BOUND_CLOSE = '1'; Open-Bound; $env:BOUND_CLOSE = $null
+    if (-not $process.WaitForExit(180000)) { $wrong += 'Measuring took too long.'; Stop-Process $process }
+    Open-Bound; $null = Find-Like '^Second PC'
 
     # Parts that the window doesn't use yet, and screens that are hard to bring about, started as people start it.
     # Windows shows no notifications of a program with administrator rights, and gives it no files that are dropped.

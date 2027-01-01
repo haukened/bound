@@ -24,7 +24,7 @@ internal static unsafe class Memory
 #endif
     }
 
-    private static void Collect() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+    public static void Collect() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Optimize

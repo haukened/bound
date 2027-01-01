@@ -52,8 +52,29 @@ internal sealed class MovingCode
         clock.InsertScalar("Sweep", 1);
         if (moves) clock.StartAnimation("Time", Run(3.27f, 3.27f, AnimationIterationBehavior.Forever));
         ElementCompositionPreview.SetElementChildVisual(image, visual);
-        // Otherwise it would go on until .NET cleans up, which can take long while Bound has nothing to do.
-        image.Unloaded += (_, _) => clock.StopAnimation("Time");
+        // Otherwise it would go on until .NET cleans up, which can take long while Bound has nothing to do. The thousands
+        // of dots take much memory.
+        image.Unloaded += (_, _) =>
+        {
+            ElementCompositionPreview.SetElementChildVisual(image, null);
+            clock.StopAnimation("Time");
+            Clear();
+            visual.Dispose();
+            clock.Dispose();
+        };
+    }
+
+    private void Clear()
+    {
+        all.Shapes.Clear();
+        foreach (var size in sizes.Values)
+        {
+            size.StopAnimation("Radius");
+            size.Dispose();
+        }
+        foreach (var place in places.Values) place.Dispose();
+        sizes.Clear();
+        places.Clear();
     }
 
     private ScalarKeyFrameAnimation Run(float to, float seconds, AnimationIterationBehavior repeats)
@@ -95,9 +116,7 @@ internal sealed class MovingCode
     /// <summary>An empty code with this many dots in a row, with its three corner markers.</summary>
     private void Start(int count)
     {
-        sizes.Clear();
-        places.Clear();
-        all.Shapes.Clear();
+        Clear();
         var unit = Size / (count + 2 * Quiet);
         (all.Scale, all.Offset) = (new(unit), new(Quiet * unit));
         foreach (var corner in new Vector2[] { new(0, 0), new(count - 7, 0), new(0, count - 7) })

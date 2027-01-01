@@ -44,6 +44,9 @@ internal abstract class View
     protected View(MainWindow window, string title = "", string? subtitle = null)
     {
         Window = window;
+#if TESTING
+        Try.Made(this);
+#endif
         Column.Children.Add(Part.Stack(4, this.title, this.subtitle));
         ShowTitle(title, subtitle);
         // By itself, a column that's narrower than the window wouldn't be in its middle.

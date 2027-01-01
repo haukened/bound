@@ -175,6 +175,60 @@ internal static class Try
         ];
     }
 
+    private static readonly List<(string Name, WeakReference Screen)> made = [];
+
+    public static void Made(View screen) => made.Add((screen.GetType().Name, new(screen)));
+
+    /// <summary>Measures what the window takes, and what closing it gives back. Then it ends Bound.</summary>
+    public static async Task Close(MainWindow window)
+    {
+        if (Environment.GetEnvironmentVariable("BOUND_CLOSE") is null) return;
+        static async Task Settle(string when)
+        {
+            await Task.Delay(2000);
+            await Task.Run(() => { Memory.Collect(); GC.WaitForPendingFinalizers(); Memory.Collect(); });
+            await Task.Delay(1000);
+            Measure(when);
+        }
+        await Settle("CLOSE home");
+        foreach (var times in (int[])[1, 2])
+        {
+            window.Do(new Act.AddDevice());
+            await Task.Delay(8000);
+            Measure($"CLOSE code {times} is shown");
+            window.Do(new Act.StopAdding());
+            await Settle($"CLOSE after code {times}");
+        }
+        foreach (var times in (int[])[1, 2])
+        {
+            for (var time = 0; time < 20; time++)
+            {
+                window.Go(new Place.Settings());
+                await Task.Delay(100);
+                window.GoBack();
+                await Task.Delay(100);
+            }
+            await Settle($"CLOSE after Settings 20 times, {times}");
+        }
+        window.Go(new Place.Licenses());
+        await Task.Delay(2000);
+        window.GoBack();
+        await Settle("CLOSE after the licenses");
+        Microsoft.UI.Xaml.Application.Current.DispatcherShutdownMode = Microsoft.UI.Xaml.DispatcherShutdownMode.OnExplicitShutdown;
+        window.AppWindow.Hide();
+        await Settle("CLOSE hidden");
+        window.Content = null;
+        await Settle("CLOSE without content");
+        window.Close();
+        await Settle("CLOSE closed");
+        var next = new Microsoft.UI.Xaml.Window { Content = Bound.Part.Text("Hello") };
+        next.Activate();
+        await Settle("CLOSE another window");
+        next.Close();
+        await Settle("CLOSE that closed too");
+        Environment.Exit(0);
+    }
+
     /// <summary>Notes what the program's own memory is used for.</summary>
     public static unsafe void Measure(string when)
     {
@@ -208,6 +262,7 @@ internal static class Try
         File.AppendAllText($"{folder}-memory.log", $"""
             {DateTime.Now:HH:mm:ss} {when}: {MB(process.PrivateMemorySize64)} MB private, {process.Threads.Count} threads, {process.HandleCount} handles
               .NET: {MB(GC.GetTotalMemory(false))} used, {MB(net.TotalCommittedBytes)} kept, {GC.CollectionCount(0)}, {GC.CollectionCount(1)} and {GC.CollectionCount(2)} collections
+              Screens not let go of: {string.Join(", ", made.ToArray().Where(one => one.Screen.IsAlive).GroupBy(one => one.Name).Select(one => $"{one.Key} {one.Count()}"))}, of {made.Count}
               Windows' heaps: {string.Join(", ", texts)}
               Stacks: {MB(stacks)}. Parts under 1 MB: {MB(small)}. Larger ones: {string.Join(", ", large.Values.Where(size => size >= 1 << 20).OrderDescending().Select(size => MB(size)))}
 

@@ -52,6 +52,7 @@ public partial class App : Application
         Task.Run(() => Notices.Listen((id, choice) => Soon(() => Answer(id, choice))));
         if (!Program.IsQuiet) Open(Program.Files);
 #if TESTING
+        _ = Try.Close(window);
         _ = Try.All(window, Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
 #endif
     }
