@@ -32,8 +32,9 @@ final class StreamConnections {
     static func isOne(_ number: UInt64) -> Bool { number >= firstNumber }
     /// Fewer than the core takes, so that strangers on Bluetooth leave room for Wi-Fi.
     static let most = 4
-    /// More than one session ever says.
-    static let mostUnsent = 2 << 20
+    /// What Bound itself has to say and the other side hasn't taken. The core's longest message is 8 MiB. What
+    /// others send isn't kept here.
+    static let mostUnsent = 9 << 20
 
     private struct Connection {
         let pipe: any Pipe
