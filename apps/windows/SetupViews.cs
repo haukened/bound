@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 
 namespace Bound;
 
@@ -72,7 +72,7 @@ internal sealed class NameView : View
     private void Allow()
     {
         // The first text comes before the button.
-        if (go is not null) go.IsEnabled = !isBusy && BoundWindowsMethods.IsUsable(name.Text);
+        if (go is not null) go.IsEnabled = !isBusy && BoundEngineMethods.IsUsable(name.Text);
     }
 }
 

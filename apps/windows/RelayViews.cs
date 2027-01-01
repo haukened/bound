@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 
 namespace Bound;
 
@@ -128,7 +128,7 @@ internal sealed class RecoverView : View
         go = AddButton("Continue", () =>
         {
             // A typo is found here, before the relay hears anything.
-            if (BoundWindowsMethods.AreRecoveryWords(words.Text)) window.Go(new Place.FindDevices(words.Text)); else words.ShowProblem("Wrong words");
+            if (BoundEngineMethods.AreRecoveryWords(words.Text)) window.Go(new Place.FindDevices(words.Text)); else words.ShowProblem("Wrong words");
         }, "MainButton");
         Allow();
     }

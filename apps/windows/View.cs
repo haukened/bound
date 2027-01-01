@@ -1,7 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace Bound;

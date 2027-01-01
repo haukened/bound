@@ -14,8 +14,13 @@ ALLOWED = {
     "bound-relay-core": {"bound-domain", "bound-wire", "sha2"},
     "bound-relay": {"axum", "bound-domain", "bound-relay-core", "bound-wire", "futures-util", "getrandom", "h2", "ipnet", "jiff", "qrcode", "ring", "rusqlite", "rustix", "rustls", "serde", "serde_json", "sha2", "tokio", "tokio-rustls", "webpki-roots"},
     "bound-ffi": {"bound-client", "bound-domain", "bound-lan", "bound-store", "getrandom", "rand_core", "uniffi"},
-    "bound-windows": {"bound-ffi", "getrandom", "hmac", "hpke", "if-addrs", "mdns-sd", "ml-dsa", "p256", "qrcode", "sha2", "uniffi", "windows", "windows-sys"},
+    "bound-engine": {"bound-ffi", "getrandom", "hmac", "if-addrs", "mdns-sd", "qrcode", "sha2", "uniffi"},
+    "bound-stand-ins": {"bound-engine", "getrandom", "hpke", "ml-dsa", "p256"},
+    "bound-windows": {"bound-engine", "bound-stand-ins", "uniffi", "windows", "windows-sys"},
 }
+# The stand-ins keep keys in a plain file, so an app must never have them. Features add up over a build, so this is a
+# crate of its own, and only builds for these systems may have it.
+STAND_INS = {"bound-windows": "cfg(not(windows))"}
 
 metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
 problems = []
@@ -27,5 +32,8 @@ for package in metadata["packages"]:
     # Test-only dependencies don't ship.
     used = {d["name"] for d in package["dependencies"] if d["kind"] != "dev"}
     problems += [f"{name} may not depend on {d}" for d in sorted(used - ALLOWED[name])]
+    for one in package["dependencies"]:
+        if one["name"] == "bound-stand-ins" and one["kind"] != "dev" and (not one["target"] or one["target"] != STAND_INS.get(name)):
+            problems.append(f"{name} may only depend on bound-stand-ins for {STAND_INS.get(name, 'tests')}")
 print("\n".join(problems) or "Dependencies point the right way.")
 sys.exit(bool(problems))

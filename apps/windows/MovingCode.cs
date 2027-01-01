@@ -3,7 +3,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 using Color = Windows.UI.Color;
 
 namespace Bound;
@@ -88,7 +88,7 @@ internal sealed class MovingCode
 
     public void Show(string text)
     {
-        if (text == this.text || BoundWindowsMethods.Dots(text) is not { } next) return;
+        if (text == this.text || BoundEngineMethods.Dots(text) is not { } next) return;
         var old = dots?.Count == next.Count && moves ? dots : null;
         (this.text, dots) = (text, next);
         var count = (int)next.Count;

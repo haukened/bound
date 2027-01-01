@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 using WinRT.Interop;
 
 namespace Bound;

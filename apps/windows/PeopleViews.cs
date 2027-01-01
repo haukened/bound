@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 
 namespace Bound;
 
@@ -146,7 +146,7 @@ internal sealed class RenamePersonView : OnePersonView
     private void Allow()
     {
         // The first text comes before the button.
-        if (save is not null) save.IsEnabled = !isBusy && BoundWindowsMethods.IsUsable(name.Text);
+        if (save is not null) save.IsEnabled = !isBusy && BoundEngineMethods.IsUsable(name.Text);
     }
 
     protected override void Show(Shown shown, Home home, ShownPerson now)
@@ -307,6 +307,6 @@ internal sealed class OwnNameView : View
     private void Allow()
     {
         // The first text comes before the button.
-        if (save is not null) save.IsEnabled = !isBusy && BoundWindowsMethods.IsUsable(name.Text);
+        if (save is not null) save.IsEnabled = !isBusy && BoundEngineMethods.IsUsable(name.Text);
     }
 }

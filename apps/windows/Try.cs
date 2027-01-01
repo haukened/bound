@@ -1,6 +1,6 @@
 #if TESTING
 using Microsoft.Windows.AppNotifications;
-using uniffi.bound_windows;
+using uniffi.bound_engine;
 
 namespace Bound;
 

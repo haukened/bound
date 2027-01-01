@@ -31,8 +31,8 @@ final class AnyDeviceTests: TwoDevicesTestCase {
         try await wait(for: "delivery") { self.sent("Lease.pdf").status == .delivered }
         XCTAssertEqual(phone.content(of: "Lease.pdf")?.count, 300_000)
         XCTAssertEqual(model.name(of: sent("Lease.pdf")), "My iPhone")
-        try await wait(for: "the tablet to hear") { self.onTablet("Lease.pdf")?.elsewhere?.state == .saved }
-        XCTAssertEqual(onTablet("Lease.pdf")?.status, .cancelled)
+        // It notes who saved it, and then ends it here.
+        try await wait(for: "the tablet to hear") { self.onTablet("Lease.pdf").map { $0.elsewhere?.state == .saved && $0.status == .cancelled } == true }
         XCTAssertNil(tablet.content(of: "Lease.pdf"))
         try await take("151-saved", AnyView(NavigationStack { FileView(id: sent("Lease.pdf").key, identity: identity) }))
 
