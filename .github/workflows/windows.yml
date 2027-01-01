@@ -58,6 +58,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      # The app shows the licenses of what it's made from. That's quick to check, so it's first.
+      - run: |
+          dotnet restore apps/windows -r win-x64 -p:Platform=x64
+          python scripts/licenses.py --check --nuget "$USERPROFILE/.nuget/packages"
       - run: cargo build --locked --release -p bound-windows
       - run: crates/bound-windows/try.sh target/release/bound-engine.exe
         timeout-minutes: 5
@@ -71,8 +75,6 @@ jobs:
             rm "$RUNNER_TEMP/Bound-$test"/*.pdb; find "$RUNNER_TEMP/Bound-$test" -type d -empty -delete; du -sb "$RUNNER_TEMP/Bound-$test"
           done
         working-directory: apps/windows
-      # The app shows the licenses of what it was just made from.
-      - run: python scripts/licenses.py --check --nuget "$USERPROFILE/.nuget/packages"
       - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound-true\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
         shell: pwsh
         timeout-minutes: 15
