@@ -49,7 +49,7 @@ public partial class App : Application
         {
             closing.Cancel = !isEnding;
             window.AppWindow.Hide();
-            calm!.Start();
+            WaitForCalm();
         };
         calm = window.DispatcherQueue.CreateTimer();
         (calm.Interval, calm.IsRepeating) = (TimeSpan.FromSeconds(20), false);
@@ -60,8 +60,9 @@ public partial class App : Application
         {
             tray.Call(window.Now?.Home?.Menu.Waiting is null ? "Bound" : "Bound, a file is waiting");
             // While a file moves, that's all the time.
-            if (wasOpen && !window.AppWindow.IsVisible) calm.Start();
+            WaitForCalm();
         };
+        tray.Asked += () => Soon(WaitForCalm);
         OnlyOne.Listen(hidden, files => Soon(() => Open(files)), chosen => Soon(() => Answer(chosen)));
         Power.Listen(hidden, () => Soon(window.Woke), () =>
         {
@@ -140,6 +141,11 @@ public partial class App : Application
         if (await window!.Answer(chosen)) Open([]);
     }
 
+    private void WaitForCalm()
+    {
+        if (wasOpen && !window!.AppWindow.IsVisible) calm!.Start();
+    }
+
     /// <summary>
     /// Bound mostly runs without its window, and should need little then. Windows gives back what the window needed only
     /// once its program ends, which is most of it. So a while after the window was closed, and once nothing happens, a new
@@ -147,13 +153,14 @@ public partial class App : Application
     /// </summary>
     private void StartAgain()
     {
-        if (isEnding || window!.AppWindow.IsVisible || window.IsInUse || window.Now is not { IsIdle: true }) return;
+        // With the menu open, it would close under the owner's mouse.
+        if (isEnding || tray!.IsAsking || window!.AppWindow.IsVisible || window.IsInUse || window.Now is not { IsIdle: true }) return;
         // Only once for each time that the window was open, so it can't go round in circles.
         wasOpen = false;
         try
         {
             // It waits for this one's end.
-            Process.Start(Environment.ProcessPath!, Program.Again).Dispose();
+            Process.Start(Environment.ProcessPath!, $"{Program.Again} {Environment.ProcessId}").Dispose();
         }
         catch (Exception error)
         {

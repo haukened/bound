@@ -75,8 +75,8 @@ public sealed partial class MainWindow : Window
     {
         Title = "Bound";
         Content = root;
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico"));
-        Arrange();
+        Decorate(() => AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico")));
+        Decorate(Arrange);
 
         back = IconButton("Back", Glyph.Back, GoBack);
         back.HorizontalAlignment = HorizontalAlignment.Left;
@@ -96,8 +96,8 @@ public sealed partial class MainWindow : Window
         root.Children.Add(busy);
 
         root.KeyDown += KeyPressed;
-        root.ActualThemeChanged += (_, _) => ColorTitleBar();
-        ColorTitleBar();
+        root.ActualThemeChanged += (_, _) => Decorate(ColorTitleBar);
+        Decorate(ColorTitleBar);
         // Parts are put together differently for large text.
         Part.Windows.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => Show(again: true));
         Explorer.TakeDrops(root, Take);
@@ -120,6 +120,25 @@ public sealed partial class MainWindow : Window
         button.SpokenName = name;
         ToolTipService.SetToolTip(button, name);
         return button;
+    }
+
+    /// <summary>
+    /// Does something that Bound can go on without. While Windows changes its colors, it may be drawing the title bar
+    /// and refuse to have it changed. So this tries again a little later.
+    /// </summary>
+    private void Decorate(Action act) => Decorate(act, 3);
+
+    private void Decorate(Action act, int tries)
+    {
+        try
+        {
+            act();
+        }
+        catch (Exception error)
+        {
+            App.Note(error);
+            if (tries > 1) DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => Decorate(act, tries - 1));
+        }
     }
 
     /// <summary>Opens in the middle of the screen, and never larger than it. Windows counts the screen's own dots here.</summary>

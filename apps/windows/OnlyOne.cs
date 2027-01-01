@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Bound;
@@ -13,7 +14,7 @@ internal static unsafe class OnlyOne
 
     /// <summary>Whether this is the first. If it isn't, the first one has the files or the answer now.</summary>
     /// <param name="isForNotice">Windows started it only to tell it what the owner chose in a notification.</param>
-    /// <param name="isAgain">The one before started it, and is about to end.</param>
+    /// <param name="isAgain">The one before started it, and has ended. If the owner started another since, that one needn't hear of it.</param>
     public static bool IsFirst(string[] files, bool isForNotice, bool isAgain)
     {
         // Another Bound may be just starting, or just ending.
@@ -22,14 +23,30 @@ internal static unsafe class OnlyOne
             mutex = new Mutex(false, @"Local\Bound", out var isNew);
             if (isNew) return true;
             mutex.Dispose();
-            if (!isAgain && FindWindowW(HiddenWindow.Kind, null) is var window and not 0)
+            if (FindWindowW(HiddenWindow.Kind, null) is var window and not 0)
             {
+                if (isAgain) return false;
                 // The first one comes forward only if the answer needs that.
                 if (!isForNotice) Tell(window, 0, files); else if (Notices.Wait() is { } answer) Tell(window, Answer, [answer.Id, answer.Choice, answer.Proof]);
                 return false;
             }
             Thread.Sleep(100);
         }
+        return false;
+    }
+
+    /// <summary>Waits until the Bound with this number has ended, and returns whether it has.</summary>
+    public static bool HasEnded(int id)
+    {
+        try
+        {
+            using var old = Process.GetProcessById(id);
+            // Windows may have given its number to another program since.
+            if (old.ProcessName != "Bound" || old.WaitForExit(60_000)) return true;
+        }
+        // It's gone already.
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException) { return true; }
+        App.Note("The Bound before this one doesn't end.");
         return false;
     }
 

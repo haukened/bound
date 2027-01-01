@@ -11,6 +11,12 @@ internal sealed unsafe class Tray
     private readonly nint window, icon;
     private string name = "Bound";
 
+    /// <summary>Whether the menu is open.</summary>
+    public bool IsAsking { get; private set; }
+
+    /// <summary>The menu was closed. It's called on another thread.</summary>
+    public event Action? Asked;
+
     /// <param name="items">What the menu has now, from the top. It's called on another thread.</param>
     public Tray(HiddenWindow hidden, Action open, Func<List<Item>> items)
     {
@@ -30,7 +36,11 @@ internal sealed unsafe class Tray
                     break;
                 case RightClicked:
                     var all = items();
-                    if (Ask(all, (short)one, (short)(one >> 16)) is var choice and > 0) all[choice - 1].Chosen!();
+                    IsAsking = true;
+                    var choice = Ask(all, (short)one, (short)(one >> 16));
+                    IsAsking = false;
+                    if (choice > 0) all[choice - 1].Chosen!();
+                    Asked?.Invoke();
                     break;
             }
         };
