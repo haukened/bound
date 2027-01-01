@@ -1,8 +1,10 @@
 //! The owner's key on a phone, which the system can lose. Then the phone still receives files, but can't confirm changes.
+use bound_ffi::{DeviceInfo, Identity};
+
 use crate::{
     log::Detail,
     platform::OwnersKeyState,
-    shown::{Problem, Stage},
+    shown::{Act, CannotConfirm, Problem, ShownButton, Stage},
     work::Work,
 };
 
@@ -26,12 +28,53 @@ impl Work {
 
     /// Why the owner can't confirm anything that needs their key.
     pub fn why_not_confirmed(&self) -> Option<Problem> {
+        let CannotConfirm { title, detail, way_on, .. } = self.cannot_confirm()?;
+        Some(Problem::with(title, [Some(detail), way_on].into_iter().flatten().collect::<Vec<_>>().join(" ")))
+    }
+
+    /// The same, as the phone shows it all the time.
+    pub fn cannot_confirm(&self) -> Option<CannotConfirm> {
         let (phone, device) = (self.platform.phone.as_ref()?, self.platform.wording.device);
         match self.owners_key {
             OwnersKeyState::There | OwnersKeyState::Unknown => None,
-            OwnersKeyState::NoScreenLock => Some(Problem::with("No screen lock", format!("Without one, this {device} can't confirm changes."))),
-            OwnersKeyState::Lost => Some(Problem::with(format!("This {device} can't confirm changes anymore"), phone.how_key_was_lost)),
+            OwnersKeyState::NoScreenLock => Some(CannotConfirm {
+                title: "No screen lock".into(),
+                detail: format!("Without one, this {device} can't confirm changes."),
+                way_on: None,
+                button: None,
+            }),
+            OwnersKeyState::Lost => {
+                let (way_on, label) = self.way_on(self.identity.as_ref()?);
+                Some(CannotConfirm {
+                    title: format!("This {device} can't confirm changes anymore"),
+                    detail: phone.how_key_was_lost.into(),
+                    way_on: Some(way_on),
+                    button: label.map(|label| ShownButton { label: label.into(), act: Act::StartAgain }),
+                })
+            }
         }
+    }
+
+    /// What the owner can do once their key is lost, and what the button for it says.
+    fn way_on(&self, identity: &Identity) -> (String, Option<&'static str>) {
+        let device = self.platform.wording.device;
+        // A device with any limit can't remove this one.
+        let can_change = |other: &DeviceInfo| !other.is_this_device && other.rules.sends && other.rules.receives && other.rules.uses_relay;
+        if identity.devices().iter().any(can_change) {
+            return (format!("Remove this {device} on another of your devices, then add it again."), None);
+        }
+        let relay = identity.relay();
+        if let Some(address) = relay.as_ref().filter(|_| self.is_recovery_key_saved) {
+            let way_on = format!("Set up this {device} again with your recovery key and your relay's address, {address}.");
+            return (way_on, Some("Set up again"));
+        }
+        let mut way_on = "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people \
+                          have to add you again. Files already saved stay."
+            .to_owned();
+        if relay.is_some() {
+            way_on += " Your relay may keep your IDs and waiting files until the operator removes you.";
+        }
+        (way_on, Some("Start over"))
     }
 
     /// Returns whether the owner can confirm something, and tells them if not. Call this before anything that they

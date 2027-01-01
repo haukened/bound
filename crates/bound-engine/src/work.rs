@@ -368,7 +368,7 @@ impl Work {
             self.look_at_owners_key();
         }
         // Without a screen lock, nobody could ever say yes. This signs nothing.
-        let can_do_without = presence == Presence::NoPin && !opens_key && self.why_not_confirmed().is_some();
+        let can_do_without = presence == Presence::NoPin && !opens_key && self.owners_key != OwnersKeyState::There;
         let presence = if can_do_without { Presence::Confirmed } else { presence };
         match presence {
             Presence::Confirmed => {
@@ -380,7 +380,7 @@ impl Work {
                 }
                 match result {
                     Ok(()) => {}
-                    Err(_) if opens_key && self.why_not_confirmed().is_some() => self.cannot_confirm(pending.is_for_adding),
+                    Err(_) if opens_key && self.why_not_confirmed().is_some() => self.say_why_not(pending.is_for_adding),
                     Err(Failure::NotConfirmed) if pending.is_for_adding => self.cancel_adding(),
                     Err(Failure::NotConfirmed) => {}
                     Err(error) if pending.is_for_adding => {
@@ -390,7 +390,7 @@ impl Work {
                     Err(error) => self.fail(pending.failure, &error),
                 }
             }
-            Presence::Refused | Presence::NoPin if opens_key && self.why_not_confirmed().is_some() => self.cannot_confirm(pending.is_for_adding),
+            Presence::Refused | Presence::NoPin if opens_key && self.why_not_confirmed().is_some() => self.say_why_not(pending.is_for_adding),
             // The owner cancelled, so there's nothing to tell them.
             Presence::Refused if pending.is_for_adding => self.cancel_adding(),
             Presence::Refused => {}
@@ -403,7 +403,7 @@ impl Work {
     }
 
     /// What they were asked for needs their key, and that can't be used.
-    fn cannot_confirm(&mut self, is_for_adding: bool) {
+    fn say_why_not(&mut self, is_for_adding: bool) {
         match self.why_not_confirmed() {
             Some(problem) if is_for_adding => self.give_up_adding(problem),
             problem => self.problem = problem,
@@ -638,6 +638,7 @@ impl Work {
             conflict: identity.conflict().map(|conflict| crate::conflict::shown(conflict, self.platform.wording.device)),
             people: self.shown_people(identity),
             key_place: self.vault.key_place(),
+            cannot_confirm: self.cannot_confirm(),
             devices,
             menu: crate::menu::menu(&self.files.all, &files),
             files,

@@ -203,6 +203,15 @@ Each device's own screen has its last contact and the date it was added, with **
 | Result | "Recovered", with "Files that were waiting are gone. Send them again." | **Done** |
 | Choose old devices to remove | "Remove old devices", all selected | **Remove** |
 
+On Android, a phone can't confirm changes without a screen lock. Once the lock is removed, Android deletes the key for that, and a new lock doesn't bring it back. The phone still receives files. Adding, removing and the relay say this at once, and so does Home:
+
+| Situation | Text | Button |
+|---|---|---|
+| No screen lock now | "No screen lock", then "Without one, this phone can't confirm changes." | |
+| Key deleted, and another device can change devices | "This phone can't confirm changes anymore", then "Its screen lock was removed, and Android then deleted the key for that." and "Remove this phone on another of your devices, then add it again." | |
+| No other device can, but there's a relay and the recovery key is saved | The same, with "Set up this phone again with your recovery key and your relay's address, relay.example." | **Set up again**, then the screen lock if there's one |
+| Neither | The same, with "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to add you again. Files already saved stay." If there's a relay, also "Your relay may keep your IDs and waiting files until the operator removes you." | **Start over**, then the screen lock if there's one |
+
 Removing a device, replacing the recovery key and recovering need Face ID, Touch ID or passcode.
 
 ## Deleting your identity

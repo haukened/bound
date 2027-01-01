@@ -1,6 +1,7 @@
 //! Two PCs that add each other with Bluetooth alone, where one of them shows the code and the other enters it. Neither
 //! advertises, so a device between them does, and passes everything on. The radio is the one of `bound-stand-ins`.
 use std::{
+    net::TcpListener,
     path::PathBuf,
     sync::{
         Mutex, PoisonError,
@@ -14,8 +15,8 @@ use super::*;
 use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
-    platform::{Phone, Platform},
-    shown::{AddingRelayStep, Cellular, RelayState, Sight},
+    platform::{OwnersKeyState, Phone, Platform},
+    shown::{AddingRelayStep, CannotConfirm, Cellular, RelayState, ShownButton, ShownDevice, Sight, Stage},
     tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -316,8 +317,13 @@ fn a_phone_scans_first_and_ignores_other_codes() {
 /// Adds them to each other.
 fn a_pc_and_a_phone(name: &str) -> (Pc, Pc) {
     let (pc, phone) = (Pc::set_up(&format!("pc-{name}")), Pc::with(name, phone()));
+    add_a_phone(&pc, &phone);
+    (pc, phone)
+}
+
+fn add_a_phone(pc: &Pc, phone: &Pc) {
     phone.engine.act(Act::Join { name: "scans".into() });
-    wait(&[&phone], || phone.step() == Some(AddingStep::Scanning));
+    wait(&[phone], || phone.step() == Some(AddingStep::Scanning));
     for other in ["", "https://example.com", "WIFI:S:Home;;", A_RELAY] {
         assert_eq!(step_of(phone.scan(other)), AddingStep::Scanning, "{other}");
     }
@@ -328,8 +334,111 @@ fn a_pc_and_a_phone(name: &str) -> (Pc, Pc) {
     // The camera still sees it.
     phone.engine.act(Act::TakeScanned { text: code });
     let has_both = |pc: &Pc| pc.step().is_none() && pc.home().is_some_and(|home| home.devices.len() == 2);
-    wait(&[&pc, &phone], || has_both(&pc) && has_both(&phone));
-    (pc, phone)
+    wait(&[pc, phone], || has_both(pc) && has_both(phone));
+}
+
+/// Has one find the other on the network, and connect.
+fn meet_nearby(one: &Pc, other: &Pc) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (tell, name) = channel();
+    let ask = move |work: &mut Work| {
+        let _ = tell.send(work.vault.identity()?.advertised_name(now())?);
+        Ok(())
+    };
+    assert!(other.engine.events.send(Event::Own(Own::Then(Box::new(ask)))).is_ok());
+    let found = Event::Found(Service::Bound, name.recv().unwrap(), vec![listener.local_addr().unwrap()], vec![]);
+    assert!(one.engine.events.send(found).is_ok());
+    let (stream, _) = listener.accept().unwrap();
+    assert!(other.engine.events.send(Event::Accepted(Service::Bound, stream)).is_ok());
+}
+
+/// The owner comes back to Bound on a phone, and their key is like this now.
+fn come_back(phone: &Pc, key: OwnersKeyState) -> Option<CannotConfirm> {
+    phone.safe.counts().key = key;
+    for sight in [Sight::Closed, Sight::InFront] {
+        phone.engine.act(Act::See { sight });
+    }
+    phone.now().home.unwrap().cannot_confirm
+}
+
+fn other_device(pc: &Pc) -> ShownDevice {
+    pc.now().home.unwrap().devices.into_iter().find(|device| !device.is_this_device).unwrap()
+}
+
+#[test]
+fn a_phone_that_lost_the_key_is_removed_and_comes_back() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pc, phone) = a_pc_and_a_phone("comes-back");
+    let lost = come_back(&phone, OwnersKeyState::Lost).unwrap();
+    assert_eq!((lost.title.as_str(), lost.detail.as_str()), ("This PC can't confirm changes anymore", "Its lock is gone."));
+    assert_eq!((lost.way_on.as_deref(), lost.button), (Some("Remove this PC on another of your devices, then add it again."), None));
+    let signed = phone.safe.counts().signed;
+
+    pc.engine.act(Act::RemoveDevice { device: other_device(&pc).id });
+    wait(&[&pc], || pc.home().unwrap().devices.len() == 1);
+    meet_nearby(&pc, &phone);
+    wait(&[&phone], || phone.shown().stage == Stage::Removed);
+    phone.engine.act(Act::StartAgain);
+    wait(&[&phone], || phone.shown().stage == Stage::New);
+    assert_eq!(phone.safe.counts().signed, signed);
+
+    // It makes new keys.
+    phone.safe.counts().key = OwnersKeyState::There;
+    add_a_phone(&pc, &phone);
+    assert_eq!(phone.now().home.unwrap().cannot_confirm, None);
+}
+
+#[test]
+fn a_phone_that_lost_the_key_says_what_is_left() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (_pc, phone) = a_pc_and_a_phone("left");
+    let without = come_back(&phone, OwnersKeyState::NoScreenLock).unwrap();
+    assert_eq!((without.title.as_str(), without.detail.as_str()), ("No screen lock", "Without one, this PC can't confirm changes."));
+    assert!(without.way_on.is_none() && without.button.is_none());
+
+    // Another device with any limit can't remove this one.
+    let device = other_device(&phone).id;
+    for (sends, receives, uses_relay) in [(false, true, true), (true, false, true), (true, true, false)] {
+        assert_eq!(come_back(&phone, OwnersKeyState::There), None);
+        phone.engine.act(Act::Limit { device: device.clone(), sends, receives, uses_relay });
+        let is_so = |other: ShownDevice| (other.sends, other.receives, other.uses_relay) == (sends, receives, uses_relay);
+        wait(&[&phone], || phone.home().is_some_and(|home| home.devices.into_iter().any(is_so)));
+        let lost = come_back(&phone, OwnersKeyState::Lost).unwrap();
+        let way_on = "Nothing can bring your identity back without your recovery key and a relay. Bound has to start over, and people have to \
+                      add you again. Files already saved stay.";
+        assert_eq!(lost.way_on.as_deref(), Some(way_on));
+        assert_eq!(lost.button, Some(ShownButton { label: "Start over".into(), act: Act::StartAgain }));
+    }
+
+    assert_eq!(come_back(&phone, OwnersKeyState::There), None);
+    let use_relay = |work: &mut Work| {
+        work.confirm("use a relay", "Not added", |work, asking| {
+            work.vault.use_relay(asking, &RelayCode::read(A_RELAY).unwrap())?;
+            work.identity = Some(work.vault.identity()?);
+            Ok(())
+        });
+        Ok(())
+    };
+    assert!(phone.engine.events.send(Event::Own(Own::Then(Box::new(use_relay)))).is_ok());
+    wait(&[&phone], || phone.safe.counts().ends > 4);
+    let address = RelayCode::read(A_RELAY).unwrap().name();
+    let lost = come_back(&phone, OwnersKeyState::Lost).unwrap();
+    assert_eq!(lost.way_on, Some(format!("Set up this PC again with your recovery key and your relay's address, {address}.")));
+    assert_eq!(lost.button, Some(ShownButton { label: "Set up again".into(), act: Act::StartAgain }));
+    // Recovering takes the address as it's written there.
+    let words = Pc::new("words");
+    words.engine.act(Act::SetUp { name: "words".into() });
+    wait(&[&words], || words.shown().words.is_some());
+    assert!(Recovery::start(&words.shown().words.unwrap().join(" "), &address).is_ok());
+
+    let forget = |work: &mut Work| {
+        work.is_recovery_key_saved = false;
+        Ok(())
+    };
+    assert!(phone.engine.events.send(Event::Own(Own::Then(Box::new(forget)))).is_ok());
+    let lost = phone.now().home.unwrap().cannot_confirm.unwrap();
+    assert!(lost.way_on.unwrap().ends_with("stay. Your relay may keep your IDs and waiting files until the operator removes you."));
+    assert_eq!(lost.button.unwrap().label, "Start over");
 }
 
 #[test]

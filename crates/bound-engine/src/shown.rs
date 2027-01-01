@@ -127,6 +127,8 @@ pub struct Home {
     pub is_in_conflict: bool,
     /// Where this device's keys are.
     pub key_place: String,
+    /// Why the owner can't confirm any change on this phone, and the way on. Nothing if they can, and on a PC.
+    pub cannot_confirm: Option<CannotConfirm>,
     /// This one first.
     pub devices: Vec<ShownDevice>,
     /// Newest first.
@@ -141,6 +143,28 @@ pub struct Home {
     /// The owner's relay, if there's one. Otherwise there's "Add a relay", and `recovery_key_saved` says whether
     /// that's possible yet.
     pub relay: Option<ShownRelay>,
+}
+
+/// A phone that the owner can't confirm changes on.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CannotConfirm {
+    /// What's wrong.
+    pub title: String,
+    /// Why, or what comes of it.
+    pub detail: String,
+    /// What to do about it, if the title doesn't say so.
+    pub way_on: Option<String>,
+    /// The only button, if there's one.
+    pub button: Option<ShownButton>,
+}
+
+/// A button, and what it does.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ShownButton {
+    /// What's on it.
+    pub label: String,
+    /// What to ask for.
+    pub act: Act,
 }
 
 /// The files in the icon's menu.
@@ -706,7 +730,7 @@ pub enum Sight {
 }
 
 /// What the owner wants.
-#[derive(Clone, Debug, uniffi::Enum)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Act {
     /// Start an identity with this device as its first.
     SetUp {
