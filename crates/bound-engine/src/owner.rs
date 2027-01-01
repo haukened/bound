@@ -17,6 +17,8 @@ impl Work {
         });
     }
 
+    /// This signs nothing, but needs the owner's key all the same. Without a screen lock, whoever holds the phone could set
+    /// one and say yes, and the words are the whole identity.
     pub fn show_words(&mut self) {
         self.confirm("show your recovery key", "Not shown", |work, _| {
             work.words = work.vault.recovery_words()?;

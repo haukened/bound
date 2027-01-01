@@ -587,7 +587,16 @@ fn a_phone_that_cannot_confirm_says_so_at_once() {
     let phone = a_phone("says-so");
     let acts = || {
         let words = String::new();
-        [Act::AddDevice, Act::AddPerson, Act::AddRelay, Act::RemoveRelay, Act::ReplaceRecoveryKey { words }, Act::ApprovePeople, Act::DeleteIdentity]
+        [
+            Act::AddDevice,
+            Act::AddPerson,
+            Act::AddRelay,
+            Act::RemoveRelay,
+            Act::ShowWords,
+            Act::ReplaceRecoveryKey { words },
+            Act::ApprovePeople,
+            Act::DeleteIdentity,
+        ]
     };
     for (key, title) in [(OwnersKeyState::NoScreenLock, NO_LOCK), (OwnersKeyState::Lost, LOST), (OwnersKeyState::Unknown, LOST)] {
         phone.comes_back(key);
@@ -632,9 +641,7 @@ fn the_safe_is_asked_again_after_a_confirmation_that_failed() {
     }
     phone.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == "Not replaced, no PIN"));
     phone.1.act(Act::SawProblem);
-    for (number, presence, key, title) in
-        [(4, Presence::Refused, OwnersKeyState::Lost, LOST), (5, Presence::NoPin, OwnersKeyState::NoScreenLock, NO_LOCK)]
-    {
+    for (number, presence, key, title) in [(4, Presence::Refused, OwnersKeyState::Lost, LOST), (5, Presence::NoPin, OwnersKeyState::NoScreenLock, NO_LOCK)] {
         phone.comes_back(OwnersKeyState::There);
         replace();
         phone.is_asked(number);
