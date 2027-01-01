@@ -5,9 +5,10 @@ private let log = Log("bluetooth")
 
 /// Finds the other device over Bluetooth and opens connections to it, only while adding a device.
 ///
-/// The showing device advertises one service, new for each session. It has a characteristic that carries
-/// a stream in pieces, since Windows gives apps no channels. Those are the same bytes as over Wi-Fi, so
-/// they need no protection of their own.
+/// Both devices advertise one service, new for each session, and the one that entered the code looks for it too.
+/// A PC never advertises, because Windows would add its name, so it has to find this device whoever shows the code.
+/// The service has a characteristic that carries a stream in pieces, since Windows gives apps no channels. Those are
+/// the same bytes as over Wi-Fi, so they need no protection of their own.
 /// Hasn't been tried between real devices yet: see P11 in docs/plan.md.
 @MainActor
 final class BluetoothLink: NSObject {
@@ -25,6 +26,9 @@ final class BluetoothLink: NSObject {
     /// Whether Bluetooth is off, refused or missing. It isn't while the owner is still being asked.
     private(set) var isOff = false
 
+    /// Whether the other device is connected. One that entered a code can't be found meanwhile.
+    var isConnected = false { didSet { if finder != nil, isConnected != oldValue { advertise() } } }
+
     private let service: CBUUID
     private let handle: (Event) -> Void
     private var streams: StreamConnections!
@@ -35,8 +39,10 @@ final class BluetoothLink: NSObject {
     private var numbers: [UUID: UInt64] = [:]
     /// Those that aren't open yet.
     private var opening: Set<UInt64> = []
-    /// What others write to and hear from, while this device shows a code.
+    /// What others write to and hear from.
     private var streamHere: CBMutableCharacteristic?
+    /// Whether the system has the service, so that it can be advertised.
+    private var hasService = false
     private lazy var door = PieceDoor(
         size: { [weak self] in self?.listener($0)?.maximumUpdateValueLength ?? 0 },
         put: { [weak self] piece, device in
@@ -72,8 +78,9 @@ final class BluetoothLink: NSObject {
         shower = CBPeripheralManager(delegate: self, queue: nil, options: [CBPeripheralManagerOptionShowPowerAlertKey: false])
     }
 
-    /// Looks for the other device. The system asks the owner the first time.
+    /// Looks for the other device, and waits for it too. The system asks the owner the first time.
     func find() {
+        listen()
         guard mayUse() else { return }
         finder = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false])
     }
@@ -135,6 +142,17 @@ final class BluetoothLink: NSObject {
         default: break
         }
         log.debug("State", .number(state.rawValue))
+    }
+
+    /// Can be found while that's needed. Somebody who shows a code can all the time, to notice if it's used twice.
+    private func advertise() {
+        guard let shower, hasService, !stopped else { return }
+        if finder != nil, isConnected {
+            shower.stopAdvertising()
+        } else if !shower.isAdvertising {
+            // Nothing else, above all no name.
+            shower.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [service]])
+        }
     }
 
     /// The device that listens to this one's stream, if it still does.
@@ -223,6 +241,7 @@ final class BluetoothScan: NSObject {
 extension BluetoothLink: @preconcurrency CBPeripheralManagerDelegate {
     func peripheralManagerDidUpdateState(_ manager: CBPeripheralManager) {
         changed(to: manager.state)
+        hasService = false
         if manager.state != .poweredOn { door.allLeft() }
         guard manager.state == .poweredOn, !stopped else { return }
         // Turning Bluetooth off forgets everything, so this starts from nothing each time. The
@@ -236,9 +255,9 @@ extension BluetoothLink: @preconcurrency CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ manager: CBPeripheralManager, didAdd service: CBService, error: (any Error)?) {
-        guard !stopped, !failed(error) else { return }
-        // Nothing else, above all no name.
-        manager.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [self.service]])
+        guard !failed(error) else { return }
+        hasService = true
+        advertise()
     }
 
     func peripheralManagerDidStartAdvertising(_ manager: CBPeripheralManager, error: (any Error)?) {
@@ -268,11 +287,11 @@ extension BluetoothLink: @preconcurrency CBPeripheralManagerDelegate {
 
     func peripheralManagerIsReady(toUpdateSubscribers manager: CBPeripheralManager) { door.ready() }
 
-    /// Without its service, this device can't be reached, whatever the reason.
+    /// Without its service, this device can't be reached, whatever the reason. It may still find the other.
     private func failed(_ error: (any Error)?) -> Bool {
         guard let error else { return false }
         log.error("Can't be found", .error(error))
-        isOff = true
+        if finder == nil { isOff = true }
         return true
     }
 }

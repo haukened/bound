@@ -21,8 +21,11 @@ protocol PairingCarrier: AnyObject {
     /// Waits for the other device. Uses Bluetooth too if given its service.
     func listen(as name: String, bluetooth service: Data?) throws
     /// Looks for the other device, and keeps connecting to it until stopped. Uses Bluetooth too if
-    /// given its service.
+    /// given its service, and then the other device can also find this one.
     func find(at addresses: [PairingAddress], bluetooth service: Data?, isOther: @escaping @MainActor (String) -> Bool)
+    /// Says whether the other device is connected and has proved itself, after looking for it. Meanwhile nobody has
+    /// to find this one.
+    func isConnected(_ isConnected: Bool)
     func send(_ bytes: Data, on number: UInt64)
     /// Closes a connection once everything is sent.
     func close(_ number: UInt64)
@@ -174,6 +177,8 @@ final class PairingLink: PairingCarrier {
         bluetooth?.find()
         connect()
     }
+
+    func isConnected(_ isConnected: Bool) { bluetooth?.isConnected = isConnected }
 
     func send(_ bytes: Data, on number: UInt64) {
         figures[number]?.sent += bytes.count

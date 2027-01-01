@@ -148,6 +148,8 @@ private final class TableLink: PairingCarrier {
         }
     }
 
+    func isConnected(_ isConnected: Bool) {}
+
     func send(_ bytes: Data, on number: UInt64) { others[number]?.tell(.connection(.received(number, bytes))) }
 
     func close(_ number: UInt64) {

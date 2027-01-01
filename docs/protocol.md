@@ -220,13 +220,17 @@ A session is single-use and expires after 5 minutes. Its key and secret are then
 
 ### Wi-Fi and Bluetooth
 
-Both carry the same messages, framed as in [LAN](#lan). The connecting device tries both at once and uses the first that works.
+Both carry the same messages, framed as in [LAN](#lan). The devices try both at once and use the first that works.
 
 - **Wi-Fi:** the showing device listens on TCP, and the other connects to an address in the QR code or finds the session by Bonjour. The service is `_bound-pair._tcp`. Its name is the session ID in hexadecimal for a QR code. For a typed code it is the two public digits, a hyphen and the first 4 bytes of the session ID in hexadecimal. The name only helps to find the device. It proves nothing.
-- **Bluetooth LE:** the showing device advertises, and the other connects. It advertises one service and no name, except that [Windows adds the PC's name](#a-stream-in-pieces), and stops when the session ends. The system's own Bluetooth pairing isn't used.
+- **Bluetooth LE:** one device advertises a service, and the other looks for it and connects. The system's own Bluetooth pairing isn't used.
+  - **An iPhone or Mac that shows a code** advertises until the session ends, also once a device is connected, or it couldn't notice a second one that saw the code.
+  - **An iPhone or Mac that scanned or typed a code** looks for the other device. It also advertises, from when it has the code until the other device has proved itself. If that connection breaks, it advertises again until there's another, or the session ends. Otherwise a PC, which can only connect to something that advertises, couldn't come back.
+  - **A PC never advertises.** According to Microsoft's documentation, Windows would add the PC's name, and gives apps no way to leave it out. So a PC looks for the other device and connects to it, whoever shows the code. Two PCs can't find each other over Bluetooth and need a network.
+  - An advertisement has the one service and no name.
   - The service's UUID is the session ID. For a typed code it is the first 16 bytes of the SHA-256 of `bound/v2/pairing/bluetooth` followed by the two public digits as ASCII.
   - The service has one characteristic, which carries [a stream in pieces](#a-stream-in-pieces). That's the same bytes as a TCP connection carries, and nothing else. Bluetooth also has channels (L2CAP), but Windows doesn't offer them to apps, so Bound has one way for all systems.
-  - A showing device holds at most 4 Bluetooth connections, so that strangers leave room for Wi-Fi. It closes one on which nothing arrives for 5 seconds.
+  - A device holds at most 3 Bluetooth connections that others opened, and 3 that it opened. The two are counted apart, so strangers who connect to it don't keep it from connecting to the right one. Together they're fewer than the 8 that a device holds in all, which leaves room for Wi-Fi. It closes one that another device opened if nothing arrives for 5 seconds.
 - If a place accepts the connection but says nothing for 5 seconds, the connecting device goes on to the others and leaves that one alone for 10 seconds.
 - A code without addresses is for Bluetooth alone. That's what a showing device without Wi-Fi shows.
 - Bluetooth is only for adding devices. Files don't travel over it.
@@ -247,13 +251,15 @@ Both carry the same messages, framed as in [LAN](#lan). The connecting device tr
 | 21 | `pairing_sealed` | Either | A message in the channel |
 | 22 | `pairing_over` | Either | Empty. The sender ended the session |
 
-- Until a connection has proved that it saw the code, a body is at most 4 KiB. A showing device holds at most 8 connections.
+- Who opened a connection makes no difference. What each side says depends only on who showed the code.
+- Until a connection has proved that it saw the code, a body is at most 4 KiB. A device holds at most 8 connections.
+- **Several connections at once.** A scanning device sends `pairing_first` on each, and keeps every connection open until one has proved itself, which is the first on which it can open a sealed message. It closes those on which none came within 5 seconds, or 10 over Bluetooth. The showing device answers each `pairing_first` that repeats the one it accepted, uses the newest such connection and closes the one before. If that was the one the scanning device used, it goes on over the other. After typing, [devices take turns](#with-a-typed-code).
 - A connection that sends anything unexpected is closed. The session goes on.
 - `pairing_over` isn't encrypted, so it's treated like a connection that won't come back, and is accepted only on the connection in use.
 
 #### A stream in pieces
 
-The characteristic is `2409E85A-084D-4815-9A70-6DD181391724`. It can be written with and without a response, and it notifies. It can't be read, and needs no pairing or encryption by Bluetooth. What the connecting device says is written. What the showing device says is notified, to that one device only.
+The characteristic is `2409E85A-084D-4815-9A70-6DD181391724`. It can be written with and without a response, and it notifies. It can't be read, and needs no pairing or encryption by Bluetooth. What the connecting device says is written. What the other device says is notified, to the connecting one only.
 
 Each value is one piece: a byte for its kind, a byte with the stream's number, a byte with the piece's number, then the bytes that it carries.
 
@@ -264,16 +270,14 @@ Each value is one piece: a byte for its kind, a byte with the stream's number, a
 | 2 | Either | The sender closes the stream | The next one of that count | None |
 | 3 | Either | The sender has room for more | The first one of the other device's count that it has no room for | None |
 
-- **Beginning.** The connecting device first subscribes to notifications, then begins a stream with a number that it didn't use for the one before. The first number is random. Only this piece is written with a response, which says whether the showing device takes the stream. A notification can arrive before that response. Subscribing alone begins nothing.
+- **Beginning.** The connecting device first subscribes to notifications, then begins a stream with a number that it didn't use for the one before. The first number is random. Only this piece is written with a response, which says whether the other device takes the stream. A notification can arrive before that response. Subscribing alone begins nothing.
 - **Ending.** A stream ends with a piece of kind 2, or when the other device unsubscribes, disconnects or begins another. Whoever gets a piece of kind 2 sends nothing more on that stream. Bluetooth itself may stay connected, and a new stream can begin on it.
 - **Keeping devices apart.** The system says which device wrote something. Each has at most one stream, and its number only keeps late pieces of the stream before out of the new one. So two devices can use the same number. Both sides ignore pieces with another stream's number.
 - **Length.** A value is at most 512 bytes, and short enough for one Bluetooth packet: 3 bytes less than the MTU that the two systems agreed on, so a piece carries 6 less. With the smallest MTU that's 17 bytes. The length can change between two pieces.
 - **Room.** At first, each side can send 8 pieces, which are at most 4 KiB. The receiver says when it has taken some and there's room for more, always more than before. It never has room for more than 32. Bound gives that much only once more than 4 KiB have come and the core took them. Besides that, each system says when its own queue is full, and the sender waits.
 - **Nothing is sent again.** If a piece of kind 1 or 2 doesn't have the next number, comes without room for it, or if a piece of kind 3 gives no more room than before, the stream is over. Both sides close the connection, and the session goes on over a new one, as on Wi-Fi.
-- **What's refused.** A value with an offset, such as the parts of a long or prepared write, or one that isn't a piece also ends the sender's stream. Where the showing device has to answer, it does so with the error "request not supported" (0x06), also for a stream that there's no room for and for a device that hasn't subscribed. It never answers with an error about encryption or authorization, because a system could then offer its own pairing.
+- **What's refused.** A value with an offset, such as the parts of a long or prepared write, or one that isn't a piece also ends the sender's stream. Where the device that advertises has to answer, it does so with the error "request not supported" (0x06), also for a stream that there's no room for and for a device that hasn't subscribed. It never answers with an error about encryption or authorization, because a system could then offer its own pairing.
 - Pieces aren't protected. Somebody who changes, drops or repeats one only breaks the connection, as on Wi-Fi.
-
-**Windows says more.** According to Microsoft's documentation, it advertises the PC's name together with the service, and gives apps no way to leave it out. So while a PC shows a code, others nearby can learn its name. A PC that connects to another device advertises nothing.
 
 ## Adding a person
 

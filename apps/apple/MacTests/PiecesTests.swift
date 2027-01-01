@@ -11,10 +11,8 @@ final class PiecesTests: XCTestCase {
     private lazy var showing = StreamConnections { [weak self] in self?.shower.note($0) }
     private lazy var air = Air { [weak self] in self?.showing.start($0) ?? false }
 
-    override func setUp() async throws { continueAfterFailure = false }
-
     /// Everything arrives, in order, however short the values are and however few the radio takes.
-    func testCarriesBytesBothWaysThenCloses() async {
+    func testCarriesBytesBothWaysThenCloses() async throws {
         for (size, length) in [(20, 5_000), (182, 50_000), (2000, 200_000)] {
             shower = Heard()
             air.size = size
@@ -26,12 +24,12 @@ final class PiecesTests: XCTestCase {
             // Before it's even open.
             other.send(bytes.prefix(10), on: number)
             other.send(bytes.dropFirst(10), on: number)
-            await wait { self.shower.opened.count == 1 }
+            try await wait { self.shower.opened.count == 1 }
             let here = shower.opened[0]
             showing.send(bytes, on: here)
             // It's closed only after all of that.
             showing.close(here)
-            await wait { heard.closed == [number] && self.showing.count == 0 }
+            try await wait { heard.closed == [number] && self.showing.count == 0 }
             XCTAssertEqual(heard.received[number], bytes)
             XCTAssertEqual(heard.opened, [number])
             XCTAssertLessThanOrEqual(air.longest, min(size, 512))
@@ -40,13 +38,13 @@ final class PiecesTests: XCTestCase {
         }
     }
 
-    func testTheConnectingDeviceCanCloseToo() async {
+    func testTheConnectingDeviceCanCloseToo() async throws {
         let other = StreamConnections { _ in }
         other.start(air.pipe(of: UUID(), stream: 1))
-        await wait { self.shower.opened.count == 1 }
+        try await wait { self.shower.opened.count == 1 }
         other.send(Data(count: 1000), on: first)
         other.close(first)
-        await wait { self.shower.closed == [self.first] }
+        try await wait { self.shower.closed == [self.first] }
         XCTAssertEqual(shower.received[first], Data(count: 1000))
         XCTAssertEqual(showing.count, 0)
         // Nothing more is said about it.
@@ -56,20 +54,20 @@ final class PiecesTests: XCTestCase {
         XCTAssertEqual(shower.closed, [first])
     }
 
-    func testKeepsDevicesApart() async {
+    func testKeepsDevicesApart() async throws {
         let heard = Heard()
         let others = StreamConnections { heard.note($0) }
         // Two devices can choose the same number for their stream.
         for _ in 0..<2 { others.start(air.pipe(of: UUID(), stream: 9)) }
-        await wait { self.shower.opened.count == 2 && heard.opened.count == 2 }
+        try await wait { self.shower.opened.count == 2 && heard.opened.count == 2 }
         for number in shower.opened { showing.send(Data("to \(number)".utf8), on: number) }
-        await wait { heard.received.count == 2 }
+        try await wait { heard.received.count == 2 }
         XCTAssertEqual(Set(heard.received.values), Set(shower.opened.map { Data("to \($0)".utf8) }))
         // One leaves without a word.
         let gone = heard.opened[0]
         let number = UInt64(String(decoding: heard.received[gone]!, as: UTF8.self).dropFirst(3))!
         others.lost(gone)
-        await wait { self.shower.closed == [number] }
+        try await wait { self.shower.closed == [number] }
         XCTAssertEqual(showing.count, 1)
     }
 
@@ -132,7 +130,7 @@ final class PiecesTests: XCTestCase {
 
     /// Whatever goes wrong with a piece, either way, ends the connection on both sides. What came until then is
     /// right, and the next connection works.
-    func testAStreamWithAGapIsOver() async {
+    func testAStreamWithAGapIsOver() async throws {
         let bytes = Data((0..<30_000).map { UInt8(truncatingIfNeeded: $0 / 100) })
         for harm in [Air.Harm.lost, .twice, .late] {
             for isWritten in [true, false] {
@@ -141,11 +139,11 @@ final class PiecesTests: XCTestCase {
                 let other = StreamConnections { heard.note($0) }
                 let one = other.newNumber()
                 other.start(air.pipe(of: device, stream: 1), as: one)
-                await wait { self.shower.opened.count == 1 && heard.opened == [one] }
+                try await wait { self.shower.opened.count == 1 && heard.opened == [one] }
                 let here = shower.opened[0]
                 air.harm = (harm, isWritten, 20)
                 if isWritten { other.send(bytes, on: one) } else { showing.send(bytes, on: here) }
-                await wait { heard.closed == [one] && self.shower.closed == [here] }
+                try await wait { heard.closed == [one] && self.shower.closed == [here] }
                 let got = (isWritten ? shower.received[here] : heard.received[one]) ?? Data()
                 XCTAssertTrue(!got.isEmpty && got.count < bytes.count && bytes.starts(with: got), "\(harm)")
                 XCTAssertNil(air.harm)
@@ -153,37 +151,37 @@ final class PiecesTests: XCTestCase {
                 let two = other.newNumber()
                 other.start(air.pipe(of: device, stream: 2), as: two)
                 other.send(bytes, on: two)
-                await wait { self.shower.opened.count == 2 && self.shower.received[self.shower.opened[1]]?.count ?? 0 >= bytes.count }
+                try await wait { self.shower.opened.count == 2 && self.shower.received[self.shower.opened[1]]?.count ?? 0 >= bytes.count }
                 XCTAssertEqual(shower.received[shower.opened[1]], bytes)
                 other.close(two)
-                await wait { self.showing.count == 0 && other.count == 0 }
+                try await wait { self.showing.count == 0 && other.count == 0 }
             }
         }
     }
 
     /// One who takes nothing doesn't keep the others waiting.
-    func testAStalledDeviceHoldsUpNobody() async {
+    func testAStalledDeviceHoldsUpNobody() async throws {
         write([0, 1, 0], UUID())
         showing.send(Data(count: 100_000), on: first)
         let heard = Heard()
         let other = StreamConnections { heard.note($0) }
         let number = other.newNumber()
         other.start(air.pipe(of: UUID(), stream: 1), as: number)
-        await wait { self.shower.opened.count == 2 }
+        try await wait { self.shower.opened.count == 2 }
         showing.send(Data(count: 100_000), on: first + 1)
-        await wait { heard.received[number]?.count == 100_000 }
+        try await wait { heard.received[number]?.count == 100_000 }
         XCTAssertEqual(showing.count, 2)
     }
 
     /// The longest message that the core has: 8 MiB and a little.
-    func testCarriesTheLongestMessage() async {
+    func testCarriesTheLongestMessage() async throws {
         (air.size, air.most) = (512, 30)
         let heard = Heard()
         let other = StreamConnections { heard.note($0) }
         other.start(air.pipe(of: UUID(), stream: 1))
-        await wait { self.shower.opened.count == 1 }
+        try await wait { self.shower.opened.count == 1 }
         showing.send(Data(repeating: 7, count: (8 << 20) + (128 << 10)), on: first)
-        await wait { heard.received[self.first]?.count == (8 << 20) + (128 << 10) }
+        try await wait { heard.received[self.first]?.count == (8 << 20) + (128 << 10) }
         XCTAssertEqual(shower.closed, [])
     }
 
@@ -197,25 +195,32 @@ final class PiecesTests: XCTestCase {
         XCTAssertEqual(showing.count, 0)
     }
 
-    func testTakesOnlyAFew() async {
+    func testTakesOnlyAFew() async throws {
         let devices = (0..<StreamConnections.most + 2).map { _ in UUID() }
         for (count, device) in devices.enumerated() {
             XCTAssertEqual(air.door.wrote(Data([0, 1, 0]), offset: 0, by: device), count < StreamConnections.most)
         }
         XCTAssertEqual(showing.count, StreamConnections.most)
+        // They don't keep this device from connecting itself.
+        let another = StreamConnections { _ in }
+        let there = Air { another.start($0) }
+        for count in 1...StreamConnections.most + 1 { XCTAssertEqual(showing.start(there.pipe(of: UUID(), stream: 1)), count <= StreamConnections.most) }
+        showing.closeAll()
+        try await wait { self.showing.count == 0 }
+        for device in devices.dropLast(2) { XCTAssertTrue(air.door.wrote(Data([0, 1, 0]), offset: 0, by: device)) }
         // Whoever is refused knows at once.
         let heard = Heard()
         let other = StreamConnections { heard.note($0) }
         other.start(air.pipe(of: UUID(), stream: 1))
-        await wait { heard.closed == [self.first] }
+        try await wait { heard.closed == [self.first] }
         XCTAssertEqual(heard.opened, [])
         air.door.allLeft()
         XCTAssertEqual(showing.count, 0)
-        XCTAssertTrue(air.door.wrote(Data([0, 1, 0]), offset: 0, by: devices[5]))
+        XCTAssertTrue(air.door.wrote(Data([0, 1, 0]), offset: 0, by: devices[4]))
     }
 
     /// A device that confirms nothing can't make this one hold more and more, or keep its connection.
-    func testGivesUpOnADeviceThatDoesNotListen() async {
+    func testGivesUpOnADeviceThatDoesNotListen() async throws {
         air.isStuck = true
         XCTAssertTrue(air.door.wrote(Data([0, 1, 0]), offset: 0, by: UUID()))
         showing.send(Data(count: StreamConnections.mostUnsent), on: first)
@@ -227,14 +232,15 @@ final class PiecesTests: XCTestCase {
         showing.send(Data([1]), on: first + 1)
         showing.close(first + 1)
         XCTAssertEqual(showing.count, 1)
-        await wait { self.showing.count == 0 }
+        try await wait { self.showing.count == 0 }
     }
 
     private func write(_ value: [UInt8], _ device: UUID) { _ = air.door.wrote(Data(value), offset: 0, by: device) }
 
-    private func wait(until done: () -> Bool) async {
+    /// A failed assertion would stop the test in the middle of this, and it would hang.
+    private func wait(line: UInt = #line, until done: () -> Bool) async throws {
         for _ in 0..<1000 where !done() { try? await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(done())
+        if !done() { throw Late(what: "line \(line)") }
     }
 }
 
@@ -254,10 +260,10 @@ private final class Heard {
     }
 }
 
-/// Carries values between one device that shows a code and others, later but in order, as the system would. It takes
+/// Carries values between one device that others connect to and those others, later but in order, as the system would. It takes
 /// few at once.
 @MainActor
-private final class Air {
+final class Air {
     enum Harm { case lost, twice, late }
 
     /// How long a value can be.
