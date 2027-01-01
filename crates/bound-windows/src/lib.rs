@@ -4,6 +4,7 @@
 //! A screen gets a [`Shown`] whenever something changed, and says what the owner wants with an [`Act`]. It needs
 //! nothing else of Bound, and holds no rules. All of them are on one thread here.
 mod adding;
+mod carrier;
 mod conflict;
 mod deletion;
 mod failure;
@@ -14,12 +15,16 @@ mod near;
 mod net;
 mod owner;
 mod people;
+mod recover;
+mod relay;
 mod secrets;
 mod settings;
 mod shown;
 #[allow(missing_docs)]
 mod system;
+mod their_relays;
 mod vault;
+mod web;
 mod work;
 
 use std::{
@@ -73,6 +78,12 @@ impl std::error::Error for EngineError {}
 #[uniffi::export]
 pub fn is_usable(name: String) -> bool {
     bound_ffi::is_usable_name(name)
+}
+
+/// Whether these can be the 24 recovery words, without asking anyone.
+#[uniffi::export]
+pub fn are_recovery_words(words: String) -> bool {
+    bound_ffi::are_recovery_words(&words)
 }
 
 #[uniffi::export]

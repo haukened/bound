@@ -162,6 +162,11 @@ fn pause(tries: u32, most: u32) -> Duration {
     Duration::from_secs(5 << tries.min(most))
 }
 
+/// Tests keep devices on one computer apart, so that files go through a relay. A release can't be told to.
+fn is_apart() -> bool {
+    cfg!(any(debug_assertions, feature = "testing")) && std::env::var_os("BOUND_TEST_APART").is_some()
+}
+
 fn random(below: u64) -> u64 {
     let mut byte = [0];
     let _ = getrandom::fill(&mut byte);
@@ -174,7 +179,7 @@ impl Work {
         let identity = self.vault.identity()?;
         // With no other device ever, and no people, there's nobody to look for. A removed device still has to hear
         // about it.
-        if !identity.had_others() && self.people.is_empty() {
+        if !identity.had_others() && self.people.is_empty() || is_apart() {
             self.stop_near();
             return Ok(());
         }
@@ -512,6 +517,8 @@ impl Work {
                 })
         });
         self.connect();
+        self.update_relay();
+        self.ask_their_relays(None);
     }
 
     /// The other side of a connection proved who it is.
@@ -650,8 +657,8 @@ impl Work {
                 self.send_awaited();
                 return Ok(connection.update_transfers()?);
             }
-            // There's no relay yet.
-            NearbyStep::AskTheirRelay { .. } | NearbyStep::AskOwnRelay => {}
+            NearbyStep::AskOwnRelay => self.update_relay(),
+            NearbyStep::AskTheirRelay { person } => self.ask_their_relays(Some(person)),
         }
         Ok(vec![])
     }

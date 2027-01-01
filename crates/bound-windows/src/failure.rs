@@ -38,4 +38,14 @@ impl From<String> for Failure {
     }
 }
 
+impl From<crate::web::Failure> for Failure {
+    /// It says nothing about where the relay is.
+    fn from(error: crate::web::Failure) -> Self {
+        match error {
+            crate::web::Failure::NoAnswer(error) => Self::System(error.to_string()),
+            other => Self::System(format!("{other:?}")),
+        }
+    }
+}
+
 pub type Done<T = ()> = Result<T, Failure>;
