@@ -1,0 +1,3 @@
+[bindings.swift]
+# A framework's module has to have the framework's name.
+ffi_module_name = "BoundCore"

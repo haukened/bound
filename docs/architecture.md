@@ -152,7 +152,7 @@ docs/
 | `bound-wire` | `bound-domain` | No |
 | `bound-client` | `bound-domain`, `bound-wire` | No |
 | `bound-relay-core` | `bound-domain`, `bound-wire` | No |
-| `bound-lan` | `bound-client`, `bound-domain`, `bound-wire` | TLS only |
+| `bound-lan` | `bound-client`, `bound-domain`, `bound-wire` | TLS only, and the system's random numbers for it |
 | `bound-store` | `bound-client`, `bound-domain` | Database and hashing only |
 | `bound-ffi` | `bound-client`, `bound-lan`, `bound-store`, `bound-domain` | As needed |
 | `bound-relay` | `bound-relay-core`, `bound-domain`, `bound-wire` | As needed |
