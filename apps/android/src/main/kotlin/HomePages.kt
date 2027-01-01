@@ -20,7 +20,7 @@ class HomePage(window: Window) : Page(window) {
     private val recentGroup = window.group("Recent", clear, recent.root)
     private val key = KeyCard(window)
     private val send = addButton("Send", Kind.MAIN) {}.also { window.picker.offer(it) }
-    private val add = addButton("Add a device", Kind.MAIN) { window.act(Act.AddDevice) }
+    private val add = addButton("Add a device", Kind.MAIN) { window.addDevice() }
 
     init { add(lock.root, conflict.root, forgotten.root, waitingGroup, devicesGroup, recentGroup, key.root) }
 
@@ -46,7 +46,7 @@ class HomePage(window: Window) : Page(window) {
         key.show(home)
         send.isThere = home.canSend
         send.allow(!home.isInConflict && !shown.isBusy)
-        add.isThere = others.isEmpty() && !home.canSend && home.canChangeDevices
+        add.isThere = others.isEmpty() && !home.canSend && home.canChangeDevices && Bound.platform.lock != Lock.LOST
     }
 }
 

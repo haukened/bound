@@ -7,16 +7,23 @@ import us.hauken.bound.engine.Home
 import us.hauken.bound.engine.Shown
 
 // Changes to the owner's devices need a key that Android only gives out after it has asked who's there. Once there's no
-// screen lock any more, it deletes that key for good.
+// screen lock anymore, it deletes that key for good.
+
+private const val NO_LOCK = "No screen lock"
+private const val WHY_LOCK = "Without one, this phone can't confirm changes."
+private val makeLock get() = Intent(DevicePolicyManager.ACTION_SET_NEW_PASSWORD)
+
+/** Without a screen lock, it would only fail at the end. */
+fun Window.addDevice() = if (Bound.platform.lock == Lock.NONE) ask(NO_LOCK, WHY_LOCK, "Settings") { open(makeLock) } else act(Act.AddDevice)
 
 /** Says that this phone can't confirm changes, and leads to what helps. */
 class LockCard(window: Window) {
-    private val none = Row.opening(window, "No screen lock") { window.open(Intent(DevicePolicyManager.ACTION_SET_NEW_PASSWORD)) }
-    private val lost = Row.opening(window, "This phone can't confirm changes any more") { window.go(Where.LOCK) }
+    private val none = Row.opening(window, NO_LOCK) { window.open(makeLock) }
+    private val lost = Row.opening(window, "This phone can't confirm changes anymore") { window.go(Where.LOCK) }
     val root = window.card(none, lost)
 
     init {
-        none.show("Without one, this phone can't confirm changes.")
+        none.show(WHY_LOCK)
         lost.show("Its screen lock was removed.")
     }
 
@@ -30,7 +37,7 @@ class LockCard(window: Window) {
 
 /** What's left to do once the key is gone. */
 class LockPage(window: Window) :
-    Page(window, "This phone can't confirm changes any more", "Its screen lock was removed, and Android then deleted the key for that.") {
+    Page(window, "This phone can't confirm changes anymore", "Its screen lock was removed, and Android then deleted the key for that.") {
     private val help = window.text("")
     private val again = addButton("", Kind.REMOVE, ::startAgain)
     private var home: Home? = null

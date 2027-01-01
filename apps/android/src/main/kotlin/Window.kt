@@ -465,7 +465,7 @@ class Window : Activity() {
         requestPermissions(arrayOf(NOTICES), 2)
     }
 
-    /** The owner wants them. If Android doesn't ask any more, its settings are the only way. */
+    /** The owner wants them. If Android doesn't ask anymore, its settings are the only way. */
     fun allowNotices() {
         if (mayNotify) return
         if (Build.VERSION.SDK_INT >= 33 && !hasAskedForNotices) {

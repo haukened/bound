@@ -23,7 +23,7 @@ class App : Application() {
     }
 }
 
-/** Without a screen lock, there's nothing to confirm with. Once it's [LOST], a new one doesn't help any more. */
+/** Without a screen lock, there's nothing to confirm with. Once it's [LOST], a new one doesn't help anymore. */
 enum class Lock { FINE, NONE, LOST }
 
 /** What Android does for the engine, apart from the screens. */

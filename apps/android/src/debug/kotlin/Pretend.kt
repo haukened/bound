@@ -58,7 +58,7 @@ object Pretend {
     private fun person(id: Int, name: String, status: String?, needsApproval: Boolean = false, hasNamesake: Boolean = false) = ShownPerson(
         id = byteArrayOf(id.toByte()), name = name, theirName = name, newName = null, status = status, paused = null, needsApproval = needsApproval,
         isNearby = false, canSend = true, added = 1_790_000_000u, hasNamesake = hasNamesake, lastContact = 1_795_000_000u, sendsThrough = "Only nearby",
-        devices = "2 devices", news = null, changes = listOf(), ifRemoved = "You can't send each other files any more. Files already saved stay.",
+        devices = "2 devices", news = null, changes = listOf(), ifRemoved = "You can't send each other files anymore. Files already saved stay.",
     )
 
     private val people = ShownPeople(

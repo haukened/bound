@@ -20,7 +20,7 @@ class ConflictCard(window: Window) {
     fun show(home: Home) { root.isThere = home.conflict != null }
 }
 
-/** Says that the relay doesn't know the owner any more, most likely because of another device. */
+/** Says that the relay doesn't know the owner anymore, most likely because of another device. */
 class ForgottenCard(window: Window) {
     val root = window.card(Row.opening(window, "Your relay doesn't know you") { window.go(Where.RELAY) }.apply { show("Did you delete your identity on another device?") })
 

@@ -29,7 +29,7 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
         val licenses = Row.opening(window, "Licenses") { window.go(Where.LICENSES) }
         // It's better known before than after.
         val lock = Row(window, "Screen lock", end = window.icon(R.drawable.out, Tint.SECONDARY, 16)) { window.open(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
-        lock.show("If you remove it, this phone can't confirm changes any more.")
+        lock.show("If you remove it, this phone can't confirm changes anymore.")
         add(
             window.card(saves, expires.root, cellular.root, notifies),
             window.stack(Space.SMALL, window.card(isShown), isHidden),

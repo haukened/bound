@@ -81,7 +81,7 @@ class YouPage(window: Window) : Page(window, "You") {
     private val relay = RelayCard(window)
     private val ownName = Row(window, "Your name")
     private val changeOwnName = Row.opening(window, "Your name") { window.go(Where.OWN_NAME) }
-    private val add = addButton("Add a device", Kind.MAIN) { window.act(Act.AddDevice) }
+    private val add = addButton("Add a device", Kind.MAIN) { window.addDevice() }
 
     init {
         add(
@@ -102,7 +102,7 @@ class YouPage(window: Window) : Page(window, "You") {
         ownName.show(value = home.people.ownName)
         changeOwnName.isThere = home.people.canChange
         changeOwnName.show(value = home.people.ownName)
-        add.isThere = home.canChangeDevices
+        add.isThere = home.canChangeDevices && Bound.platform.lock != Lock.LOST
     }
 }
 

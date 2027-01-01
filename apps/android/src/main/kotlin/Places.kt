@@ -43,7 +43,7 @@ class Path {
     val places get() = if (isSettingUp) setup else tabs.getValue(tab)
     val last get() = places.lastOrNull()
 
-    /** Follows what the engine shows, and leaves screens about things that aren't there any more. */
+    /** Follows what the engine shows, and leaves screens about things that aren't there anymore. */
     fun follow(before: Shown?, now: Shown?) {
         if (before != null && before.stage != Stage.LOADING && before.stage != now?.stage) clear()
         isSettingUp = now?.stage != Stage.READY
