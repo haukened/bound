@@ -82,6 +82,7 @@ private class Camera(context: Context, private val found: (String) -> Unit) : Te
     private val manager = context.getSystemService(CameraManager::class.java)
     private var open: Open? = null
     private var turned = -1
+    private val starting = Runnable(::start)
 
     init { surfaceTextureListener = this }
 
@@ -107,12 +108,22 @@ private class Camera(context: Context, private val found: (String) -> Unit) : Te
         val surface = surfaceTexture ?: return
         if (open != null || windowVisibility != VISIBLE) return
         try {
-            open = Open(manager, surface) { text -> post { if (open != null) found(text) } }
+            lateinit var now: Open
+            now = Open(manager, surface, { text -> post { if (open === now) found(text) } }) { post { if (open === now) again() } }
+            open = now
             turn()
         } catch (error: Exception) {
             // Another app may have it, or whoever manages the phone doesn't allow it.
             Bound.note("No camera", error)
+            again()
         }
+    }
+
+    /** It can fail once and then work, or be free again after another app had it. */
+    private fun again() {
+        stop()
+        removeCallbacks(starting)
+        postDelayed(starting, 1000)
     }
 
     private fun stop() {
@@ -139,7 +150,7 @@ private class Camera(context: Context, private val found: (String) -> Unit) : Te
 }
 
 /** The camera while it's on. */
-private class Open(manager: CameraManager, texture: SurfaceTexture, private val found: (String) -> Unit) {
+private class Open(manager: CameraManager, texture: SurfaceTexture, private val found: (String) -> Unit, private val failed: () -> Unit) {
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val reader = QRCodeReader()
@@ -184,7 +195,7 @@ private class Open(manager: CameraManager, texture: SurfaceTexture, private val 
             try {
                 watch(camera, focuses)
             } catch (error: Exception) {
-                Bound.note("The camera doesn't start", error)
+                fail(error)
             }
         }
         /** The last that's heard of it, also after a failure. */
@@ -193,12 +204,24 @@ private class Open(manager: CameraManager, texture: SurfaceTexture, private val 
             surface.release()
             thread.quitSafely()
         }
-        override fun onDisconnected(camera: CameraDevice) = camera.close()
+        override fun onDisconnected(camera: CameraDevice) = end(camera)
         override fun onError(camera: CameraDevice, error: Int) {
             Bound.note("The camera stopped", Exception("$error"))
-            camera.close()
+            end(camera)
         }
     }, handler)
+
+    private fun end(camera: CameraDevice) {
+        camera.close()
+        failed()
+    }
+
+    private fun fail(error: Exception) {
+        // It's as it should be if nobody looks anymore.
+        if (isClosed) return
+        Bound.note("The camera doesn't start", error)
+        failed()
+    }
 
     private fun watch(camera: CameraDevice, focuses: Boolean) {
         val outputs = listOf(surface, images.surface)
@@ -211,10 +234,10 @@ private class Open(manager: CameraManager, texture: SurfaceTexture, private val 
                 try {
                     if (!isClosed) session.setRepeatingRequest(request, null, handler)
                 } catch (error: Exception) {
-                    Bound.note("The camera doesn't start", error)
+                    fail(error)
                 }
             }
-            override fun onConfigureFailed(session: CameraCaptureSession) = Bound.note("The camera doesn't start", Exception("$size"))
+            override fun onConfigureFailed(session: CameraCaptureSession) = fail(Exception("$size"))
         }
         camera.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs.map(::OutputConfiguration), { handler.post(it) }, state))
     }
