@@ -1,5 +1,5 @@
 //! What the owner sees after an error in Bound itself, and that they never wait for the network.
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 
 use super::*;
 use crate::{Engine, Notice};
@@ -9,6 +9,11 @@ impl Screen for Nobody {
     fn changed(&self) {}
     fn tell(&self, _: Notice) {}
     fn take_back(&self, _: Vec<u8>) {}
+}
+
+fn say<T>(to: &Sender<T>, what: T) -> Done {
+    let _ = to.send(what);
+    Ok(())
 }
 
 struct Pc(PathBuf, Arc<Engine>);
@@ -80,7 +85,7 @@ fn what_began_before_an_error_changes_nothing() {
     let (go_on, waits) = channel::<()>();
     let (tell, told) = channel();
     pc.has(move |work| {
-        work.job(move || waits.recv(), move |_, _| Ok(tell.send(()).unwrap_or_default()));
+        work.job(move || waits.recv(), move |_, _| say(&tell, ()));
         Ok(())
     });
     pc.has(|_| panic!("here"));
@@ -93,7 +98,10 @@ fn what_began_before_an_error_changes_nothing() {
 fn a_screen_never_waits() {
     let pc = Pc::new("waits");
     let (go_on, waits) = channel::<()>();
-    pc.has(move |_| Ok(waits.recv().unwrap_or_default()));
+    pc.has(move |_| {
+        let _ = waits.recv();
+        Ok(())
+    });
     // As many as there's room for, as if they came from the network.
     while pc.1.events.try_send(Event::Own(Own::Then(Box::new(|_| Ok(()))))).is_ok() {}
     let begun = Instant::now();
@@ -115,10 +123,10 @@ fn deleting_everything_while_a_file_is_saved_leaves_no_note_of_it() {
     pc.has(move |work| {
         let [one, two] = files.map(|file| file.to_string_lossy().into_owned());
         let also = tell.clone();
-        work.place(vec![1; 16], one, "One.txt".into(), move |_, result| Ok(tell.send(result).unwrap_or_default()));
+        work.place(vec![1; 16], one, "One.txt".into(), move |_, result| say(&tell, result));
         work.vault.erase()?;
         // Nobody can say any more whether this was a folder.
-        work.place(vec![2; 16], two, "Two.txt".into(), move |_, result| Ok(also.send(result).unwrap_or_default()));
+        work.place(vec![2; 16], two, "Two.txt".into(), move |_, result| say(&also, result));
         Ok(())
     });
     let mut results = [told.recv().unwrap(), told.recv().unwrap()];
@@ -132,7 +140,7 @@ fn deleting_everything_while_a_file_is_saved_leaves_no_note_of_it() {
 fn only_notices_since_the_start_are_its_own() {
     let (before, now) = (Pc::new("notices"), Pc::new("notices-again"));
     let (tell, told) = channel();
-    now.has(move |work| Ok(tell.send(work.notices.proof.clone()).unwrap_or_default()));
+    now.has(move |work| say(&tell, work.notices.proof.clone()));
     let proof = told.recv().unwrap();
     assert!(now.1.is_own(proof.clone()) && !before.1.is_own(proof));
     assert!(!now.1.is_own(String::new()));
