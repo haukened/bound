@@ -18,12 +18,22 @@ public static class Look {
         value.Size = (uint)Marshal.SizeOf<Setting>();
         if (!SystemParametersInfoW(0x43, value.Size, ref value, 2)) throw new System.ComponentModel.Win32Exception();
     }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr one, IntPtr two);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    // What Windows tells Bound when its icon is clicked, or when the PC wakes.
+    public static void Say(uint message, int one, int two) {
+        if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
+    }
 }
 '@
 $automation = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 New-Item -ItemType Directory -Force $Pictures | Out-Null
-$folder = Join-Path $env:TEMP "bound-try-$PID"
+# Not in the folder for temporary files: an installed app gets its own of those, which the test wouldn't see.
+$folder = Join-Path (Split-Path $Pictures) "bound-try-$PID"
 New-Item -ItemType Directory $folder | Out-Null
 $env:BOUND_FOLDER = Join-Path $folder 'one'
 $other = Join-Path $folder 'two'
@@ -64,6 +74,44 @@ function Memory($when) {
     $private = (Get-Counter "\Process V2(Bound:$($process.Id))\Working Set - Private").CounterSamples[0].CookedValue
     $now = Get-Process -Id $process.Id
     Write-Host "Memory $when`: $([int]($private / 1MB)) MB private, $([int]($now.WorkingSet64 / 1MB)) MB with what's shared, $($now.Modules.Count) libraries."
+}
+function Screen($name) {
+    $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = [System.Drawing.Bitmap]::new($all.Width, $all.Height)
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    $image.Save((Join-Path $Pictures "$name.png"))
+}
+# From the menu of the icon in the notification area.
+function Quit {
+    [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
+    $type = [System.Windows.Automation.PropertyCondition]::new($automation::ClassNameProperty, '#32768')
+    $menu = $null
+    for ($tries = 0; -not $menu -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = $automation::RootElement.FindFirst($scope::Children, $type) }
+    if (-not $menu) { Screen 'problem'; throw "The icon's menu didn't come up." }
+    $null = Find $menu 'Open Bound' 'MenuItem' 5
+    (Find $menu 'Quit' 'MenuItem' 5).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit." }
+}
+# Holds the file with the mouse, and lets go of it in the middle of Bound's window.
+function Drop-File($path) {
+    $form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
+    $form.add_MouseDown({ $null = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($path)), 'Copy') })
+    $area = $window.Current.BoundingRectangle
+    $script:tick = 0
+    $timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
+    $timer.add_Tick({
+        $script:tick++
+        $x = [int]($area.X + $area.Width / 2); $y = [int]($area.Y + $area.Height / 2)
+        switch ($script:tick) {
+            2 { $null = [Look]::SetCursorPos(40, 40) }
+            3 { [Look]::mouse_event(2, 0, 0, 0, 0) }
+            { $_ -in 4..9 } { $null = [Look]::SetCursorPos($x, $y - 40 + 4 * $script:tick); [Look]::mouse_event(1, 1, 0, 0, 0) }
+            10 { Screen '5-drag' }
+            11 { [Look]::mouse_event(4, 0, 0, 0, 0) }
+            15 { $timer.Stop(); $form.Close() }
+        }
+    })
+    $timer.Start(); $null = $form.ShowDialog(); $form.Dispose()
 }
 function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
@@ -109,12 +157,37 @@ try {
     Picture '5-home'; Show-All
     Memory 'after sending'
 
+    # Started again with a file, the Bound that runs gets it. Then one that's dropped.
+    $file = Join-Path $folder 'From Explorer.txt'; Set-Content $file 'Hello from Explorer'
+    $again = Start-Process $App -ArgumentList "`"$file`"" -PassThru
+    $null = Find $window 'From Explorer.txt'
+    if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
+    $receive = Run @($other, 'receive') 'receive-again.log'
+    $null = Find $window 'Nearby'; Start-Sleep 1
+    Press 'Send'; $receive.WaitForExit()
+    if ((Get-Content (Join-Path $other 'Received\From Explorer.txt')) -ne 'Hello from Explorer') { throw 'The file from Explorer changed.' }
+    $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
+    Drop-File $file
+    $null = Find $window 'Dropped.txt'; Picture '5-dropped'
+
+    # Closed, it's still there, and gets files. That also works after the PC woke.
+    $handle = $window.Current.NativeWindowHandle
+    $null = $process.CloseMainWindow(); Start-Sleep 2
+    if ($process.HasExited -or [Look]::IsWindowVisible($handle)) { throw "Closing the window didn't just hide it." }
+    Screen '5-closed'; Memory 'with its window closed'
+    [Look]::Say(0x218, 0x12, 0)
+    $late = Join-Path $folder 'While closed.txt'; Set-Content $late 'Hello'
+    (Run @($other, 'send', $late) 'send-closed.log').WaitForExit()
+    [Look]::Say(0x8001, 0, 0x400)
+    $window = Find $automation::RootElement 'Bound' 'Window'
+    $null = Find $window 'While closed.txt'
+    Write-Host 'It got a file while its window was closed, and a click on its icon opened it.'
+
     # Opened again, it knows who it is. Once for each way Windows can look.
     $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
     $access = 'HKCU:\Software\Microsoft\Accessibility'
     foreach ($look in 'dark', 'large-text', 'contrast') {
-        $null = $process.CloseMainWindow()
-        if (-not $process.WaitForExit(10000)) { throw "It didn't close." }
+        Quit
         New-Item -Force $access | Out-Null
         Set-ItemProperty $themes AppsUseLightTheme ([int]($look -ne 'dark')) -Type DWord
         Set-ItemProperty $access TextScaleFactor $(if ($look -eq 'large-text') { 200 } else { 100 }) -Type DWord
@@ -132,8 +205,17 @@ try {
         if (-not $field.Current.HasKeyboardFocus) { throw "The code's field doesn't have the keyboard." }
         Picture "7-$look-code"; Press 'Cancel'
     }
+
+    # What the window doesn't use yet.
+    Quit
+    $env:BOUND_TRY = Join-Path $folder 'parts.log'
+    $process = Start-Process $App -PassThru
+    $window = Find $automation::RootElement 'Bound' 'Window' 60
+    for ($tries = 0; $tries -lt 100 -and "$(Get-Content $env:BOUND_TRY -Raw -ErrorAction Ignore)" -notmatch 'hello:'; $tries++) { Start-Sleep -Milliseconds 200 }
+    Screen '8-parts'
+    Quit
 } finally {
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }
-    if (-not $process.HasExited) { $null = $process.CloseMainWindow(); if (-not $process.WaitForExit(10000)) { Stop-Process $process } }
+    if (-not $process.HasExited) { Stop-Process $process }
 }
 Write-Host 'The window did everything.'

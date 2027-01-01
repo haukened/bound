@@ -47,7 +47,12 @@ jobs:
           mkdir "$RUNNER_TEMP/symbols"; mv "$RUNNER_TEMP"/Bound/*.pdb "$RUNNER_TEMP/symbols" || true
           find "$RUNNER_TEMP/Bound" -type d -empty -delete; du -sh "$RUNNER_TEMP/Bound"; ls -lS "$RUNNER_TEMP/Bound" | head -5
         working-directory: apps/windows
-      - run: |
+      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
+        shell: pwsh
+        timeout-minutes: 6
+        working-directory: apps/windows
+      - if: always()
+        run: |
           set +e
           dotnet publish -c Release -r win-x64 -p:Platform=x64 -p:ForStore=true -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false -p:AppxPackageDir="$RUNNER_TEMP\\tool\\" -o "$RUNNER_TEMP/Store"
           echo ==; (cd "$RUNNER_TEMP/Store" && find . -type f | xargs ls -lS); echo ==; find "$RUNNER_TEMP/tool" -type f | xargs ls -l
@@ -56,10 +61,6 @@ jobs:
           find "/c/Program Files (x86)/Windows Kits/10/bin" -name makeappx.exe; whoami //groups | tail -5
           rustup target list --installed; ls "/c/Program Files/Microsoft Visual Studio/"*/*/VC/Tools/MSVC/*/lib
           exit 0
-        working-directory: apps/windows
-      - run: ./try.ps1 -App "$env:RUNNER_TEMP\Bound\Bound.exe" -Engine ..\..\target\release\bound-engine.exe -Pictures "$env:RUNNER_TEMP\pictures"
-        shell: pwsh
-        timeout-minutes: 6
         working-directory: apps/windows
       - uses: actions/upload-artifact@v4
         if: always()
