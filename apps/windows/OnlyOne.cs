@@ -13,7 +13,8 @@ internal static unsafe class OnlyOne
 
     /// <summary>Whether this is the first. If it isn't, the first one has the files or the answer now.</summary>
     /// <param name="isForNotice">Windows started it only to tell it what the owner chose in a notification.</param>
-    public static bool IsFirst(string[] files, bool isForNotice)
+    /// <param name="isAgain">The one before started it, and is about to end.</param>
+    public static bool IsFirst(string[] files, bool isForNotice, bool isAgain)
     {
         // Another Bound may be just starting, or just ending.
         for (var tries = 0; tries < 100; tries++)
@@ -21,7 +22,7 @@ internal static unsafe class OnlyOne
             mutex = new Mutex(false, @"Local\Bound", out var isNew);
             if (isNew) return true;
             mutex.Dispose();
-            if (FindWindowW(HiddenWindow.Kind, null) is var window and not 0)
+            if (!isAgain && FindWindowW(HiddenWindow.Kind, null) is var window and not 0)
             {
                 // The first one comes forward only if the answer needs that.
                 if (!isForNotice) Tell(window, 0, files); else if (Notices.Wait() is { } answer) Tell(window, Answer, answer);

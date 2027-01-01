@@ -64,9 +64,6 @@ public sealed partial class MainWindow : Window
     private Shown? shown;
     private Sight sight = Sight.Closed;
     private bool hasFailed, isAsking;
-    /// <summary>There's nothing in the window until it's opened again.</summary>
-    private bool isResting;
-    private readonly DispatcherQueueTimer calm;
     private View? view;
     /// <summary>Tells the screen from others. It changes only if this does.</summary>
     private object? key;
@@ -80,9 +77,6 @@ public sealed partial class MainWindow : Window
         Content = root;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Bound.ico"));
         Arrange();
-        calm = DispatcherQueue.CreateTimer();
-        (calm.Interval, calm.IsRepeating) = (TimeSpan.FromSeconds(10), false);
-        calm.Tick += (_, _) => Rest();
 
         back = IconButton("Back", Glyph.Back, GoBack);
         back.HorizontalAlignment = HorizontalAlignment.Left;
@@ -212,7 +206,6 @@ public sealed partial class MainWindow : Window
         }
         Show();
         News?.Invoke();
-        if (sight == Sight.Closed) calm.Start();
         SayNews(before);
         if (shown.AsksOwner is { } asks && asks.Number != confirmed) _ = Confirm(asks);
         if (shown.Problem != seen) _ = ShowProblem(shown.Problem);
@@ -261,34 +254,10 @@ public sealed partial class MainWindow : Window
         if (now == sight) return;
         sight = now;
         Do(new Act.See(now));
-        if (now == Sight.Closed) calm.Start(); else Return();
     }
 
-    /// <summary>
-    /// Bound mostly runs without its window, and should need little then. Once nothing has happened for a while, this
-    /// gives back what only the window needs, and what files left behind.
-    /// </summary>
-    private async void Rest()
-    {
-        if (sight != Sight.Closed || isAsking) return;
-        // What the owner was typing stays.
-        if (view is { HasFields: false } shows)
-        {
-            shows.Left();
-            (view, key, screen.Child, isResting) = (null, null, null, true);
-        }
-        // Parts of the window are let go of on this thread, so another one waits for that.
-        await Task.Run(Memory.GiveBack);
-    }
-
-    /// <summary>Before the window is opened.</summary>
-    internal void Return()
-    {
-        calm.Stop();
-        if (!isResting) return;
-        isResting = false;
-        Show();
-    }
+    /// <summary>Whether something is in the window that only it knows: a question, or a field that the owner may have filled in.</summary>
+    public bool IsInUse => isAsking || view?.HasFields == true;
 
     /// <summary>Does what the owner chose in a notification. Returns whether they want to see the window.</summary>
     public async Task<bool> Answer(string id, string choice)
@@ -331,7 +300,6 @@ public sealed partial class MainWindow : Window
         // The words come and go by themselves.
         path.RemoveAll(place => shown?.Words is null ? place is Place.CheckWords : place is Place.ReplaceKey);
         path.RemoveAll(IsGone);
-        if (isResting) return;
         var (next, make) = Choose();
         var isNew = again || !next.Equals(key);
         if (isNew)

@@ -9,10 +9,13 @@ namespace Bound;
 /// <summary>Finds out why Bound was started before anything of its window is loaded.</summary>
 internal static class Program
 {
+    /// <summary>Bound starts itself with this, to go on without its window.</summary>
+    public const string Again = "--again";
+
     /// <summary>The files it was started with.</summary>
     public static string[] Files { get; private set; } = [];
 
-    /// <summary>Windows started it when its owner signed in or chose something in a notification, so nobody asked for the window.</summary>
+    /// <summary>Windows started it when its owner signed in or chose something in a notification, or Bound did, so nobody asked for the window.</summary>
     public static bool IsQuiet { get; private set; }
 
     /// <summary>Otherwise it runs from a folder, and some parts of Windows aren't for it.</summary>
@@ -28,8 +31,9 @@ internal static class Program
         if (IsInstalled) Task.Run(AskWindows).Wait();
         // Windows starts programs with this if one of their notifications was used and it can't reach them.
         var isForNotice = words.Any(word => word.StartsWith("----AppNotificationActivated:"));
-        IsQuiet |= isForNotice;
-        if (!OnlyOne.IsFirst(Files, isForNotice)) return;
+        var isAgain = words.Contains(Again);
+        IsQuiet |= isForNotice || isAgain;
+        if (!OnlyOne.IsFirst(Files, isForNotice, isAgain)) return;
         Application.Start(start =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));

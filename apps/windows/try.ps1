@@ -111,6 +111,7 @@ public static class Look {
         return System.Diagnostics.Process.GetProcessById(owner).ProcessName + " (" + kind + ")";
     }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
+    public static bool IsThere() { return FindWindowW("Bound.Hidden", null) != IntPtr.Zero; }
     public static void Say(uint message, int one, int two) {
         if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
     }
@@ -263,7 +264,8 @@ function Look-Around($look) {
     Press 'People'; $null = Find $window 'People' 'Text'; Keep '11-people'; Use (Find-Like '^Kim'); $null = Find $window 'Sends through' 'Text'; Keep '12-person'; Press 'Back'; Press 'Back'
 }
 # Private is what only Bound uses, as Task Manager shows it. The whole also counts parts of Windows that other apps share.
-function Memory($when) {
+# With a limit, more than that is wrong.
+function Memory($when, $most) {
     # Right after something else started or ended, Windows may have no numbers.
     for ($tries = 0; -not $counted; $tries++) {
         try { $counted = Get-Counter "\Process V2(Bound:$($process.Id))\Working Set - Private" } catch { if ($tries -eq 5) { throw }; Start-Sleep 1 }
@@ -271,6 +273,21 @@ function Memory($when) {
     $private = $counted.CounterSamples[0].CookedValue
     $now = Get-Process -Id $process.Id
     Write-Host "Memory $when`: $([int]($private / 1MB)) MB private, $([int]($now.PrivateMemorySize64 / 1MB)) MB asked for, $([int]($now.WorkingSet64 / 1MB)) MB with what's shared, $($now.Modules.Count) libraries, $($now.Threads.Count) threads."
+    if ($most -and $private -gt $most) { $script:wrong += "Bound needs $([int]($private / 1MB)) MB $when." }
+}
+function Is-Open { $null -ne $automation::RootElement.FindFirst($scope::Children, [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $process.Id)) }
+# Once nothing happens after its window was closed, Bound ends and starts again without it, which gives back what the
+# window needed.
+function Wait-Again {
+    if (-not $process.WaitForExit(90000)) { Screen 'problem'; throw "Bound didn't start again without its window." }
+    for ($tries = 0; -not ($new = Get-Process Bound -ErrorAction Ignore) -or -not [Look]::IsThere(); $tries++) {
+        if ($tries -eq 100) { Screen 'problem'; throw 'Bound ended after its window was closed.' }
+        Start-Sleep -Milliseconds 200
+    }
+    $script:process = $new | Select-Object -First 1
+    Write-Host "Bound was away for less than $(200 * ($tries + 1)) ms."
+    Start-Sleep 5
+    if (Is-Open) { Screen 'problem'; throw 'Bound opened its window again.' }
 }
 function Screen($name) {
     $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -408,6 +425,7 @@ Get-ChildItem (Split-Path $App) | Where-Object Name -match '^Bound|\.pri$|\.xbf$
 $script:unnamed = $false
 # What went wrong, without keeping the rest from being tried.
 $wrong = @()
+$mostClosed = 40MB
 # Windows Server shows only icons unless it's told otherwise. Other Windows show small pictures of files.
 $explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
 Write-Host "Explorer shows only icons: $((Get-ItemProperty $explorer).IconsOnly)"
@@ -549,8 +567,7 @@ try {
     $null = $process.CloseMainWindow(); Start-Sleep 2
     if ($process.HasExited -or [Look]::IsWindowVisible($handle)) { throw "Closing the window didn't just hide it." }
     Screen 'files-4-closed'; Memory 'with its window closed'
-    # It lets go of much once it's calm.
-    Start-Sleep 30; Memory 'with its window closed for 30 seconds'
+    Wait-Again; Memory 'a while after its window was closed' $mostClosed
     [Look]::Say(0x218, 0x12, 0)
     $late = Join-Path $folder 'While closed.txt'; Set-Content $late 'Hello'
     Wait-For (Run @($other, 'send', $late) 'send-closed.log')
@@ -584,12 +601,6 @@ try {
     if (-not (Is-On 'Save automatically')) { throw 'It forgot what the owner chose.' }
     $null = Find $window 'Files expire after, 1 day'; Press 'Back'
 
-    # What the window takes, and what closing it gives back.
-    Quit
-    $env:BOUND_CLOSE = '1'; Open-Bound; $env:BOUND_CLOSE = $null
-    if (-not $process.WaitForExit(180000)) { $wrong += 'Measuring took too long.'; Stop-Process $process }
-    Open-Bound; $null = Find-Like '^Second PC'
-
     # Parts that the window doesn't use yet, and screens that are hard to bring about, started as people start it.
     # Windows shows no notifications of a program with administrator rights, and gives it no files that are dropped.
     Quit
@@ -620,11 +631,15 @@ try {
     if (-not (Is-On 'Notifications')) { throw 'Notifications are off.' }
     if ($Installed) { Switch-To 'Start with Windows' $true; Picture 'settings-installed'; Switch-To 'Start with Windows' $false }
     Press 'Share log'; Look-At-Theirs 'Share' 'share'; Press 'Back'; Press 'Back'
-    $handle = $window.Current.NativeWindowHandle; $null = $process.CloseMainWindow(); Start-Sleep 2
+    $null = $process.CloseMainWindow()
+    # The Bound that starts itself is as good as the one before.
+    Wait-Again
+    $known = [regex]::Matches((Get-Content $env:BOUND_TRY -Raw), "installed: $([bool]$Installed)").Count
+    if ($known -ne 2) { $wrong += "Started again, Windows doesn't know Bound any more." }
     $file = Join-Path $folder 'Noticed.txt'; Set-Content $file 'Hello'
     $send = Run @($other, 'send', $file) 'send-noticed.log'; Start-Sleep 5
     $isSaved = Press-Notice 'Noticed.txt'
-    if ([Look]::IsWindowVisible($handle)) { throw "The notification's button opened the window." }
+    if (Is-Open) { throw "The notification's button opened the window." }
     [Look]::Say(0x8001, 0, 0x400); $window = Find $automation::RootElement 'Bound' 'Window'
     if (-not $isSaved) { Press 'Save Noticed.txt' }
     $null = Find-Like '^Noticed.txt, Received, Second PC'; Wait-For $send

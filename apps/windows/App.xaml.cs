@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using uniffi.bound_windows;
 using WinRT.Interop;
@@ -10,7 +12,8 @@ public partial class App : Application
     private HiddenWindow? hidden;
     private Tray? tray;
     private MainWindow? window;
-    private bool isEnding;
+    private DispatcherQueueTimer? calm;
+    private bool isEnding, wasOpen;
 
     public App()
     {
@@ -36,10 +39,19 @@ public partial class App : Application
         {
             closing.Cancel = !isEnding;
             window.AppWindow.Hide();
+            calm!.Start();
         };
+        calm = window.DispatcherQueue.CreateTimer();
+        (calm.Interval, calm.IsRepeating) = (TimeSpan.FromSeconds(20), false);
+        calm.Tick += (_, _) => StartAgain();
         hidden = new HiddenWindow();
         tray = new Tray(hidden, () => Soon(() => Open([])), Menu);
-        window.News += () => tray.Call(window.Now?.Home?.Menu.Waiting is null ? "Bound" : "Bound, a file is waiting");
+        window.News += () =>
+        {
+            tray.Call(window.Now?.Home?.Menu.Waiting is null ? "Bound" : "Bound, a file is waiting");
+            // While a file moves, that's all the time.
+            if (wasOpen && !window.AppWindow.IsVisible) calm.Start();
+        };
         OnlyOne.Listen(hidden, files => Soon(() => Open(files)), (id, choice) => Soon(() => Answer(id, choice)));
         Power.Listen(hidden, () => Soon(window.Woke), () =>
         {
@@ -52,7 +64,6 @@ public partial class App : Application
         Task.Run(() => Notices.Listen((id, choice) => Soon(() => Answer(id, choice))));
         if (!Program.IsQuiet) Open(Program.Files);
 #if TESTING
-        _ = Try.Close(window);
         _ = Try.All(window, Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
 #endif
     }
@@ -99,8 +110,9 @@ public partial class App : Application
     /// <summary>Brings the window forward, with these files to send.</summary>
     private void Open(string[] files)
     {
-        window!.Return();
-        window.AppWindow.Show();
+        calm!.Stop();
+        wasOpen = true;
+        window!.AppWindow.Show();
         var handle = WindowNative.GetWindowHandle(window);
         if (IsIconic(handle) != 0) ShowWindow(handle, 9);
         window.Activate();
@@ -114,6 +126,27 @@ public partial class App : Application
         Try.Say($"answer: {choice}");
 #endif
         if (await window!.Answer(id, choice)) Open([]);
+    }
+
+    /// <summary>
+    /// Bound mostly runs without its window, and should need little then. Windows gives back what the window needed only
+    /// once its program ends, which is most of it. So a while after the window was closed, and once nothing happens, a new
+    /// Bound takes this one's place.
+    /// </summary>
+    private void StartAgain()
+    {
+        if (isEnding || window!.AppWindow.IsVisible || window.IsInUse || window.Now is not { IsIdle: true }) return;
+        try
+        {
+            // It waits for this one's end.
+            Process.Start(Environment.ProcessPath!, Program.Again).Dispose();
+        }
+        catch (Exception error)
+        {
+            Note(error);
+            return;
+        }
+        Quit();
     }
 
     private void Quit()

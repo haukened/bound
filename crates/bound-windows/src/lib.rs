@@ -12,6 +12,7 @@ mod deletion;
 mod failure;
 mod files;
 mod hellos;
+mod idle;
 mod log;
 mod menu;
 mod near;

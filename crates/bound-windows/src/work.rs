@@ -417,7 +417,8 @@ impl Work {
     // MARK: What's shown
 
     fn show(&mut self) {
-        let new = self.now_shown();
+        let mut new = self.now_shown();
+        new.is_idle = crate::idle::is_idle(&new);
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         if *shown != new {
             *shown = new;
@@ -440,6 +441,7 @@ impl Work {
             adding_relay: self.relay.adding.clone(),
             recovery: self.recovering.shown.clone(),
             deletion: self.deletion.clone(),
+            is_idle: false,
         }
     }
 

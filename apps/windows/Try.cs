@@ -1,6 +1,4 @@
 #if TESTING
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Microsoft.Windows.AppNotifications;
 using uniffi.bound_windows;
 
@@ -23,6 +21,8 @@ internal static class Try
     {
         if (log is null) return;
         Say($"installed: {Program.IsInstalled}");
+        // It did the rest before.
+        if (Program.IsQuiet) return;
         await Part("start with Windows", async () =>
             $"{await StartWithWindows.Ask()}, turned on {await StartWithWindows.Turn(true)}, turned off {await StartWithWindows.Turn(false)}");
         await Part("picture", async () => $"{((Act.Pick)await Explorer.Pick([picture])).Files[0].Thumbnail?.Length} bytes");
@@ -174,123 +174,6 @@ internal static class Try
             ("problem", shown => shown with { Problem = new("Not sent, names too long", "Use shorter names or fewer folders inside each other.") }),
         ];
     }
-
-    private static readonly List<(string Name, WeakReference Screen)> made = [];
-
-    public static void Made(View screen) => made.Add((screen.GetType().Name, new(screen)));
-
-    /// <summary>Measures what the window takes, and what closing it gives back. Then it ends Bound.</summary>
-    public static async Task Close(MainWindow window)
-    {
-        if (Environment.GetEnvironmentVariable("BOUND_CLOSE") is null) return;
-        static async Task Settle(string when)
-        {
-            await Task.Delay(2000);
-            await Task.Run(() => { Memory.Collect(); GC.WaitForPendingFinalizers(); Memory.Collect(); });
-            await Task.Delay(1000);
-            Measure(when);
-        }
-        await Settle("CLOSE home");
-        foreach (var times in (int[])[1, 2])
-        {
-            window.Do(new Act.AddDevice());
-            await Task.Delay(8000);
-            Measure($"CLOSE code {times} is shown");
-            window.Do(new Act.StopAdding());
-            await Settle($"CLOSE after code {times}");
-        }
-        foreach (var times in (int[])[1, 2])
-        {
-            for (var time = 0; time < 20; time++)
-            {
-                window.Go(new Place.Settings());
-                await Task.Delay(100);
-                window.GoBack();
-                await Task.Delay(100);
-            }
-            await Settle($"CLOSE after Settings 20 times, {times}");
-        }
-        window.Go(new Place.Licenses());
-        await Task.Delay(2000);
-        window.GoBack();
-        await Settle("CLOSE after the licenses");
-        Microsoft.UI.Xaml.Application.Current.DispatcherShutdownMode = Microsoft.UI.Xaml.DispatcherShutdownMode.OnExplicitShutdown;
-        window.AppWindow.Hide();
-        await Settle("CLOSE hidden");
-        window.Content = null;
-        await Settle("CLOSE without content");
-        window.Close();
-        await Settle("CLOSE closed");
-        var next = new Microsoft.UI.Xaml.Window { Content = Bound.Part.Text("Hello") };
-        next.Activate();
-        await Settle("CLOSE another window");
-        next.Close();
-        await Settle("CLOSE that closed too");
-        Environment.Exit(0);
-    }
-
-    /// <summary>Notes what the program's own memory is used for.</summary>
-    public static unsafe void Measure(string when)
-    {
-        if (Environment.GetEnvironmentVariable("BOUND_FOLDER") is not { } folder) return;
-        static string MB(double bytes) => $"{bytes / (1 << 20):0.0}";
-        using var process = Process.GetCurrentProcess();
-        var net = GC.GetGCMemoryInfo();
-        var heaps = new nint[64];
-        var texts = new List<string>();
-        foreach (var heap in heaps.Take((int)GetProcessHeaps(64, heaps)))
-        {
-            var what = new HeapUse { Size = (uint)sizeof(HeapUse) };
-            if (HeapSummary(heap, 0, &what) != 0) texts.Add($"{MB(what.Used)} of {MB(what.Committed)}");
-        }
-        // All that only this program has, by how large its parts are. What has a guard page is a thread's.
-        var (at, large, small, stacks) = (0UL, new Dictionary<ulong, ulong>(), 0UL, 0UL);
-        Region region;
-        var guarded = new HashSet<ulong>();
-        var all = new List<Region>();
-        while (VirtualQuery(at, &region, (nuint)sizeof(Region)) != 0)
-        {
-            if (region is { State: 0x1000, Type: 0x20000 }) all.Add(region);
-            if ((region.Protect & 0x100) != 0) guarded.Add(region.Whole);
-            at = region.Start + region.Size;
-        }
-        foreach (var one in all)
-        {
-            if (guarded.Contains(one.Whole)) stacks += one.Size; else large[one.Whole] = large.GetValueOrDefault(one.Whole) + one.Size;
-        }
-        foreach (var size in large.Values.Where(size => size < 1 << 20)) small += size;
-        File.AppendAllText($"{folder}-memory.log", $"""
-            {DateTime.Now:HH:mm:ss} {when}: {MB(process.PrivateMemorySize64)} MB private, {process.Threads.Count} threads, {process.HandleCount} handles
-              .NET: {MB(GC.GetTotalMemory(false))} used, {MB(net.TotalCommittedBytes)} kept, {GC.CollectionCount(0)}, {GC.CollectionCount(1)} and {GC.CollectionCount(2)} collections
-              Screens not let go of: {string.Join(", ", made.ToArray().Where(one => one.Screen.IsAlive).GroupBy(one => one.Name).Select(one => $"{one.Key} {one.Count()}"))}, of {made.Count}
-              Windows' heaps: {string.Join(", ", texts)}
-              Stacks: {MB(stacks)}. Parts under 1 MB: {MB(small)}. Larger ones: {string.Join(", ", large.Values.Where(size => size >= 1 << 20).OrderDescending().Select(size => MB(size)))}
-
-            """);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct HeapUse
-    {
-        public uint Size;
-        public nuint Used, Committed, Reserved, Most;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Region
-    {
-        public ulong Start, Whole;
-        public uint FirstProtect, Partition;
-        public ulong Size;
-        public uint State, Protect, Type, End;
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetProcessHeaps(uint count, [Out] nint[] heaps);
-    [DllImport("kernel32.dll")]
-    private static extern unsafe int HeapSummary(nint heap, uint flags, HeapUse* use);
-    [DllImport("kernel32.dll")]
-    private static extern unsafe nuint VirtualQuery(ulong at, Region* region, nuint size);
 
     private static async Task Part(string name, Func<Task<string>> part)
     {

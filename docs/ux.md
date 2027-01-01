@@ -162,6 +162,7 @@ The Windows app has the Mac app's screens and texts, with "PC" for "Mac". These 
 
 - **Start with Windows** takes the place of "Open at login". The Microsoft Store updates Bound, so there's nothing about updates.
 - The icon in the notification area has a menu of lines: "From My iPhone" with the file, **Save** and **Decline** while one waits, otherwise "Recent" with three files. One that was sent opens its screen, and one that was saved its folder. **Open Bound** and **Quit** are always there, and a person's preview only in the window.
+- Windows keeps what the window needed until the program ends. So 20 seconds after the window was closed and nothing happens any more, Bound starts itself again without it. It doesn't while something waits for the owner.
 - Files that were saved are shown in their folder, with **Show in folder** in the notification.
 - **Share** opens Windows' Share window, and **Print** the one for printing. If that fails, it's "Not shared" or "Not printed".
 

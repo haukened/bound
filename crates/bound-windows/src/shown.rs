@@ -63,6 +63,8 @@ pub struct Shown {
     pub recovery: Option<RecoveryStep>,
     /// The owner is deleting their identity. This fills the screen.
     pub deletion: Option<Deletion>,
+    /// Bound can end and start again without the owner noticing, if its window is closed.
+    pub is_idle: bool,
 }
 
 /// How far deleting the owner's identity is.
