@@ -528,6 +528,7 @@ impl Work {
                 self.resume_deleting();
                 self.refresh_files();
                 self.settle_photos();
+                self.settle_copies();
                 self.load_people();
                 // Nothing may come or go while the owner's identity is being deleted.
                 if self.deletion.is_none() {

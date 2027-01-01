@@ -253,6 +253,8 @@ impl Stopped {
         const NOT_TEXT: i32 = 92;
         let is_name =
             matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::InvalidFilename | ErrorKind::InvalidInput | ErrorKind::Unsupported);
+        // Android's shared storage says it like this. The folder is Bound's own, so it isn't about rights.
+        let is_name = is_name || cfg!(target_os = "android") && error.kind() == ErrorKind::PermissionDenied;
         if is_name || error.raw_os_error() == Some(NOT_TEXT) { Self::CannotHold } else { error.into() }
     }
 
@@ -387,10 +389,15 @@ fn leave(private: &Path, folder: &Path, name: &str) -> Result<(String, SavedAs),
         let mut note = File::create(what.note(private))?;
         note.write_all(name.as_bytes())?;
         note.sync_all()?;
-        // Something can have taken the name just now. A folder can't replace anything but an empty folder.
-        // A file could, so an empty one holds its place.
+        // Something can have taken the name just now, and would be replaced: a file, or an empty folder. So an empty
+        // one holds the place. Windows never replaces a folder, also not that one.
         let moved = match what {
-            SavedAs::Folder => fs::rename(&content, &place),
+            SavedAs::Folder if cfg!(windows) => fs::rename(&content, &place),
+            SavedAs::Folder => fs::create_dir(&place).and_then(|()| {
+                fs::rename(&content, &place).inspect_err(|_| {
+                    let _ = fs::remove_dir(&place);
+                })
+            }),
             SavedAs::Zip => OpenOptions::new().write(true).create_new(true).open(&place).and_then(|_| {
                 fs::rename(&content, &place).inspect_err(|_| {
                     let _ = fs::remove_file(&place);
@@ -415,10 +422,13 @@ pub fn settle_private(private: &Path, folder: &Path) -> Option<(String, SavedAs)
         if !what.is_in(private) {
             return Some((name, what));
         }
-        // It may have been stopped while an empty file held the ZIP's place.
+        // It may have been stopped while an empty file or folder held the place.
         let place = folder.join(name);
-        if what == SavedAs::Zip && fs::symlink_metadata(&place).is_ok_and(|about| about.is_file() && about.len() == 0) {
-            let _ = fs::remove_file(place);
+        match (what, fs::symlink_metadata(&place)) {
+            (SavedAs::Zip, Ok(about)) if about.is_file() && about.len() == 0 => drop(fs::remove_file(place)),
+            // This does nothing if there's something in it.
+            (SavedAs::Folder, Ok(about)) if about.is_dir() && !cfg!(windows) => drop(fs::remove_dir(place)),
+            _ => {}
         }
     }
     discard(private);

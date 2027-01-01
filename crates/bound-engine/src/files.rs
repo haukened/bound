@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -22,7 +23,7 @@ use crate::{
     settings::Settings,
     shown::*,
     their_relays::TheirRelays,
-    vault::{hex, now, text, unhex},
+    vault::{hex, now, random_name, text, unhex},
     work::{Work, receivers, shown_name},
 };
 
@@ -38,6 +39,9 @@ const CLEARED: &str = "cleared";
 const UNPACKING: &str = ".bound-folder-";
 /// Which folder that's in, for as long as it's there.
 const UNPACKS: &str = "unpacks-";
+/// Where a file is copied to on a phone before it gets its name, by its transfer.
+const COPIES: &str = "copies-";
+const COPY: &str = ".bound-";
 /// What the core keeps in there.
 const UNPACKED: &str = "unpacked";
 /// Names whichever of the owner's devices takes a file. No device has this ID.
@@ -638,12 +642,21 @@ impl Work {
         let is_saved = self.is_in_folder(&transfer);
         let folder = self.folder();
         let is_usual = folder == self.files.usual;
-        let unpacks = format!("{UNPACKS}{}", hex(&transfer));
         let is_folder = matches!(&known, Ok(Some(file)) if file.is_folder);
-        let noted = if is_folder && !is_saved { self.vault.settings.set(&unpacks, Some(&text(&folder))) } else { Ok(()) };
+        // What's unfinished there is noted first.
+        let is_copied = !is_folder && self.platform.phone.is_some();
+        let note = format!("{}{}", if is_folder { UNPACKS } else { COPIES }, hex(&transfer));
+        let before = self.vault.settings.get(&note).filter(|_| is_copied).map(PathBuf::from);
+        let copy = if is_copied { random_name().map(|name| Some(folder.join(format!("{COPY}{name}")))) } else { Ok(None) };
+        let noted = copy.and_then(|copy| {
+            if let Some(place) = copy.as_ref().or(is_folder.then_some(&folder)).filter(|_| !is_saved) {
+                self.vault.settings.set(&note, Some(&text(place)))?;
+            }
+            Ok(copy)
+        });
         let (id, place, system) = (transfer.clone(), folder.clone(), self.platform.system.clone());
         let save = move || {
-            noted?;
+            let copy = noted?;
             if is_saved {
                 return Ok(None);
             }
@@ -652,7 +665,10 @@ impl Work {
             }
             match known?.filter(|file| file.is_folder) {
                 Some(file) => save_folder(&system, &id, &path, &file.name, &folder).map(Some),
-                None => save_file(&*system, &path, &name, &folder).map(Some),
+                None => match copy {
+                    Some(copy) => save_copy(&*system, &path, before.as_deref(), &copy, &name, &folder).map(Some),
+                    None => save_file(&*system, &path, &name, &folder).map(Some),
+                },
             }
         };
         self.job(save, move |work, saved| {
@@ -672,8 +688,8 @@ impl Work {
                     place_result(&error)
                 }
             };
-            if is_folder {
-                work.vault.settings.set(&unpacks, None)?;
+            if is_folder || is_copied {
+                work.vault.settings.set(&note, None)?;
             }
             // Even the usual one can be missing, such as on a disk that isn't there, and then it can't be made.
             work.files.has_folder = result != PlaceResult::Unavailable || work.folder().is_dir();
@@ -696,6 +712,7 @@ impl Work {
 
     pub fn forget_saved_places(&mut self) -> Done {
         self.forget_photos()?;
+        self.forget_copies(|_, _| true);
         let all: Vec<_> = self.vault.settings.all(SAVED).map(|(name, _)| format!("{SAVED}{name}")).collect();
         all.iter().map(String::as_str).chain([CLEARED]).try_for_each(|name| self.vault.settings.set(name, None))
     }
@@ -712,6 +729,22 @@ impl Work {
             }
             let _ = fs::remove_dir_all(hidden);
             self.note(|work| work.vault.settings.set(&format!("{UNPACKS}{name}"), None));
+        }
+    }
+
+    /// Cleans up after files that were being copied when Bound was stopped, and that don't come any more. It only tries
+    /// once.
+    pub fn settle_copies(&mut self) {
+        self.forget_copies(|work, id| !work.is_awaited(id));
+    }
+
+    fn forget_copies(&mut self, which: impl Fn(&mut Self, &str) -> bool) {
+        let all: Vec<_> = self.vault.settings.all(COPIES).map(|(id, copy)| (id.to_owned(), copy.to_owned())).collect();
+        for (id, copy) in all {
+            if which(self, &id) {
+                let _ = fs::remove_file(copy);
+                self.note(|work| work.vault.settings.set(&format!("{COPIES}{id}"), None));
+            }
         }
     }
 
@@ -901,8 +934,10 @@ impl Work {
             (TransferStatus::Failed { problem: TransferProblem::Damaged }, _) => way("Not delivered, file damaged", "Not received, file damaged"),
             (TransferStatus::Failed { problem: TransferProblem::NoSpace }, _) if file.is_sending => "Not delivered, storage full".into(),
             (TransferStatus::Failed { problem: TransferProblem::NoSpace }, _) => {
-                // While it's put together, one of its parts is there twice. A folder is unpacked besides.
-                let needed = missing(if file.is_folder { file.size * 2 } else { file.size }, 65 << 20, self.vault.free_space());
+                // While it's put together, one of its parts is there twice. A folder is unpacked besides, and
+                // on a phone, every file is copied.
+                let is_twice = file.is_folder || self.platform.phone.is_some();
+                let needed = missing(if is_twice { file.size * 2 } else { file.size }, 65 << 20, self.vault.free_space());
                 needed.map_or_else(|| "Not saved, storage full".into(), |needed| format!("Not saved, {needed} needed"))
             }
         }
@@ -1168,6 +1203,26 @@ fn save_file(system: &dyn System, path: &str, name: &str, folder: &Path) -> Done
     // It's marked first, so that it's never there without. A copy to another disk may lose that.
     system.mark_as_downloaded(Path::new(path))?;
     let place = PathBuf::from(place_file(path, &text(folder), name)?);
+    let _ = system.mark_as_downloaded(&place);
+    Ok(place)
+}
+
+/// The folder is on another disk than Bound's own files, as it always is on a phone. `before` is the copy of a Bound that
+/// was stopped.
+fn save_copy(system: &dyn System, path: &str, before: Option<&Path>, copy: &Path, name: &str, folder: &Path) -> Done<PathBuf> {
+    let path = Path::new(path);
+    if let Some(before) = before {
+        // If it's gone, it may have left. Whether it can be deleted doesn't matter.
+        if fs::remove_file(before).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            && let Some(place) = find_placed(path, folder, name)
+        {
+            return Ok(place);
+        }
+    }
+    if system.free_space(folder).is_some_and(|free| free < fs::metadata(path).map_or(0, |file| file.len())) {
+        return Err(BoundError::DiskFull.into());
+    }
+    let place = place_copy(path, copy, folder, name)?;
     let _ = system.mark_as_downloaded(&place);
     Ok(place)
 }

@@ -1149,6 +1149,23 @@ pub fn place_file(path: &str, folder: &str, name: &str) -> Result<String, BoundE
     Ok(place.to_string_lossy().into_owned())
 }
 
+/// The same where that folder is on another disk, for apps in Rust. `copy` is a hidden name there that nobody has. Note
+/// it first: if the app is stopped, delete what's there, and look with [`find_placed`] before doing it again. The file
+/// itself stays where it is.
+pub fn place_copy(path: &Path, copy: &Path, folder: &Path, name: &str) -> Result<PathBuf, BoundError> {
+    bound_store::copy_file(path, copy)?;
+    let place = bound_store::place_file(copy, folder, name);
+    if place.is_err() {
+        let _ = fs::remove_file(copy);
+    }
+    Ok(place?)
+}
+
+/// Where [`place_copy`] put a file, if it did, by what's in it.
+pub fn find_placed(path: &Path, folder: &Path, name: &str) -> Option<PathBuf> {
+    bound_store::find_placed(path, folder, name)
+}
+
 /// Where a folder is that was saved.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SavedFolder {

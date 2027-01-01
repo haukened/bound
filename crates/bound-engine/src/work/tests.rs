@@ -389,13 +389,17 @@ fn makes_the_usual_folder_or_says_that_it_is_missing() {
 
 /// Saves a photo that arrived, and returns what came of it and where it's shown to be.
 fn save_photo(phone: &Pc, number: u8) -> (PlaceResult, Option<(String, bool)>) {
+    save(phone, number, "image/jpeg")
+}
+
+fn save(phone: &Pc, number: u8, media_type: &'static str) -> (PlaceResult, Option<(String, bool)>) {
     let arrived = phone.0.join("arrived");
     std::fs::write(&arrived, "a photo").unwrap();
     let (tell, told) = channel();
     let path = arrived.to_string_lossy().into_owned();
     phone.has(move |work| {
         let status = TransferStatus::Accepted;
-        let known = TransferInfo { id: vec![number; 16], ..crate::files::tests::file(false, 2, None, status) };
+        let known = TransferInfo { id: vec![number; 16], media_type: media_type.into(), ..crate::files::tests::file(false, 2, None, status) };
         let file = Arrived { transfer: known.id.clone(), path, name: known.name.clone() };
         work.place_known(Ok(Some(known.clone())), file, move |work, result| {
             work.files.all = vec![TransferInfo { status: TransferStatus::Delivered, ..known }];
@@ -413,6 +417,56 @@ fn notes(pc: &Pc, beginning: &'static str) -> Vec<String> {
     let (tell, told) = channel();
     pc.has(move |work| say(&tell, work.vault.settings.all(beginning).map(|(name, _)| name.to_owned()).collect()));
     told.recv().unwrap()
+}
+
+/// Waits until Bound has settled what it noted.
+fn open_again(pc: &Pc, beginning: &'static str) {
+    assert!(!notes(pc, beginning).is_empty());
+    pc.1.act(Act::OpenAgain);
+    let begun = Instant::now();
+    while !notes(pc, beginning).is_empty() {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_phone_copies_files_to_its_folder_once() {
+    let phone = Pc::with("copies", Some(crate::tests::phone(true).0)).ready();
+    let received = phone.0.join("Received");
+    let save = |number| save(&phone, number, "application/pdf");
+    let there = |name: &str| (PlaceResult::Done, Some((received.join(name).to_string_lossy().into_owned(), false)));
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(&received).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(save(1), there("a.jpg"));
+    assert!(phone.0.join("arrived").exists(), "The core deletes it");
+    // Bound stopped after it left, and before that was noted.
+    let note = |number: u8, copy: PathBuf| {
+        let copy = copy.to_string_lossy().into_owned();
+        phone.has(move |work| {
+            work.vault.settings.set(&format!("saved-{}", hex(&[number; 16])), None)?;
+            work.vault.settings.set(&format!("copies-{}", hex(&[number; 16])), Some(&copy))
+        });
+    };
+    note(1, received.join(".bound-gone"));
+    assert_eq!(save(1), there("a.jpg"));
+    assert_eq!(names(), ["a.jpg"]);
+    // It stopped halfway.
+    std::fs::write(received.join(".bound-half"), "a ph").unwrap();
+    note(2, received.join(".bound-half"));
+    assert_eq!(save(2), there("a (2).jpg"));
+    assert_eq!(names(), ["a (2).jpg", "a.jpg"]);
+    assert_eq!(notes(&phone, "copies-"), Vec::<String>::new());
+    // The same, but that one doesn't come any more, and another can't even be deleted.
+    std::fs::write(received.join(".bound-half"), "a ph").unwrap();
+    std::fs::create_dir(received.join(".bound-stays")).unwrap();
+    note(3, received.join(".bound-half"));
+    note(4, received.join(".bound-stays"));
+    open_again(&phone, "copies-");
+    assert_eq!(names(), [".bound-stays", "a (2).jpg", "a.jpg"]);
 }
 
 #[test]
@@ -465,13 +519,7 @@ fn a_photo_is_saved_once_if_bound_is_stopped() {
     }
     assert_eq!(library.shelf().entries.get(1), Some(&None));
     // The last one doesn't come any more.
-    phone.1.act(Act::OpenAgain);
-    phone.has(|_| Ok(()));
-    let begun = Instant::now();
-    while !notes(&phone, "saving-").is_empty() {
-        assert!(begun.elapsed() < Duration::from_secs(20));
-        thread::sleep(Duration::from_millis(10));
-    }
+    open_again(&phone, "saving-");
     assert_eq!(library.shelf().entries.get(3), Some(&None));
     assert_eq!(library.shelf().entries.iter().flatten().filter(|entry| entry.1).count(), 3);
 }

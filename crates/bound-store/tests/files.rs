@@ -9,7 +9,8 @@ use std::{
 
 use bound_client::{Sealing, Unsealing, store_tests};
 use bound_store::{
-    FileError, PartialFile, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk, seal_file,
+    FileError, PartialFile, copy_file, find_placed, has_part, is_here, measure_part, part_of, parts_folder, parts_in, place_file, read_sealed_chunk,
+    seal_file,
 };
 use sha2::{Digest, Sha256};
 
@@ -226,6 +227,35 @@ fn a_file_that_changes_or_is_stopped_leaves_nothing() {
     let stopped = seal_file(&folder.at("original"), &folder.at("sealed"), &mut pair(&content(MIB + 5)).0, |_| false);
     assert!(stopped.is_err() && !folder.at("sealed").exists());
     assert_eq!(seal_file(&folder.at("missing"), &folder.at("sealed"), &mut pair(&[]).0, |_| true), Err(FileError::Unavailable));
+}
+
+#[test]
+fn a_file_for_another_disk_is_copied_and_found_again() {
+    let folder = Folder::new();
+    fs::create_dir(folder.at("inbox")).unwrap();
+    let (file, copy, inbox) = (folder.at("arrived"), folder.at("inbox/.copy"), folder.at("inbox"));
+    for size in [0, 3, MIB, 2 * MIB + 7] {
+        fs::write(&file, content(size)).unwrap();
+        for other in [content(size + 1), vec![9; size + 1]] {
+            fs::write(folder.at("inbox/a.pdf"), other).unwrap();
+            assert_eq!(find_placed(&file, &inbox, "a.pdf"), None);
+        }
+        copy_file(&file, &copy).unwrap();
+        assert_eq!(copy_file(&file, &copy), Err(FileError::Unavailable), "never over another");
+        let place = place_file(&copy, &inbox, "a.pdf").unwrap();
+        assert!(place == folder.at("inbox/a (2).pdf") && file.exists() && !copy.exists());
+        assert_eq!(fs::read(&place).unwrap(), content(size));
+        assert_eq!(find_placed(&file, &inbox, "a.pdf"), Some(place.clone()));
+        if size > 0 {
+            let mut changed = content(size);
+            *changed.last_mut().unwrap() ^= 1;
+            fs::write(&place, changed).unwrap();
+            assert_eq!(find_placed(&file, &inbox, "a.pdf"), None);
+        }
+        fs::remove_file(place).unwrap();
+    }
+    assert_eq!(copy_file(&folder.at("missing"), &copy), Err(FileError::Unavailable));
+    assert!(!copy.exists());
 }
 
 #[test]
