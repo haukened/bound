@@ -12,11 +12,13 @@
     <UseWinUI>true</UseWinUI>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Bound.ico</ApplicationIcon>
-    <!-- No installer yet: everything it needs is in its folder. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!-- In the Store's package, Windows brings Microsoft's toolkit, which apps share. A folder has its own copy. -->
     <WindowsPackageType>None</WindowsPackageType>
+    <WindowsPackageType Condition="'$(ForStore)' == 'true'">MSIX</WindowsPackageType>
     <!-- Without this, publishing leaves out the compiled screens. -->
     <EnableMsixTooling>true</EnableMsixTooling>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <WindowsAppSDKSelfContained Condition="'$(ForStore)' != 'true'">true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
     <!-- Leaves out what .NET has and Bound doesn't use. -->
     <PublishTrimmed>true</PublishTrimmed>

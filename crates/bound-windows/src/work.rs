@@ -22,6 +22,7 @@ pub enum Asked {
     Answer(bool),
     StopAdding,
     Send(Vec<u8>, String),
+    Wake,
     Stop,
 }
 
@@ -271,6 +272,12 @@ impl Work {
                     error => text(error),
                 })?;
                 self.update_transfers()?;
+            }
+            // The network may be another one. Connections that didn't survive close by themselves.
+            Asked::Wake => {
+                self.net.browse(Service::Bound)?;
+                self.net.browse(Service::Pairing)?;
+                self.advertise()?;
             }
             Asked::Stop => self.is_stopping = true,
         }

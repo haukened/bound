@@ -157,6 +157,11 @@ impl Engine {
         self.ask(Asked::Send(device, path));
     }
 
+    /// Looks for the other devices at once, after the PC was asleep.
+    pub fn wake(&self) {
+        self.ask(Asked::Wake);
+    }
+
     /// Says goodbye to the other devices, and returns when that's done.
     pub fn stop(&self) {
         self.ask(Asked::Stop);
