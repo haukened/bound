@@ -411,8 +411,8 @@ impl PairingSession {
         if let Some(connection) = self.connections.iter_mut().find(|other| other.id == id) {
             connection.reader.push(bytes);
         }
-        while let Some(Connection { reader, .. }) = self.connections.iter_mut().find(|other| other.id == id) {
-            let trusted = self.channel.is_some() && self.live == Some(id);
+        while let Some(Connection { reader, is_proved, .. }) = self.connections.iter_mut().find(|other| other.id == id) {
+            let trusted = self.channel.is_some() && (self.live == Some(id) || *is_proved);
             let result = match reader.next(if trusted { MAX_SEALED_BYTES } else { MAX_FIRST_BYTES }) {
                 Ok(None) => break,
                 Ok(Some(frame)) => self.handle(id, &frame, rng, now),
@@ -548,9 +548,14 @@ impl PairingSession {
                 let channel = self.channel.as_mut().ok_or(Refused)?;
                 let was_ready = channel.is_ready();
                 let message = channel.open(&frame.body)?;
-                self.connections.iter_mut().filter(|other| other.id == id).for_each(|other| other.is_proved = true);
                 // The showing device chooses among several. Something new comes only where it is now.
                 let is_repeated = message.is_none() && was_ready;
+                // It may be there before this device notices, so one more can say as much as the one in use. Somebody could
+                // play back what was said on any number.
+                if is_repeated && self.connections.iter().any(|other| other.is_proved && other.id != id && self.live != Some(other.id)) {
+                    return Err(Refused);
+                }
+                self.connections.iter_mut().filter(|other| other.id == id).for_each(|other| other.is_proved = true);
                 let mut steps = if is_live || (is_repeated && self.live.is_some()) { Vec::new() } else { self.take(id, Vec::new()) };
                 match message {
                     Some(message) => steps.extend(self.enroll(&message, rng)),
