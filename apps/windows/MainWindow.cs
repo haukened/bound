@@ -156,8 +156,12 @@ public sealed partial class MainWindow : Window
     [DynamicWindowsRuntimeCast(typeof(SolidColorBrush))]
     private void ColorTitleBar()
     {
+        // TEMPORARY
+        var less = Environment.GetEnvironmentVariable("BOUND_BAR");
+        if (less == "none") return;
         var bar = AppWindow.TitleBar;
         bar.PreferredTheme = root.ActualTheme == ElementTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
+        if (less == "theme") return;
         Windows.UI.Color? color = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? null : ((SolidColorBrush)root.Background).Color;
         bar.BackgroundColor = bar.InactiveBackgroundColor = bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = color;
     }
