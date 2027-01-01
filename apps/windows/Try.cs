@@ -26,7 +26,7 @@ internal static class Try
         await Part("picture", async () => $"{((Act.Pick)await Explorer.Pick([picture])).Files[0].Thumbnail?.Length} bytes");
         await Part("notice", async () =>
         {
-            var file = new Notice([1], false, NoticeKind.Saved, "Received from My iPhone", "Photo.heic", false);
+            var file = new Notice([1], false, NoticeKind.Saved, "Received from My iPhone", "Photo.heic", false, "");
             Notices.Show(file);
             Notices.Show(file with { File = [2] });
             await Task.Delay(1000);

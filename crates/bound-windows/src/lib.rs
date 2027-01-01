@@ -67,6 +67,7 @@ pub struct Engine {
     shown: Arc<Mutex<Shown>>,
     events: SyncSender<Event<Own>>,
     asks: Asks,
+    proof: String,
     /// Nothing comes here, but it breaks once everything has ended.
     end: Mutex<mpsc::Receiver<()>>,
 }
@@ -113,7 +114,7 @@ impl Engine {
         let shown = Arc::new(Mutex::new(Shown::default()));
         let mut work = Work::new(PathBuf::from(folder), PathBuf::from(received), shown.clone(), screen)
             .map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
-        let (events, asks) = (work.net.events(), work.asks.clone());
+        let (events, asks, proof) = (work.net.events(), work.asks.clone(), work.notices.proof.clone());
         let (ending, end) = channel();
         let started = on_a_thread(move || {
             work.run();
@@ -121,12 +122,17 @@ impl Engine {
             drop(ending);
         });
         started.map_err(|error| EngineError::CannotStart { reason: error.to_string() })?;
-        Ok(Arc::new(Self { shown, events, asks, end: Mutex::new(end) }))
+        Ok(Arc::new(Self { shown, events, asks, proof, end: Mutex::new(end) }))
     }
 
     /// What to show now.
     pub fn shown(&self) -> Shown {
         self.shown.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether this is from a notice that Bound showed since it started, so that the owner did choose what came with it.
+    pub fn is_own(&self, proof: String) -> bool {
+        proof == self.proof
     }
 
     /// Does what the owner wants. What comes of it is in `shown` a little later.

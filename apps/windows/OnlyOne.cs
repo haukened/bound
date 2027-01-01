@@ -24,7 +24,7 @@ internal static unsafe class OnlyOne
             if (FindWindowW(HiddenWindow.Kind, null) is var window and not 0)
             {
                 // The first one comes forward only if the answer needs that.
-                if (!isForNotice) Tell(window, 0, files); else if (Notices.Wait() is { } answer) Tell(window, Answer, answer);
+                if (!isForNotice) Tell(window, 0, files); else if (Notices.Wait() is { } answer) Tell(window, Answer, [answer.Id, answer.Choice, answer.Proof]);
                 return false;
             }
             Thread.Sleep(100);
@@ -45,7 +45,7 @@ internal static unsafe class OnlyOne
     }
 
     /// <summary>Calls <paramref name="started"/> with the files of each later start, or <paramref name="answered"/> as in <see cref="Notices.Listen"/>.</summary>
-    public static void Listen(HiddenWindow window, Action<string[]> started, Action<string, string> answered) =>
+    public static void Listen(HiddenWindow window, Action<string[]> started, Action<Chosen> answered) =>
         window.Heard += (message, _, two) =>
         {
             if (message != CopyData) return;
@@ -54,7 +54,7 @@ internal static unsafe class OnlyOne
 #if TESTING
             Try.Say($"started again, kind {data->Kind}");
 #endif
-            if (data->Kind != Answer) started([.. texts.Where(text => text != "")]); else if (texts is [var id, var choice]) answered(id, choice);
+            if (data->Kind != Answer) started([.. texts.Where(text => text != "")]); else if (texts is [var id, var choice, var proof]) answered(new(id, choice, proof));
         };
 
     [StructLayout(LayoutKind.Sequential)]

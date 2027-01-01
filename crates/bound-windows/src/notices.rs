@@ -15,6 +15,8 @@ pub struct Notices {
     /// news.
     known: Option<BTreeMap<(Vec<u8>, bool), State>>,
     pub sight: Sight,
+    /// Goes along with each, and is another whenever Bound starts.
+    pub proof: String,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -33,6 +35,10 @@ enum News {
 }
 
 impl Notices {
+    pub fn new(proof: String) -> Self {
+        Self { proof, ..Self::default() }
+    }
+
     /// The list of files may have changed. `name` says who's on the other side.
     fn update(&mut self, files: &[TransferInfo], saves_automatically: bool, name: impl Fn(&TransferInfo) -> String) -> Vec<News> {
         let state = |file: &TransferInfo| State { status: file.status, is_sent: files::is_sent(file), asks: files::asks(file) };
@@ -76,7 +82,7 @@ fn sent(file: &TransferInfo, before: &State, now: &State, name: &str) -> Option<
 fn tell(file: &TransferInfo, kind: NoticeKind, title: String, text: String) -> News {
     // Of what was sent, only what went wrong is worth a sound.
     let has_sound = kind != NoticeKind::Sent || matches!(file.status, TransferStatus::Expired | TransferStatus::Failed { .. });
-    News::Tell(Notice { file: file.id.clone(), is_sending: file.is_sending, kind, title, text, has_sound })
+    News::Tell(Notice { file: file.id.clone(), is_sending: file.is_sending, kind, title, text, has_sound, proof: String::new() })
 }
 
 impl Work {
@@ -91,7 +97,9 @@ impl Work {
                 let news = notices.update(&self.files.all, self.saves_automatically(), |file| self.name_in_notice(file, identity));
                 for news in news {
                     match news {
-                        News::Tell(notice) if self.notifies() && notices.sight != Sight::InFront => self.screen.tell(notice),
+                        News::Tell(notice) if self.notifies() && notices.sight != Sight::InFront => {
+                            self.screen.tell(Notice { proof: notices.proof.clone(), ..notice });
+                        }
                         News::Tell(_) => {}
                         News::TakeBack(file) => self.screen.take_back(file),
                     }

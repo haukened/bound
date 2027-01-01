@@ -38,7 +38,7 @@ public partial class App : Application
         };
         hidden = new HiddenWindow();
         tray = new Tray(hidden, () => Soon(() => Open([])), () => Soon(Quit));
-        OnlyOne.Listen(hidden, files => Soon(() => Open(files)), (id, choice) => Soon(() => Answer(id, choice)));
+        OnlyOne.Listen(hidden, files => Soon(() => Open(files)), chosen => Soon(() => Answer(chosen)));
         Power.Listen(hidden, () => Soon(window.Woke), () =>
         {
             // Windows ends Bound once it has its answer.
@@ -47,7 +47,7 @@ public partial class App : Application
             isDone.Wait(3000);
         });
         // The window needn't wait for that.
-        Task.Run(() => Notices.Listen((id, choice) => Soon(() => Answer(id, choice))));
+        Task.Run(() => Notices.Listen(chosen => Soon(() => Answer(chosen))));
         if (!Program.IsQuiet) Open(Program.Files);
 #if TESTING
         _ = Try.All(window, Environment.GetEnvironmentVariable("BOUND_PICTURE") ?? "");
@@ -68,12 +68,12 @@ public partial class App : Application
         if (files.Length > 0) window.Take(files);
     }
 
-    private async void Answer(string id, string choice)
+    private async void Answer(Chosen chosen)
     {
 #if TESTING
-        Try.Say($"answer: {choice}");
+        Try.Say($"answer: {chosen.Choice}");
 #endif
-        if (await window!.Answer(id, choice)) Open([]);
+        if (await window!.Answer(chosen)) Open([]);
     }
 
     private void Quit()

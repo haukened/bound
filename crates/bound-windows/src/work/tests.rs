@@ -127,3 +127,13 @@ fn deleting_everything_while_a_file_is_saved_leaves_no_note_of_it() {
     assert!(pc.0.join("Received/One.txt").exists() && !pc.0.join("Received/Two.txt").exists());
     assert!(!std::fs::read_to_string(pc.0.join("settings")).unwrap_or_default().contains("One.txt"));
 }
+
+#[test]
+fn only_notices_since_the_start_are_its_own() {
+    let (before, now) = (Pc::new("notices"), Pc::new("notices-again"));
+    let (tell, told) = channel();
+    now.has(move |work| Ok(tell.send(work.notices.proof.clone()).unwrap_or_default()));
+    let proof = told.recv().unwrap();
+    assert!(now.1.is_own(proof.clone()) && !before.1.is_own(proof));
+    assert!(!now.1.is_own(String::new()));
+}

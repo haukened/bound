@@ -26,7 +26,7 @@ use crate::{
     relay::Relay,
     shown::*,
     their_relays::TheirRelays,
-    vault::{Vault, hex},
+    vault::{Vault, hex, random_name},
 };
 
 /// Something to do later, on this thread.
@@ -106,7 +106,7 @@ impl Work {
         let vault = Vault::new(&folder)?;
         Ok(Self {
             files: Files::new(received, &vault.settings),
-            notices: Notices::default(),
+            notices: Notices::new(random_name()?),
             people: OwnersPeople::new(&vault.settings),
             deletion: None,
             log: vault.log.clone(),
