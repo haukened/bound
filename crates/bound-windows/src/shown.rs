@@ -56,6 +56,11 @@ pub struct Shown {
     pub home: Option<Home>,
     /// What the owner chose on this PC.
     pub choices: Choices,
+
+    /// Adding a relay, while that's on screen. Bound opens it by itself after the owner's second device was added.
+    pub adding_relay: Option<AddingRelay>,
+    /// Getting the owner's devices back, while that's on screen.
+    pub recovery: Option<RecoveryStep>,
     /// The owner is deleting their identity. This fills the screen.
     pub deletion: Option<Deletion>,
 }
@@ -123,6 +128,112 @@ pub struct Home {
     pub people: ShownPeople,
     /// What changed in two places, if that's so. `Act::Settle` ends it.
     pub conflict: Option<ShownConflict>,
+
+    /// The owner's relay, if there's one. Otherwise there's "Add a relay", and `recovery_key_saved` says whether
+    /// that's possible yet.
+    pub relay: Option<ShownRelay>,
+}
+
+/// The owner's relay.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownRelay {
+    /// Where it is, without `https://`.
+    pub address: String,
+    /// Whether it can be used.
+    pub state: RelayState,
+    /// The same in a few words.
+    pub status: String,
+    /// What the owner can do about it, if there's anything.
+    pub help: Option<String>,
+    /// Such as "1.2 of 20 GB". `Act::AskRelayUsage` has it brought up to date.
+    pub storage: Option<String>,
+    /// Something else to know about it.
+    pub note: Option<String>,
+    /// Ask this before `Act::RemoveRelay`, which needs `can_change_devices`.
+    pub remove_title: String,
+    /// What removing it means.
+    pub remove_detail: String,
+}
+
+/// Whether the relay can be used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayState {
+    /// It hasn't answered yet.
+    #[default]
+    Connecting,
+    /// It answers.
+    Online,
+    /// It can't be reached.
+    Offline,
+    /// It doesn't let this device in.
+    Refused,
+    /// It doesn't know the owner any more.
+    Unknown,
+    /// This PC's clock is wrong, or the relay's.
+    WrongTime,
+    /// The owner has to update it.
+    TooOld,
+    /// The owner keeps this device away from it.
+    TurnedOff,
+}
+
+/// Adding a relay.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AddingRelay {
+    /// Whether it's the last step of setting up, which the owner can skip with `Act::StopAddingRelay`.
+    pub is_offered: bool,
+    /// How far it is.
+    pub step: AddingRelayStep,
+}
+
+/// How far adding a relay is.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AddingRelayStep {
+    /// The owner pastes the code from the relay: `Act::TakeRelayCode`.
+    Code {
+        /// What's wrong with the last one. Hide it once the owner changes the text.
+        problem: Option<String>,
+    },
+    /// Use this one? `Act::AnswerRelay`. Problems with it are in `Shown::problem`, and this stays.
+    Asking {
+        /// The question.
+        title: String,
+        /// What a relay does.
+        detail: String,
+    },
+    /// The owner's devices use it now. `Act::StopAddingRelay` closes this.
+    Added {
+        /// Where it is, without `https://`.
+        address: String,
+        /// What to keep the address for.
+        detail: String,
+    },
+}
+
+/// Getting the owner's devices back after losing all of them.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RecoveryStep {
+    /// The owner enters the words and the relay's address: `Act::FindDevices`.
+    Asking {
+        /// What's wrong with the address. Hide it once the owner changes it.
+        address_problem: Option<String>,
+    },
+    /// The owner names this PC and says which devices are lost: `Act::Recover`.
+    Found {
+        /// All that there are.
+        devices: Vec<FoundDevice>,
+    },
+    /// This PC is one of the owner's devices. `Act::StopRecovering` closes this.
+    Recovered,
+}
+
+/// A device that the owner had.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FoundDevice {
+    /// Names it in `Act::Recover`.
+    pub id: Vec<u8>,
+    /// What the owner called it.
+    pub name: String,
 }
 
 /// Something that happened, and when.
@@ -621,6 +732,42 @@ pub enum Act {
         /// How many.
         hours: u32,
     },
+
+    /// Add a relay.
+    AddRelay,
+    /// The code from the relay.
+    TakeRelayCode {
+        /// What was pasted.
+        text: String,
+    },
+    /// Whether to use the relay that the code is from.
+    AnswerRelay {
+        /// Yes or no. After no, another code can be pasted.
+        yes: bool,
+    },
+    /// Leave adding a relay.
+    StopAddingRelay,
+    /// Stop using the relay.
+    RemoveRelay,
+    /// Find out how much of the relay is in use, such as when its screen opens.
+    AskRelayUsage,
+    /// Find the owner's devices at their relay, after losing all of them.
+    FindDevices {
+        /// The 24 recovery words, with spaces between them. `are_recovery_words` finds typos first.
+        words: String,
+        /// Where the relay is.
+        address: String,
+    },
+    /// Make this PC one of the devices that were found.
+    Recover {
+        /// What to call this device.
+        name: String,
+        /// Those to remove.
+        lost: Vec<Vec<u8>>,
+    },
+    /// Leave recovering.
+    StopRecovering,
+
     /// The PC was asleep.
     Woke,
 

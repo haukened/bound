@@ -9,7 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bound_windows::{Act, AddingStep, Engine, Entry, Picked, Presence, ReceiverKind, Screen, Shown, ShownDevice, ShownFile, ShownPerson, Stage};
+use bound_windows::{
+    Act, AddingRelayStep, AddingStep, Deletion, Engine, Entry, Picked, Presence, ReceiverKind, RecoveryStep, RelayState, Screen, Shown, ShownDevice,
+    ShownFile, ShownPerson, ShownRelay, Stage,
+};
 
 const HELP: &str = "bound-engine FOLDER setup NAME     start an identity
 bound-engine FOLDER setup NAME FILE  the same, and write the recovery words to a file
@@ -17,11 +20,23 @@ bound-engine FOLDER join NAME      show digits, and join the device that types t
 bound-engine FOLDER add DIGITS     add the device that shows these digits
 bound-engine FOLDER send FILE      send a file to the other device, and wait until it's there
 bound-engine FOLDER receive        wait for a file, and save it
+bound-engine FOLDER relay          use the relay whose code comes from standard input
+bound-engine FOLDER no-relay       stop using the relay
+bound-engine FOLDER until STATUS   wait until the relay has this status, such as \"Online\" or \"No relay\"
+bound-engine FOLDER recover NAME ADDRESS [LOST]
+                                   join the identity that a relay has, with the words from standard input, and
+                                   remove the device that's called LOST
+bound-engine FOLDER leave FILE     leave a file for the other device at the relay, which may be off
+bound-engine FOLDER look           say what's known once the relay has answered
 
 bound-engine FOLDER meet NAME            be called NAME, show digits, and add the person who types them
 bound-engine FOLDER meet NAME DIGITS     add the person who shows these digits
 bound-engine FOLDER give person|any FILE send a file to the only person or to any own device, and wait for the answer
 bound-engine FOLDER take|refuse          wait for a file that asks, and say yes or no
+bound-engine FOLDER post FILE            leave a file for the only person at their relay
+bound-engine FOLDER status NAME STATUS   wait until the file with this name has this status
+bound-engine FOLDER cancel NAME          cancel a file
+bound-engine FOLDER keep                 after recovering, keep the people that the relay had
 bound-engine FOLDER part                 remove the only person
 
 bound-engine FOLDER limit          take the relay from the other device
@@ -139,9 +154,96 @@ fn main() {
             // The other device still has to hear that.
             std::thread::sleep(Duration::from_secs(3));
         }
+        ("relay", []) => {
+            let code = input();
+            engine.act(Act::AddRelay);
+            engine.act(Act::TakeRelayCode { text: code });
+            let title = wait(&engine, &changes, 10, |shown| match &shown.adding_relay.as_ref()?.step {
+                AddingRelayStep::Asking { title, .. } => Some(title.clone()),
+                AddingRelayStep::Code { problem: Some(problem) } => fail(problem),
+                _ => None,
+            });
+            println!("{title} Yes.");
+            engine.act(Act::AnswerRelay { yes: true });
+            wait(&engine, &changes, 60, |shown| matches!(shown.adding_relay.as_ref()?.step, AddingRelayStep::Added { .. }).then_some(()));
+            engine.act(Act::StopAddingRelay);
+            println!("Relay: {}", online(&engine, &changes).status);
+        }
+        ("no-relay", []) => {
+            online(&engine, &changes);
+            engine.act(Act::RemoveRelay);
+            wait(&engine, &changes, 20, |shown| shown.home.as_ref()?.relay.is_none().then_some(()));
+            // The relay still has to hear that.
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        ("recover", [name, address, lost @ ..]) if stage == Stage::New => {
+            engine.act(Act::FindDevices { words: input(), address: (*address).into() });
+            let devices = wait(&engine, &changes, 60, |shown| match shown.recovery.clone()? {
+                RecoveryStep::Found { devices } => Some(devices),
+                RecoveryStep::Asking { address_problem: Some(problem) } => fail(&problem),
+                _ => None,
+            });
+            println!("Found {}.", devices.iter().map(|device| device.name.as_str()).collect::<Vec<_>>().join(", "));
+            let lost = devices.into_iter().filter(|device| lost.contains(&device.name.as_str())).map(|device| device.id).collect();
+            engine.act(Act::Recover { name: (*name).into(), lost });
+            wait(&engine, &changes, 60, |shown| (shown.recovery == Some(RecoveryStep::Recovered) && shown.home.is_some()).then_some(()));
+            engine.act(Act::StopRecovering);
+            look(&engine, &changes);
+        }
+        ("leave", [file]) => {
+            let path = Path::new(file).canonicalize().unwrap_or_else(|error| fail(&error.to_string()));
+            online(&engine, &changes);
+            // The relay also has the other device, if that's new, and its keys.
+            std::thread::sleep(Duration::from_secs(3));
+            let device = wait(&engine, &changes, 30, |shown| devices(shown).iter().find(|device| !device.is_this_device).cloned());
+            let known = engine.shown().home.map_or(0, |home| home.files.len());
+            engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None }], receiver: Some(device.id.clone()) });
+            wait(&engine, &changes, 30, |shown| shown.to_send.clone());
+            engine.act(Act::Send { receiver: device.id, hours: 24 });
+            let status = wait(&engine, &changes, 120, |shown| {
+                let files = &shown.home.as_ref()?.files;
+                let newest = files.first().filter(|one| files.len() > known && one.is_sending)?;
+                ["Sent", "Delivered"].contains(&newest.status.as_str()).then(|| newest.status.clone())
+            });
+            println!("{status}.");
+        }
+        ("until", [status]) => wait(&engine, &changes, 60, |shown| {
+            let relay = shown.home.as_ref()?.relay.as_ref();
+            (relay.map_or("No relay", |relay| relay.status.as_str()) == *status).then_some(())
+        }),
+        ("look", []) => look(&engine, &changes),
         _ => with_people(&engine, &changes, action, rest),
     }
     engine.stop();
+}
+
+/// Whatever shouldn't be seen in a list of programs that run.
+fn input() -> String {
+    std::io::read_to_string(std::io::stdin()).unwrap_or_else(|error| fail(&error.to_string()))
+}
+
+fn online(engine: &Engine, changes: &Receiver<()>) -> ShownRelay {
+    wait(engine, changes, 60, |shown| shown.home.as_ref()?.relay.clone().filter(|relay| relay.state == RelayState::Online))
+}
+
+/// Says everything once there's been time to hear it.
+fn look(engine: &Engine, changes: &Receiver<()>) {
+    wait(engine, changes, 60, |shown| {
+        let is_online = || shown.home.as_ref()?.relay.as_ref().filter(|relay| relay.state == RelayState::Online);
+        is_online().map(|_| ())
+    });
+    engine.act(Act::AskRelayUsage);
+    std::thread::sleep(Duration::from_secs(5));
+    let shown = engine.shown();
+    println!("Stage: {:?}", shown.stage);
+    println!("Devices: {}", devices(&shown).iter().map(|device| device.name.as_str()).collect::<Vec<_>>().join(", "));
+    let Some(home) = shown.home else { return };
+    if let Some(relay) = home.relay {
+        println!("Relay: {}, {}", relay.status, relay.storage.unwrap_or_default());
+    }
+    for file in home.files {
+        println!("{}: {}", file.name, file.status);
+    }
 }
 
 /// What concerns other people, and what ends things.
@@ -198,6 +300,47 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
             println!("{status}");
             std::thread::sleep(Duration::from_secs(3));
         }
+        // Files and people at relays, while nobody is near.
+        ("post", [file]) => {
+            let path = Path::new(file).canonicalize().unwrap_or_else(|error| fail(&error.to_string()));
+            let person = wait(engine, changes, 10, |shown| people(shown).first().cloned());
+            let earlier: Vec<_> = files(&engine.shown()).iter().map(|file| file.id.clone()).collect();
+            let picked = Picked { path: path.to_string_lossy().into(), thumbnail: None };
+            engine.act(Act::Pick { files: vec![picked], receiver: Some(person.id.clone()) });
+            wait(engine, changes, 30, |shown| shown.to_send.clone());
+            engine.act(Act::Send { receiver: person.id, hours: 24 });
+            let status = wait(engine, changes, 120, |shown| {
+                let file = files(shown).iter().find(|one| one.is_sending && !earlier.contains(&one.id))?;
+                let is_moving = file.status == "Sending" || file.status.ends_with("not nearby") || file.status.contains("waiting for");
+                (!is_moving).then(|| file.status.clone())
+            });
+            println!("{status}.");
+        }
+        ("status", [name, status]) => {
+            let is_it = |file: &&ShownFile| file.name == *name && file.status == *status;
+            let file = wait(engine, changes, 120, |shown| files(shown).iter().find(is_it).cloned());
+            println!("{}: {} {}", file.name, file.status, file.detail.unwrap_or_default());
+        }
+        ("cancel", [name]) => {
+            let is_it = |file: &&ShownFile| file.name == *name && file.can_cancel;
+            let file = wait(engine, changes, 10, |shown| files(shown).iter().find(is_it).cloned());
+            engine.act(Act::Cancel { file: file.id });
+        }
+        ("keep", []) => {
+            let all = wait(engine, changes, 60, |shown| {
+                let all = &shown.home.as_ref()?.people;
+                all.all.first().filter(|_| all.needs_check)?;
+                Some(all.all.clone())
+            });
+            for person in all {
+                println!("{}: {}", person.name, person.paused.map_or("Ready".into(), |paused| paused.title));
+            }
+            engine.act(Act::KeepPeople);
+            wait(engine, changes, 20, |shown| shown.home.as_ref().filter(|home| !home.people.needs_check).map(|_| ()));
+            println!("Kept.");
+            // The relay still has to hear that.
+            std::thread::sleep(Duration::from_secs(5));
+        }
         ("part", []) => {
             let person = wait(engine, changes, 10, |shown| people(shown).first().cloned());
             println!("{}", person.if_removed);
@@ -233,7 +376,12 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
         }
         ("delete", []) => {
             engine.act(Act::DeleteIdentity);
-            wait(engine, changes, 30, |shown| (shown.stage == Stage::New && shown.deletion.is_none()).then_some(()));
+            wait(engine, changes, 60, |shown| match &shown.deletion {
+                Some(Deletion::Stopped { left }) if !left.is_empty() => {
+                    fail(&left.iter().map(|relay| format!("{}: {}", relay.name, relay.why)).collect::<Vec<_>>().join(", "))
+                }
+                _ => (shown.stage == Stage::New).then_some(()),
+            });
             println!("Deleted.");
         }
         _ => fail(HELP),

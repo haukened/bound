@@ -12,13 +12,17 @@ use bound_ffi::*;
 use crate::{
     Screen,
     adding::{Around, Visit},
+    carrier::Links,
     failure::{Done, Failure},
     files::Files,
     log::Log,
     near::Near,
     net::{Event, Net},
     people::OwnersPeople,
+    recover::Recovering,
+    relay::Relay,
     shown::*,
+    their_relays::TheirRelays,
     vault::Vault,
 };
 
@@ -52,6 +56,12 @@ pub struct Work {
     pub identity: Option<Arc<Identity>>,
     pub near: Near,
     pub files: Files,
+    /// The owner's relay.
+    pub relay: Relay,
+    pub their_relays: TheirRelays,
+    /// Connections to relays.
+    pub links: Links,
+    pub recovering: Recovering,
     pub around: Around,
     pub adding: Option<Visit>,
     pub people: OwnersPeople,
@@ -89,6 +99,10 @@ impl Work {
             stage: Stage::Loading,
             identity: None,
             near: Near::default(),
+            relay: Relay::default(),
+            their_relays: TheirRelays::default(),
+            links: Links::default(),
+            recovering: Recovering::default(),
             around: Around::default(),
             adding: None,
             problem: None,
@@ -140,6 +154,8 @@ impl Work {
         }
         self.stop_adding();
         self.stop_near();
+        self.stop_relay();
+        self.stop_their_relays();
         self.net.stop();
         // What was sent last needs a moment to leave.
         thread::sleep(Duration::from_millis(500));
@@ -150,6 +166,8 @@ impl Work {
             self.tick_adding();
         }
         self.tick_near();
+        self.tick_relay();
+        self.tick_their_relays();
         self.tick_files();
         Ok(())
     }
@@ -284,16 +302,27 @@ impl Work {
             Act::Send { receiver, hours } => self.send(receiver, hours),
             Act::Unpick => self.files.unpick(),
             Act::Cancel { file } => self.change_file("Not cancelled, already received", |transfers| transfers.cancel(file)),
-            Act::Retry { file } => self.change_file("Not sent", |transfers| transfers.retry(file)),
+            Act::Retry { file } => self.retry_file(file),
             Act::Save { file } => self.change_file("Not saved, no longer available", |transfers| transfers.accept(file)),
             Act::Decline { file } => self.decline(file),
             Act::Clear => self.attempt("Not cleared", Self::clear_files),
             Act::UseFolder { folder } => self.attempt("Not changed", |work| work.use_folder(&folder)),
             Act::SaveAutomatically { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::files::SAVES_AUTOMATICALLY, on)),
             Act::ExpireAfter { hours } => self.attempt("Not changed", |work| work.vault.settings.set(crate::files::HOURS, Some(&hours.to_string()))),
+            Act::AddRelay => self.add_relay(),
+            Act::TakeRelayCode { text } => self.take_relay_code(&text),
+            Act::AnswerRelay { yes } => self.answer_relay(yes),
+            Act::StopAddingRelay => self.stop_adding_relay(),
+            Act::RemoveRelay => self.remove_relay(),
+            Act::AskRelayUsage => self.ask_relay_usage(),
+            Act::FindDevices { words, address } => self.find_devices(&words, &address),
+            Act::Recover { name, lost } => self.recover(name, lost),
+            Act::StopRecovering => self.stop_recovering(),
             Act::Woke => {
                 self.is_outdated = true;
                 self.stop_near();
+                self.rest_relay();
+                self.stop_their_relays();
             }
 
             Act::Preview { file, on } => self.files.show_preview(file, on),
@@ -323,6 +352,8 @@ impl Work {
         match self.vault.open() {
             Ok(None) => {
                 self.stop_near();
+                self.forget_relay();
+                self.stop_their_relays();
                 (self.stage, self.identity) = (Stage::New, None);
                 self.files.forget();
                 self.note(Self::forget_people);
@@ -335,6 +366,8 @@ impl Work {
                 self.identity = Some(identity);
                 if is_removed {
                     self.stop_near();
+                    self.forget_relay();
+                    self.stop_their_relays();
                     self.stop_adding();
                     self.stage = Stage::Removed;
                     self.note(Self::forget_people);
@@ -346,12 +379,16 @@ impl Work {
                 self.load_people();
                 // Nothing may come or go while the owner's identity is being deleted.
                 if self.deletion.is_none() {
+                    self.note(Self::use_relay);
+                    self.note(Self::use_their_relays);
                     self.note(Self::use_near);
                 }
             }
             Err(error) => {
                 self.log.note("Not opened", &error);
                 self.stop_near();
+                self.stop_relay();
+                self.stop_their_relays();
                 self.stage = Stage::Failed;
             }
         }
@@ -372,7 +409,7 @@ impl Work {
     fn now_shown(&self) -> Shown {
         Shown {
             stage: self.stage,
-            is_busy: self.pending.is_some() || self.files.is_busy(),
+            is_busy: self.pending.is_some() || self.files.is_busy() || self.relay.is_registering || self.recovering.is_busy(),
             problem: self.problem.clone(),
             asks_owner: self.pending.as_ref().map(|pending| pending.asks.clone()),
             words: self.words.clone(),
@@ -380,6 +417,8 @@ impl Work {
             to_send: self.shown_to_send(),
             home: self.identity.as_ref().filter(|_| self.stage == Stage::Ready).map(|identity| self.shown_home(identity)),
             choices: self.choices(),
+            adding_relay: self.relay.adding.clone(),
+            recovery: self.recovering.shown.clone(),
             deletion: self.deletion.clone(),
         }
     }
@@ -398,6 +437,7 @@ impl Work {
             key_place: self.vault.key_place().into(),
             devices,
             files: self.shown_files(identity),
+            relay: self.shown_relay(),
         }
     }
 

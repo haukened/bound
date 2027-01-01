@@ -7,6 +7,7 @@ use bound_ffi::*;
 use crate::{
     failure::Done,
     shown::{Deletion, RelayLeft},
+    web::Cancel,
     work::Work,
 };
 
@@ -15,12 +16,6 @@ const ASKED: &str = "deleting";
 
 /// What a relay said, or nothing if there was no answer.
 type Answer = Option<(u16, Vec<u8>)>;
-
-/// This is where the relay comes in. Nothing here can ask one yet, so each counts as offline, and the owner hears
-/// that it may still have them.
-fn ask_relay(_: RelayRequest) -> Answer {
-    None
-}
 
 impl Work {
     /// Deletes the owner's identity at every relay that may have it, and then everything here.
@@ -44,8 +39,14 @@ impl Work {
             if relays.is_empty() {
                 return work.erase();
             }
+            // Without this, each counts as offline, and the owner hears that it may still have them.
+            let web = work.links.web().map_err(|error| work.log.note("No relay asked", &error)).ok();
+            let ask = move |request| {
+                let answer = web.as_ref()?.send(request, &Cancel::default()).ok()?;
+                Some((answer.status, answer.body))
+            };
             work.job(
-                move || delete_at_relays(&relays, sign, ask_relay),
+                move || delete_at_relays(&relays, sign, ask),
                 |work, left| {
                     match left {
                         Ok(left) if left.is_empty() => work.attempt("Not deleted", Self::erase),
@@ -88,6 +89,9 @@ impl Work {
     fn stop_everything(&mut self) {
         self.stop_adding();
         self.stop_near();
+        self.forget_relay();
+        self.stop_their_relays();
+        self.stop_recovering();
     }
 
     /// Leaves nothing of the owner on this PC but the files that were saved. Bound is as if new then.
@@ -163,7 +167,7 @@ mod tests {
             let left = delete_at_relays(&relays(&vault), vault.admin_signer().expect("a key"), answer).expect("an end");
             left.into_iter().map(|relay| relay.why).collect::<Vec<_>>()
         };
-        assert_eq!(delete(&ask_relay), ["Offline"]);
+        assert_eq!(delete(&|_| None), ["Offline"]);
         assert!(delete(&|_| Some((404, b"not_found".to_vec()))).is_empty(), "It never knew the identity");
         assert_eq!(delete(&|_| Some((401, b"wrong_time".to_vec()))), ["Clock is wrong"]);
         let asked = Cell::new(0);

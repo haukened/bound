@@ -91,6 +91,7 @@ impl Work {
             return;
         }
         self.attempt("Not added", |work| {
+            work.relay.note_adding_device(&identity);
             work.begin_adding(Purpose::OwnDevice, PairingParty::existing(identity)?);
             Ok(())
         });
@@ -492,7 +493,7 @@ impl Work {
     fn finish_adding(&mut self) {
         let Some(visit) = &mut self.adding else { return };
         let (connections, others) = (std::mem::take(&mut visit.connections), std::mem::take(&mut visit.others));
-        let name = visit.name.clone().unwrap_or_default();
+        let (name, purpose) = (visit.name.clone().unwrap_or_default(), visit.purpose);
         if let Some(added) = visit.pairing.as_ref().and_then(|pairing| pairing.added_person()) {
             self.people.just_added = Some(added);
         }
@@ -508,6 +509,9 @@ impl Work {
             Ok(())
         });
         self.is_outdated = true;
+        if purpose == Purpose::OwnDevice {
+            self.offer_relay();
+        }
     }
 
     fn adding_ended(&mut self, ending: PairingEnding) {

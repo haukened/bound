@@ -377,14 +377,27 @@ dependencies = [
 name = "bound-windows"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "bound-ffi",
+ "bound-relay",
+ "bound-relay-core",
+ "bound-wire",
  "getrandom 0.4.4",
+ "h2",
  "hpke",
  "if-addrs",
  "mdns-sd",
  "ml-dsa",
  "p256",
  "qrcode",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "serde_json",
+ "shake",
+ "tokio",
+ "tokio-rustls",
+ "tower",
  "uniffi",
  "windows-sys 0.61.2",
 ]

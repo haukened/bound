@@ -76,6 +76,8 @@ impl Work {
         }
         self.confirm("set up this PC again", "Not changed", |work| {
             work.stop_near();
+            work.forget_relay();
+            work.stop_their_relays();
             work.forget_people()?;
             work.vault.clear()?;
             work.forget_saved_places()?;
