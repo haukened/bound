@@ -393,11 +393,7 @@ fn leave(private: &Path, folder: &Path, name: &str) -> Result<(String, SavedAs),
         // one holds the place. Windows never replaces a folder, also not that one.
         let moved = match what {
             SavedAs::Folder if cfg!(windows) => fs::rename(&content, &place),
-            SavedAs::Folder => fs::create_dir(&place).and_then(|()| {
-                fs::rename(&content, &place).inspect_err(|_| {
-                    let _ = fs::remove_dir(&place);
-                })
-            }),
+            SavedAs::Folder => replace_own(&content, &place, |from, to| fs::rename(from, to)),
             SavedAs::Zip => OpenOptions::new().write(true).create_new(true).open(&place).and_then(|_| {
                 fs::rename(&content, &place).inspect_err(|_| {
                     let _ = fs::remove_file(&place);
@@ -411,6 +407,17 @@ fn leave(private: &Path, folder: &Path, name: &str) -> Result<(String, SavedAs),
         }
     }
     Err(FileError::Unavailable)
+}
+
+/// Takes a name with an empty folder, and then moves the content over it.
+fn replace_own(content: &Path, place: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    fs::create_dir(place)?;
+    let Err(error) = rename(content, place) else { return Ok(()) };
+    // If somebody put something in there meanwhile, it stays.
+    let _ = fs::remove_dir(place);
+    // Some disks replace no folder, such as shares of other computers. There, nothing can be lost without an empty one.
+    // Android's own disk always replaces it, so something else is wrong.
+    if cfg!(target_os = "android") { Err(error) } else { rename(content, place) }
 }
 
 /// Looks at the private folder of a Bound that was stopped. If the content had left already, returns its
@@ -460,5 +467,58 @@ fn remove_by_name(top: &Path, folder: &Folder) {
         if path.ancestors().skip(1).take_while(|above| above.starts_with(top)).all(is_folder) {
             let _ = if is_folder(&path) { fs::remove_dir(path) } else { fs::remove_file(path) };
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A disk that says this for every folder that's there already.
+    fn refuses(kind: ErrorKind) -> impl Fn(&Path, &Path) -> io::Result<()> {
+        move |from, to| if to.exists() { Err(kind.into()) } else { fs::rename(from, to) }
+    }
+
+    #[test]
+    fn a_folder_gets_its_name_on_every_disk() {
+        let disk = std::env::temp_dir().join(format!("bound-store-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&disk);
+        let (content, place) = (disk.join("content"), disk.join("Holiday"));
+        let again = || {
+            let _ = fs::remove_dir_all(&disk);
+            fs::create_dir_all(&content).unwrap();
+            fs::write(content.join("a"), "sand").unwrap();
+        };
+        let has_arrived = || fs::read(place.join("a")).unwrap() == b"sand" && !content.exists();
+        if cfg!(unix) {
+            again();
+            replace_own(&content, &place, |from, to| fs::rename(from, to)).unwrap();
+            assert!(has_arrived());
+        }
+        for kind in [ErrorKind::AlreadyExists, ErrorKind::DirectoryNotEmpty, ErrorKind::PermissionDenied] {
+            again();
+            replace_own(&content, &place, refuses(kind)).unwrap();
+            assert!(has_arrived());
+
+            // Somebody was faster, before or after the empty folder was there. Nothing of theirs is lost.
+            again();
+            fs::create_dir(&place).unwrap();
+            assert_eq!(replace_own(&content, &place, refuses(kind)).unwrap_err().kind(), ErrorKind::AlreadyExists);
+            assert!(place.exists() && content.join("a").exists());
+            again();
+            let add = |from: &Path, to: &Path| {
+                fs::write(to.join("theirs"), "")?;
+                refuses(kind)(from, to)
+            };
+            assert_eq!(replace_own(&content, &place, add).unwrap_err().kind(), kind);
+            assert!(place.join("theirs").exists() && content.join("a").exists());
+        }
+        // One that refuses everything doesn't leave an empty folder behind.
+        again();
+        let never = |_: &Path, _: &Path| Err(ErrorKind::ReadOnlyFilesystem.into());
+        assert_eq!(replace_own(&content, &place, never).unwrap_err().kind(), ErrorKind::ReadOnlyFilesystem);
+        assert!(!place.exists() && content.exists());
+        let _ = fs::remove_dir_all(&disk);
     }
 }
