@@ -25,7 +25,7 @@ impl Carrier {
         if *length > 0 || *method != "GET" {
             first += &format!("Content-Length: {length}\r\n");
         }
-        Ok(Exchange { stream, first: [first.as_bytes(), b"\r\n", &body].concat(), arrived: vec![] })
+        Ok(Exchange { stream, first: [first.as_bytes(), b"\r\n", &body].concat(), arrived: vec![], left: None })
     }
 }
 
@@ -35,6 +35,8 @@ pub struct Exchange {
     first: Vec<u8>,
     /// Of the body, along with the head of the answer.
     arrived: Vec<u8>,
+    /// How much of the body is still to come, if that's known. The relay may keep the connection after that.
+    left: Option<u64>,
 }
 
 /// Each system has its own word for it.
@@ -77,17 +79,19 @@ impl Exchange {
         let mut lines = head.lines();
         let status = lines.next().and_then(|line| line.split(' ').nth(1)?.parse().ok()).ok_or(io::ErrorKind::InvalidData)?;
         let length = lines.filter_map(|line| line.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case("content-length"));
-        Ok((status, length.and_then(|(_, value)| value.trim().parse().ok())))
+        self.left = length.and_then(|(_, value)| value.trim().parse().ok());
+        Ok((status, self.left))
     }
 
     /// Some of the body. Nothing once that's over.
     pub fn read(&mut self) -> io::Result<Vec<u8>> {
-        if !self.arrived.is_empty() {
-            return Ok(std::mem::take(&mut self.arrived));
+        let mut piece = std::mem::take(&mut self.arrived);
+        if piece.is_empty() && self.left != Some(0) {
+            piece.resize(PIECE, 0);
+            let count = in_time(self.stream.read(&mut piece))?;
+            piece.truncate(count);
         }
-        let mut piece = vec![0; PIECE];
-        let count = in_time(self.stream.read(&mut piece))?;
-        piece.truncate(count);
+        self.left = self.left.map(|left| left.saturating_sub(piece.len() as u64));
         Ok(piece)
     }
 }
