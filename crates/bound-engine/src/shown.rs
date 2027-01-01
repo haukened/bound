@@ -204,6 +204,14 @@ pub struct AddingRelay {
 /// How far adding a relay is.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum AddingRelayStep {
+    /// The camera looks for the code from the relay: `Act::TakeScanned`. `Act::TypeRelayCode` is for pasting it instead.
+    /// Only on a phone.
+    Scanning,
+    /// What was scanned can't be used. `Act::AnswerRelay` with no starts again.
+    Wrong {
+        /// Why.
+        title: String,
+    },
     /// The owner pastes the code from the relay: `Act::TakeRelayCode`.
     Code {
         /// What's wrong with the last one. Hide it once the owner changes the text.
@@ -721,7 +729,7 @@ pub enum Act {
         /// What was typed.
         digits: String,
     },
-    /// What a QR code says that the camera saw, for a device or a person. Codes that aren't Bound's change
+    /// What a QR code says that the camera saw, for a device, a person or a relay. Codes that aren't Bound's change
     /// nothing, so scanning just goes on.
     TakeScanned {
         /// All of it.
@@ -831,9 +839,11 @@ pub enum Act {
         /// What was pasted.
         text: String,
     },
+    /// Paste the code from the relay instead of scanning it.
+    TypeRelayCode,
     /// Whether to use the relay that the code is from.
     AnswerRelay {
-        /// Yes or no. After no, another code can be pasted.
+        /// Yes or no. After no, another code can be pasted or scanned.
         yes: bool,
     },
     /// Leave adding a relay.

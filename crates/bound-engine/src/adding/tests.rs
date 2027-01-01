@@ -15,6 +15,7 @@ use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
     platform::{Phone, Platform},
+    shown::AddingRelayStep,
     tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -368,5 +369,36 @@ fn a_phone_without_a_camera_types_and_a_pc_shows() {
         let pc = Pc::with("first", phone).ready("first");
         pc.engine.act(Act::AddDevice);
         assert_eq!(pc.now().adding.unwrap().entry, entry);
+        pc.engine.act(Act::AddRelay);
+        assert_eq!(pc.now().adding_relay.unwrap().step, AddingRelayStep::Code { problem: None });
     }
+}
+
+#[test]
+fn a_phone_scans_the_code_of_a_relay() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let phone = Pc::with("relay", phone()).ready("relay");
+    let relay = |shown: Shown| shown.adding_relay.unwrap().step;
+    phone.engine.act(Act::AddRelay);
+    for other in ["", "https://example.com", "WIFI:S:Home;;"] {
+        assert_eq!(relay(phone.scan(other)), AddingRelayStep::Scanning, "{other}");
+    }
+    let wrong = |title: &str| AddingRelayStep::Wrong { title: title.into() };
+    let pairing = {
+        let pc = Pc::new("pairing");
+        pc.engine.act(Act::Join { name: "pairing".into() });
+        pc.code()
+    };
+    for (code, title) in [(&A_RELAY[..40], "This code is incomplete"), (&pairing[..], "This code isn't for a relay")] {
+        assert_eq!(relay(phone.scan(code)), wrong(title));
+        assert_eq!(relay(phone.scan(A_RELAY)), wrong(title), "Only after the owner starts again");
+        phone.engine.act(Act::AnswerRelay { yes: false });
+        assert_eq!(relay(phone.now()), AddingRelayStep::Scanning);
+    }
+    assert!(matches!(relay(phone.scan(A_RELAY)), AddingRelayStep::Asking { title, .. } if title.starts_with("Use ")));
+    phone.engine.act(Act::AnswerRelay { yes: false });
+    phone.engine.act(Act::TypeRelayCode);
+    assert_eq!(relay(phone.now()), AddingRelayStep::Code { problem: None });
+    // The camera is off now.
+    assert_eq!(relay(phone.scan(A_RELAY)), AddingRelayStep::Code { problem: None });
 }

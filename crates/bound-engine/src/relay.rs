@@ -417,19 +417,41 @@ impl Work {
 
     fn ask_for_code(&mut self, is_offered: bool) {
         self.relay.code = None;
-        self.relay.adding = Some(AddingRelay { is_offered, step: AddingRelayStep::Code { problem: None } });
+        let scans = self.platform.phone.as_ref().is_some_and(|phone| phone.scans);
+        let step = if scans { AddingRelayStep::Scanning } else { AddingRelayStep::Code { problem: None } };
+        self.relay.adding = Some(AddingRelay { is_offered, step });
+    }
+
+    /// The owner would rather paste it.
+    pub fn type_relay_code(&mut self) {
+        if let Some(adding) = self.relay.adding.as_mut().filter(|adding| adding.step == AddingRelayStep::Scanning) {
+            adding.step = AddingRelayStep::Code { problem: None };
+        }
+    }
+
+    /// The camera saw a code. If it isn't one of Bound's, it goes on looking.
+    pub fn take_scanned_relay_code(&mut self, text: &str) {
+        let Some(adding) = self.relay.adding.as_mut().filter(|adding| adding.step == AddingRelayStep::Scanning) else { return };
+        match RelayCode::read(text) {
+            Ok(code) => self.ask_about_relay(code),
+            Err(RelayCodeError::NotBound) => {}
+            Err(error) => adding.step = AddingRelayStep::Wrong { title: code_problem(error).into() },
+        }
+    }
+
+    fn ask_about_relay(&mut self, code: Arc<RelayCode>) {
+        let Some(adding) = &mut self.relay.adding else { return };
+        adding.step = AddingRelayStep::Asking {
+            title: format!("Use {}?", code.name()),
+            detail: "It keeps files until your devices get them. It can't read them.".into(),
+        };
+        self.relay.code = Some(code);
     }
 
     pub fn take_relay_code(&mut self, text: &str) {
         let Some(adding) = self.relay.adding.as_mut().filter(|_| !self.relay.is_registering) else { return };
         match RelayCode::read(&clean(text)) {
-            Ok(code) => {
-                adding.step = AddingRelayStep::Asking {
-                    title: format!("Use {}?", code.name()),
-                    detail: "It keeps files until your devices get them. It can't read them.".into(),
-                };
-                self.relay.code = Some(code);
-            }
+            Ok(code) => self.ask_about_relay(code),
             Err(error) => adding.step = AddingRelayStep::Code { problem: Some(code_problem(error).into()) },
         }
     }

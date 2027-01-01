@@ -450,6 +450,7 @@ impl Work {
             Act::StopLog => self.attempt("Not changed", |work| work.log.stop()),
             Act::AddRelay => self.add_relay(),
             Act::TakeRelayCode { text } => self.take_relay_code(&text),
+            Act::TypeRelayCode => self.type_relay_code(),
             Act::AnswerRelay { yes } => self.answer_relay(yes),
             Act::StopAddingRelay => self.stop_adding_relay(),
             Act::RemoveRelay => self.remove_relay(),

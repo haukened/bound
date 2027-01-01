@@ -297,7 +297,9 @@ impl Work {
 
     /// The camera saw a code. If it isn't one of Bound's, it goes on looking.
     pub fn take_scanned(&mut self, text: &str) {
-        let Some(visit) = self.adding.as_mut().filter(|visit| visit.step == AddingStep::Scanning) else { return };
+        let Some(visit) = self.adding.as_mut().filter(|visit| visit.step == AddingStep::Scanning) else {
+            return self.take_scanned_relay_code(text);
+        };
         match Pairing::scanned(&visit.party, text) {
             Ok(pairing) => {
                 visit.step = AddingStep::Connecting;
