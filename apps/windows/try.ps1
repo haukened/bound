@@ -94,7 +94,13 @@ public static class Look {
     }
     public static void Point(int x, int y) { SetCursorPos(x, y); mouse_event(1, 1, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(300); }
     public static void Press() { mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); }
-    public static string Front() { int owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner); return System.Diagnostics.Process.GetProcessById(owner).ProcessName; }
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
+    // The program and the kind of window that has the keyboard.
+    public static string Front() {
+        var window = GetForegroundWindow(); int owner; GetWindowThreadProcessId(window, out owner);
+        var kind = new System.Text.StringBuilder(100); GetClassNameW(window, kind, 100);
+        return System.Diagnostics.Process.GetProcessById(owner).ProcessName + " (" + kind + ")";
+    }
     // What Windows tells Bound when its icon is clicked, or when the PC wakes.
     public static void Say(uint message, int one, int two) {
         if (!PostMessageW(FindWindowW("Bound.Hidden", null), message, (IntPtr)one, (IntPtr)two)) throw new System.ComponentModel.Win32Exception();
@@ -159,21 +165,32 @@ function Screen($name) {
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
     $image.Save((Join-Path $Pictures "$name.png"))
 }
-# From the menu of the icon in the notification area.
-function Quit {
-    # A window that just opened still takes the keyboard, which closes menus. Nobody is that fast.
-    Start-Sleep 1
+# The menu of the icon in the notification area.
+function Open-Menu {
     [Look]::Say(0x8001, (300 -shl 16) + 300, 0x7b)
     $menu = [IntPtr]::Zero
     for ($tries = 0; $menu -eq [IntPtr]::Zero -and $tries -lt 50; $tries++) { Start-Sleep -Milliseconds 100; $menu = [Look]::Menu($process.Id) }
     if ($menu -eq [IntPtr]::Zero) { Screen 'problem'; throw "The icon's menu didn't come up. In front: $([Look]::Front())." }
     $names = 0, 1 | ForEach-Object { [Look]::Words($menu, $_) }
-    Write-Host "The icon's menu: $($names -join ', '). In front: $([Look]::Front())."
-    foreach ($one in $automation::FromHandle($menu).FindAll($scope::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
-        Write-Host "  $($one.Current.ControlType.ProgrammaticName) '$($one.Current.Name)'"
+    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw "The menu has other things: $names" }
+    $menu
+}
+# What happens in Bound's window meanwhile mustn't close the menu.
+function Hold-Menu {
+    $menu = Open-Menu
+    $front = [Look]::Front(); Write-Host "With the menu: $front"
+    $receive = Run @($other, 'receive') 'receive-menu.log'
+    for ($tries = 0; $tries -lt 200; $tries++) {
+        Start-Sleep -Milliseconds 100
+        if ([Look]::Front() -ne $front) { $front = [Look]::Front(); Write-Host "After $tries tenths: $front" }
+        if (-not [Look]::IsWindowVisible($menu)) { Show-All; throw "The menu went away after $tries tenths of a second." }
+        if ($tries -eq 80) { Stop-Process $receive }
     }
-    if ("$names" -ne 'Open Bound Quit') { Screen 'problem'; throw 'The menu has other things.' }
-    [Look]::Click($menu, 1)
+    [Look]::Click($menu, 0); Start-Sleep 1
+    if ([Look]::IsWindowVisible($menu)) { throw 'The menu stayed.' }
+}
+function Quit {
+    [Look]::Click((Open-Menu), 1)
     if (-not $process.WaitForExit(10000)) { Screen 'problem'; throw "It didn't quit. In front: $([Look]::Front())." }
 }
 # Opens Windows' list of notifications and presses Save there. The buttons are only there once it's opened up.
@@ -197,8 +214,8 @@ function Press-Notice {
         $heard = (Get-Content $env:BOUND_TRY -Raw) -match "chosen: first 'Save'"
     }
     if ($heard) { Write-Host "Bound heard about the notification's button."; return }
-    # Explorer has administrator rights on a build server, and Bound doesn't. Windows then starts another Bound rather
-    # than tell this one, unless it's installed. On a PC, neither has them.
+    # Explorer has administrator rights on a build server, and Bound doesn't. On a PC, neither has them. That's probably
+    # why this only works there for an installed Bound.
     $isElevated = [Look]::IsElevated((Get-Process explorer | Select-Object -First 1).Handle)
     Write-Host "NOT TESTED: Bound didn't hear about the notification's button. Other Bounds started: $(@($others | Select-Object -Unique).Count). Explorer has administrator rights: $isElevated."
     if ($Installed -or -not $isElevated) { Screen 'problem'; throw "Bound didn't hear about the notification's button." }
@@ -301,6 +318,7 @@ try {
     $window = Find $automation::RootElement 'Bound' 'Window'
     $null = Find $window 'While closed.txt'
     Write-Host 'It got a file while its window was closed, and a click on its icon opened it.'
+    Hold-Menu
 
     # Opened again, it knows who it is. Once for each way Windows can look.
     $themes = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
