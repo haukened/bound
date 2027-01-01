@@ -65,6 +65,8 @@ echo "People can send each other files."
 digits_in four-join.log
 "$program" one add "$digits" > one-add-four.log
 wait $joining
+# A file for any device only goes to those whose keys are here. After this one, they are.
+send one four "to Sam.bin"
 give one four any "for any.bin" take "Delivered"
 diff "for any.bin" "four/Received/for any.bin"
 echo "Any device can take a file."
