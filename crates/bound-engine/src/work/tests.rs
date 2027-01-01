@@ -2,7 +2,10 @@
 use std::sync::mpsc::{Sender, channel};
 
 use super::*;
-use crate::{Engine, Notice};
+use crate::{
+    Engine, Notice,
+    tests::{Opening, platform},
+};
 
 struct Nobody;
 impl Screen for Nobody {
@@ -16,24 +19,50 @@ fn say<T>(to: &Sender<T>, what: T) -> Done {
     Ok(())
 }
 
-struct Pc(PathBuf, Arc<Engine>);
+struct Pc(PathBuf, Arc<Engine>, Opening);
 
 impl Pc {
     fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("bound-work-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
-        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), crate::tests::platform()).unwrap();
-        Self(folder, engine)
+        let mut platform = platform();
+        let safe = Opening::new(&mut platform);
+        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), platform).unwrap();
+        Self(folder, engine, safe)
     }
 
     fn set_up(name: &str) -> Self {
         let pc = Self::new(name);
         pc.1.act(Act::SetUp { name: "PC".into() });
-        pc.until(|shown| shown.asks_owner.is_some());
-        pc.1.act(Act::Confirm { number: 1, presence: Presence::Confirmed });
+        pc.say_yes(1);
         pc.until(|shown| shown.words.is_some());
         pc
+    }
+
+    /// Waits until the owner is asked for this time.
+    fn is_asked(&self, number: u32) {
+        self.until(|shown| shown.asks_owner.as_ref().is_some_and(|asks| asks.number == number));
+        assert_eq!(self.2.counts().ends, number - 1, "What was before is over");
+    }
+
+    /// Opens the key first, as a phone does.
+    fn say_yes(&self, number: u32) {
+        self.is_asked(number);
+        self.2.open_key();
+        self.1.act(Act::Confirm { number, presence: Presence::Confirmed });
+    }
+
+    /// Waits until so many things were over, and returns how often the key signed.
+    fn ended(&self, ends: u32) -> u32 {
+        let begun = Instant::now();
+        while self.2.counts().ends < ends {
+            assert!(begun.elapsed() < Duration::from_secs(20), "{:?}", self.1.shown());
+            thread::sleep(Duration::from_millis(10));
+        }
+        let counts = self.2.counts();
+        assert_eq!(counts.ends, ends);
+        counts.signed
     }
 
     fn has(&self, act: impl FnOnce(&mut Work) -> Done + Send + 'static) {
@@ -144,4 +173,146 @@ fn only_notices_since_the_start_are_its_own() {
     let proof = told.recv().unwrap();
     assert!(now.1.is_own(proof.clone()) && !before.1.is_own(proof));
     assert!(!now.1.is_own(String::new()));
+}
+
+#[test]
+fn each_yes_is_for_one_thing_and_ends_with_it() {
+    let pc = Pc::set_up("yes");
+    assert_eq!(pc.ended(1), 1);
+    let words = pc.1.shown().words.unwrap().join(" ");
+    let replace = |words: &str| pc.1.act(Act::ReplaceRecoveryKey { words: words.into() });
+
+    replace(&words);
+    pc.is_asked(2);
+    pc.1.act(Act::Confirm { number: 2, presence: Presence::Refused });
+    assert_eq!(pc.ended(2), 1);
+    replace(&words);
+    pc.is_asked(3);
+    pc.1.act(Act::Confirm { number: 3, presence: Presence::NoPin });
+    pc.until(|shown| shown.problem.is_some());
+    assert_eq!(pc.ended(3), 1);
+    pc.1.act(Act::SawProblem);
+
+    // It fails.
+    replace("Something else");
+    pc.say_yes(4);
+    pc.until(|shown| shown.problem.as_ref().is_some_and(|problem| problem.title == "Wrong words"));
+    assert_eq!(pc.ended(4), 1);
+    pc.1.act(Act::SawProblem);
+
+    // The system says that the key isn't open. That's as if they said no, and nothing has changed.
+    replace(&words);
+    pc.is_asked(5);
+    pc.1.act(Act::Confirm { number: 5, presence: Presence::Confirmed });
+    assert_eq!(pc.ended(5), 1);
+    assert_eq!(std::mem::take(&mut pc.2.counts().refused), 1);
+    pc.until(|shown| shown.asks_owner.is_none() && shown.problem.is_none());
+    replace(&words);
+    pc.say_yes(6);
+    pc.until(|shown| shown.words.as_ref().is_some_and(|new| new.join(" ") != words));
+    assert_eq!(pc.ended(6), 2);
+
+    // Something to show signs nothing.
+    pc.1.act(Act::ShowWords);
+    pc.say_yes(7);
+    assert_eq!(pc.ended(7), 2);
+    assert_eq!(pc.2.counts().refused, 0);
+}
+
+#[test]
+fn setup_can_be_tried_again_if_the_key_was_not_open() {
+    let pc = Pc::new("closed");
+    pc.1.act(Act::SetUp { name: "PC".into() });
+    pc.is_asked(1);
+    pc.1.act(Act::Confirm { number: 1, presence: Presence::Confirmed });
+    assert_eq!((pc.ended(1), pc.2.counts().refused), (0, 1));
+    pc.until(|shown| shown.stage == Stage::New && shown.asks_owner.is_none() && shown.words.is_none() && shown.problem.is_none());
+    pc.1.act(Act::SetUp { name: "PC".into() });
+    pc.say_yes(2);
+    pc.until(|shown| shown.stage == Stage::Ready && shown.words.is_some());
+    assert_eq!(pc.ended(2), 1);
+}
+
+#[test]
+fn what_the_owner_was_asked_ends_whatever_happens() {
+    let pc = Pc::set_up("whatever");
+    let ask = |work: &mut Work| work.confirm("do this", "Not done", |_, _| Ok(()));
+    // An error in Bound, before they answer and after.
+    pc.has(move |work| {
+        ask(work);
+        Ok(())
+    });
+    pc.is_asked(2);
+    pc.has(|_| panic!("here"));
+    pc.ended(2);
+    pc.until(|shown| shown.stage == Stage::Failed);
+    pc.has(|work| {
+        work.confirm("break", "Not done", |_, _| panic!("there"));
+        Ok(())
+    });
+    pc.say_yes(3);
+    pc.ended(3);
+    pc.1.act(Act::OpenAgain);
+    pc.until(|shown| shown.stage == Stage::Ready && shown.home.is_some());
+
+    // Adding something else takes the place of what was asked, and it ends with adding.
+    pc.has(move |work| {
+        ask(work);
+        Ok(())
+    });
+    pc.is_asked(4);
+    pc.has(|work| {
+        work.confirm_adding("add this".into(), |_, _| Ok(()));
+        Ok(())
+    });
+    pc.is_asked(5);
+    pc.has(|work| {
+        work.forget_confirming_adding();
+        Ok(())
+    });
+    pc.ended(5);
+
+    // Nobody answers before Bound ends.
+    pc.has(move |work| {
+        ask(work);
+        Ok(())
+    });
+    pc.is_asked(6);
+    pc.1.stop();
+    pc.ended(6);
+}
+
+#[test]
+fn nothing_else_is_asked_while_another_thread_still_signs() {
+    let pc = Pc::set_up("signs");
+    let (go_on, waits) = channel::<()>();
+    let (tell, told) = channel();
+    pc.has(move |work| {
+        work.confirm("sign", "Not signed", move |work, asking| {
+            let sign = work.vault.admin_signer(asking.clone())?;
+            let signs = move || {
+                let _ = waits.recv();
+                (sign(b"one").is_ok(), sign(b"two").is_ok())
+            };
+            work.job(signs, move |_, signed| say(&tell, signed));
+            Ok(())
+        });
+        Ok(())
+    });
+    pc.say_yes(2);
+    pc.until(|shown| shown.asks_owner.is_none());
+    let (also, asked) = channel();
+    pc.has(move |work| {
+        work.confirm("something else", "Not done", |_, _| Ok(()));
+        work.confirm_adding("add this".into(), |_, _| Ok(()));
+        say(&also, work.pending.is_some())
+    });
+    assert!(!asked.recv().unwrap());
+    assert_eq!(pc.ended(1), 1);
+    go_on.send(()).unwrap();
+    assert_eq!(told.recv().unwrap(), (true, true));
+    assert_eq!(pc.ended(2), 3);
+    pc.1.act(Act::ShowWords);
+    pc.say_yes(3);
+    assert_eq!((pc.ended(3), pc.2.counts().refused), (3, 0));
 }

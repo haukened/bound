@@ -32,6 +32,7 @@ mod secrets;
 mod settings;
 mod shown;
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests;
 mod their_relays;
 mod vault;

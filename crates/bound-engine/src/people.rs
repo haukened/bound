@@ -201,8 +201,8 @@ impl Work {
 
     /// Keeps everybody who was added by a device that's gone or limited now.
     pub fn approve_people(&mut self) {
-        self.confirm("keep these people", "Not kept", |work| {
-            work.vault.approve_people()?;
+        self.confirm("keep these people", "Not kept", |work, asking| {
+            work.vault.approve_people(asking)?;
             work.load();
             Ok(())
         });
@@ -221,8 +221,8 @@ impl Work {
             Ok(())
         };
         match self.vault.needs_approval() {
-            Ok(true) => self.confirm("keep these people", "Not kept", |work| {
-                work.vault.approve_people()?;
+            Ok(true) => self.confirm("keep these people", "Not kept", |work, asking| {
+                work.vault.approve_people(asking)?;
                 keep(work)
             }),
             Ok(false) => self.attempt("Not kept", keep),

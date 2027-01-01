@@ -2,7 +2,11 @@
 //! advertises, so a device between them does, and passes everything on. The radio is the one of `bound-stand-ins`.
 use std::{
     path::PathBuf,
-    sync::{Mutex, PoisonError, atomic::Ordering::SeqCst, mpsc::channel},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+        mpsc::channel,
+    },
     thread::{self, sleep},
 };
 
@@ -10,7 +14,7 @@ use super::*;
 use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
-    tests::{platform, stand_ins::radio},
+    tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
 
@@ -27,6 +31,11 @@ impl Screen for Nobody {
 struct Pc {
     folder: PathBuf,
     engine: Arc<Engine>,
+    safe: Opening,
+    /// How often the owner was asked.
+    asked: AtomicU32,
+    /// Their yes doesn't open the key.
+    stays_closed: AtomicBool,
 }
 
 impl Pc {
@@ -34,14 +43,16 @@ impl Pc {
         let folder = std::env::temp_dir().join(format!("bound-adding-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let path = |folder: PathBuf| folder.to_string_lossy().into_owned();
-        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), platform()).unwrap();
+        let mut platform = platform();
+        let safe = Opening::new(&mut platform);
+        let engine = Engine::start(path(folder.clone()), path(folder.join("Received")), Arc::new(Nobody), platform).unwrap();
         // It believes that it listens on the network already, so it neither does nor looks there.
         let prepare = |work: &mut Work| {
             work.around.port = Some(9);
             work.log.start("A test")
         };
         assert!(engine.events.send(Event::Own(Own::Then(Box::new(prepare)))).is_ok());
-        Self { folder, engine }
+        Self { folder, engine, safe, asked: AtomicU32::new(0), stays_closed: AtomicBool::new(false) }
     }
 
     fn set_up(name: &str) -> Self {
@@ -110,6 +121,11 @@ impl Pc {
 impl Drop for Pc {
     fn drop(&mut self) {
         self.engine.stop();
+        if !thread::panicking() {
+            // Everything they confirmed is over, and the key signed for nothing else.
+            let counts = self.safe.counts();
+            assert_eq!((counts.ends, counts.refused), (self.asked.load(SeqCst), self.stays_closed.load(SeqCst).into()));
+        }
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
@@ -129,7 +145,10 @@ fn wait(pcs: &[&Pc], is_so: impl Fn() -> bool) {
     while !is_so() {
         for pc in pcs {
             let shown = pc.shown();
-            if let Some(asks) = shown.asks_owner {
+            if let Some(asks) = shown.asks_owner.filter(|asks| pc.asked.swap(asks.number, SeqCst) != asks.number) {
+                if !pc.stays_closed.load(SeqCst) {
+                    pc.safe.open_key();
+                }
                 pc.engine.act(Act::Confirm { number: asks.number, presence: Presence::Confirmed });
             }
             if let Some(AddingStep::Asking { .. }) = pc.step() {
@@ -219,4 +238,27 @@ fn adds_a_person_over_bluetooth() {
     let added = |pc: &Pc| pc.step().is_none().then(|| pc.home()?.people.just_added).flatten().map(|added| added.name);
     wait(&[&one, &two], || added(&one).as_deref() == Some("Ben") && added(&two).as_deref() == Some("Ada"));
     used_bluetooth(&[&one, &two]);
+}
+
+#[test]
+fn adds_nothing_if_the_key_was_not_open() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    for is_own in [true, false] {
+        let (one, two) = (Pc::set_up("open"), Pc::new("closed"));
+        let closed = if is_own { &one } else { &two };
+        closed.stays_closed.store(true, SeqCst);
+        two.engine.act(Act::Join { name: "two".into() });
+        wait(&[&two], || two.step().is_some());
+        let digits = two.digits();
+        two.meet_between();
+        one.engine.act(Act::AddDevice);
+        one.type_digits(digits);
+        // As if they had said no.
+        let other = if is_own { &two } else { &one };
+        let ended = |pc: &Pc, title| matches!(pc.step(), Some(AddingStep::Ended { problem, .. }) if problem.title == title);
+        wait(&[&one, &two], || ended(closed, "Not added") && ended(other, "Not added, declined"));
+        assert!(closed.shown().problem.is_none());
+        assert_eq!(one.home().unwrap().devices.len(), 1);
+        assert!(two.home().is_none());
+    }
 }

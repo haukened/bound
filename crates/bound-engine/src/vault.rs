@@ -4,7 +4,10 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -24,6 +27,31 @@ struct Signer(Arc<dyn Keys>, Log);
 impl DeviceSigner for Signer {
     fn sign(&self, message: Vec<u8>) -> Option<Vec<u8>> {
         timed(&self.1, "Signed, in ms", || self.0.sign(&message)).ok()
+    }
+}
+
+/// From asking the owner until what they confirmed is over, whichever way. Nothing signs for the owner without one, and
+/// the system hears when it's gone.
+pub struct Asking {
+    safe: Arc<dyn Safe>,
+    is_over: Arc<AtomicBool>,
+}
+
+impl Asking {
+    /// Tells when it's over, and the system has heard so.
+    pub fn is_over(&self) -> Arc<AtomicBool> {
+        self.is_over.clone()
+    }
+
+    fn sign(&self, keys: &dyn Keys, bytes: &[u8]) -> Done<Vec<u8>> {
+        keys.sign_as_admin(bytes)
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.safe.admin_done();
+        self.is_over.store(true, Ordering::Release);
     }
 }
 
@@ -183,14 +211,19 @@ impl Vault {
         Ok(transfers)
     }
 
+    /// Only call this to ask the owner.
+    pub fn asking(&self) -> Arc<Asking> {
+        Arc::new(Asking { safe: self.safe.clone(), is_over: Arc::default() })
+    }
+
     // MARK: Setting up
 
     /// Creates an identity with this device as its first, and returns its recovery words.
-    pub fn create(&mut self, name: &str) -> Done<Vec<String>> {
+    pub fn create(&mut self, asking: &Asking, name: &str) -> Done<Vec<String>> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
         let new = new_identity(public(&*keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
-        let signature = keys.sign_as_admin(&new.change.to_sign())?;
+        let signature = asking.sign(&*keys, &new.change.to_sign())?;
         // The log comes last. If anything before it fails, this device isn't set up.
         self.keep_keys(&key_name, keys)?;
         if let Some(secret) = new.change.new_secret() {
@@ -212,11 +245,11 @@ impl Vault {
 
     /// Adds this device to an identity that the recovery key found, and removes the devices that are lost.
     /// Returns whether all of them could be removed.
-    pub fn rejoin(&mut self, found: &FoundIdentity, name: &str, lost: Vec<Vec<u8>>) -> Done<bool> {
+    pub fn rejoin(&mut self, asking: &Asking, found: &FoundIdentity, name: &str, lost: Vec<Vec<u8>>) -> Done<bool> {
         self.start_over()?;
         let (key_name, keys) = self.make_keys()?;
         let new = found.join(public(&*keys)?, name.into(), now(), Arc::new(Signer(keys.clone(), self.log.clone())))?;
-        let signature = keys.sign_as_admin(&new.change.to_sign())?;
+        let signature = asking.sign(&*keys, &new.change.to_sign())?;
         self.keep_keys(&key_name, keys)?;
         for secret in &new.secrets {
             self.keep_secret(secret)?;
@@ -224,7 +257,7 @@ impl Vault {
         self.identity = Some(new.change.finish(&*self.store()?, signature)?);
         let mut all = true;
         for device in lost {
-            if let Err(error) = self.remove(device) {
+            if let Err(error) = self.remove(asking, device) {
                 self.log.add("storage", "Not removed", &[Detail::Error(&error)]);
                 all = false;
             }
@@ -258,23 +291,23 @@ impl Vault {
         Ok(pairing.save(&*self.store()?)?)
     }
 
-    /// Signs a change to the owner's devices. Only call it once the owner has confirmed the change.
-    pub fn sign_change(&self, bytes: &[u8]) -> Done<Vec<u8>> {
+    /// Signs a change to the owner's devices.
+    pub fn sign_change(&self, asking: &Asking, bytes: &[u8]) -> Done<Vec<u8>> {
         let keys = self.joining.as_ref().map(|(_, keys)| keys.clone()).or(self.keys.clone()).ok_or(NOT_SET_UP)?;
-        keys.sign_as_admin(bytes)
+        asking.sign(&*keys, bytes)
     }
 
-    /// Signs the same way on another thread. Only use it once the owner has confirmed what it's for.
-    pub fn admin_signer(&self) -> Done<impl Fn(&[u8]) -> Done<Vec<u8>> + Send + 'static> {
+    /// Signs the same way on another thread. What the owner confirmed isn't over while this is there.
+    pub fn admin_signer(&self, asking: Arc<Asking>) -> Done<impl Fn(&[u8]) -> Done<Vec<u8>> + Send + 'static> {
         let keys = self.own_keys()?;
-        Ok(move |bytes: &[u8]| keys.sign_as_admin(bytes))
+        Ok(move |bytes: &[u8]| asking.sign(&*keys, bytes))
     }
 
     // MARK: Changing the owner's devices
 
     /// Makes a change that the owner has confirmed.
-    pub fn change(&mut self, change: &PendingChange) -> Done {
-        let signature = self.own_keys()?.sign_as_admin(&change.to_sign())?;
+    pub fn change(&mut self, asking: &Asking, change: &PendingChange) -> Done {
+        let signature = asking.sign(&*self.own_keys()?, &change.to_sign())?;
         if let Some(secret) = change.new_secret() {
             self.keep_secret(&secret)?;
         }
@@ -284,19 +317,19 @@ impl Vault {
 
     /// Removes one of the owner's other devices, and replaces the secret it knew. Whoever that device had added
     /// stays, since the owner has confirmed anyway.
-    pub fn remove(&mut self, device: Vec<u8>) -> Done {
+    pub fn remove(&mut self, asking: &Asking, device: Vec<u8>) -> Done {
         let change = self.identity()?.remove_device(device, now())?;
-        self.change(&change)?;
+        self.change(asking, &change)?;
         // If this fails, the list of people offers it again.
-        self.keep_people();
+        self.keep_people(asking);
         Ok(())
     }
 
     /// Changes what one of the owner's devices may do.
-    pub fn limit(&mut self, device: Vec<u8>, rules: DeviceRules) -> Done {
+    pub fn limit(&mut self, asking: &Asking, device: Vec<u8>, rules: DeviceRules) -> Done {
         let change = self.identity()?.set_rules(device, rules, now())?;
-        self.change(&change)?;
-        self.keep_people();
+        self.change(asking, &change)?;
+        self.keep_people(asking);
         Ok(())
     }
 
@@ -317,27 +350,27 @@ impl Vault {
     }
 
     /// Whoever a device had added stays, since the owner is confirming anyway.
-    fn keep_people(&mut self) {
-        if let Err(error) = self.approve_people() {
+    fn keep_people(&mut self, asking: &Asking) {
+        if let Err(error) = self.approve_people(asking) {
             // The list of people offers it again.
             self.log.add("storage", "People not approved", &[Detail::Error(&error)]);
         }
     }
 
     /// Confirms everybody who was added by a device that's removed or has a limit now.
-    pub fn approve_people(&mut self) -> Done {
+    pub fn approve_people(&mut self, asking: &Asking) -> Done {
         let (identity, store, signer) = (self.identity()?, self.store()?, self.signer()?);
         let Some(pending) = identity.approve_people(&store, signer)? else { return Ok(()) };
         let keys = self.own_keys()?;
-        let signatures = pending.to_sign().iter().map(|bytes| keys.sign_as_admin(bytes)).collect::<Result<_, _>>()?;
+        let signatures = pending.to_sign().iter().map(|bytes| asking.sign(&*keys, bytes)).collect::<Result<_, _>>()?;
         Ok(pending.finish(&store, signatures)?)
     }
 
     /// Replaces the recovery key, given its current words, and returns the new ones.
-    pub fn replace_recovery_key(&mut self, words: &str) -> Done<Vec<String>> {
+    pub fn replace_recovery_key(&mut self, asking: &Asking, words: &str) -> Done<Vec<String>> {
         let new = self.identity()?.replace_recovery_key(words, now())?;
         self.keep_words(&new)?;
-        self.change(&new.change)?;
+        self.change(asking, &new.change)?;
         Ok(new.words)
     }
 
@@ -377,15 +410,15 @@ impl Vault {
     // MARK: The relay
 
     /// Tells all the owner's devices to use a relay that already let the owner in.
-    pub fn use_relay(&mut self, code: &RelayCode) -> Done {
+    pub fn use_relay(&mut self, asking: &Asking, code: &RelayCode) -> Done {
         let change = code.use_relay(&*self.identity()?, now())?;
-        self.change(&change)
+        self.change(asking, &change)
     }
 
     /// Tells all the owner's devices to stop using the relay.
-    pub fn stop_using_relay(&mut self) -> Done {
+    pub fn stop_using_relay(&mut self, asking: &Asking) -> Done {
         let change = self.identity()?.stop_using_relay(now())?;
-        self.change(&change)
+        self.change(asking, &change)
     }
 
     /// When to tell each relay that the owner left it, in seconds since 1970. Each is named by its address and

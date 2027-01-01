@@ -4,7 +4,11 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError, mpsc::RecvTimeoutError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -27,11 +31,15 @@ use crate::{
     relay::Relay,
     shown::*,
     their_relays::TheirRelays,
-    vault::{Vault, hex, random_name},
+    vault::{Asking, Vault, hex, random_name},
 };
 
 /// Something to do later, on this thread.
 pub type Then = Box<dyn FnOnce(&mut Work) -> Done + Send>;
+
+/// What to do once the owner has confirmed it. Whoever signs for them needs the [`Asking`], and lets go of it when
+/// that's over.
+type Confirmed = Box<dyn FnOnce(&mut Work, &Arc<Asking>) -> Done + Send>;
 
 /// What else can arrive, besides what the network says.
 pub enum Own {
@@ -57,7 +65,8 @@ struct Pending {
     failure: &'static str,
     /// Whether it's of no use once adding a device ends.
     is_for_adding: bool,
-    act: Then,
+    act: Confirmed,
+    asking: Arc<Asking>,
 }
 
 pub struct Work {
@@ -90,6 +99,8 @@ pub struct Work {
     pending: Option<Pending>,
     /// How often the owner was asked.
     asked: u32,
+    /// Whether what they were asked last is over. It can go on after they've confirmed it.
+    is_asking_over: Arc<AtomicBool>,
     timers: Vec<(Instant, Then)>,
     /// How often something broke. Jobs from before that don't count any more.
     round: u32,
@@ -129,6 +140,7 @@ impl Work {
             is_outdated: true,
             pending: None,
             asked: 0,
+            is_asking_over: Arc::new(true.into()),
             timers: vec![],
             round: 0,
             asks: Asks::default(),
@@ -224,6 +236,7 @@ impl Work {
     }
 
     fn say_goodbye(&mut self) {
+        self.pending = None;
         self.stop_adding();
         self.stop_near();
         self.stop_relay();
@@ -292,22 +305,29 @@ impl Work {
     }
 
     /// Has the screen check that the owner is there, and then does this.
-    pub fn confirm(&mut self, what: impl Into<String>, failure: &'static str, act: impl FnOnce(&mut Self) -> Done + Send + 'static) {
+    pub fn confirm(&mut self, what: impl Into<String>, failure: &'static str, act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static) {
         self.ask_owner(what.into(), failure, false, Box::new(act));
     }
 
     /// The same for adding a device. If the owner isn't there, nothing is added.
-    pub fn confirm_adding(&mut self, what: String, act: impl FnOnce(&mut Self) -> Done + Send + 'static) {
+    pub fn confirm_adding(&mut self, what: String, act: impl FnOnce(&mut Self, &Arc<Asking>) -> Done + Send + 'static) {
         self.pending = None;
-        self.ask_owner(what, "Not added", true, Box::new(act));
+        if !self.ask_owner(what, "Not added", true, Box::new(act)) {
+            self.cancel_adding();
+        }
     }
 
-    fn ask_owner(&mut self, what: String, failure: &'static str, is_for_adding: bool, act: Then) {
-        // One thing at a time.
-        if self.pending.is_none() {
-            self.asked += 1;
-            self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what }, failure, is_for_adding, act });
+    /// Returns whether they're asked.
+    fn ask_owner(&mut self, what: String, failure: &'static str, is_for_adding: bool, act: Confirmed) -> bool {
+        // One thing at a time. What was confirmed before may still go on, and its yes isn't for this.
+        if self.pending.is_some() || !self.is_asking_over.load(Ordering::Acquire) {
+            return false;
         }
+        self.asked += 1;
+        let asking = self.vault.asking();
+        self.is_asking_over = asking.is_over();
+        self.pending = Some(Pending { asks: AsksOwner { number: self.asked, what }, failure, is_for_adding, act, asking });
+        true
     }
 
     /// Adding ended, so there's nothing left to confirm.
@@ -318,13 +338,21 @@ impl Work {
     fn confirmed(&mut self, number: u32, presence: Presence) {
         let Some(pending) = self.pending.take_if(|pending| pending.asks.number == number) else { return };
         match presence {
-            Presence::Confirmed if pending.is_for_adding => {
-                if let Err(error) = (pending.act)(self) {
-                    let problem = self.problem_with(pending.failure, &error);
-                    self.give_up_adding(problem);
+            Presence::Confirmed => {
+                let result = (pending.act)(self, &pending.asking);
+                // Only now, or later if a job has it too.
+                drop(pending.asking);
+                match result {
+                    Ok(()) => {}
+                    Err(Failure::NotConfirmed) if pending.is_for_adding => self.cancel_adding(),
+                    Err(Failure::NotConfirmed) => {}
+                    Err(error) if pending.is_for_adding => {
+                        let problem = self.problem_with(pending.failure, &error);
+                        self.give_up_adding(problem);
+                    }
+                    Err(error) => self.fail(pending.failure, &error),
                 }
             }
-            Presence::Confirmed => self.attempt(pending.failure, pending.act),
             // The owner cancelled, so there's nothing to tell them.
             Presence::Refused if pending.is_for_adding => self.cancel_adding(),
             Presence::Refused => {}

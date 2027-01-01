@@ -88,8 +88,8 @@ impl Work {
     /// Joins the identity again, and removes the devices that are lost. The owner confirms once.
     pub fn recover(&mut self, name: String, lost: Vec<Vec<u8>>) {
         let Some(found) = self.recovering.found.clone() else { return };
-        self.confirm("get your devices back", "Not recovered", move |work| {
-            let has_removed_all = work.vault.rejoin(&found, &name, lost)?;
+        self.confirm("get your devices back", "Not recovered", move |work, asking| {
+            let has_removed_all = work.vault.rejoin(asking, &found, &name, lost)?;
             (work.recovering.found, work.recovering.shown) = (None, Some(RecoveryStep::Recovered));
             work.is_outdated = true;
             if !has_removed_all {

@@ -522,8 +522,8 @@ impl Work {
                         _ => format!("add {}", visit.name.as_deref().unwrap_or("a device")),
                     };
                     let pairing = pairing.clone();
-                    self.confirm_adding(what, move |work| {
-                        let signature = work.vault.sign_change(&bytes)?;
+                    self.confirm_adding(what, move |work, asking| {
+                        let signature = work.vault.sign_change(asking, &bytes)?;
                         work.go_on_adding(&pairing, pairing.signed(signature));
                         Ok(())
                     });

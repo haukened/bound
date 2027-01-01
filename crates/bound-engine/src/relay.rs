@@ -453,8 +453,8 @@ impl Work {
                     let problem = answer.map_or(Some(RelayProblem::Offline), |answer| registration_problem(answer.status, &answer.body));
                     match problem {
                         Some(problem) => work.problem = Some(why_not_added(problem, work.platform.wording)),
-                        None => work.confirm(format!("use {}", code.name()), "Not added", move |work| {
-                            work.vault.use_relay(&code)?;
+                        None => work.confirm(format!("use {}", code.name()), "Not added", move |work, asking| {
+                            work.vault.use_relay(asking, &code)?;
                             work.show_relay_added(code.name());
                             work.is_outdated = true;
                             Ok(())
@@ -488,8 +488,8 @@ impl Work {
     }
 
     pub fn remove_relay(&mut self) {
-        self.confirm("remove your relay", "Not removed", |work| {
-            work.vault.stop_using_relay()?;
+        self.confirm("remove your relay", "Not removed", |work, asking| {
+            work.vault.stop_using_relay(asking)?;
             work.is_outdated = true;
             Ok(())
         });

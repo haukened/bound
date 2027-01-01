@@ -9,15 +9,15 @@ use crate::{
 
 impl Work {
     pub fn set_up(&mut self, name: String) {
-        self.confirm(format!("set up this {}", self.platform.wording.device), "Not set up", move |work| {
-            work.words = Some(work.vault.create(&name)?);
+        self.confirm(format!("set up this {}", self.platform.wording.device), "Not set up", move |work, asking| {
+            work.words = Some(work.vault.create(asking, &name)?);
             work.is_outdated = true;
             Ok(())
         });
     }
 
     pub fn show_words(&mut self) {
-        self.confirm("show your recovery key", "Not shown", |work| {
+        self.confirm("show your recovery key", "Not shown", |work, _| {
             work.words = work.vault.recovery_words()?;
             Ok(())
         });
@@ -30,8 +30,8 @@ impl Work {
     }
 
     pub fn replace_recovery_key(&mut self, words: String) {
-        self.confirm("replace your recovery key", "Not replaced", move |work| {
-            match work.vault.replace_recovery_key(&words) {
+        self.confirm("replace your recovery key", "Not replaced", move |work, asking| {
+            match work.vault.replace_recovery_key(asking, &words) {
                 Err(Failure::Bound(BoundError::WrongWords)) => work.problem = Some(Problem::new("Wrong words")),
                 new => {
                     work.words = Some(new?);
@@ -48,8 +48,8 @@ impl Work {
 
     pub fn remove_device(&mut self, device: Vec<u8>) {
         let Some(name) = self.name_of(&device) else { return };
-        self.confirm(format!("remove {name}"), "Not removed", |work| {
-            work.vault.remove(device)?;
+        self.confirm(format!("remove {name}"), "Not removed", |work, asking| {
+            work.vault.remove(asking, device)?;
             work.is_outdated = true;
             // It was the one that a new device replaced.
             if matches!(work.adding.as_ref().map(|visit| visit.shown().step), Some(AddingStep::Added { .. })) {
@@ -62,8 +62,8 @@ impl Work {
     /// Changes what a device may do. The others follow once they hear of it.
     pub fn limit_device(&mut self, device: Vec<u8>, rules: DeviceRules) {
         let Some(name) = self.name_of(&device) else { return };
-        self.confirm(format!("change {name}"), "Not changed", move |work| {
-            work.vault.limit(device, rules)?;
+        self.confirm(format!("change {name}"), "Not changed", move |work, asking| {
+            work.vault.limit(asking, device, rules)?;
             work.is_outdated = true;
             Ok(())
         });
@@ -74,7 +74,7 @@ impl Work {
         if self.stage != Stage::Removed && !self.is_in_conflict_for_good() {
             return;
         }
-        self.confirm(format!("set up this {} again", self.platform.wording.device), "Not changed", |work| {
+        self.confirm(format!("set up this {} again", self.platform.wording.device), "Not changed", |work, _| {
             work.stop_near();
             work.forget_relay();
             work.stop_their_relays();

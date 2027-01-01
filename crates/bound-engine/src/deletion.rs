@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bound_ffi::*;
 
 use crate::{
-    failure::Done,
+    failure::{Done, Failure},
     log::{Detail, Log},
     shown::{Deletion, RelayLeft},
     web::Cancel,
@@ -24,11 +24,12 @@ impl Work {
         if self.deletion == Some(Deletion::Running) {
             return;
         }
-        self.confirm("delete your identity", "Not deleted", |work| {
+        self.confirm("delete your identity", "Not deleted", |work, asking| {
             work.vault.settings.turn(ASKED, true)?;
             work.deletion = Some(Deletion::Running);
             work.stop_everything();
-            let ready = work.vault.identity().and_then(|identity| Ok((identity.deletions(work.vault.signer()?), work.vault.admin_signer()?)));
+            let ready =
+                work.vault.identity().and_then(|identity| Ok((identity.deletions(work.vault.signer()?), work.vault.admin_signer(asking.clone())?)));
             let (relays, sign) = match ready {
                 Ok(ready) => ready,
                 Err(error) => {
@@ -55,7 +56,9 @@ impl Work {
                         Ok(left) => work.deletion = Some(Deletion::Stopped { left }),
                         Err(error) => {
                             work.deletion = Some(Deletion::Stopped { left: vec![] });
-                            work.fail("Not deleted", &error);
+                            if !matches!(error, Failure::NotConfirmed) {
+                                work.fail("Not deleted", &error);
+                            }
                         }
                     }
                     Ok(())
@@ -68,7 +71,7 @@ impl Work {
     /// Doesn't wait for relays that can't be asked.
     pub fn delete_only_here(&mut self) {
         if matches!(self.deletion, Some(Deletion::Stopped { .. })) {
-            self.confirm("delete your identity", "Not deleted", Self::erase);
+            self.confirm("delete your identity", "Not deleted", |work, _| work.erase());
         }
     }
 
@@ -160,15 +163,16 @@ mod tests {
     fn asks_each_relay_until_nothing_is_left() {
         let folder = std::env::temp_dir().join(format!("bound-deletion-{}", random_name().expect("a name")));
         let mut vault = Vault::new(&folder, &crate::tests::platform()).expect("a folder");
-        vault.create("Test PC").expect("an identity");
+        let asking = vault.asking();
+        vault.create(&asking, "Test PC").expect("an identity");
         let relays = |vault: &Vault| vault.identity().expect("an identity").deletions(vault.signer().expect("a key"));
         assert!(relays(&vault).is_empty());
 
         let code = RelayCode::read("BOUND2R:DPG-$EMWEW9E0G7-:5: CNEC.%5$9FQ$DTVDB5ACY0CY0CY0CY0CY0CY0CY060").expect("a code");
         let change = code.use_relay(&vault.identity().expect("an identity"), now()).expect("a change");
-        vault.change(&change).expect("a relay");
+        vault.change(&asking, &change).expect("a relay");
         let delete = |answer: &dyn Fn(RelayRequest) -> Answer| {
-            let left = delete_at_relays(&relays(&vault), vault.admin_signer().expect("a key"), answer, &vault.log).expect("an end");
+            let left = delete_at_relays(&relays(&vault), vault.admin_signer(asking.clone()).expect("a key"), answer, &vault.log).expect("an end");
             left.into_iter().map(|relay| relay.why).collect::<Vec<_>>()
         };
         assert_eq!(delete(&|_| None), ["Offline"]);

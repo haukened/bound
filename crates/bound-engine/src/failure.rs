@@ -14,6 +14,8 @@ pub enum Failure {
     Io(io::Error),
     /// Another part of the system or a library did, with its number if it gave one.
     Other(&'static str, Option<u32>),
+    /// The owner's key isn't open, as if they hadn't confirmed.
+    NotConfirmed,
 }
 
 impl fmt::Display for Failure {
@@ -28,6 +30,7 @@ impl fmt::Display for Failure {
             },
             Self::Other(what, Some(code)) => write!(f, "{what} 0x{code:08X}"),
             Self::Other(what, None) => f.write_str(what),
+            Self::NotConfirmed => f.write_str("not confirmed"),
         }
     }
 }

@@ -63,6 +63,10 @@ pub trait Safe: Send + Sync {
     fn seal(&self, secret: &[u8]) -> Done<Vec<u8>>;
     /// Opens it again.
     fn open(&self, sealed: &[u8]) -> Done<Vec<u8>>;
+    /// What the owner was asked to confirm is over: it's done, it failed, they said no, or nobody waits for it any more.
+    /// This comes exactly once after each time they're asked, and before they're asked again. [`Keys::sign_as_admin`]
+    /// is only called in between. If their yes opened the key, this has to close it. It can come on any thread.
+    fn admin_done(&self) {}
 }
 
 /// This device's keys.
@@ -81,7 +85,8 @@ pub trait Keys: Send + Sync {
     fn point(&self) -> Done<Vec<u8>>;
     /// Signs for this device.
     fn sign(&self, message: &[u8]) -> Done<Vec<u8>>;
-    /// Signs for the owner, who has just confirmed it.
+    /// Signs for the owner, who has just confirmed it. Fails with [`Failure::NotConfirmed`] if the key isn't open.
+    /// Keys that were made after the owner was asked have to sign too.
     fn sign_as_admin(&self, message: &[u8]) -> Done<Vec<u8>>;
     /// Opens a secret that was made for the ML-KEM key.
     fn decapsulate(&self, share: &[u8]) -> Done<Vec<u8>>;
