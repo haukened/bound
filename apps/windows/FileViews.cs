@@ -103,7 +103,8 @@ internal sealed class HistoryView : View
 /// <summary>Days as the owner reads them.</summary>
 internal static class Dates
 {
-    public static DateTime Of(ulong time) => DateTimeOffset.FromUnixTimeSeconds((long)time).LocalDateTime;
+    /// <summary>Other devices choose some times, and .NET has none after the year 9999.</summary>
+    public static DateTime Of(ulong time) => DateTimeOffset.FromUnixTimeSeconds((long)Math.Min(time, 253_402_214_400UL)).LocalDateTime;
 
     public static string Shown(DateTime day) => day.ToString("MMM d, yyyy");
 
