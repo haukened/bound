@@ -199,6 +199,7 @@ internal sealed class WarningView : View
     public WarningView(MainWindow window, Adding adding, string title, string detail) : base(window, title, detail)
     {
         Root.Style = Part.Style("Warning");
+        Column.Padding = new(32, 56, 32, 16);
         StyleTitle("WarningTitle", "WarningText");
         Column.Children.Insert(0, Part.Icon(Glyph.Warning, "WarningIcon"));
         AddButton("Start again", () => window.Do(new Act.ChooseEntry(adding.Entry)), "WarningButton");

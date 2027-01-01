@@ -43,7 +43,8 @@ internal abstract class View
         Window = window;
         Column.Children.Add(Part.Stack(4, this.title, this.subtitle));
         ShowTitle(title, subtitle);
-        scroller = new() { Content = Column };
+        // By itself, a column that's narrower than the window wouldn't be in its middle.
+        scroller = new() { Content = new Grid { Children = { Column } } };
         footer = new() { MaxWidth = 560, Padding = new(32, 8, 32, 24), Children = { buttons } };
         Grid.SetRow(footer, 1);
         Root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });

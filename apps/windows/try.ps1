@@ -264,6 +264,8 @@ try {
     $receive = Run @($other, 'receive') 'receive-folder.log'
     $null = Find-Like '^Second PC.*Nearby'; Start-Sleep 1
     Press 'Send'; Choose 'Folder'; Type-Path $many
+    # That only went there.
+    Start-Sleep 1; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     $null = Find $window 'Send to' 'Text'; $null = Find $window 'Many' 'Text'; Use (Find-Like '^Second PC' 'RadioButton'); Press 'Send'
     $null = Find-Like '^Many, Delivered, Second PC'; Wait-For $receive
     if ((Get-Content (Join-Path $other 'Received\Many\3.txt')) -ne '3') { throw 'The folder changed.' }
