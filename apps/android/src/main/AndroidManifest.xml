@@ -5,6 +5,11 @@
     <!-- To find devices nearby. Android asks about the first one from version 17 on. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- To scan codes. Without a camera, they can be typed. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -34,5 +39,11 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- Only for what the owner shares the log with. -->
+        <provider
+            android:name=".LogProvider"
+            android:authorities="${applicationId}.log"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

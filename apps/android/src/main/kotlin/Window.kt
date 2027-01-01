@@ -1,9 +1,11 @@
 package us.hauken.bound
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.hardware.biometrics.BiometricManager.Authenticators
@@ -25,6 +27,8 @@ import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.ProgressBar
 import us.hauken.bound.engine.Act
+import us.hauken.bound.engine.AddingRelayStep
+import us.hauken.bound.engine.AddingStep
 import us.hauken.bound.engine.AsksOwner
 import us.hauken.bound.engine.Presence
 import us.hauken.bound.engine.Problem
@@ -61,6 +65,8 @@ class Window : Activity() {
     private var before: Shown? = null
     /** Bound itself opened something else on top, so the owner is still busy with it. */
     private var isLeaving = false
+    var isAskingForCamera = false
+        private set
 
     val shown get() = Bound.shown
     val picker get() = path.picker
@@ -219,6 +225,7 @@ class Window : Activity() {
     private fun look() {
         val now = shown
         path.follow(before, now)
+        mayAsk()
         if (before?.stage == Stage.READY && now?.stage == Stage.NEW) Bound.platform.forget()
         render()
         sayNews(before, now)
@@ -226,7 +233,6 @@ class Window : Activity() {
         now?.asksOwner?.let { if (it.number != asked) { asked = it.number; confirm(it) } }
         if (now?.problem != seen) showProblem(now?.problem)
         picker.look(now)
-        mayAskForNetwork()
         mayAskForNotices()
     }
 
@@ -319,6 +325,7 @@ class Window : Activity() {
             // From the name, that leads to the address again.
             if (shown?.recovery is us.hauken.bound.engine.RecoveryStep.Found) return
         }
+        if (path.last?.where == Where.RECOVER) path.words = ""
         path.places.removeLastOrNull()
         render()
     }
@@ -417,17 +424,31 @@ class Window : Activity() {
 
     // Android's permissions and settings
 
-    /** Asks for the local network once it's needed: when a code is there, or there are others to find. */
-    private fun mayAskForNetwork() {
+    /**
+     * Asks for the camera when it has to look for a code, and for the local network once that's needed: when a code is
+     * there, or there are others to find.
+     */
+    private fun mayAsk() {
         val now = shown ?: return
+        val wanted = mutableListOf<String>()
+        val scans = now.adding?.step == AddingStep.Scanning || now.addingRelay?.step == AddingRelayStep.Scanning
+        if (scans && !hasAskedForCamera && !hasCamera) wanted += Manifest.permission.CAMERA
+        hasAskedForCamera = scans
         val isNeeded = now.adding != null || (now.home?.devices?.size ?: 0) > 1 || now.home?.people?.all?.isNotEmpty() == true
-        if (!isNeeded || hasLocalNetwork || hasAskedForNetwork) return
-        hasAskedForNetwork = true
+        if (isNeeded && !hasLocalNetwork && !hasAskedForNetwork) {
+            hasAskedForNetwork = true
+            wanted += LOCAL_NETWORK
+        }
+        if (wanted.isEmpty()) return
+        isAskingForCamera = Manifest.permission.CAMERA in wanted
         isLeaving = true
-        requestPermissions(arrayOf(LOCAL_NETWORK), 1)
+        requestPermissions(wanted.toTypedArray(), 1)
     }
 
-    val hasLocalNetwork get() = Build.VERSION.SDK_INT < 37 || checkSelfPermission(LOCAL_NETWORK) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    private fun has(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    val hasCamera get() = has(Manifest.permission.CAMERA)
+    val hasLocalNetwork get() = Build.VERSION.SDK_INT < 37 || has(LOCAL_NETWORK)
 
     /** What Android's settings call it. */
     val localNetworkName by lazy { packageManager.getPermissionGroupInfo("android.permission-group.NEARBY_DEVICES", 0).loadLabel(packageManager).toString() }
@@ -459,6 +480,7 @@ class Window : Activity() {
     override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(request, names, results)
         isLeaving = false
+        isAskingForCamera = false
         // What didn't work before may work now.
         Bound.act(Act.Woke)
         render()
@@ -486,6 +508,8 @@ class Window : Activity() {
         private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         /** Each is asked once, also if the window is made again meanwhile. */
         private var asked = 0u
+        /** For the screen that looks for a code now. */
+        private var hasAskedForCamera = false
         private var hasAskedForNetwork = false
         private var hasAskedForNotices = false
         private const val NOTICES = "android.permission.POST_NOTIFICATIONS"

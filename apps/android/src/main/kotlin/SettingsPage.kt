@@ -1,7 +1,9 @@
 package us.hauken.bound
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.PopupMenu
@@ -19,14 +21,21 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
     }
     private val isShown = SwitchRow(window, "Show me to people nearby") { window.act(Act.ShowToPeople(it)) }
     private val isHidden = window.text("People can reach you only through your relay.", Type.SECONDARY)
+    private val shareLog = Row.opening(window, "Share log") { window.go(Where.DEBUG_LOG) }
     private val logs = SwitchRow(window, "Debug logging") { window.act(if (it) Act.StartLog(version(true)) else Act.StopLog) }
 
     init {
         val version = Row(window, "Version").apply { show(value = version(false)) }
+        val licenses = Row.opening(window, "Licenses") { window.go(Where.LICENSES) }
+        // It's better known before than after.
+        val lock = Row(window, "Screen lock", end = window.icon(R.drawable.out, Tint.SECONDARY, 16)) { window.open(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+        lock.show("If you remove it, this phone can't confirm changes any more.")
         add(
             window.card(saves, expires.root, cellular.root, notifies),
             window.stack(Space.SMALL, window.card(isShown), isHidden),
-            window.card(page("Help", "help"), page("Privacy policy", "privacy"), logs, version),
+            window.card(lock),
+            window.card(page("Help", "help"), page("Privacy policy", "privacy"), licenses, logs, shareLog, version),
+            window.card(Row.opening(window, "Delete my identity", titleType = Type.STRONG_PROBLEM) { window.go(Where.DELETE_IDENTITY) }),
         )
     }
 
@@ -46,6 +55,7 @@ class SettingsPage(window: Window) : Page(window, "Settings") {
         notifies.show(now.notifies && window.mayNotify, if (now.notifies && !window.mayNotify) "Turned off in Android's settings" else null)
         isShown.show(now.shownToPeople, "On this phone")
         isHidden.isThere = !now.shownToPeople
+        shareLog.isThere = now.log != null
         logs.show(now.isLogging, if (now.isLogging) "Off after 24 hours" else null)
     }
 }

@@ -7,6 +7,9 @@ import us.hauken.bound.engine.ShownFile
 
 /** What goes on now: files that wait for an answer, the devices, and the latest files. */
 class HomePage(window: Window) : Page(window) {
+    private val lock = LockCard(window)
+    private val conflict = ConflictCard(window)
+    private val forgotten = ForgottenCard(window)
     private val waiting = Many<ShownFile>(window.stack(Space.SMALL), { it.key }) { file -> WaitingFile(window, file).let { it.root to it::show } }
     private val waitingGroup = window.group("Waiting", waiting.root)
     private val devices = DeviceList(window)
@@ -19,13 +22,16 @@ class HomePage(window: Window) : Page(window) {
     private val send = addButton("Send", Kind.MAIN) {}.also { window.picker.offer(it) }
     private val add = addButton("Add a device", Kind.MAIN) { window.act(Act.AddDevice) }
 
-    init { add(waitingGroup, devicesGroup, recentGroup, key.root) }
+    init { add(lock.root, conflict.root, forgotten.root, waitingGroup, devicesGroup, recentGroup, key.root) }
 
     override fun show(shown: Shown) {
         val home = shown.home ?: return
         val others = home.devices.filter { !it.isThisDevice }
         val nearby = others.filter { it.isNearby }
         showTitle(if (others.isEmpty() && !home.canSend) "No devices" else "Home")
+        lock.show()
+        conflict.show(home)
+        forgotten.show(home)
         val (asking, rest) = home.files.partition { it.asks }
         waitingGroup.isThere = asking.isNotEmpty()
         waiting.show(asking)
@@ -44,10 +50,8 @@ class HomePage(window: Window) : Page(window) {
     }
 }
 
-class PeoplePage(window: Window) : Page(window, "No people", "Add someone who's with you.")
-
-/** Every file, grouped by day, the latest first. */
-class HistoryPage(window: Window) : Page(window) {
+/** Every file, or those to and from one person, grouped by day, the latest first. */
+class HistoryPage(window: Window, private val person: String? = null) : Page(window) {
     private val days = Many<Pair<LocalDate, List<ShownFile>>>(window.stack(Space.GROUP), { it.first }) { (day, _) ->
         val files = FileRow.many(window)
         window.group(Dates.name(day), files.root) to { files.show(it.second) }
@@ -59,8 +63,10 @@ class HistoryPage(window: Window) : Page(window) {
     init { add(days.root) }
 
     override fun show(shown: Shown) {
-        all = shown.home?.files.orEmpty()
-        showTitle(if (all.isEmpty()) "No files" else "History")
+        val home = shown.home ?: return
+        all = if (person == null) home.files else home.files.filter { it.person?.toHexString() == person }
+        if (person == null) showTitle(if (all.isEmpty()) "No files" else "History")
+        else showTitle("Files", home.people.all.find { it.id.toHexString() == person }?.name)
         draw()
     }
 

@@ -52,12 +52,22 @@ abstract class AddingPage(window: Window, title: String = "", subtitle: String? 
     protected fun addChoice(title: String, entry: Entry) = addButton(title) { window.act(Act.ChooseEntry(entry)) }
 }
 
-/** LATER: the camera. */
-class ScanPage(window: Window, adding: Adding) : AddingPage(window, adding.title) {
+class ScanPage(window: Window, private val adding: Adding) : AddingPage(window, adding.title) {
+    private val finder = Finder(window, if (adding.isPerson) "on their phone" else "on your other device")
+
     init {
-        addChoice(if (adding.isPerson) "Show my code" else "Show a code", Entry.SHOW_CODE)
+        add(finder)
+        addButtons(finder.settings)
+        if (adding.isPerson) addChoice("Show my code", Entry.SHOW_CODE)
         addChoice("Enter code", Entry.TYPE)
         addCancel()
+    }
+
+    override fun show(shown: Shown) = showTitle(if (finder.look()) adding.title else "Camera is off")
+
+    override fun arrange(width: Int, height: Int) {
+        super.arrange(width, height)
+        finder.arrange(besideButtons(height))
     }
 }
 
@@ -180,7 +190,7 @@ private class DigitsField(window: Window, done: (String) -> Unit) : FrameLayout(
 
 class ConnectingPage(window: Window) : AddingPage(window, "Connecting") {
     init {
-        add(window.ring().apply { layoutParams = LinearLayout.LayoutParams(window.dp(40), window.dp(40)) })
+        addRing()
         addCancel()
     }
 }

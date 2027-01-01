@@ -159,7 +159,7 @@ class FilePage(window: Window, private val id: String, private val isSending: Bo
     private var file: ShownFile? = null
 
     private val now = addButton("", Kind.MAIN) { window.act(Act.GoNow(file!!.id)) }
-    private val again = addButton("Send again", Kind.MAIN) {}.also { window.picker.offer(it) { file?.sendAgainTo } }
+    private val again = addButton("Send again", Kind.MAIN) {}.also { window.picker.offer(it, { file?.sendAgainTo }) }
     private val retry = addButton("Retry", Kind.MAIN) { window.act(Act.Retry(file!!.id)) }
     private val save = addButton("Save", Kind.MAIN) { window.act(Act.Save(file!!.id)) }
     private val decline = addButton("Decline") { window.act(Act.Decline(file!!.id)) }

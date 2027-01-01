@@ -45,11 +45,12 @@ class Picker {
         private set
     val part get() = if (size > 0) copied.toDouble() / size else 0.0
 
-    /** Has a button ask what to send. */
-    fun offer(button: View, receiver: () -> ByteArray? = { null }) = button.setOnClickListener { ask(button, receiver()) }
+    /** Has a button ask what to send. Before Android's picker opens, [then] hears of it. */
+    fun offer(button: View, receiver: () -> ByteArray? = { null }, then: () -> Unit = {}) = button.setOnClickListener { ask(button, receiver(), then) }
 
-    private fun ask(button: View, receiver: ByteArray?) = button.menu(listOf("Photo", "File", "Folder")) {
+    private fun ask(button: View, receiver: ByteArray?, then: () -> Unit) = button.menu(listOf("Photo", "File", "Folder")) {
         this.receiver = receiver
+        then()
         window?.open(when (it) {
             0 -> photos()
             1 -> Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)

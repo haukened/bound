@@ -1,6 +1,7 @@
 package us.hauken.bound
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
@@ -24,6 +25,8 @@ import us.hauken.bound.engine.Screen
 // doesn't go on once Android closes Bound.
 
 object PlainPlatform : Platform {
+    override val lock get() = if (Bound.app.getSystemService(KeyguardManager::class.java).isDeviceSecure) Lock.FINE else Lock.NONE
+
     override fun start(app: Application, folder: String, received: String, screen: Screen): Engine {
         val network = app.getSystemService(ConnectivityManager::class.java)
         val engine = start(folder, received, screen, Photos(app), Bound.hasCamera, isCellular(network.getNetworkCapabilities(network.activeNetwork)))

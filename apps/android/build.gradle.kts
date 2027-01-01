@@ -35,4 +35,6 @@ dependencies {
     compileOnly("androidx.annotation:annotation:1.9.1")
     // What the engine's Kotlin calls Rust with.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // Reads QR codes. Android has nothing for that without Google's services.
+    implementation("com.google.zxing:core:3.5.3")
 }

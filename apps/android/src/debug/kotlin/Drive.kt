@@ -61,6 +61,7 @@ class Drive : Instrumentation() {
             "see" -> JSONObject().put("all", see())
             "click" -> done(at?.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             "scroll" -> done(at?.performAction(AccessibilityAction.ACTION_SCROLL_FORWARD.id))
+            "up" -> done(at?.performAction(AccessibilityAction.ACTION_SCROLL_BACKWARD.id))
             "fill" -> done(at?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, asked.getString("text"))
             }))

@@ -90,6 +90,9 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
         for (part in parts) column.addView(part, part.layoutParams as? LayoutParams ?: LayoutParams(FILL, WRAP))
     }
 
+    /** Shows that something goes on. */
+    protected fun addRing() = add(window.ring().apply { layoutParams = LayoutParams(window.dp(40), window.dp(40)) })
+
     protected fun addButton(title: String, kind: Kind = Kind.SOFT, pressed: () -> Unit): Button {
         val button = window.button(title, kind, pressed)
         if (kind == Kind.MAIN) main = button
@@ -141,4 +144,7 @@ abstract class Page(protected val window: Window, title: String = "", subtitle: 
     }
 
     protected val isInside get() = footer.parent === column
+
+    /** How much of this height the buttons leave. */
+    protected fun besideButtons(height: Int) = if (isInside) height else height - footer.measuredHeight
 }

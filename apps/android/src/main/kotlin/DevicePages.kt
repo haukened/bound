@@ -74,23 +74,30 @@ class KeyCard(window: Window) {
 
 /** This phone, the owner's other devices, and everything that's set once. */
 class YouPage(window: Window) : Page(window, "You") {
+    private val lock = LockCard(window)
+    private val conflict = ConflictCard(window)
     private val devices = DeviceList(window)
     private val key = KeyCard(window)
+    private val relay = RelayCard(window)
     private val ownName = Row(window, "Your name")
     private val changeOwnName = Row.opening(window, "Your name") { window.go(Where.OWN_NAME) }
     private val add = addButton("Add a device", Kind.MAIN) { window.act(Act.AddDevice) }
 
     init {
         add(
+            lock.root, conflict.root,
             window.card(ownName, changeOwnName),
-            window.group("Devices", window.stack(Space.SMALL, devices.root, key.root, window.card(Row.opening(window, "Settings") { window.go(Where.SETTINGS) }))),
+            window.group("Devices", window.stack(Space.SMALL, devices.root, key.root, relay.root, window.card(Row.opening(window, "Settings") { window.go(Where.SETTINGS) }))),
         )
     }
 
     override fun show(shown: Shown) {
         val home = shown.home ?: return
+        lock.show()
+        conflict.show(home)
         devices.show(home.devices)
         key.show(home)
+        relay.show(home)
         ownName.isThere = !home.people.canChange
         ownName.show(value = home.people.ownName)
         changeOwnName.isThere = home.people.canChange
@@ -108,6 +115,7 @@ class DevicePage(window: Window, private val id: String) : Page(window) {
     private val receives = SwitchRow(window, "Can receive") { limit(device!!.copy(receives = it)) }
     private val usesRelay = SwitchRow(window, "Can use a relay") { limit(device!!.copy(usesRelay = it)) }
     private val isLimited = window.text("This phone has limits, so it can't change your devices. Use another one.")
+    private val send = addButton("Send", Kind.MAIN) {}.also { window.picker.offer(it, { device?.id }) }
     private val remove = addButton("Remove", Kind.REMOVE) { window.removeDevice(device!!) }
     private var device: ShownDevice? = null
 
@@ -129,6 +137,8 @@ class DevicePage(window: Window, private val id: String) : Page(window) {
         receives.show(now.receives, canChange = canChange)
         usesRelay.show(now.usesRelay, if (now.usesRelay) null else "Only sends and receives nearby", canChange)
         isLimited.isThere = !home.canChangeDevices
+        send.isThere = home.canSend && now.receives
+        send.allow(!home.isInConflict && !shown.isBusy)
         remove.isThere = home.canChangeDevices
         remove.allow(canChange)
     }

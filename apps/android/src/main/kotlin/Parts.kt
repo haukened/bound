@@ -329,6 +329,38 @@ class ChoiceRow private constructor(context: Context, title: String, icon: Int?,
     }
 }
 
+/**
+ * Several texts, each with a line below it, that can be chosen together. Without [chosen], they only say what they are.
+ */
+class ChoiceCard(context: Context, texts: List<Pair<String, String>>, chosen: (() -> Unit)?) : LinearLayout(context) {
+    private val mark = if (chosen != null) context.icon(R.drawable.unchosen, Tint.SECONDARY) else null
+
+    var isChosen = false
+        set(value) {
+            field = value
+            mark?.setImageResource(if (value) R.drawable.chosen else R.drawable.unchosen)
+            mark?.imageTintList = if (value) null else ColorStateList.valueOf(context.color(Tint.SECONDARY))
+        }
+
+    init {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = context.dp(Space.ROW)
+        pad(Space.MEDIUM)
+        spaced(Space.MEDIUM)
+        val all = texts.map { (title, detail) -> context.stack(2, context.text(title, Type.STRONG), context.text(detail, Type.SECONDARY)) }
+        addView(context.stack(Space.SMALL, *all.toTypedArray()).apply { hide() }, LayoutParams(0, WRAP, 1f))
+        mark?.let(::addView)
+        background = if (chosen != null) context.touchable(context.outlined(Tint.CARD)) else context.outlined(Tint.CARD)
+        contentDescription = texts.joinToString(", ") { (title, detail) -> "$title, $detail" }
+        isScreenReaderFocusable = true
+        if (chosen != null) {
+            isFocusable = true
+            setOnClickListener { chosen() }
+            accessibilityDelegate = Checked(android.widget.RadioButton::class.java) { isChosen }
+        }
+    }
+}
+
 enum class Typed { PLAIN, NAME, WORD, WORDS, CODE, ADDRESS }
 
 /** A text field with its label above and any problem below. */

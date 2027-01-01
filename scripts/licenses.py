@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the licenses of everything in the apps, which they show: apps/apple/Shared/Licenses.txt and
-apps/windows/Licenses.txt.
+"""Writes the licenses of everything in the apps, which they show: apps/apple/Shared/Licenses.txt,
+apps/windows/Licenses.txt and apps/android/src/main/assets/Licenses.txt.
 
 With --check, only says whether those files are up to date. What doesn't come from Cargo is kept as it is.
 With --nuget and the folder that has NuGet's packages, only the Windows app's file is looked at, and the
@@ -17,6 +17,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APPLE = ROOT / "apps/apple/Shared/Licenses.txt"
 WINDOWS = ROOT / "apps/windows/Licenses.txt"
+ANDROID = ROOT / "apps/android/src/main/assets/Licenses.txt"
 PROJECT = ROOT / "apps/windows/Bound.csproj"
 LINE = "\n" + "-" * 40 + "\n\n"
 # What the App Store and AGPL-3.0 both allow. Anything else needs a look first.
@@ -138,11 +139,24 @@ def windows(folder):
     return joined([*parts, *others(), *crates(packages("bound-windows", ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]))])
 
 
+def android():
+    chosen = packages("bound-android-try", ["aarch64-linux-android"])
+    # What Gradle brings, all under the same license. Its text is the same wherever it comes from.
+    apache = next(read(file) for package in chosen for file in [pathlib.Path(package["manifest_path"]).parent / "LICENSE-APACHE"] if file.exists())
+    known = {"com.google.zxing:core": "ZXing", "net.java.dev.jna:jna": "JNA"}
+    found = re.findall(r'implementation\("(.*?):([0-9.]+)(?:@aar)?"\)', (ROOT / "apps/android/build.gradle.kts").read_text("utf-8"))
+    if unknown := {name for name, _ in found} - known.keys():
+        sys.exit(f"Look at the licenses of {', '.join(unknown)}, and add them to scripts/licenses.py.")
+    names = ", ".join(["Kotlin's standard library", *(f"{known[name]} {version}" for name, version in found)])
+    ffi = f"libffi, which is part of JNA\n\nCopyright (c) 1996-2025 Anthony Green, Red Hat, Inc and others.\n\n{MIT}"
+    return joined([f"{names}\n\n{apache}", ffi, *crates(chosen)])
+
+
 options = argparse.ArgumentParser()
 options.add_argument("--check", action="store_true")
 options.add_argument("--nuget", type=pathlib.Path)
 options = options.parse_args()
-for file, made in [(WINDOWS, windows(options.nuget))] + ([] if options.nuget else [(APPLE, apple())]):
+for file, made in [(WINDOWS, windows(options.nuget))] + ([] if options.nuget else [(APPLE, apple()), (ANDROID, android())]):
     name = file.relative_to(ROOT).as_posix()
     if not options.check:
         file.write_text(made, "utf-8", newline="\n")

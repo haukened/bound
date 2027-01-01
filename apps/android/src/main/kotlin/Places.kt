@@ -11,7 +11,7 @@ enum class Tab(val title: String, val icon: Int) {
 enum class Where {
     NAME_THIS, JOIN, CHECK_WORDS, RECOVER, FIND_DEVICES, LOST_DEVICES,
     FILE, DEVICE, SETTINGS, REPLACE_KEY, RELAY, OWN_NAME, PERSON, RENAME_PERSON, PERSON_DEVICES, PERSON_FILES, APPROVE_PEOPLE,
-    CONFLICT, SETTLE, DELETE_IDENTITY, LICENSES, DEBUG_LOG,
+    CONFLICT, SETTLE, LOCK, DELETE_IDENTITY, LICENSES, DEBUG_LOG,
 }
 
 /** Where the owner went from a tab, or during setup. Whatever the engine has to say comes before that. */
@@ -72,6 +72,7 @@ class Path {
             Where.PERSON, Where.RENAME_PERSON, Where.PERSON_DEVICES, Where.PERSON_FILES -> !hasPerson()
             Where.APPROVE_PEOPLE -> home?.people?.toApprove == null
             Where.CONFLICT, Where.SETTLE -> home?.conflict == null
+            Where.LOCK -> Bound.platform.lock != Lock.LOST
             Where.DEBUG_LOG -> shown.choices.log == null
             else -> false
         }
