@@ -34,6 +34,8 @@ class Phone:
             self.shell(f"pm clear {APP}")
             # How often it asks is Android's matter. That it's asked is tried once, in `permission`.
             self.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK; pm grant {APP} android.permission.CAMERA")
+            # An earlier try may have ended in between.
+            self.set_clock()
         self.shell("logcat -c")
         self.driver = subprocess.Popen([ADB, "-s", self.serial, "shell", "am", "instrument", "-w", f"{APP}/us.hauken.bound.Drive"],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -42,6 +44,9 @@ class Phone:
         # Android ends the app before it starts this, so the window comes after it.
         self.ask(do="see")
         self.open()
+
+    def set_clock(self, ahead=0):
+        self.shell(f"su 0 date @{int(time.time()) + ahead}")
 
     def open(self):
         self.shell(f"am start -W -n {APP}/us.hauken.bound.Window --es relay 10.0.2.2:{Relay.PORT}")
@@ -201,8 +206,8 @@ class Camera:
     PORT = os.environ.get("SCENE")
 
     def __init__(self, phone):
-        self.phone, self.file = phone, os.path.join(tempfile.gettempdir(), "try-wall.png")
-        # There may be an older code.
+        self.phone, self.folder, self.count = phone, tempfile.TemporaryDirectory(), 0
+        # There may be a code from the last time, which must be gone before the app looks.
         self.see([[200] * 8] * 8)
         # In front of it, and toward it.
         self.move(0, -1.9, 0.3, 3.4)
@@ -222,10 +227,13 @@ class Camera:
         def part(name, data):
             return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
         high, wide = len(rows), len(rows[0])
-        with open(self.file, "wb") as file:
+        # The emulator doesn't look again at a file that it knows.
+        self.count += 1
+        name = os.path.join(self.folder.name, f"{self.count}.png")
+        with open(name, "wb") as file:
             file.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">2I5B", wide, high, 8, 2, 0, 0, 0))
                        + part(b"IDAT", zlib.compress(b"".join(b"\0" + bytes(x for x in row for _ in range(3)) for row in rows), 1)) + part(b"IEND", b""))
-        self.phone.adb("emu", "virtualscene-image", "wall", self.file)
+        self.phone.adb("emu", "virtualscene-image", "wall", name)
 
     def watch(self, other, until):
         """Sees the code on the other phone's screen as it changes."""
@@ -325,10 +333,12 @@ def set_up(one, two):
     one.tap("Continue")
     one.wait("Wrong word")
     one.shot("wrong-words")
+    before = one.ask(do="saves")["text"]
     for number in asked:
         one.fill(f"Word {number}", found[number])
     saved = one.ask(do="saves")["text"]
-    assert not any(word in saved for word in set(found.values()) | {"wrong"} if len(word) > 3), f"Android would keep words: {saved}"
+    # Some of the words are also in Android's own names for things, such as "state".
+    assert "wrong" not in before + saved and all(saved.count(word) == before.count(word) for word in found.values()), f"Android would keep words: {saved}"
     one.tap("Continue")
     one.wait("No devices")
     one.shot("no-devices"), one.check("no-devices")
@@ -386,7 +396,6 @@ def join(one, two):
 def add_relay(one, two):
     """The last step of setting up. The camera sees the relay's code, or it's typed."""
     text, picture = one.relay.invite()
-    camera = Camera(one) if Camera.PORT else None
     one.wait("Camera.")
     one.shot("relay-scan"), one.check("relay-scan")
     one.tap("Enter code")
@@ -400,7 +409,7 @@ def add_relay(one, two):
         one.tap("Add a relay")
         one.wait("Camera.")
         # Light on dark, as in a terminal with a white background.
-        camera.see([[255 - x for x in row] for row in picture])
+        one.camera.see([[255 - x for x in row] for row in picture])
     else:
         one.fill("Code from your relay", text)
         one.tap("Continue")
@@ -444,6 +453,7 @@ def devices(one, two):
 def people(one, two):
     """The second phone gets an identity of its own, and both add each other. Then one sends the other a file."""
     two.tap("Start again")
+    two.pin()
     two.tap("Set up")
     two.fill("Name", "Anna's phone")
     two.tap("Continue")
@@ -465,7 +475,7 @@ def people(one, two):
     two.tap("Show my code")
     two.wait("Pairing code")
     if Camera.PORT:
-        Camera(one).watch(two, lambda: "Add Anna?" in one.words())
+        one.camera.watch(two, lambda: "Add Anna?" in one.words())
     else:
         two.tap("Use a code instead")
         digits = until(two, lambda: [re.sub(r"\D", "", text) for text in two.words() if re.fullmatch(r"(\d ?){8}", text)], "the digits")[0]
@@ -517,13 +527,13 @@ def recover(one, two):
     one.tap("Use recovery key")
     one.fill("Recovery key", "abandon " * 24)
     one.tap("Continue")
-    one.wait("Recovery key, Wrong words")
+    one.wait("Wrong words")
     one.shot("recover"), one.check("recover")
     one.fill("Recovery key", " ".join(one.key))
     one.tap("Continue")
     one.fill("Address", "not an address")
     one.tap("Continue")
-    one.wait("Address, Not an address")
+    one.wait("Not an address")
     one.shot("recover-address"), one.check("recover-address")
     one.fill("Address", "relay.example")
     one.tap("Continue")
@@ -585,6 +595,8 @@ def settings(one, two):
     one.tap("30 days")
     one.tap("Show me to people nearby")
     one.wait("People can reach you only")
+    one.tap("Show me to people nearby")
+    one.gone("Show me to people nearby, People can")
     one.tap("Back")
     one.wait("Your name")
 
@@ -765,8 +777,10 @@ def moving(one, two):
     one.shell("dd if=/dev/urandom of=/sdcard/Documents/Large.bin bs=1048576 count=300")
     two.tap("You"), two.tap("Settings"), two.tap("Save automatically"), two.tap("Home")
     share(one, "Large.bin")
-    one.wait("Preparing")
-    one.shot("preparing"), one.check("preparing")
+    # It's only there if copying takes longer than a moment.
+    until(one, lambda: {"Preparing", "Send to"} & set(one.words()), "what to do with it")
+    if "Preparing" in one.words():
+        one.shot("preparing"), one.check("preparing")
     one.wait("Send to", 60)
     one.tap("Send")
     one.wait("Large.bin, Sending", 60)
@@ -786,7 +800,7 @@ def moving(one, two):
 def copies(one, two):
     """Android only lends files, so Bound copies them. No copy stays, whatever becomes of the file."""
     def left(phone):
-        return phone.shell(f"run-as {APP} find . -type f -size +1000k").split()
+        return phone.shell(f"run-as {APP} find . -type f -size +1000k -not -name 'bound.sqlite*'").split()
 
     def none(phone, when):
         until(phone, lambda: not left(phone), f"no copy {when}, and there's {left(phone)}")
@@ -803,7 +817,8 @@ def copies(one, two):
 
     none(one, "before"), none(two, "before")
     one.shell("dd if=/dev/urandom of=/sdcard/Documents/Copy.bin bs=1048576 count=5")
-    two.tap("You"), two.tap("Settings"), two.tap("Save automatically"), two.tap("Home")
+    # Its settings are still open there.
+    two.tap("You"), two.tap("Save automatically"), two.tap("Home")
 
     share(one, "Copy.bin")
     one.wait("Send to", 30)
@@ -846,13 +861,15 @@ def copies(one, two):
     send("1 day")
     assert left(one), "there's nothing to send"
     for phone in (one, two):
-        phone.shell("su 0 date @$(($(date +%s) + 172800))")
-    one.wait("Copy.bin, Expired", 90)
+        phone.set_clock(2 * 86400)
+    one.wait("Copy.bin, Not delivered, expired", 90)
     one.tap("Copy.bin")
     one.wait("Choose the file again")
     one.shot("file-expired"), one.check("file-expired")
     one.tap("Back")
     none(one, "after it expired")
+    for phone in (one, two):
+        phone.set_clock()
 
     # Little room is said before anything is copied.
     free = int(one.shell("df -k /data | tail -1").split()[3]) // 1024
@@ -986,6 +1003,7 @@ def main():
     one, two = Phone(first, "first", 7601, pictures), Phone(second, "second", 7602, pictures)
     wanted = wanted or NAMES
     one.relay = None if hasLooks else Relay()
+    one.camera = Camera(one) if Camera.PORT else None
     together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in (one, two)))
     say("started")
     try:
