@@ -855,6 +855,20 @@ impl Transfers {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Gives a file that several devices could take to this one. Not if another has it, or if it's over.
+    pub(crate) fn give(&self, id: TransferId, device: DeviceId, connection: u64) -> Result<bool, BoundError> {
+        if !self.given().give(id, device, connection, Instant::now()) {
+            return Ok(false);
+        }
+        // Another connection ends the transfer before it releases the file. So only look after taking it.
+        let known = self.store.lock().transfer(Direction::Sending, id)?;
+        let is_waiting = known.is_some_and(|known| known.state == TransferState::Waiting);
+        if !is_waiting {
+            self.given().release(id);
+        }
+        Ok(is_waiting)
+    }
+
     /// Changes whenever a connection may have something to say about a file that several devices could take.
     pub(crate) fn news(&self) -> (u64, u64) {
         (self.given().changes(Instant::now()), self.changes.load(Ordering::Relaxed))
