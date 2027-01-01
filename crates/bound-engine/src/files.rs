@@ -333,7 +333,7 @@ impl Work {
         if files.is_empty() {
             return;
         }
-        if let Some(problem) = self.why_not() {
+        if let Some(problem) = self.why_not_sent() {
             self.problem = Some(problem);
             return;
         }
@@ -354,7 +354,7 @@ impl Work {
     }
 
     /// Why nothing can be sent now.
-    fn why_not(&self) -> Option<Problem> {
+    pub fn why_not_sent(&self) -> Option<Problem> {
         if self.stage == Stage::Failed {
             return Some(Problem::with("Bound can't open its data", self.platform.wording.restart()));
         }

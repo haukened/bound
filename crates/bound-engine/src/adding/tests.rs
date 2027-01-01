@@ -16,7 +16,7 @@ use crate::{
     Act, Engine, Home, Notice, Presence, Screen, Shown,
     bluetooth::{Reader, Writer},
     platform::{OwnersKeyState, Phone, Platform},
-    shown::{AddingRelayStep, CannotConfirm, Cellular, RelayState, ShownButton, ShownDevice, Sight, Stage},
+    shown::{AddingRelayStep, CannotConfirm, Cellular, Picked, RelayState, ShownButton, ShownDevice, Sight, Stage},
     tests::{Opening, platform, stand_ins::radio},
     work::Own,
 };
@@ -386,6 +386,56 @@ fn a_phone_that_lost_the_key_is_removed_and_comes_back() {
     phone.safe.counts().key = OwnersKeyState::There;
     add_a_phone(&pc, &phone);
     assert_eq!(phone.now().home.unwrap().cannot_confirm, None);
+}
+
+#[test]
+fn says_which_device_a_file_can_go_to() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pc, phone) = a_pc_and_a_phone("can-send");
+    let has = |act: fn(&mut Work)| {
+        let act = move |work: &mut Work| {
+            act(work);
+            Ok(())
+        };
+        assert!(pc.engine.events.send(Event::Own(Own::Then(Box::new(act)))).is_ok());
+    };
+    let file = pc.folder.join("Hello.txt");
+    std::fs::write(&file, "Hello").unwrap();
+    let id = other_device(&pc).id;
+    // Sending does what the device says.
+    let sends = || {
+        let before = pc.now().home.unwrap().files.len();
+        let path = file.to_string_lossy().into_owned();
+        pc.engine.act(Act::Pick { files: vec![Picked { path, thumbnail: None }], receiver: Some(id.clone()) });
+        wait(&[&pc], || pc.now().to_send.is_some() || pc.now().problem.is_some());
+        pc.engine.act(Act::Send { receiver: id.clone(), hours: 24 });
+        wait(&[&pc], || pc.now().problem.is_some() || pc.now().home.unwrap().files.len() > before);
+        let problem = pc.now().problem.map(|problem| problem.title);
+        pc.engine.act(Act::SawProblem);
+        pc.engine.act(Act::Unpick);
+        // It may, and only has to come near first.
+        let may_send = problem.as_deref() == Some("Not sent, scans not nearby") || pc.now().home.unwrap().files.len() > before;
+        assert_eq!(may_send, other_device(&pc).can_send, "{problem:?}");
+        may_send
+    };
+    assert!(sends());
+    assert!(!pc.now().home.unwrap().devices.into_iter().any(|device| device.is_this_device && device.can_send));
+
+    has(|work| work.deletion = Some(crate::Deletion::Stopped { left: vec![] }));
+    assert!(!sends());
+    has(|work| work.deletion = None);
+    assert!(sends());
+    for receives in [false, true] {
+        pc.engine.act(Act::Limit { device: id.clone(), sends: true, receives, uses_relay: true });
+        wait(&[&pc], || other_device(&pc).receives == receives);
+        assert_eq!(sends(), receives);
+    }
+    // This device may not send.
+    let this = pc.now().home.unwrap().devices.into_iter().find(|device| device.is_this_device).unwrap().id;
+    pc.engine.act(Act::Limit { device: this, sends: false, receives: true, uses_relay: true });
+    wait(&[&pc], || pc.now().home.unwrap().devices.iter().any(|device| device.is_this_device && !device.sends));
+    assert!(!sends());
+    drop(phone);
 }
 
 #[test]

@@ -412,6 +412,9 @@ pub struct ShownDevice {
     pub in_hardware: bool,
     /// Whether it may not know yet that another was removed.
     pub is_outdated: bool,
+    /// Whether the owner can send files to it now. If not, there's no "Send". It can still turn out that the two have to be
+    /// near each other first.
+    pub can_send: bool,
     /// What it may do.
     pub sends: bool,
     /// What it may do.

@@ -651,6 +651,12 @@ impl Work {
         !receivers(identity).is_empty() || self.receiving_people().iter().any(|person| person.status == PersonStatus::Ready)
     }
 
+    /// Whether `Act::Send` can send to this one of the owner's devices now.
+    fn can_send_to_device(&self, device: &[u8]) -> bool {
+        let can_receive = |identity: &Arc<Identity>| receivers(identity).iter().any(|one| one.id == device);
+        self.why_not_sent().is_none() && self.identity.as_ref().is_some_and(can_receive)
+    }
+
     pub fn shown_device(&self, device: DeviceInfo, near: &std::collections::BTreeSet<Vec<u8>>) -> ShownDevice {
         ShownDevice {
             name: shown_name(&device),
@@ -659,6 +665,7 @@ impl Work {
             added: device.added,
             last_contact: device.last_contact,
             in_hardware: device.in_hardware,
+            can_send: self.can_send_to_device(&device.id),
             is_outdated: device.may_miss_a_removal || self.people.is_outdated_on(&device.id),
             sends: device.rules.sends,
             receives: device.rules.receives,
