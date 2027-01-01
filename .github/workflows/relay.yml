@@ -5,6 +5,7 @@ name: Relay
 on:
   pull_request:
     paths:
+      - .cargo/**
       - Cargo.toml
       - Cargo.lock
       - crates/bound-domain/**

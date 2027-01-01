@@ -9,7 +9,7 @@ ALLOWED = {
     "bound-domain": {"ml-dsa", "p256", "sha2"},
     "bound-wire": {"bound-domain", "minicbor"},
     "bound-client": {"bound-domain", "bound-wire", "aes-gcm", "bip39", "hkdf", "hmac", "hpke", "ml-dsa", "p256", "rand_core", "sha2", "sha3"},
-    "bound-lan": {"bound-client", "bound-domain", "bound-wire", "rand_core", "rustls"},
+    "bound-lan": {"bound-client", "bound-domain", "bound-wire", "getrandom", "rand_core", "rustls", "rustls-webpki"},
     "bound-store": {"bound-client", "bound-domain", "rusqlite", "sha2"},
     "bound-relay-core": {"bound-domain", "bound-wire", "sha2"},
     "bound-relay": {"axum", "bound-domain", "bound-relay-core", "bound-wire", "futures-util", "getrandom", "h2", "ipnet", "jiff", "qrcode", "ring", "rusqlite", "rustix", "rustls", "serde", "serde_json", "sha2", "tokio", "tokio-rustls", "webpki-roots"},
