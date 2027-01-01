@@ -63,8 +63,8 @@ public static class Look {
         Check(OpenProcessToken(process, 8, out token)); Check(GetTokenInformation(token, 20, out value, 4, out size)); CloseHandle(token);
         return value != 0;
     }
-    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
@@ -274,41 +274,37 @@ function Press-Notice {
     }
     Write-Host 'There was no notification to press.'
 }
-# Holds a file with the mouse, and lets go of it in the middle of Bound's window. It's a program of its own, as it
-# needs the same rights as Bound.
+# Holds a file with the mouse, and lets go of it in the middle of Bound's window. What holds it is a program of its
+# own, as it needs the same rights as Bound. It notes how far it came.
 $dragging = @'
-param([string]$Path, [int]$X, [int]$Y, [string]$Picture)
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-$mouse = Add-Type -PassThru -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, IntPtr extra);'
+param([string]$Path)
+Add-Type -AssemblyName System.Windows.Forms
+function Note($what) { if ($what -ne $script:last) { $script:last = $what; Add-Content "$Path.log" $what } }
 $form = [System.Windows.Forms.Form]@{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '0,0'; Size = '80,80'; TopMost = $true }
-$form.add_MouseDown({ $script:taken = $form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($Path)), 'Copy') })
-$script:tick = 0; $script:taken = 'not held'
-$timer = [System.Windows.Forms.Timer]@{ Interval = 200 }
-$timer.add_Tick({
-    $script:tick++
-    switch ($script:tick) {
-        2 { $null = $mouse::SetCursorPos(15, 40) }
-        3 { $mouse::mouse_event(2, 0, 0, 0, 0) }
-        { $_ -in 4..9 } { $null = $mouse::SetCursorPos($X, $Y - 40 + 4 * $script:tick); $mouse::mouse_event(1, 1, 0, 0, 0) }
-        10 {
-            $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $image = [System.Drawing.Bitmap]::new($all.Width, $all.Height)
-            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size); $image.Save($Picture)
-        }
-        11 { $mouse::mouse_event(4, 0, 0, 0, 0) }
-        15 { $timer.Stop(); $form.Close() }
-    }
+$form.add_Shown({ Note 'ready' })
+$form.add_GiveFeedback({ Note "over something that says: $($_.Effect)" })
+$form.add_MouseDown({
+    Note 'held'
+    Note "ended with: $($form.DoDragDrop([System.Windows.Forms.DataObject]::new('FileDrop', [string[]]@($Path)), 'Copy'))"
+    $form.Close()
 })
-$timer.Start(); $null = $form.ShowDialog()
-Set-Content "$Path.log" "Dropping: $script:taken"
+$null = $form.ShowDialog()
 '@
-function Drop-File($path, [bool]$plain) {
+function Drop-File($path) {
     $script = Join-Path $folder 'drag.ps1'; Set-Content $script $dragging
-    $area = $window.Current.BoundingRectangle
-    $words = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Path `"$path`" -X $([int]($area.X + $area.Width / 2)) -Y $([int]($area.Y + $area.Height / 2)) -Picture `"$(Join-Path $Pictures "files-3-drag-$(if ($plain) { 'plain' } else { 'elevated' }).png")`""
-    $shell = (Get-Process -Id $PID).Path
-    $drag = if ($plain) { Get-Process -Id ([Look]::StartPlain("`"$shell`" $words")) } else { Start-Process $shell $words -PassThru -WindowStyle Hidden }
-    if (-not $drag.WaitForExit(60000)) { Screen 'problem'; throw "It's still dragging." }
+    $drag = Get-Process -Id ([Look]::StartPlain("`"$((Get-Process -Id $PID).Path)`" -NoProfile -ExecutionPolicy Bypass -File `"$script`" -Path `"$path`""))
+    try {
+        for ($tries = 0; "$(Get-Content "$path.log" -ErrorAction Ignore)" -notmatch 'ready'; $tries++) { if ($tries -eq 150) { throw 'Nothing holds the file.' }; Start-Sleep -Milliseconds 200 }
+        $area = $window.Current.BoundingRectangle
+        $x = [int]($area.X + $area.Width / 2); $y = [int]($area.Y + $area.Height / 2)
+        $null = [Look]::SetCursorPos(15, 40); Start-Sleep -Milliseconds 300; [Look]::mouse_event(2, 0, 0, 0, 0)
+        foreach ($step in 1..8) { Start-Sleep -Milliseconds 200; $null = [Look]::SetCursorPos($x, $y - 40 + 5 * $step); [Look]::mouse_event(1, 1, 0, 0, 0) }
+        Start-Sleep -Milliseconds 500; Screen 'files-3-drag'
+    } finally { [Look]::mouse_event(4, 0, 0, 0, 0) }
+    if (-not $drag.WaitForExit(15000)) {
+        Write-Host "Bound answers: $((Get-Process -Id $process.Id).Responding)."
+        Screen 'files-3-stuck'; Stop-Process $drag; throw "It's still dragging."
+    }
 }
 function Run([string[]]$words, $log) {
     Start-Process $Engine -ArgumentList ($words | ForEach-Object { "`"$_`"" }) -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $folder $log)
@@ -496,8 +492,10 @@ try {
     if (-not $again.WaitForExit(5000)) { throw 'Bound runs twice.' }
     Press 'Cancel'; $null = Find $window 'Home' 'Text'
     $file = Join-Path $folder 'Dropped.txt'; Set-Content $file 'Hello'
-    Drop-File $file $true
-    $null = Find $window 'Dropped.txt'; Picture 'files-3-dropped'; Press 'Cancel'
+    # If that fails, the rest is still worth seeing before this test ends.
+    $notDropped = $null
+    try { Drop-File $file; $null = Find $window 'Dropped.txt'; Picture 'files-3-dropped'; Press 'Cancel' }
+    catch { $notDropped = $_; Write-Host "The drop failed: $_" }
     $env:BOUND_TRY = $null
 
     # Removing a device asks first.
@@ -513,6 +511,7 @@ try {
     Press 'Settings'; Use (Find-Like '^Delete my identity'); $null = Find $window 'Delete your identity?'; Picture 'delete'; Show-All; Press 'Delete'
     $null = Find $window 'Set up' 'Button'
     Quit
+    if ($notDropped) { throw $notDropped }
     if ($script:unnamed) { throw 'Something that can be used has no name.' }
 } finally {
     Get-ChildItem $folder -Filter *.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ }
