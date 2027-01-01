@@ -21,6 +21,7 @@ public static class Look {
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr one, IntPtr two);
+    public static void Close(IntPtr window) { PostMessageW(window, 0x10, IntPtr.Zero, IntPtr.Zero); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Id; public uint Kind; }
     [StructLayout(LayoutKind.Sequential)] struct Start { public int Size; IntPtr a, b, c; int d, e, f, g, h, i, j; int k; IntPtr l, m, n, o; }
@@ -282,8 +283,13 @@ function Look-At-Theirs($button, $name) {
     # It fills itself bit by bit.
     Start-Sleep 5; Screen $name; Write-Host "$name, in front: $([Look]::Front())"
     if ([Look]::GetForegroundWindow() -eq $ours) { $script:wrong += "'$button' opened nothing."; Show-All; return }
-    for ($tries = 0; [Look]::GetForegroundWindow() -ne $ours -and $tries -lt 5; $tries++) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1 }
-    if ([Look]::GetForegroundWindow() -ne $ours) { Screen 'problem'; throw "$name stays. In front: $([Look]::Front())." }
+    # Escape closes the one for printing. The one for sharing needs more.
+    $theirs = [Look]::GetForegroundWindow()
+    for ($tries = 0; [Look]::GetForegroundWindow() -eq $theirs -and $tries -lt 6; $tries++) {
+        if ($tries -lt 2) { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') } else { [Look]::Close($theirs) }
+        Start-Sleep 1
+    }
+    if ([Look]::GetForegroundWindow() -eq $theirs) { Screen "$name-stays"; $script:wrong += "$name stays. In front: $([Look]::Front())." }
 }
 # What happens in Bound's window meanwhile mustn't close the menu.
 function Hold-Menu {
