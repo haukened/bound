@@ -23,11 +23,8 @@ import android.view.Surface
 import android.view.TextureView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import com.google.zxing.BinaryBitmap
 import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
-import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import kotlin.math.max
 import us.hauken.bound.engine.Act
@@ -251,11 +248,7 @@ private class Open(manager: CameraManager, texture: SurfaceTexture, private val 
         val seen: LuminanceSource = PlanarYUVLuminanceSource(luma, stride, image.height, 0, 0, image.width, image.height, false)
         // A relay's code can be light on dark, as it's in a terminal.
         isInverted = !isInverted
-        try {
-            found(reader.decode(BinaryBitmap(HybridBinarizer(if (isInverted) seen.invert() else seen))).text)
-        } catch (_: ReaderException) {
-            // There's none.
-        }
+        reader.read(if (isInverted) seen.invert() else seen)?.let { found(it) }
     }
 
     fun close() {
