@@ -1060,8 +1060,11 @@ def rejoin(one, two):
     one.tap("Add"), one.pin()
     two.wait("Join First phone?", 30), two.tap("Join"), two.pin()
     one.wait("Second phone", 40), two.wait("First phone", 40)
+    # That code would be the first thing the next search sees.
+    one.camera.see([[200] * 8] * 8)
+    # Each says so until it has heard from the other.
+    one.wait("Second phone, Software keys", 30), two.wait("First phone, Software keys", 30)
     say("  added by a scan")
-    print(one.words(), two.words())
     two.shell(f"am force-stop {APP}"), two.driver.wait(20)
     if "Done" in one.words():
         one.tap("Done")
@@ -1069,10 +1072,9 @@ def rejoin(one, two):
     one.wait("Your name", 20)
     one.relay.pause()
     two.start(clear=False)
-    time.sleep(10)
-    print("without the relay", two.words())
-    one.relay.go_on()
+    # From the other phone, as the relay is away.
     two.wait("This phone was removed", 60)
+    one.relay.go_on()
     one.tap("Home")
 
 
@@ -1391,7 +1393,10 @@ def photo(phone):
 
 def permission(one, two):
     """Without the local network, Bound says so."""
-    one.shell(f"pm revoke {APP} android.permission.ACCESS_LOCAL_NETWORK")
+    # Android doesn't ask about one of them while it allows another.
+    all = ["ACCESS_LOCAL_NETWORK", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT"]
+    for permission in all:
+        one.shell(f"pm revoke {APP} android.permission.{permission}")
     one.driver.wait(20)
     one.start(clear=False)
     one.wait("Allow", 20)
@@ -1399,7 +1404,8 @@ def permission(one, two):
     one.tap(next(text for text in one.words() if re.match("Don.t allow", text)))
     one.wait('"Nearby devices" is off')
     one.shot("network-off"), one.check("network-off")
-    one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
+    for permission in all:
+        one.shell(f"pm grant {APP} android.permission.{permission}")
 
 
 PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, shared, told, exchange, broken, restarted, moving, copies, settings, permission, devices, rejoin, people, recover, ending, lock]
