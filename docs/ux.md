@@ -166,6 +166,18 @@ The Windows app has the Mac app's screens and texts, with "PC" for "Mac". These 
 - Files that were saved are shown in their folder, with **Show in folder** in the notification.
 - **Share** opens Windows' Share window, and **Print** the one for printing. If that fails, it's "Not shared" or "Not printed".
 
+## Android
+
+The same as on the iPhone, apart from what Android does in its own way:
+
+- **Questions from Android** come when they're first needed: "Nearby devices" when a device or person is added, the camera when a code is scanned, and notifications once the first file is on its way.
+- **Without "Nearby devices",** the screens for adding have a card: ""Nearby devices" is off", then "Connect both devices to the same Wi-Fi." if only Bluetooth is missing, otherwise "Bound can't find the other device." **Settings** opens Android's settings for Bound.
+- **Confirming** is Android's own question, "Confirm to set up this phone", with the fingerprint, PIN or pattern. If the key for it fails, it says "Not confirmed", then "Try again."
+- **Adding over Bluetooth** needs an iPhone or a Mac at the other end. Android's side can only connect, and can't be found. Two phones with Android, or one and a PC with Windows, have to be on the same Wi-Fi.
+- **Notifications** have the same text as on the iPhone, with **Decline** and **Save** while a file waits for an answer. Android may ask to unlock the phone for those. A tap opens the file. If the lock screen hides what's private, it only says "A file is waiting".
+- **While files move,** there's a silent notification, "Moving files", also after Bound is closed. It goes away by itself.
+- **Without push,** Settings says "While Bound is closed, it can't notify you. Open Bound to get your files."
+
 ## Adding a relay
 
 The row says "Add a relay" while there's none. Until the recovery key is saved, it's off and says "Save your recovery key first".

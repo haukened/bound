@@ -16,6 +16,7 @@ ALLOWED = {
     "bound-ffi": {"bound-client", "bound-domain", "bound-lan", "bound-store", "getrandom", "rand_core", "uniffi"},
     "bound-engine": {"bound-ffi", "getrandom", "hmac", "if-addrs", "mdns-sd", "qrcode", "sha2", "uniffi"},
     "bound-stand-ins": {"bound-engine", "getrandom", "hpke", "ml-dsa", "p256"},
+    "bound-android": {"bound-engine", "getrandom", "hpke", "ml-dsa", "ml-kem", "rustix", "uniffi", "zeroize"},
     "bound-windows": {"bound-engine", "bound-stand-ins", "uniffi", "windows", "windows-sys"},
 }
 # The stand-ins keep keys in a plain file, so an app must never have them. Features add up over a build, so this is a

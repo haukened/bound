@@ -8,8 +8,13 @@ program=$(realpath "$1"); folder=$(mktemp -d); cd "$folder"
 # Keeps it apart from any other Bound nearby that adds a device.
 export BOUND_MARK="${BOUND_MARK:-try-$$-}"
 stop() {
-  kill $(jobs -p) 2>/dev/null || true
+  trap '' INT TERM HUP
+  # Also the one that the script waits for, which is no job.
+  kill $(jobs -p) $(ps -ef | awk -v script=$$ '$3 == script { print $2 }') 2>/dev/null || true
+  wait
   for log in *.log */debug-log/*.txt; do if [ -f "$log" ]; then echo "== $log"; cat "$log"; fi; done
+  # Windows deletes nothing that a program still has open, or that is somebody's current folder.
+  cd /; for _ in {1..50}; do rm -rf "$folder" 2>/dev/null && break; sleep 0.2; done
 }
 trap stop EXIT
 

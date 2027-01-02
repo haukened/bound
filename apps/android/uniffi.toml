@@ -1,0 +1,15 @@
+[crates.bound_ffi.bindings.kotlin]
+android = true
+
+# In Kotlin, every object already has a close() that lets go of it.
+[crates.bound_ffi.bindings.kotlin.rename]
+"NearbyConnection.close" = "end"
+"RelayConnection.close" = "end"
+
+[crates.bound_engine.bindings.kotlin]
+android = true
+package_name = "us.hauken.bound.engine"
+
+[crates.bound_android.bindings.kotlin]
+android = true
+package_name = "us.hauken.bound.android"

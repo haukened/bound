@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation android:name="us.hauken.bound.Drive" android:targetPackage="us.hauken.bound.debug" />
+    <!-- The test relay has no TLS. -->
+    <application android:networkSecurityConfig="@xml/network">
+        <activity android:name="us.hauken.bound.PlainField" android:exported="true" />
+        <provider android:name="us.hauken.bound.Odd" android:authorities="odd" android:exported="true" />
+        <service android:name="us.hauken.bound.Filler" android:exported="true" android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

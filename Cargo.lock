@@ -249,6 +249,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bound-android"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "bound-engine",
+ "getrandom 0.4.4",
+ "hpke",
+ "ml-dsa",
+ "ml-kem",
+ "rustix",
+ "uniffi",
+ "zeroize",
+]
+
+[[package]]
 name = "bound-client"
 version = "0.1.0"
 dependencies = [
@@ -988,6 +1003,7 @@ checksum = "3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38"
 dependencies = [
  "aead",
  "aes-gcm",
+ "getrandom 0.4.4",
  "hkdf",
  "hybrid-array",
  "ml-kem",

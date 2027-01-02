@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Bound" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:colorBackground">@color/background</item>
+        <item name="android:colorAccent">@color/link</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+        <item name="android:alertDialogTheme">@style/Question</item>
+        <item name="android:popupMenuStyle">@style/Menu</item>
+    </style>
+    <style name="Question" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/question</item>
+        <item name="android:colorAccent">@color/link</item>
+        <item name="android:textColorPrimary">@color/text</item>
+    </style>
+    <style name="Menu" parent="android:Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/menu</item>
+    </style>
+</resources>
