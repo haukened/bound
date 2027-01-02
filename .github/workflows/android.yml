@@ -71,13 +71,17 @@ jobs:
         run: apps/android/build.sh phone debug
       - name: Build for people
         run: apps/android/build.sh phone
+      # Neither has the values of a Firebase project, so the one with Google's library has no push.
+      - name: Build without Google
+        run: PUSH=plain APP=only apps/android/build.sh phone
       - name: Lint and test
-        run: ./gradlew -q lintDebug testDebugUnitTest
+        run: ./gradlew -q lintGoogleDebug testGoogleDebugUnitTest
         working-directory: apps/android
-      - name: Say how large it is
+      - name: Say how large they are
         run: |
-          apk=$(find apps/android/build/outputs/apk -name '*-release-unsigned.apk')
-          echo "The app has $(stat -c %s "$apk") bytes, and $(gzip -9c "$apk" | wc -c) to download." | tee -a "$GITHUB_STEP_SUMMARY"
+          for apk in apps/android/build/outputs/apk/*/release/*-unsigned.apk; do
+            echo "${apk##*/} has $(stat -c %s "$apk") bytes, and $(gzip -9c "$apk" | wc -c) to download." | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: Keep what was built
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

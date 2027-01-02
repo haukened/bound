@@ -72,6 +72,7 @@ impl TestRelay {
             "BOUND_APNS_KEY_FILE" if has_push => Some(push.key_file.to_str().unwrap().into()),
             "BOUND_APNS_KEY_ID" if has_push => Some(push.key_id.clone()),
             "BOUND_APNS_TEAM_ID" if has_push => Some(push.team_id.clone()),
+            "BOUND_FCM_KEY_FILE" if has_push => Some("key.json".into()),
             "BOUND_APNS_TOPIC" if has_push => Some(push.topic.clone()),
             _ => None,
         });

@@ -65,6 +65,36 @@ pub struct Shown {
     pub deletion: Option<Deletion>,
     /// Bound can end and start again without the owner noticing, if its window is closed.
     pub is_idle: bool,
+    /// Whether the relay tells this phone about files while Bound is closed, and what the app has to do for that.
+    pub push: PushState,
+}
+
+/// How far the relay is with telling this phone about files through Google.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum PushState {
+    /// That isn't known yet, so leave things as they are. Always so on a PC.
+    #[default]
+    Unknown,
+    /// It doesn't, or the owner doesn't want it. End it at Google too. Files wait until Bound is open.
+    Off,
+    /// It would, and needs an ID from Google for that.
+    Wanted,
+    /// It does. Google wants to hear from the app again each time that it starts.
+    On,
+}
+
+/// How the relay can reach this phone.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Reach {
+    /// It can't: there's nothing of Google's here, or the system shows no notifications of Bound's.
+    Never,
+    /// It can once Google has given this phone an ID.
+    Possible,
+    /// Through Google.
+    At {
+        /// The ID.
+        id: String,
+    },
 }
 
 /// How far deleting the owner's identity is.
@@ -904,6 +934,12 @@ pub enum Act {
     Notify {
         /// Yes or no.
         on: bool,
+    },
+    /// Say how the relay can reach this phone while Bound is closed: once at the start, and whenever that changes. A PC
+    /// never does.
+    SetReach {
+        /// How.
+        reach: Reach,
     },
     /// Start a new log, in place of any before. It ends after 24 hours.
     StartLog {

@@ -27,6 +27,7 @@ use crate::{
     notices::Notices,
     people::OwnersPeople,
     platform::{OwnersKeyState, Platform},
+    push::Pushing,
     recover::Recovering,
     relay::Relay,
     shown::*,
@@ -81,6 +82,7 @@ pub struct Work {
     pub notices: Notices,
     /// The owner's relay.
     pub relay: Relay,
+    pub push: Pushing,
     pub their_relays: TheirRelays,
     /// Connections to relays.
     pub links: Links,
@@ -133,6 +135,7 @@ impl Work {
             identity: None,
             near: Near::default(),
             relay: Relay::default(),
+            push: Pushing::default(),
             their_relays: TheirRelays::default(),
             links: Links::new(platform.carrier.clone()),
             is_metered: platform.phone.as_ref().is_some_and(|phone| phone.is_metered),
@@ -487,7 +490,11 @@ impl Work {
             Act::UseCellular { most } => self.attempt("Not changed", |work| work.use_cellular(most)),
             Act::GoNow { file } => self.attempt("Not changed", |work| work.go_now(&file)),
             Act::Metered { on } => self.note_metered(on),
-            Act::Notify { on } => self.attempt("Not changed", |work| work.vault.settings.turn(crate::notices::IS_QUIET, !on)),
+            Act::Notify { on } => self.attempt("Not changed", |work| {
+                work.vault.settings.turn(crate::notices::IS_QUIET, !on)?;
+                work.update_push()
+            }),
+            Act::SetReach { reach } => self.set_reach(reach),
             Act::See { sight } => {
                 let (before, now) = (self.notices.sight == Sight::Closed, sight == Sight::Closed);
                 if before != now {
@@ -621,6 +628,7 @@ impl Work {
             recovery: self.recovering.shown.clone(),
             deletion: self.deletion.clone(),
             is_idle: false,
+            push: self.shown_push(),
         }
     }
 

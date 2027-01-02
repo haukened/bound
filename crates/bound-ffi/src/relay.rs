@@ -251,11 +251,11 @@ pub enum RelayStep {
         /// The keys.
         secrets: Vec<NewPrekeySecrets>,
     },
-    /// The relay tells this device about files through Apple from now on.
+    /// The relay tells this device about files through Apple or Google from now on.
     PushTokenSaved,
     /// The relay has no token of this device any more.
     PushTokenDeleted,
-    /// This relay can't tell devices about files through Apple. That's normal: files come when Bound
+    /// This relay can't tell devices about files through Apple or Google. That's normal: files come when Bound
     /// is opened.
     NoPush,
     /// Open one of these keys with the agreement key and `context` as associated data: try each until one
@@ -396,6 +396,9 @@ pub(crate) enum Purpose {
     Usage,
     SavePushToken,
     DeletePushToken,
+    /// The same for Google.
+    SavePushId,
+    DeletePushId,
     /// More entries of the relay's log.
     ReadLog,
     /// Entries for the relay, and those to send after them.
@@ -639,6 +642,27 @@ impl RelayConnection {
     }
 }
 
+/// Only for the engine, which is in Rust itself.
+impl RelayConnection {
+    /// Has the relay tell this device about files through Google. `save_push_token` has the rules.
+    pub fn save_push_id(&self, id: &str) -> Result<Vec<RelayStep>, BoundError> {
+        if id.is_empty() || id.len() > MAX_PUSH_TOKEN_BYTES {
+            return Err(BoundError::Invalid);
+        }
+        let mut running = self.lock();
+        let what = ("PUT", bound_client::google_push_path(running.me), bound_client::encode_push_token(id.as_bytes()));
+        Ok(vec![running.ask(Purpose::SavePushId, what, 0)])
+    }
+
+    /// Has the relay forget that. `NoPush` follows if it can't use Google at all, and otherwise `PushTokenDeleted`, also
+    /// if it had none.
+    pub fn delete_push_id(&self) -> Vec<RelayStep> {
+        let mut running = self.lock();
+        let what = ("DELETE", bound_client::google_push_path(running.me), Vec::new());
+        vec![running.ask(Purpose::DeletePushId, what, 0)]
+    }
+}
+
 impl RelayConnection {
     fn to_relay_of(
         before: &Identity,
@@ -769,7 +793,7 @@ impl Running {
             }
             if status == 404 {
                 match purpose {
-                    Purpose::SavePushToken => return Ok(vec![RelayStep::NoPush]),
+                    Purpose::SavePushToken | Purpose::SavePushId | Purpose::DeletePushId => return Ok(vec![RelayStep::NoPush]),
                     Purpose::DeletePushToken => return Ok(vec![RelayStep::PushTokenDeleted]),
                     _ => {}
                 }
@@ -787,8 +811,8 @@ impl Running {
                 let about = decode_relay_use(body).map_err(|_| RelayProblem::Damaged)?;
                 RelayStep::Usage { used: about.used, allowed: about.allowed, largest_file: about.largest_file }
             }
-            Purpose::SavePushToken => RelayStep::PushTokenSaved,
-            Purpose::DeletePushToken => RelayStep::PushTokenDeleted,
+            Purpose::SavePushToken | Purpose::SavePushId => RelayStep::PushTokenSaved,
+            Purpose::DeletePushToken | Purpose::DeletePushId => RelayStep::PushTokenDeleted,
             Purpose::SendLog(rest) => self.send_log(rest),
             Purpose::ReadLog => {
                 if !self.arriving.add(body).map_err(|_| RelayProblem::Damaged)? {

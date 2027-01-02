@@ -1,6 +1,6 @@
 # Privacy policy
 
-Effective 31 December 2026, for the test versions of Bound on iPhone and Mac. Bound is published by [haukened](https://github.com/haukened), one person, called "I" here.
+Effective 2 January 2027, for the test versions of Bound on iPhone, Mac, Android and Windows. Bound is published by [haukened](https://github.com/haukened), one person, called "I" here.
 
 **Bound sends me nothing.** It has no account, ads, analytics or tracking. The only exception is a relay that I run, if I've invited you to it.
 
@@ -29,7 +29,7 @@ It can't read files, their names, or the names of devices and people. It keeps o
 | Encrypted files | Until they're delivered or expire, 30 days at most |
 | Times, sizes and results of transfers, with random IDs | About 30 days after they end |
 | IDs and public keys of your devices, and your encrypted list of people | Until you delete your identity, or its operator removes you |
-| What Apple needs to notify your iPhone | Until you turn notifications off, or 90 days after Bound last renewed it |
+| What Apple or Google needs to notify your phone | Until you turn notifications off, or 90 days after Bound last renewed it |
 | Network addresses of requests that it refused | As long as its operator keeps logs |
 
 **Delete my identity** also deletes everything about you at your relay and at those you used before, except lines in its logs. If one can't be reached or is too old, Bound says so. Then ask its operator to remove you. For mine, ask me. Copies can stay in my relay's backups for up to 12 months. For another relay, ask its operator.
@@ -40,9 +40,10 @@ If you've added people, their relays may have a small encrypted note from you, w
 
 A file for somebody else goes through their relay if they're away. Its operator can then see your network address, and the file's size and time.
 
-## Apple and GitHub
+## Apple, Google and GitHub
 
 - **Notifications on the iPhone** go through Apple. It learns that a file is waiting, and nothing about the file or who sent it. Turn them off in Settings.
+- **Notifications on Android** go through Google, if your relay can do that. Google gets an ID for Bound on your phone, and details such as the phone's model and the versions of Android and Bound. It learns when something is waiting and your relay's address, and nothing about the file or who sent it. Turn notifications off in Settings, and Bound has Google delete the ID. That can take Google [up to 180 days](https://firebase.google.com/support/privacy). Without notifications, or without such a relay, Bound sends Google nothing.
 - **The Mac app** asks GitHub about once a day whether there's an update. GitHub sees your network address, your version of Bound, and perhaps your languages. Turn this off in Settings.
 - **TestFlight** shows me your version of Bound, how often you opened it, crashes, and the feedback you send. Apple may include your name and email address.
 

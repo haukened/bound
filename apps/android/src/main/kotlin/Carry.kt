@@ -57,15 +57,19 @@ class Carry : JobService() {
 
         val isMoving get() = Bound.shown?.let { it.isBusy && it.asksOwner == null || it.home?.files.orEmpty().any { file -> file.moved != null } } ?: !Bound.hasFailed
 
-        /** Waits until nothing has moved for a while. Between two files, or while Bound looks for a way, nothing moves either. */
         fun untilQuiet(then: () -> Unit) = thread {
+            waitForQuiet()
+            isOn.set(false)
+            then()
+        }
+
+        /** Waits until nothing has moved for a while. Between two files, or while Bound looks for a way, nothing moves either. */
+        fun waitForQuiet() {
             var quiet = 0
             while (quiet < 20) {
                 Thread.sleep(500)
                 quiet = if (isMoving) 0 else quiet + 1
             }
-            isOn.set(false)
-            then()
         }
     }
 }

@@ -1,7 +1,7 @@
 //! A file goes from one device to another, through a real relay and a real connection to it.
 #[allow(dead_code, missing_docs)]
 #[path = "../../../../bound-ffi/tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 use bound_ffi::*;
 use bound_relay::http::now;

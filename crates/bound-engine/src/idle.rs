@@ -19,6 +19,7 @@ pub fn is_idle(shown: &Shown) -> bool {
         home,
         choices: _,
         is_idle: _,
+        push: _,
     } = shown
     else {
         return false;

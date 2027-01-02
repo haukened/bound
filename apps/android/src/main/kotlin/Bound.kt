@@ -26,6 +26,7 @@ class App : Application() {
         super.onCreate()
         Bound.app = this
         Notices.makeChannels(this)
+        Push.prepare()
         Picker.clear()
     }
 }
@@ -66,6 +67,7 @@ object Bound : Screen {
             engine = startEngine(File(app.noBackupFilesDir, "bound").path, downloads.path, this, fromApp)
             networks.watch { act(Act.Metered(it)) }
             hasFailed = false
+            Push.look(isNew = true)
         } catch (error: Exception) {
             note("The engine didn't start", error)
             hasFailed = true
@@ -93,6 +95,7 @@ object Bound : Screen {
                 // There's no identity here, or not anymore.
                 if (isGone && shown?.stage != now?.stage) Notices.clear(app)
                 shown = now
+                now?.let { Push.follow(it.push) }
                 watcher?.invoke()
             }
         }

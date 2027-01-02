@@ -183,6 +183,7 @@ impl Work {
         }
         let relay = &mut self.relay;
         (relay.retry, relay.ready_at, relay.is_ready, relay.online_since) = (None, None, false, None);
+        self.push.forget_relay();
     }
 
     fn connect_again(&mut self, seconds: f64) {
@@ -204,6 +205,11 @@ impl Work {
         let near = self.near_for_relay();
         self.relay.near.clone_from(&near);
         self.ask_link(link, move |connection| connection.update_transfers(near.into_iter().collect()));
+    }
+
+    /// The connection to the relay, if it works.
+    pub fn online_relay(&self) -> Option<u64> {
+        self.relay.link.filter(|_| self.relay.online_since.is_some())
     }
 
     /// Whom files can go to directly, or come from.
@@ -247,6 +253,7 @@ impl Work {
                 // It may have been updated, and take what it didn't before.
                 relay.not_taken.clear();
                 self.refresh_files();
+                self.note(Self::begin_push);
             }
             RelayStep::Save { secrets } => {
                 self.try_to("relay", "Not saved", |work| work.save_from_relay(link, &secrets));
@@ -286,8 +293,9 @@ impl Work {
             RelayStep::PeopleOff => (self.relay.has_people_off, self.relay.has_refused_people) = (true, true),
             // A device had it before the owner cancelled.
             RelayStep::TooLate { .. } => self.problem = Some(Problem::new("Not cancelled, already received")),
+            RelayStep::PushTokenSaved | RelayStep::PushTokenDeleted | RelayStep::NoPush => self.push_answered(&step)?,
             RelayStep::Ended { problem } => self.relay_ended(problem),
-            // The rest is for the system's own uploads, downloads and notifications on an iPhone.
+            // The rest is for the system's own uploads and downloads on an iPhone.
             _ => {}
         }
         Ok(())
@@ -311,6 +319,9 @@ impl Work {
     fn relay_ended(&mut self, problem: RelayProblem) {
         self.log.add("relay", "Ended", &[Detail::State(&problem)]);
         self.end_relay();
+        if let (RelayProblem::Unknown, Some(address)) = (problem, self.relay.address.clone()) {
+            self.note(|work| work.forget_push_at(&address));
+        }
         self.relay.failures += 1;
         let before = self.relay.state;
         let (state, wait) = after(problem, before, self.relay.failures);
@@ -359,14 +370,23 @@ impl Work {
     }
 
     pub fn farewell_step(&mut self, link: u64, mark: String, step: RelayStep) -> Done {
+        let relay = mark.split(' ').next().unwrap_or_default();
         match &step {
             RelayStep::Connected => self.log.add("relay", "Left", &[]),
             RelayStep::Ended { problem } => self.log.add("relay", "Not left", &[Detail::State(problem)]),
             _ => {}
         }
         let (next, has_changed) = match step {
+            // It may still know how to reach this phone.
+            RelayStep::Connected if self.platform.phone.is_some() => {
+                self.ask_link(link, RelayConnection::delete_push_id);
+                return Ok(());
+            }
             // If it doesn't know the owner, nobody can read it there.
-            RelayStep::Connected | RelayStep::Ended { problem: RelayProblem::Unknown } => (TOLD, false),
+            RelayStep::Connected | RelayStep::PushTokenDeleted | RelayStep::NoPush | RelayStep::Ended { problem: RelayProblem::Unknown } => {
+                self.note(|work| work.forget_push_at(relay));
+                (TOLD, false)
+            }
             RelayStep::Ended { .. } => (now() + FAREWELL_PAUSE, false),
             // It knew more about the owner's devices than this one does. It's told once that's loaded.
             RelayStep::Save { secrets } => match self.links.connection(link) {
