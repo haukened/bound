@@ -840,8 +840,8 @@ pub enum Act {
         receiver: Vec<u8>,
         /// How long it may take to arrive, in hours.
         hours: u32,
-        /// What the owner saw, from `ToSend`. If something else was picked meanwhile, nothing goes.
-        pick: u32,
+        /// The pick that the owner saw, from `ToSend`. If something else was picked meanwhile, nothing goes.
+        number: u32,
     },
     /// Send none of what was picked.
     Unpick,

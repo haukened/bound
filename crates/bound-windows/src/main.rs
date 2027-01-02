@@ -150,7 +150,7 @@ fn main() {
                 receiver: Some(device.id.clone()),
             });
             let pick = wait(&engine, &changes, 30, |shown| Some(shown.to_send.as_ref()?.pick));
-            engine.act(Act::Send { receiver: device.id, hours: 24, pick });
+            engine.act(Act::Send { receiver: device.id, hours: 24, number: pick });
             let sent =
                 wait(&engine, &changes, 120, |shown| files(shown).iter().find(|one| one.is_over && had.iter().all(|old| old.id != one.id)).cloned());
             println!("{}, {} in {:.2} s.", sent.status, sent.size, begun.elapsed().as_secs_f64());
@@ -211,7 +211,7 @@ fn main() {
                 receiver: Some(device.id.clone()),
             });
             let pick = wait(&engine, &changes, 30, |shown| Some(shown.to_send.as_ref()?.pick));
-            engine.act(Act::Send { receiver: device.id, hours: 24, pick });
+            engine.act(Act::Send { receiver: device.id, hours: 24, number: pick });
             let status = wait(&engine, &changes, 120, |shown| {
                 let files = &shown.home.as_ref()?.files;
                 let newest = files.first().filter(|one| files.len() > known && one.is_sending)?;
@@ -292,7 +292,7 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
             engine.act(Act::Pick { files: vec![Picked { path: path.to_string_lossy().into(), thumbnail: None, copied_to: None }], receiver: None });
             let to_send = wait(engine, changes, 30, |shown| shown.to_send.clone());
             let Some(receiver) = to_send.receivers.into_iter().find(|one| one.kind == kind) else { fail("There's nobody to send to.") };
-            engine.act(Act::Send { receiver: receiver.id, hours: 24, pick: to_send.pick });
+            engine.act(Act::Send { receiver: receiver.id, hours: 24, number: to_send.pick });
             let status = wait(engine, changes, 120, |shown| {
                 files(shown).iter().find(|one| one.is_sending && one.is_over && !earlier.contains(&one.id)).map(|one| one.status.clone())
             });
@@ -320,7 +320,7 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
             let picked = Picked { path: path.to_string_lossy().into(), thumbnail: None, copied_to: None };
             engine.act(Act::Pick { files: vec![picked], receiver: Some(person.id.clone()) });
             let pick = wait(engine, changes, 30, |shown| Some(shown.to_send.as_ref()?.pick));
-            engine.act(Act::Send { receiver: person.id, hours: 24, pick });
+            engine.act(Act::Send { receiver: person.id, hours: 24, number: pick });
             let status = wait(engine, changes, 120, |shown| {
                 let file = files(shown).iter().find(|one| one.is_sending && !earlier.contains(&one.id))?;
                 let is_moving = file.status == "Sending" || file.status.ends_with("not nearby") || file.status.contains("waiting for");

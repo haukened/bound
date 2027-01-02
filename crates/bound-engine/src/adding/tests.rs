@@ -391,13 +391,13 @@ fn each_pick_is_on_its_own() {
     assert!(two.exists());
 
     // What the owner saw was the first one, so the second doesn't go.
-    pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, pick: first.pick });
+    pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, number: first.pick });
     pc.engine.act(Act::Notify { on: false });
     wait(&[&pc], || !pc.now().choices.notifies);
     assert_eq!(pc.now().to_send, Some(second.clone()));
 
     // One that can't go stays, and so does its copy.
-    pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, pick: second.pick });
+    pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, number: second.pick });
     wait(&[&pc], || pc.now().problem.is_some());
     assert_eq!(pc.now().problem.unwrap().title, "Not sent, scans not nearby");
     assert_eq!(pc.now().to_send.unwrap().pick, second.pick);
@@ -453,7 +453,7 @@ fn says_which_device_a_file_can_go_to() {
         pc.engine.act(Act::Pick { files: vec![Picked { path, thumbnail: None, copied_to: None }], receiver: Some(id.clone()) });
         wait(&[&pc], || pc.now().to_send.is_some() || pc.now().problem.is_some());
         let pick = pc.now().to_send.map_or(0, |to_send| to_send.pick);
-        pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, pick });
+        pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, number: pick });
         wait(&[&pc], || pc.now().problem.is_some() || pc.now().home.unwrap().files.len() > before);
         let problem = pc.now().problem.map(|problem| problem.title);
         pc.engine.act(Act::SawProblem);

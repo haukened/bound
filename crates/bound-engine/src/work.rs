@@ -474,7 +474,7 @@ impl Work {
             Act::RemoveDevice { device } => self.remove_device(device),
             Act::Limit { device, sends, receives, uses_relay } => self.limit_device(device, DeviceRules { sends, receives, uses_relay }),
             Act::Pick { files, receiver } => self.pick(files, receiver),
-            Act::Send { receiver, hours, pick } => self.send(receiver, hours, pick),
+            Act::Send { receiver, hours, number } => self.send(receiver, hours, number),
             Act::Unpick => self.files.unpick(),
             Act::Cancel { file } => self.change_file("Not cancelled, already received", |transfers| transfers.cancel(file)),
             Act::Retry { file } => self.retry_file(file),
