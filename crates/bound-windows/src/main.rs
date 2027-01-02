@@ -379,6 +379,8 @@ fn with_people(engine: &Engine, changes: &Receiver<()>, action: &str, rest: &[&s
                 shown.home.as_ref().filter(|home| is_limited && !home.is_in_conflict).map(|_| ())
             });
             println!("The other device's version is here.");
+            // The other device waits until this one is nearby, and may not have seen it yet.
+            std::thread::sleep(Duration::from_secs(5));
         }
         ("delete", []) => {
             engine.act(Act::DeleteIdentity);
