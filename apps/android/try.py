@@ -1128,8 +1128,11 @@ def exchange(one, two):
             giver.gone("Send to", 30)
             giver.tap("Send"), giver.tap("Folder")
             pick(giver, "Documents", "Trip", isFolder=True)
+            # The button is there for the folder above too.
+            giver.wait("Day")
             giver.tap("USE THIS FOLDER"), giver.tap("ALLOW")
-            giver.wait("Trip"), giver.tap("Send")
+            # Before that, the picker may still show the folder's name.
+            giver.wait("Send to", 60), giver.wait("Trip"), giver.tap("Send")
             giver.gone("Send to", 30)
             if hasRelay:
                 # All of it is there once nothing waits or moves.
@@ -1427,6 +1430,8 @@ def files(one, two):
     one.tap("Send")
     one.tap("Folder")
     pick(one, "Documents", "Trip", isFolder=True)
+    # The button is there for the folder above too.
+    one.wait("Day")
     one.tap("USE THIS FOLDER")
     one.tap("ALLOW")
     one.wait("Send to")
