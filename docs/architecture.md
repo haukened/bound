@@ -137,6 +137,7 @@ crates/
   bound-engine/      what the Windows and Android apps do below their screens; traits for what only the system can
   bound-stand-ins/   in place of a system, for tests and trying out; never in an app
   bound-windows/     the engine with Windows' keys, requests, Bluetooth and rights; C# bindings
+  bound-android/     the engine with what the Android app gives it: keys, requests, photos and Bluetooth; Kotlin bindings
   bound-relay-core/  relay rules and ports
   bound-relay/       HTTP, SQLite, disk and push adapters, start-up, container file
 apps/
@@ -163,8 +164,10 @@ docs/
 | `bound-engine` | `bound-ffi` | For the local network, and pictures of QR codes. What differs between systems is behind its traits, and what only phones do is in `Phone` |
 | `bound-stand-ins` | `bound-engine` | Keys in software |
 | `bound-windows` | `bound-engine`, and `bound-stand-ins` on other systems than Windows | Windows only |
+| `bound-android` | `bound-engine` | Only what a phone needs that the app can't do in Kotlin |
 | `apps/apple` | `bound-ffi` bindings only | As needed |
 | `apps/windows` | `bound-windows` bindings only | As needed |
+| `apps/android` | `bound-android` bindings only | As needed |
 
 CI fails if these are broken. Checking dependencies isn't enough, because Rust's standard library can open files and sockets and read the clock. So:
 

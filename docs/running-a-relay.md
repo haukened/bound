@@ -94,6 +94,7 @@ If you don't want that, add `BOUND_PEOPLE=off` to `.env` and run `docker compose
 
 The relay speaks plain HTTP on port 8080 and needs a proxy in front of it for HTTPS. The proxy must:
 
+- **Have a certificate that phones trust**, such as one from [Let's Encrypt](https://letsencrypt.org). One that you signed yourself doesn't work on Android, even if you install its issuer on the phone.
 - **Set `X-Forwarded-For`** to the client's address, and discard what the client sent. List the proxy's own address in `BOUND_TRUSTED_PROXIES`.
 - **Allow** request bodies of 64 MiB, uploads that take minutes, and answers that take 60 seconds to begin.
 - **Allow** a header of 5 KB. Every request has one with a signature. The usual limit is 8 KB.
