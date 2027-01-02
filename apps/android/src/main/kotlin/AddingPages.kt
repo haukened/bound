@@ -63,6 +63,7 @@ abstract class AddingPage(window: Window, title: String = "", subtitle: String? 
 }
 
 class ScanPage(window: Window, private val adding: Adding) : AddingPage(window, adding.title) {
+    override val isSecret = true
     private val finder = Finder(window, if (adding.isPerson) "on their phone" else "on your other device")
 
     init {
@@ -83,6 +84,7 @@ class ScanPage(window: Window, private val adding: Adding) : AddingPage(window, 
 
 class CodePage(window: Window, adding: Adding) :
     AddingPage(window, adding.title, if (adding.isPerson) "Scan with Bound on their phone" else "Scan with Bound on your other device") {
+    override val isSecret = true
     private val code = MovingCode(window)
 
     init {
@@ -106,6 +108,7 @@ class CodePage(window: Window, adding: Adding) :
 
 class DigitsPage(window: Window, adding: Adding) :
     AddingPage(window, "Enter this code", if (adding.isPerson) "On their device, to add a person." else "On your other device.") {
+    override val isSecret = true
     private val digits = Fitting(window, Type.DIGITS).apply {
         fontFeatureSettings = "tnum"
         textDirection = android.view.View.TEXT_DIRECTION_LTR
@@ -148,6 +151,7 @@ private class Fitting(context: Context, type: Type) : TextView(context) {
 
 /** Eight boxes, split four and four. Goes on by itself after the last digit. */
 class TypingPage(window: Window, adding: Adding) : AddingPage(window, "Enter code", if (adding.isPerson) "From the person you're adding." else null) {
+    override val isSecret = true
     private val field = DigitsField(window) { window.act(Act.TypeDigits(it)) }
 
     init {
@@ -190,7 +194,8 @@ private class DigitsField(window: Window, done: (String) -> Unit) : FrameLayout(
         box.setPadding(0, 0, 0, 0)
         box.inputType = InputType.TYPE_CLASS_NUMBER
         // On its side, the keyboard would otherwise hide the whole screen.
-        box.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        // And it learns nothing from a code.
+        box.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         box.filters = arrayOf(InputFilter { new, _, _, _, _, _ -> new.filter { it in '0'..'9' } }, InputFilter.LengthFilter(8))
         box.setTextColor(Color.TRANSPARENT)
         box.highlightColor = Color.TRANSPARENT

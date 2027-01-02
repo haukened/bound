@@ -259,7 +259,7 @@ class Window : Activity() {
             below = null
             made.root.reset()
             content.addView(made.root, FrameLayout.LayoutParams(FILL, FILL))
-            if (made.isSecret && (!BuildConfig.DEBUG || Bound.isSecret)) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
+            hide()
             color(made.isLoud)
             closeKeyboard()
             made.root.post { if (page === made) made.takeKeyboard() }
@@ -274,6 +274,12 @@ class Window : Activity() {
         root.requestApplyInsets()
         busy.isThere = shown != null && shown.isBusy && !picker.isPreparing && shown.asksOwner == null
         goingBack.follow()
+    }
+
+    /** Keeps secrets out of pictures, recordings and Android's list of recent apps, also while only a swipe shows them. */
+    private fun hide() {
+        val hasSecret = page?.isSecret == true || below?.second?.isSecret == true
+        if (hasSecret && (!BuildConfig.DEBUG || Bound.isSecret)) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
     }
 
     /** The warning goes up to the edges, and Android's own signs on it are white. */
@@ -344,10 +350,11 @@ class Window : Activity() {
         val (next, make) = choose(this, shown, if (key is Place) path.places.dropLast(1) else emptyList(), if (key is Place) path.tab else Tab.HOME)
         if (next == key) return
         val made = make()
+        below = next to made
+        hide()
         shown?.let { made.show(it) }
         made.arrange(content.width, content.height)
         content.addView(made.root, 0, FrameLayout.LayoutParams(FILL, FILL))
-        below = next to made
     }
 
     /** @param part how far the swipe is, from 0 to 1. */
@@ -363,6 +370,7 @@ class Window : Activity() {
         page?.root?.reset()
         below?.let { content.removeView(it.second.root) }
         below = null
+        hide()
     }
 
     private fun View.reset() {

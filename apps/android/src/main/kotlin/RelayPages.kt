@@ -72,6 +72,7 @@ abstract class AddingRelayPage(window: Window, title: String, subtitle: String? 
 }
 
 class RelayScanPage(window: Window, isOffered: Boolean) : AddingRelayPage(window, "Add a relay") {
+    override val isSecret = true
     private val finder = Finder(window, "that your relay shows")
 
     init {
@@ -91,6 +92,7 @@ class RelayScanPage(window: Window, isOffered: Boolean) : AddingRelayPage(window
 
 /** Takes the code as text. */
 class RelayCodePage(window: Window, isOffered: Boolean) : AddingRelayPage(window, if (Bound.hasCamera) "Enter code" else "Add a relay") {
+    override val isSecret = true
     private val code = addField("Code from your relay", Typed.CODE, ::allow)
     private val go = addButton("Continue", Kind.MAIN, ::take)
 
