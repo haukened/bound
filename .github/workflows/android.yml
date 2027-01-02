@@ -1,0 +1,91 @@
+# Builds the Android app, and tests what needs no phone. apps/android/try.py does the rest, with phones or emulators.
+#
+# Only main saves the cache, so a pull request can't leave anything for others.
+name: Android
+
+on:
+  pull_request:
+    paths:
+      - .cargo/**
+      - apps/android/**
+      - crates/**
+      - Cargo.*
+      - .github/workflows/android.yml
+  push:
+    branches: [main]
+    paths:
+      - .cargo/**
+      - apps/android/**
+      - crates/**
+      - Cargo.*
+      - .github/workflows/android.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REF: ${{ github.ref }}
+  REPO: ${{ github.server_url }}/${{ github.repository }}
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Get the code
+        run: git init -q . && git fetch -q --depth 1 "$REPO" "$REF" && git checkout -q FETCH_HEAD
+      # The NDK, the SDK and its tools are on GitHub's computer already, and so is Java 21, next to an older one.
+      - name: Choose the tools
+        id: key
+        run: |
+          rustup target add aarch64-linux-android
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "key=android-$(rustc --version | cut -d' ' -f2)-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'apps/android/*.gradle.kts', 'apps/android/gradle/**') }}" >> "$GITHUB_OUTPUT"
+      - name: Get what was built before
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            target
+          key: ${{ steps.key.outputs.key }}
+          restore-keys: android-
+      - name: Test the engine's Android part
+        run: cargo test --locked -p bound-android
+      # build.sh also looks for what only tests may have. It has to find that in the first one, and not in the second.
+      - name: Build for tests
+        run: apps/android/build.sh phone debug
+      - name: Build for people
+        run: apps/android/build.sh phone
+      - name: Lint and test
+        run: ./gradlew -q lintDebug testDebugUnitTest
+        working-directory: apps/android
+      - name: Say how large it is
+        run: |
+          apk=$(find apps/android/build/outputs/apk -name '*-release-unsigned.apk')
+          echo "The app has $(stat -c %s "$apk") bytes, and $(gzip -9c "$apk" | wc -c) to download." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep what was built
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            target
+          key: ${{ steps.key.outputs.key }}
