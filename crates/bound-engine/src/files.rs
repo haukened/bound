@@ -90,6 +90,18 @@ struct ToGo {
     size: u64,
     thumbnail: Option<Vec<u8>>,
     folder: Option<Arc<FolderToSend>>,
+    /// Only has to be there.
+    _copy: Option<Arc<Copy>>,
+}
+
+/// A folder with a copy that only Bound has. It's deleted with the last that needs it.
+struct Copy(PathBuf);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        // What's left goes at the next start.
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Whether the other device can be reached now, or why not.
@@ -330,6 +342,8 @@ impl Work {
     // MARK: Picking and sending
 
     pub fn pick(&mut self, files: Vec<Picked>, receiver: Option<Vec<u8>>) {
+        // From here on, the copies go whatever happens.
+        let files: Vec<_> = files.into_iter().map(|file| (file.copied_to.clone().map(|to| Arc::new(Copy(to.into()))), file)).collect();
         if files.is_empty() {
             return;
         }
@@ -338,7 +352,7 @@ impl Work {
             return;
         }
         self.files.jobs += 1;
-        let look = move || files.into_iter().map(look_at).collect::<Result<Vec<_>, _>>();
+        let look = move || files.into_iter().map(|(copy, file)| look_at(file, copy)).collect::<Result<Vec<_>, _>>();
         self.job(look, move |work, found| {
             work.files.jobs -= 1;
             match found {
@@ -445,7 +459,18 @@ impl Work {
             Problem::with(format!("Not sent, waiting for {name}'s devices"), advice)
         });
         let receivers = any.into_iter().chain(shown).chain(people).collect();
-        Some(ToSend { title, detail, thumbnail, left_out, has_folder: !folders.is_empty(), receiver, receivers, only_own_devices, waits })
+        Some(ToSend {
+            title,
+            detail,
+            thumbnail,
+            left_out,
+            has_folder: !folders.is_empty(),
+            receiver,
+            receivers,
+            only_own_devices,
+            waits,
+            pick: pick.number,
+        })
     }
 
     fn relay_is_off(&self) -> String {
@@ -458,17 +483,17 @@ impl Work {
 
     /// Tries again to send what waits for a person's keys. They may have left some meanwhile.
     pub fn send_awaited(&mut self) {
-        let waiting = self.files.picked.as_ref().and_then(|pick| Some((pick.receiver.clone()?, pick.waits?)));
-        if let Some((receiver, hours)) = waiting {
-            self.send(receiver, hours);
+        let waiting = self.files.picked.as_ref().and_then(|pick| Some((pick.receiver.clone()?, pick.waits?, pick.number)));
+        if let Some((receiver, hours, number)) = waiting {
+            self.send(receiver, hours, number);
         }
     }
 
-    /// Encrypts what was picked, one after the other, and puts it in the outbox.
-    pub fn send(&mut self, receiver: Vec<u8>, hours: u32) {
+    /// Encrypts what was picked, one after the other, and puts it in the outbox. Only the pick with this number goes.
+    pub fn send(&mut self, receiver: Vec<u8>, hours: u32, number: u32) {
         let (Some(identity), false) = (self.identity.clone(), self.files.is_busy() || self.deletion.is_some()) else { return };
-        let Some(pick) = self.files.picked.take() else { return };
-        let (number, waited, reads) = (pick.number, pick.waits.is_some(), self.people.reads);
+        let Some(pick) = self.files.picked.take_if(|pick| pick.number == number) else { return };
+        let (waited, reads) = (pick.waits.is_some(), self.people.reads);
         let is_person = waited || self.people.find(&receiver).is_some();
         if is_person && pick.files.iter().any(|file| file.folder.is_some()) {
             self.problem = Some(Problem::with("Not sent", ONLY_OWN_DEVICES));
@@ -530,8 +555,10 @@ impl Work {
                     let is_folder = files.first().is_some_and(|file| file.folder.is_some());
                     work.problem = Some(work.why_unsent(error, &receiver, is_person, is_folder));
                 }
-                // They can be sent to somebody else, or again.
-                work.files.picked = Some(Pick { number, files, receiver: Some(receiver), waits });
+                // They can be sent to somebody else, or again, unless the owner has gone on to others.
+                if work.files.picked.is_none() {
+                    work.files.picked = Some(Pick { number, files, receiver: Some(receiver), waits });
+                }
                 // Keys may have come meanwhile.
                 if waits.is_some() && work.people.reads != reads {
                     work.send_awaited();
@@ -1179,17 +1206,17 @@ fn media_type(name: &str) -> &'static str {
 
 // MARK: The disk
 
-fn look_at(picked: Picked) -> Result<ToGo, BoundError> {
+fn look_at(picked: Picked, copy: Option<Arc<Copy>>) -> Result<ToGo, BoundError> {
     let path = Path::new(&picked.path);
     let found = fs::metadata(path).map_err(|_| BoundError::Unreadable)?;
     if found.is_dir() {
         let folder = FolderToSend::find(&picked.path)?;
         let info = folder.info();
-        return Ok(ToGo { path: picked.path, name: info.name, size: info.size, thumbnail: None, folder: Some(folder) });
+        return Ok(ToGo { path: picked.path, name: info.name, size: info.size, thumbnail: None, folder: Some(folder), _copy: copy });
     }
     fs::File::open(path).map_err(|_| BoundError::Unreadable)?;
     let name = path.file_name().ok_or(BoundError::Unreadable)?.to_string_lossy().into_owned();
-    Ok(ToGo { name, size: found.len(), thumbnail: picked.thumbnail, folder: None, path: picked.path })
+    Ok(ToGo { name, size: found.len(), thumbnail: picked.thumbnail, folder: None, _copy: copy, path: picked.path })
 }
 
 fn why_unreadable(error: &BoundError) -> Option<Problem> {

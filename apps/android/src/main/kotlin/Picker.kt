@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Parcelable
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
@@ -19,7 +20,8 @@ import android.webkit.MimeTypeMap
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.Executors
+import java.util.UUID
+import kotlin.concurrent.thread
 import us.hauken.bound.engine.Act
 import us.hauken.bound.engine.Picked
 import us.hauken.bound.engine.Shown
@@ -35,16 +37,18 @@ class Picker {
 
     /** Who gets what's picked next, if that's clear already. */
     private var receiver: ByteArray? = null
-    /** Each pick has its own, and only the last one counts. */
-    private var number = 0
-    @Volatile private var copied = 0L
-    @Volatile private var size = 0L
+    /** Only the last one counts. */
+    private var last: Taking? = null
     /** What's copied waits here until the engine has opened its data. */
     private var ready: Act.Pick? = null
     private var isWithEngine = false
+    /** What the engine had before it got this one. */
+    private var before: UInt? = null
+    /** The owner changed their mind while the engine was looking at them. */
+    private var isUnwanted = false
     var isPreparing = false
         private set
-    val part get() = if (size > 0) copied.toDouble() / size else 0.0
+    val part get() = last?.run { if (size > 0) copied.toDouble() / size else 0.0 } ?: 0.0
 
     /** Has a button ask what to send. Before Android's picker opens, [then] hears of it. */
     fun offer(button: View, receiver: () -> ByteArray? = { null }, then: () -> Unit = {}) = button.setOnClickListener { ask(button, receiver(), then) }
@@ -71,20 +75,24 @@ class Picker {
 
     fun takePicked(request: Int, intent: Intent) {
         val all = intent.clipData?.let { clip -> List(clip.itemCount) { clip.getItemAt(it).uri } } ?: listOfNotNull(intent.data)
-        if (request == FOLDER) all.firstOrNull()?.let { take(listOf(Folder(it))) } else take(all.map(::One))
+        if (request == FOLDER) all.firstOrNull()?.let { take(listOf(lent(it)?.let(::Folder))) } else take(all.map { lent(it)?.let(::One) })
     }
 
+    /** What's in [intent] is up to another app, also whether it's an address at all. */
     @Suppress("DEPRECATION")
     fun takeShared(intent: Intent) {
-        val all: List<Uri?> = when (intent.action) {
-            Intent.ACTION_SEND -> listOf(intent.getParcelableExtra(Intent.EXTRA_STREAM))
-            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        val all: List<Any?> = when (intent.action) {
+            Intent.ACTION_SEND -> listOf(intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Parcelable>(Intent.EXTRA_STREAM).orEmpty()
             else -> return
         }
         receiver = null
-        // Anything else would be read with what Bound may open, and not with what the other app may.
-        take(all.map { uri -> if (uri?.scheme == ContentResolver.SCHEME_CONTENT) One(uri) else null })
+        take(all.map { lent(it)?.let(::One) })
     }
+
+    /** Only what another app has: anything else would be read with what Bound may open, and not with what the other app may. */
+    private fun lent(from: Any?) =
+        (from as? Uri)?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT && it.authority?.substringAfterLast('@')?.startsWith(Bound.app.packageName) == false }
 
     // Copying
 
@@ -94,40 +102,55 @@ class Picker {
 
     private class Stopped : IOException()
 
+    /** Files that are being copied, each to a folder of its own. */
+    private class Taking {
+        val folders = mutableListOf<File>()
+        @Volatile var copied = 0L
+        @Volatile var size = 0L
+        /** How much space is needed on top of what's there. */
+        @Volatile var missing = 0L
+        @Volatile var isFull = false
+        @Volatile var isWanted = true
+        var isDone = false
+
+        fun newFolder() = File(folder, UUID.randomUUID().toString()).also { if (!it.mkdirs()) throw IOException("There's no folder for it"); folders += it }
+
+        fun delete() = folders.forEach { it.deleteRecursively() }
+    }
+
     private fun take(all: List<Source?>) {
-        val mine = ++number
+        val mine = Taking()
         val receiver = receiver
-        copied = 0
-        size = 0
-        missing = 0
-        isFull = false
-        ready = null
+        drop()
+        last = mine
         // Mostly it's there at once, and then another screen in between would only flicker.
-        window?.window?.decorView?.postDelayed({ if (number == mine && !isDone) show(true) }, 400)
-        isDone = false
-        work.execute {
+        window?.window?.decorView?.postDelayed({ if (last === mine && !mine.isDone) show(true) }, 400)
+        // Another app may never answer. Then only this thread waits for it, and none that comes after.
+        thread(isDaemon = true) {
             val picked = try {
-                folder.deleteRecursively()
                 if (all.isEmpty() || null in all) throw IOException("There's nothing to read")
-                val found = all.mapIndexed { place, source -> find(source!!, File(folder, "$place")) }
-                size = found.sumOf { one -> one.parts.sumOf { it.size } }
+                val found = all.map { find(it!!, mine.newFolder()) }
+                mine.size = found.sumOf { one -> one.parts.sumOf { it.size } }
                 // There's a moment with both the copy and what the engine makes of it.
-                missing = (size * 2 + SPARE - folder.parentFile!!.usableSpace).coerceAtLeast(0)
-                if (missing > 0) throw IOException("There's too little space")
+                mine.missing = (mine.size * 2 + SPARE - folder.usableSpace).coerceAtLeast(0)
+                if (mine.missing > 0) throw IOException("There's too little space")
                 for (part in found.flatMap { it.parts }) copy(part, mine)
                 found.map { it.picked }
             } catch (error: Exception) {
                 if (error !is Stopped) Bound.note("Not picked", error)
-                isFull = (error.cause as? ErrnoException)?.errno == OsConstants.ENOSPC
-                folder.deleteRecursively()
+                if ((error.cause as? ErrnoException)?.errno == OsConstants.ENOSPC) mine.isFull = true
+                mine.delete()
                 null
             }
             Bound.onScreen {
-                if (number != mine) return@onScreen
-                isDone = true
+                if (!mine.isWanted) {
+                    thread { mine.delete() }
+                    return@onScreen
+                }
+                mine.isDone = true
                 if (picked == null) {
                     show(false)
-                    fail()
+                    fail(mine)
                 } else {
                     // It still says that it's preparing until the engine has looked at them.
                     ready = Act.Pick(picked, receiver)
@@ -137,22 +160,17 @@ class Picker {
         }
     }
 
-    private var isDone = true
-    /** How much space is needed on top of what's there. */
-    @Volatile private var missing = 0L
-    @Volatile private var isFull = false
-
     private fun show(isPreparing: Boolean) {
         if (this.isPreparing == isPreparing) return
         this.isPreparing = isPreparing
         window?.render()
     }
 
-    private fun fail() {
+    private fun fail(one: Taking) {
         val title = when {
-            missing > 0 -> "Not sent, ${Formatter.formatShortFileSize(Bound.app, missing)} needed"
+            one.missing > 0 -> "Not sent, ${Formatter.formatShortFileSize(Bound.app, one.missing)} needed"
             // The other app didn't say how much there is.
-            isFull -> "Not sent, storage full"
+            one.isFull -> "Not sent, storage full"
             else -> "Not sent, file can't be read"
         }
         window?.ask(title, null, null) {}
@@ -164,63 +182,58 @@ class Picker {
             isUnwanted = true
             return
         }
-        number++
-        isDone = true
-        ready = null
+        drop()
         show(false)
-        clear()
     }
 
-    /** Hands over what's ready, and deletes the copies once they're encrypted or not wanted anymore. */
+    /** Forgets the last one, unless the engine has it already. */
+    private fun drop() {
+        val one = last ?: return
+        one.isWanted = false
+        if (ready != null) thread { one.delete() }
+        last = null
+        ready = null
+    }
+
+    /** Hands over what's ready. From then on, the engine deletes the copies once it doesn't need them anymore. */
     fun look(shown: Shown?) {
         if (shown == null || shown.stage == Stage.LOADING) return
-        ready?.let {
-            // One from before could pass for this one's.
-            if (shown.problem != null) return
+        if (isWithEngine) {
+            val isThere = shown.toSend != null && shown.toSend?.pick != before
+            if (!isThere && (shown.problem == null || shown.isBusy)) return
+            isWithEngine = false
+            if (isThere && isUnwanted) Bound.act(Act.Unpick)
+            show(isPreparing && last?.isDone == false)
+        }
+        // A problem from before could pass for this one's.
+        if (shown.problem == null) ready?.let {
             ready = null
             isWithEngine = true
-            Bound.act(it)
-            return
-        }
-        if (isWithEngine && shown.toSend != null) {
-            hasSeen = true
-            if (isUnwanted) Bound.act(Act.Unpick) else show(false)
-        }
-        if (isWithEngine && shown.toSend == null && !shown.isBusy && (hasSeen || shown.problem != null)) {
-            isWithEngine = false
-            hasSeen = false
             isUnwanted = false
-            show(false)
-            clear()
+            before = shown.toSend?.pick
+            Bound.act(it)
         }
     }
-
-    private var hasSeen = false
-    /** The owner changed their mind while the engine was looking at them. */
-    private var isUnwanted = false
 
     /** One file to copy. */
     private class Part(val from: Uri, val to: File, val size: Long)
     private class Found(val picked: Picked, val parts: List<Part>)
 
     /** Finds all of it, and makes the folders for it. */
-    private fun find(source: Source, to: File): Found {
-        to.mkdirs()
-        return when (source) {
-            is One -> {
-                val kind = resolver.getType(source.uri)
-                val (name, size) = about(source.uri)
-                val file = File(to, named(name, kind))
-                val hasPicture = kind?.startsWith("image/") == true || kind?.startsWith("video/") == true
-                Found(Picked(file.path, if (hasPicture) thumbnail(source.uri) else null), listOf(Part(source.uri, file, if (size > 0) size else measure(source.uri))))
-            }
-            is Folder -> {
-                val id = DocumentsContract.getTreeDocumentId(source.uri)
-                val root = DocumentsContract.buildDocumentUriUsingTree(source.uri, id)
-                val name = resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-                val folder = File(to, named(name ?: "Folder", null))
-                Found(Picked(folder.path, null), mutableListOf<Part>().also { findInside(source.uri, id, folder, it) })
-            }
+    private fun find(source: Source, to: File): Found = when (source) {
+        is One -> {
+            val kind = resolver.getType(source.uri)
+            val (name, size) = about(source.uri)
+            val file = File(to, named(name, kind))
+            val hasPicture = kind?.startsWith("image/") == true || kind?.startsWith("video/") == true
+            Found(Picked(file.path, if (hasPicture) thumbnail(source.uri) else null, to.path), listOf(Part(source.uri, file, if (size > 0) size else measure(source.uri))))
+        }
+        is Folder -> {
+            val id = DocumentsContract.getTreeDocumentId(source.uri)
+            val root = DocumentsContract.buildDocumentUriUsingTree(source.uri, id)
+            val name = resolver.query(root, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+            val folder = File(to, named(name ?: "Folder", null))
+            Found(Picked(folder.path, null, to.path), mutableListOf<Part>().also { findInside(source.uri, id, folder, it) })
         }
     }
 
@@ -238,19 +251,28 @@ class Picker {
         for ((child, place) in folders) findInside(tree, child, place, parts)
     }
 
-    private fun copy(part: Part, mine: Int) {
+    private fun copy(part: Part, mine: Taking) {
         // Two with the same name would become one.
         if (!part.to.createNewFile()) throw IOException("There are two with the same name")
         val input = resolver.openInputStream(part.from) ?: throw IOException("It can't be opened")
         input.use {
             part.to.outputStream().use { output ->
                 val piece = ByteArray(1 shl 18)
+                var looked = 0L
                 while (true) {
-                    if (number != mine) throw Stopped()
+                    if (!mine.isWanted) throw Stopped()
+                    // The other app may have said less than there is. The engine needs as much again.
+                    if (mine.copied - looked >= STEP) {
+                        looked = mine.copied
+                        if (folder.usableSpace < mine.copied + SPARE) {
+                            mine.isFull = true
+                            throw IOException("There's too little space")
+                        }
+                    }
                     val count = input.read(piece)
                     if (count < 0) break
                     output.write(piece, 0, count)
-                    copied += count
+                    mine.copied += count
                 }
             }
         }
@@ -294,12 +316,12 @@ class Picker {
         private const val FOLDER = 2
         /** For what the encryption adds. */
         private const val SPARE = 2L shl 20
-        /** One for the whole app, as the folder is. */
-        private val work = Executors.newSingleThreadExecutor()
+        /** How much is copied before it looks again whether there's space. */
+        private const val STEP = 16L shl 20
         /** Not with the caches, which Android may empty before it's sent. */
-        private val folder get() = File(Bound.app.noBackupFilesDir, "picked")
+        private val folder by lazy { File(Bound.app.noBackupFilesDir, "picked").apply { mkdirs() } }
 
-        /** Android may have closed Bound before it could delete them. */
-        fun clear() = work.execute { folder.deleteRecursively() }
+        /** Android may have closed Bound before the engine could delete them. What's picked from now on isn't among these. */
+        fun clear() = folder.listFiles()?.takeIf { it.isNotEmpty() }?.let { old -> thread { old.forEach { it.deleteRecursively() } } }
     }
 }

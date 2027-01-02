@@ -36,7 +36,7 @@ internal sealed class SendView : View
         Add(
             new Grid { ColumnSpacing = 16, ColumnDefinitions = { new() { Width = GridLength.Auto }, new() { Width = new(1, GridUnitType.Star) } }, Children = { picture.Root, texts } },
             leftOutGroup, devicesGroup, peopleGroup, Part.Card(expires.Root));
-        send = AddButton("Send", () => window.Do(new Act.Send(chosen!, expires.Hours)), "MainButton");
+        send = AddButton("Send", () => window.Do(new Act.Send(chosen!, expires.Hours, toSend.Pick)), "MainButton");
         AddCancel(() => window.Do(new Act.Unpick()));
     }
 

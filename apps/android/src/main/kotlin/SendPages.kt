@@ -42,7 +42,7 @@ class SendPage(window: Window, private var toSend: ToSend, hours: UInt) : Page(w
     private val expires: MenuRow<UInt> = MenuRow.expiry(window, "Expires") { expires(it) }
     private var chosen = toSend.receiver
     override val cancel: () -> Unit = { window.act(Act.Unpick) }
-    private val send = addButton("Send", Kind.MAIN) { window.act(Act.Send(chosen!!, expires.chosen!!)) }
+    private val send = addButton("Send", Kind.MAIN) { window.act(Act.Send(chosen!!, expires.chosen!!, toSend.pick)) }
 
     init {
         val texts = window.stack(Space.TINY, name, detail)

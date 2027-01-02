@@ -367,6 +367,47 @@ fn other_device(pc: &Pc) -> ShownDevice {
 }
 
 #[test]
+fn each_pick_is_on_its_own() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (pc, _phone) = a_pc_and_a_phone("picks");
+    let id = other_device(&pc).id;
+    let pick = |folder: &str, content: &str, receiver: Option<Vec<u8>>| {
+        let before = pc.now().to_send.map(|to_send| to_send.pick);
+        let folder = pc.folder.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("image.jpg");
+        std::fs::write(&path, content).unwrap();
+        let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let picked = Picked { path: text(&path), thumbnail: Some(content.into()), copied_to: Some(text(&folder)) };
+        pc.engine.act(Act::Pick { files: vec![picked], receiver });
+        wait(&[&pc], || pc.now().to_send.is_some_and(|to_send| Some(to_send.pick) != before));
+        (pc.now().to_send.unwrap(), folder)
+    };
+    let (first, one) = pick("one", "first", Some(id.clone()));
+    let (second, two) = pick("two", "the second", None);
+    assert_eq!((second.thumbnail.as_deref(), second.detail.as_str()), (Some(&b"the second"[..]), "10 bytes"));
+    // Nothing needs the first one anymore.
+    wait(&[&pc], || !one.exists());
+    assert!(two.exists());
+
+    // What the owner saw was the first one, so the second doesn't go.
+    pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, pick: first.pick });
+    pc.engine.act(Act::Notify { on: false });
+    wait(&[&pc], || !pc.now().choices.notifies);
+    assert_eq!(pc.now().to_send, Some(second.clone()));
+
+    // One that can't go stays, and so does its copy.
+    pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, pick: second.pick });
+    wait(&[&pc], || pc.now().problem.is_some());
+    assert_eq!(pc.now().problem.unwrap().title, "Not sent, scans not nearby");
+    assert_eq!(pc.now().to_send.unwrap().pick, second.pick);
+    assert!(two.join("image.jpg").exists());
+    pc.engine.act(Act::SawProblem);
+    pc.engine.act(Act::Unpick);
+    wait(&[&pc], || !two.exists());
+}
+
+#[test]
 fn a_phone_that_lost_the_key_is_removed_and_comes_back() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (pc, phone) = a_pc_and_a_phone("comes-back");
@@ -409,9 +450,10 @@ fn says_which_device_a_file_can_go_to() {
     let sends = || {
         let before = pc.now().home.unwrap().files.len();
         let path = file.to_string_lossy().into_owned();
-        pc.engine.act(Act::Pick { files: vec![Picked { path, thumbnail: None }], receiver: Some(id.clone()) });
+        pc.engine.act(Act::Pick { files: vec![Picked { path, thumbnail: None, copied_to: None }], receiver: Some(id.clone()) });
         wait(&[&pc], || pc.now().to_send.is_some() || pc.now().problem.is_some());
-        pc.engine.act(Act::Send { receiver: id.clone(), hours: 24 });
+        let pick = pc.now().to_send.map_or(0, |to_send| to_send.pick);
+        pc.engine.act(Act::Send { receiver: id.clone(), hours: 24, pick });
         wait(&[&pc], || pc.now().problem.is_some() || pc.now().home.unwrap().files.len() > before);
         let problem = pc.now().problem.map(|problem| problem.title);
         pc.engine.act(Act::SawProblem);

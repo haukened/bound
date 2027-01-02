@@ -29,7 +29,7 @@ fun choose(window: Window, shown: Shown?, places: List<Place>, tab: Tab = window
         window.picker.isPreparing -> "preparing" to { PreparingPage(window) }
         home?.people?.justAdded != null -> home.people.justAdded!!.let { "added ${it.id.toHexString()}" to { AddedPersonPage(window, it) } }
         shown.toSend?.waits != null -> shown.toSend!!.waits!!.let { it to { WaitsPage(window, it) } }
-        shown.toSend != null -> "send" to { SendPage(window, shown.toSend!!, shown.choices.hours) }
+        shown.toSend != null -> "send ${shown.toSend!!.pick}" to { SendPage(window, shown.toSend!!, shown.choices.hours) }
         else -> places.lastOrNull()?.let { it to { make(window, it) } } ?: when (tab) {
             Tab.HOME -> tab to { HomePage(window) }
             Tab.PEOPLE -> tab to { PeoplePage(window) }

@@ -136,7 +136,7 @@ internal static class Try
                     new([1], "Any of my devices", "Save it on the one you want", ReceiverKind.Any, null, null, null),
                     new([2], "My iPhone", "Nearby", ReceiverKind.Device, null, null, null),
                     new([3], "Anna", "", ReceiverKind.Person, null, null, null),
-                ], "Folders only go to your own devices. Compress it to send it to a person.", null),
+                ], "Folders only go to your own devices. Compress it to send it to a person.", null, 1),
             }),
             ("send-many", shown => shown with
             {
@@ -146,9 +146,9 @@ internal static class Try
                     new([3], "Anna", "", ReceiverKind.Person, null, 1_790_000_000, "Anna has no relay. Open Bound near each other."),
                     new([4], "Anna", "", ReceiverKind.Person, "Sending paused, needs your approval", 1_780_000_000, null),
                     .. Enumerable.Range(5, 8).Select(number => new Receiver([(byte)number], $"Person {number}", "", ReceiverKind.Person, null, null, null)),
-                ], null, null),
+                ], null, null, 2),
             }),
-            ("waits", shown => shown with { ToSend = new("Photo.jpg", "2 MB", null, null, false, null, [], null, new("Not sent, waiting for Anna's devices", "Open Bound near each other, with its latest version on both. Leave this open until then.")) }),
+            ("waits", shown => shown with { ToSend = new("Photo.jpg", "2 MB", null, null, false, null, [], null, new("Not sent, waiting for Anna's devices", "Open Bound near each other, with its latest version on both. Leave this open until then."), 3) }),
             ("people", Home(home => People(home, new Place.People()))),
             ("person-paused", Home(home => People(home, new Place.Person("01")))),
             ("person-news", Home(home => People(home, new Place.Person("02")))),

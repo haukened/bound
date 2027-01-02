@@ -508,6 +508,8 @@ pub struct Picked {
     pub path: String,
     /// A small JPEG of it, without anything that the original says about itself. Up to 64 KiB.
     pub thumbnail: Option<Vec<u8>>,
+    /// A folder that's there only for this, with a copy of it. Bound deletes it once it doesn't need it anymore.
+    pub copied_to: Option<String>,
 }
 
 /// Files that were picked, for "Send to".
@@ -532,6 +534,8 @@ pub struct ToSend {
     /// The files were sent to a person whose devices left no keys here yet. They go once one is nearby, and until
     /// then only `Act::Unpick` makes sense. This fills the screen.
     pub waits: Option<Problem>,
+    /// Tells it from what's picked before and after. Each has its own screen, as who was chosen for one wasn't for another.
+    pub pick: u32,
 }
 
 /// Whoever a file can go to.
@@ -836,6 +840,8 @@ pub enum Act {
         receiver: Vec<u8>,
         /// How long it may take to arrive, in hours.
         hours: u32,
+        /// What the owner saw, from `ToSend`. If something else was picked meanwhile, nothing goes.
+        pick: u32,
     },
     /// Send none of what was picked.
     Unpick,

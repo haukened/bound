@@ -420,7 +420,7 @@ public sealed partial class MainWindow : Window
             case { ToSend.Waits: { } waits }:
                 return (waits, () => new WaitsView(this, waits));
             case { ToSend: { } toSend }:
-                return ("send", () => new SendView(this, toSend, shown.Choices.Hours));
+                return ($"send {toSend.Pick}", () => new SendView(this, toSend, shown.Choices.Hours));
             default:
                 return path.LastOrDefault() is { } place ? (place, () => Make(place)) : ("home", () => new HomeView(this));
         }
