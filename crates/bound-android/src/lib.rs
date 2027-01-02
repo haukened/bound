@@ -59,6 +59,8 @@ pub struct FromApp {
     pub bluetooth: Arc<dyn Bluetooth>,
     /// Which networks are cellular.
     pub cellular: Arc<Cellular>,
+    /// Whether the phone has a camera for codes.
+    pub scans: bool,
     /// Whether the phone is on a metered network now. Later, `Act::Metered` says so.
     pub is_metered: bool,
 }
@@ -66,7 +68,7 @@ pub struct FromApp {
 /// Keeps everything in `folder`, which only Bound can read, and saves files in `received`.
 #[uniffi::export]
 pub fn start(folder: String, received: String, screen: Arc<dyn Screen>, app: FromApp) -> Result<Arc<Engine>, EngineError> {
-    let FromApp { safe, requests, photos, bluetooth, cellular, is_metered } = app;
+    let FromApp { safe, requests, photos, bluetooth, cellular, scans, is_metered } = app;
     let platform = Platform {
         wording: Wording {
             device: "phone",
@@ -78,8 +80,7 @@ pub fn start(folder: String, received: String, screen: Arc<dyn Screen>, app: Fro
         carrier: Arc::new(move || Ok(Box::new(web::ByAndroid(requests.clone())))),
         radio: Arc::new(radio::ByApp(bluetooth)),
         phone: Some(Phone {
-            // Until the camera is here.
-            scans: false,
+            scans,
             is_metered,
             cellular: Arc::new(move || cellular.names()),
             photos: Arc::new(photos::InLibrary(photos)),
