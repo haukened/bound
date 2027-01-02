@@ -79,12 +79,7 @@ pub fn start(folder: String, received: String, screen: Arc<dyn Screen>, app: Fro
         system: Arc::new(system::AndroidSystem),
         carrier: Arc::new(move || Ok(Box::new(web::ByAndroid(requests.clone())))),
         radio: Arc::new(radio::ByApp(bluetooth)),
-        phone: Some(Phone {
-            scans,
-            is_metered,
-            cellular: Arc::new(move || cellular.names()),
-            photos: Arc::new(photos::InLibrary(photos)),
-        }),
+        phone: Some(Phone { scans, is_metered, cellular: Arc::new(move || cellular.names()), photos: Arc::new(photos::InLibrary(photos)) }),
     };
     Engine::start(folder, received, screen, platform)
 }
