@@ -58,6 +58,28 @@ class Picture(context: Context, private val size: Int) : ImageView(context) {
     }
 }
 
+/** Reads a JPEG's own words about itself, so that Android's decoders never see anything else. */
+object Jpeg {
+    /** How wide and high it is, or nothing if it's no JPEG or a part is missing before that. */
+    fun size(all: ByteArray): Pair<Int, Int>? {
+        fun at(place: Int) = all[place].toInt() and 0xff
+        fun two(place: Int) = at(place) shl 8 or at(place + 1)
+        if (all.size < 4 || two(0) != 0xffd8) return null
+        var place = 2
+        // Each part starts with its kind and its length. The one with the size comes before the picture itself.
+        while (place + 9 <= all.size) {
+            val kind = two(place)
+            when (kind) {
+                // The three ways that cameras and Bound write it. The others are rare, and so is the code that reads them.
+                0xffc0, 0xffc1, 0xffc2 -> return two(place + 7) to two(place + 5)
+                !in 0xffc4..0xfffe, in 0xffd0..0xffda -> return null
+            }
+            place += 2 + two(place + 2).also { if (it < 2) return null }
+        }
+        return null
+    }
+}
+
 object Pictures {
     private val work = Executors.newSingleThreadExecutor()
 
@@ -65,12 +87,9 @@ object Pictures {
     fun open(jpeg: Any, size: Int, then: (Bitmap?) -> Unit) = work.execute {
         val picture = try {
             val all = jpeg as? ByteArray ?: File(jpeg as String).readBytes()
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(all, 0, all.size, options)
-            if (options.outMimeType != "image/jpeg" || maxOf(options.outWidth, options.outHeight) > 2048) null
-            else BitmapFactory.decodeByteArray(all, 0, all.size, BitmapFactory.Options().apply {
-                inSampleSize = (minOf(options.outWidth, options.outHeight) / size).coerceAtLeast(1)
-            })
+            Jpeg.size(all)?.takeIf { (width, height) -> minOf(width, height) > 0 && maxOf(width, height) <= 2048 }?.let { (width, height) ->
+                BitmapFactory.decodeByteArray(all, 0, all.size, BitmapFactory.Options().apply { inSampleSize = (minOf(width, height) / size).coerceAtLeast(1) })
+            }
         } catch (error: java.io.IOException) {
             // Without a picture, the icon stays.
             null
