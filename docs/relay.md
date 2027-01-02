@@ -134,12 +134,14 @@ Tools such as CrowdSec can ban abusive addresses by reading these events, which 
 
 | Event | Meaning | Suggested use |
 |---|---|---|
-| `auth_failed` | Missing, invalid or replayed signature or token | Ban after repeats, except with the reason `wrong_time`: may be the owner's own device |
+| `auth_failed` | Missing, invalid or replayed signature or token | Ban after repeats, except with the reasons `wrong_time` and `replayed`: may be the owner's own device |
 | `invite_failed` | Wrong, used or expired invite | Ban after a few |
 | `recovery_lookup_failed` | Unknown recovery hash | Ban after a few |
 | `request_malformed` | Not a valid Bound request | Ban after repeats |
 | `rate_limited` | Limit exceeded | Ban only if sustained |
 | `device_removed` | A removed device tried to connect | Don't ban: may be the owner's own address |
+
+The reason `bad_signature` also stands for a device that the relay doesn't know yet. Every new device causes one, when it asks before it has told the relay about itself. `replayed` means that a request with a good signature came again. Some systems, such as Android, repeat a request by themselves when a connection breaks. Nothing happens twice, and the relay doesn't make the address wait for it.
 
 Ordinary results such as a full inbox, a conflict or an expired transfer aren't security events. Apps stop retrying after `401` or `403`, so a misconfigured device doesn't get its owner's address banned.
 

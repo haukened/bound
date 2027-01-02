@@ -1,6 +1,7 @@
 //! A real relay, without a network.
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -29,6 +30,9 @@ pub struct TestRelay {
     /// It's from before v0.5.
     pub is_old: bool,
     pub folder: PathBuf,
+    /// It gets each request twice, the first time that it's made, and the app hears only the second answer.
+    /// Android does so when a connection breaks.
+    pub repeats: RefCell<Option<BTreeSet<String>>>,
     /// Whom it was asked by, for what, and the status, in that order.
     pub asked: RefCell<Vec<(String, u16)>>,
     router: Router,
@@ -80,7 +84,7 @@ impl TestRelay {
             runtime.spawn(app.clone().send_pushes(apple.unwrap()));
         }
         let (inside, router) = (http::internal(app.clone()), http::public(app));
-        Self { router, inside, runtime, folder, address, is_old: false, asked: RefCell::default(), apple }
+        Self { router, inside, runtime, folder, address, is_old: false, repeats: RefCell::default(), asked: RefCell::default(), apple }
     }
     /// Has it answer on a real connection too, without TLS. Returns where.
     #[allow(dead_code)]
@@ -132,9 +136,13 @@ impl TestRelay {
     pub fn ask(&self, request: &RelayRequest) -> (u16, Vec<u8>) {
         let path = request.url.strip_prefix(self.address.as_str()).unwrap();
         let headers = [(request.header.as_str(), request.proof.as_str())];
+        let route = format!("{} {} {path}", request.header, request.method);
+        if self.repeats.borrow_mut().as_mut().is_some_and(|known| known.insert(route.clone())) {
+            self.send((&request.method, path), &headers, request.body.clone());
+        }
         // It knows none of these addresses.
         let (status, body) = if self.is_old { (404, vec![]) } else { self.send((&request.method, path), &headers, request.body.clone()) };
-        self.asked.borrow_mut().push((format!("{} {} {path}", request.header, request.method), status));
+        self.asked.borrow_mut().push((route, status));
         (status, body)
     }
     /// What the relay sends of a file, from this byte on.
@@ -187,7 +195,11 @@ impl TestRelay {
         let path = upload.url.strip_prefix(self.address.as_str()).unwrap();
         let part = std::fs::read(&upload.path).unwrap();
         let length = part.len().to_string();
-        self.send(("PUT", path), &[("bound-part", &upload.proof), ("content-length", &length)], part)
+        let send = || self.send(("PUT", path), &[("bound-part", &upload.proof), ("content-length", &length)], part.clone());
+        if self.repeats.borrow().is_some() {
+            send();
+        }
+        send()
     }
 }
 impl Drop for TestRelay {

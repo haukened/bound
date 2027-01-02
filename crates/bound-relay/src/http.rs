@@ -355,8 +355,9 @@ async fn record(State(app): Shared, mut request: Request, next: Next) -> Respons
         && let Some((event, reason)) = security_event(*refusal, &route)
     {
         app.security(event, reason, ip, &route, status, &id);
-        // A removed device or one with a wrong clock is probably the owner's, at the owner's address.
-        if event != "device_removed" && reason != "wrong_time" {
+        // A removed device or one with a wrong clock is probably the owner's, at the owner's address. So is
+        // whoever repeats a good request, which some systems do by themselves when a connection breaks.
+        if event != "device_removed" && !matches!(reason, "wrong_time" | "replayed") {
             app.gate.failed(ip);
         }
     }

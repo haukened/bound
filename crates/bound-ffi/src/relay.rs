@@ -329,6 +329,8 @@ impl RelayCode {
 pub fn registration_problem(status: u16, body: &[u8]) -> Option<RelayProblem> {
     match status {
         201 => None,
+        // The system sent it twice. The relay says this only to an identity that it has.
+        401 if body == b"replayed" => None,
         _ if is_too_old(status, body) => Some(RelayProblem::TooOld),
         _ => Some(problem(status, body)),
     }

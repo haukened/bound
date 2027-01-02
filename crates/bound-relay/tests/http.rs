@@ -406,6 +406,32 @@ async fn addresses_that_keep_failing_have_to_wait() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn repeated_requests_make_nobody_wait() {
+    let folder = Folder::new("repeated");
+    let (server, log) = with_identity(&folder.0).await;
+    let header = ("Bound-Request", write_header(&long_proof(log.id(), 2, now(), nonce(), ("GET", "/v2/inbox", b""))));
+    let again = || ask(server.outside, "GET", "/v2/inbox", std::slice::from_ref(&header), b"");
+    assert_eq!(again().await.status, 200);
+    for _ in 0..30 {
+        again().await.is(401, "replayed");
+    }
+    assert_eq!(server.signed(&log, 2, "GET", "/v2/inbox", b"").await.status, 200);
+    let metrics = ask(server.inside, "GET", "/metrics", &[], b"").await;
+    assert!(metrics.text().contains("bound_security_events_total{event=\"auth_failed\"} 30\n"), "they still count as events");
+
+    // A bad signature of the same device does.
+    let (name, good) = &header;
+    let mut bad = good.clone().into_bytes();
+    let middle = bad.len() / 2;
+    bad[middle] = if bad[middle] == b'A' { b'B' } else { b'A' };
+    let bad = [(*name, String::from_utf8(bad).unwrap())];
+    for _ in 0..20 {
+        ask(server.outside, "GET", "/v2/inbox", &bad, b"").await.is(401, "unauthorized");
+    }
+    server.signed(&log, 5, "GET", "/v2/inbox", b"").await.is(429, "too_many");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn status_is_only_inside_and_stopping_lets_go() {
     let folder = Folder::new("status");
     let (server, log) = with_identity(&folder.0).await;

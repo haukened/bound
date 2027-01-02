@@ -1,9 +1,9 @@
-# `device_removed` and a wrong clock are left out on purpose: those are probably the owner's own
-# devices, at the owner's address.
+# `device_removed`, a wrong clock and repeated requests are left out on purpose: those are probably the
+# owner's own devices, at the owner's address.
 type: leaky
 name: bound/relay-bad-requests
 description: "Many requests to a Bound relay without a valid signature"
-filter: "evt.Meta.service == 'bound-relay' && (evt.Meta.log_type == 'request_malformed' || evt.Meta.log_type == 'auth_failed' && evt.Meta.reason != 'wrong_time')"
+filter: "evt.Meta.service == 'bound-relay' && (evt.Meta.log_type == 'request_malformed' || evt.Meta.log_type == 'auth_failed' && evt.Meta.reason not in ['wrong_time', 'replayed'])"
 groupby: evt.Meta.source_ip
 # The relay itself slows an address down after 20 in a minute.
 capacity: 10

@@ -5,14 +5,15 @@ use bound_domain::{
     DeviceId, Entry, EntryHash, IdentityLog, MAX_LOG_ENTRIES, MergeOutcome, RejectedEntry, RejectedLog, Signature, Signer, is_signed_by,
 };
 use bound_wire::{
-    Caller, LogEntries, LogHead, MAX_LOG_BYTES, PrekeysLeft, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery,
+    Caller, LogEntries, LogHead, MAX_LOG_BYTES, PrekeysLeft, Request, decode_caller, decode_log, decode_log_entries, decode_prekeys, decode_recovery,
     decode_registration, decode_signed_prekeys, deletion_to_sign, encode_entry, encode_log_entries, prekeys_to_sign, recovery_to_sign,
+    request_to_sign,
 };
 use sha2::{Digest, Sha256};
 
 use crate::{
     PartStore, PrekeyKind, Prekeys, PrekeysOf, Refusal, Relay, RelayStore, Session, StoreError,
-    access::{CLOCK_SECONDS, confirmed_by_owner, signed_by_active},
+    access::{CLOCK_SECONDS, confirmed_by_owner, is_timely, signed_by_active},
 };
 
 /// The most entry bytes in one answer.
@@ -162,9 +163,16 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         if let Some(known) = self.store.log(new.caller.identity)? {
             return self.check_with(&known, &new.caller, &new.signature, "POST", path, new.body, now);
         }
-        let session = self.check_with(log, &new.caller, &new.signature, "POST", path, new.body, now)?;
+        let request = Request { relay: &self.address, method: "POST", path, body: new.body };
+        signed_by_active(log, new.caller.device, &request_to_sign(&request, &new.caller), &new.signature)?;
+        is_timely(&new.caller, now)?;
         // Another request may have used the invite meanwhile.
-        if self.store.register(new.invite, now, log, recovery_hash(log))? { Ok(session) } else { Err(Refusal::BadInvite) }
+        if !self.store.register(new.invite, now, log, recovery_hash(log))? {
+            return Err(Refusal::BadInvite);
+        }
+        // Only now, so that "replayed" always tells an app that the relay has the identity.
+        self.is_fresh(&new.caller, now)?;
+        Ok(Session { identity: new.caller.identity, device: new.caller.device })
     }
 
     /// `GET /v2/identities/{id}/log?from=`. Entries from this position on, as many as fit.
