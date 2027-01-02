@@ -20,8 +20,8 @@ fun readTry(context: Context, intent: Intent) {
 }
 
 /**
- * The engine has no TLS here yet, so it only talks to a relay on its own device. This passes its bytes on to the one on
- * the computer that runs the emulator.
+ * The test relay has no TLS, and the engine only allows that on its own device. This passes its bytes on to the one on the
+ * computer that runs the emulator.
  */
 fun prepareTry(app: Application) {
     val (host, port) = app.tries.getString("relay", null)?.split(":") ?: return

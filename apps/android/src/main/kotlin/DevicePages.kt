@@ -48,7 +48,7 @@ class DeviceList(private val window: Window) {
         row to { row.show(if (it.isOutdated) "Not updated" else if (it.inHardware) null else "Software keys", "Nearby".takeIf { _ -> it.isNearby }) }
     }
     /** Without it, no device can be found. */
-    private val network = Row(window, "\"${window.localNetworkName}\" is off", valueType = Type.LINK) { window.openSettings() }
+    private val network = Row(window, "\"${window.nearbyName}\" is off", valueType = Type.LINK) { window.openSettings() }
     private val networkCard = window.card(network)
     val root = window.stack(Space.SMALL, rows.root, networkCard)
 

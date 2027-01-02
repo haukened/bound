@@ -10,41 +10,36 @@ import android.util.Log
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import us.hauken.bound.android.AndroidSafe
+import us.hauken.bound.android.FromApp
+import us.hauken.bound.android.start as startEngine
 import us.hauken.bound.engine.Act
 import us.hauken.bound.engine.Engine
 import us.hauken.bound.engine.Notice
 import us.hauken.bound.engine.Screen
 import us.hauken.bound.engine.Shown
+import us.hauken.bound.engine.Stage
 
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Bound.app = this
+        Notices.makeChannels(this)
         Picker.clear()
     }
-}
-
-/** What Android does for the engine, apart from the screens. */
-interface Platform {
-    /** Whether files come while Bound is closed, without Google. Android then shows a notification the whole time. */
-    var receivesWhileClosed: Boolean
-    /** Starts the engine with what Android has for it. It keeps its own things in [folder], and saves files in [received]. */
-    fun start(app: Application, folder: String, received: String, screen: Screen): Engine
-    fun tell(notice: Notice)
-    fun takeBack(file: ByteArray)
-    /** The owner's identity is gone, and with it everything that Android still shows or does for it. */
-    fun forget()
 }
 
 /** The engine, and what it shows. There's one for the whole app, whichever part of it runs. */
 object Bound : Screen {
     lateinit var app: Application
-    var platform: Platform = PlainPlatform
     private val main = Handler(Looper.getMainLooper())
     /** Everything for the engine goes through here, in order, so that the screen never waits. */
     private val work = Executors.newSingleThreadExecutor()
     private var engine: Engine? = null
     private var nearby: WifiManager.MulticastLock? = null
+    private val networks by lazy { Networks(app) }
+    /** Needs the engine's library, so it waits for the first use. */
+    val safe by lazy { AndroidSafe(AndroidKeystore(app)) }
     private val isLooking = AtomicBoolean()
 
     val hasCamera get() = app.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
@@ -68,7 +63,9 @@ object Bound : Screen {
             // Without it, Wi-Fi hardware may drop what other devices say about themselves.
             nearby = app.getSystemService(WifiManager::class.java).createMulticastLock("bound").apply { acquire() }
             val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            engine = platform.start(app, File(app.noBackupFilesDir, "bound").path, downloads.path, this)
+            val fromApp = FromApp(safe, Web, Photos(app), Bluetooth(app), networks.cellular, hasCamera, networks.isMetered)
+            engine = startEngine(File(app.noBackupFilesDir, "bound").path, downloads.path, this, fromApp)
+            networks.watch { act(Act.Metered(it)) }
             hasFailed = false
         } catch (error: Exception) {
             note("The engine didn't start", error)
@@ -78,9 +75,13 @@ object Bound : Screen {
     }
 
     fun act(act: Act) {
+        Carry.begin(app, act)
         start()
         work.execute { engine?.act(act) }
     }
+
+    /** Does something that can take long, in order with everything else for the engine. */
+    fun aside(act: () -> Unit) = work.execute(act)
 
     /** The engine calls this on a thread of its own. */
     override fun changed() {
@@ -89,14 +90,17 @@ object Bound : Screen {
             isLooking.set(false)
             val now = engine?.shown()?.let { pretends?.invoke(it) ?: it }
             main.post {
+                val isGone = now?.stage == Stage.NEW || now?.stage == Stage.REMOVED
+                // There's no identity here, or not anymore.
+                if (isGone && shown?.stage != now?.stage) Notices.clear(app)
                 shown = now
                 watcher?.invoke()
             }
         }
     }
 
-    override fun tell(notice: Notice) = platform.tell(notice)
-    override fun takeBack(file: ByteArray) = platform.takeBack(file)
+    override fun tell(notice: Notice) = Notices.tell(app, notice)
+    override fun takeBack(file: ByteArray) = Notices.takeBack(app, file)
 
     fun onScreen(act: () -> Unit) { main.post(act) }
 

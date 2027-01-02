@@ -3,17 +3,13 @@ package us.hauken.bound
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.hardware.biometrics.BiometricManager.Authenticators
-import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -131,6 +127,8 @@ class Window : Activity() {
 
     override fun onPause() {
         Bound.act(Act.See(Sight.OPEN))
+        // Later, Android wouldn't allow it.
+        if (shown != null && Carry.isMoving) Carry.begin(this)
         super.onPause()
     }
 
@@ -232,7 +230,6 @@ class Window : Activity() {
         val now = shown
         path.follow(before, now)
         mayAsk()
-        if (before?.stage == Stage.READY && now?.stage == Stage.NEW) Bound.platform.forget()
         render()
         sayNews(before, now)
         before = now
@@ -417,25 +414,19 @@ class Window : Activity() {
     /** Android checks that it's the owner. */
     private fun confirm(asks: AsksOwner) {
         fun answer(presence: Presence) {
-            isLeaving = false
+            Bound.onScreen { isLeaving = false }
             act(Act.Confirm(asks.number, presence))
         }
-        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) return answer(Presence.NO_PIN)
         // Some phones ask for the PIN on a screen of its own.
         isLeaving = true
-        BiometricPrompt.Builder(this).setTitle("Confirm to ${asks.what}")
-            .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
-            .build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = answer(Presence.CONFIRMED)
-                override fun onAuthenticationError(code: Int, text: CharSequence) = answer(Presence.REFUSED)
-            })
+        Owner.confirm(this, asks, ::answer)
     }
 
     // Android's permissions and settings
 
     /**
      * Asks for the camera when it has to look for a code, and for the local network once that's needed: when a code is
-     * there, or there are others to find.
+     * there, or there are others to find. Bluetooth is only for adding.
      */
     private fun mayAsk() {
         val now = shown ?: return
@@ -448,6 +439,10 @@ class Window : Activity() {
             hasAskedForNetwork = true
             wanted += LOCAL_NETWORK
         }
+        if (now.adding != null && !hasBluetooth && !hasAskedForBluetooth) {
+            hasAskedForBluetooth = true
+            wanted += BLUETOOTH
+        }
         if (wanted.isEmpty()) return
         isAskingForCamera = Manifest.permission.CAMERA in wanted
         isLeaving = true
@@ -459,31 +454,37 @@ class Window : Activity() {
     val hasCamera get() = has(Manifest.permission.CAMERA)
     val hasLocalNetwork get() = Build.VERSION.SDK_INT < 37 || has(LOCAL_NETWORK)
 
-    /** What Android's settings call it. */
-    val localNetworkName by lazy { packageManager.getPermissionGroupInfo("android.permission-group.NEARBY_DEVICES", 0).loadLabel(packageManager).toString() }
+    val hasBluetooth get() = !packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) || BLUETOOTH.all(::has)
+    /** What's missing to find the device that's to be added. Nothing while Android still asks. */
+    val cannotFind get() = when {
+        isLeaving || hasLocalNetwork && hasBluetooth -> null
+        hasLocalNetwork -> "Connect both devices to the same Wi-Fi."
+        else -> "Bound can't find the other device."
+    }
+
+    /** What Android's settings call the local network and Bluetooth. */
+    val nearbyName by lazy { packageManager.getPermissionGroupInfo("android.permission-group.NEARBY_DEVICES", 0).loadLabel(packageManager).toString() }
 
     val mayNotify get() = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
 
     /** Asks once the first file is on its way, as it's clear then what for. */
     private fun mayAskForNotices() {
         val now = shown ?: return
-        if (Build.VERSION.SDK_INT < 33 || hasAskedForNotices || question != null || isLeaving || mayNotify || !now.choices.notifies) return
-        if (now.home?.files?.any { !it.isOver } != true) return
+        if (question == null && !isLeaving && now.choices.notifies && now.home?.files?.any { !it.isOver } == true) askForNotices()
+    }
+
+    /** Returns whether Android asks now. It only does so a few times. */
+    private fun askForNotices(): Boolean {
+        if (Build.VERSION.SDK_INT < 33 || hasAskedForNotices || mayNotify) return false
         hasAskedForNotices = true
         isLeaving = true
         requestPermissions(arrayOf(NOTICES), 2)
+        return true
     }
 
     /** The owner wants them. If Android doesn't ask anymore, its settings are the only way. */
     fun allowNotices() {
-        if (mayNotify) return
-        if (Build.VERSION.SDK_INT >= 33 && !hasAskedForNotices) {
-            hasAskedForNotices = true
-            isLeaving = true
-            requestPermissions(arrayOf(NOTICES), 2)
-        } else {
-            open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
-        }
+        if (!mayNotify && !askForNotices()) open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     }
 
     override fun onRequestPermissionsResult(request: Int, names: Array<String>, results: IntArray) {
@@ -514,12 +515,14 @@ class Window : Activity() {
         /** For a notification: opens the file with this ID in hex, and whether it goes from here. */
         const val FILE = "file"
         const val IS_SENDING = "sending"
+        private val BLUETOOTH = listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         /** Each is asked once, also if the window is made again meanwhile. */
         private var asked = 0u
         /** For the screen that looks for a code now. */
         private var hasAskedForCamera = false
         private var hasAskedForNetwork = false
+        private var hasAskedForBluetooth = false
         private var hasAskedForNotices = false
         private const val NOTICES = "android.permission.POST_NOTIFICATIONS"
     }

@@ -8,7 +8,7 @@
 # APP=only leaves the engine as it was built last.
 set -euo pipefail
 cd "$(dirname "$0")"; here=$PWD
-kind=${2:-release} more=() crate=bound-android-try
+kind=${2:-release} more=() crate=bound-android
 case ${1:-} in
   phone) target=aarch64-linux-android abi=arm64-v8a ;;
   emulator) target=x86_64-linux-android abi=x86_64 ;;
@@ -34,4 +34,11 @@ if [ "${APP:-}" != only ]; then
   cd "$here"
 fi
 gradle -q -Pabi=$abi "${more[@]}" "assemble${kind^}"
+# Nothing for tests, and nothing that stands in for the phone, may get to people. Shrinking renames classes, so this looks for
+# what they say. It also has to find that in a debug build, or it would prove nothing.
+apk=build/outputs/apk/$kind/Bound-$kind.apk
+for said in BOUND_TEST_RELAY BOUND_TEST_APART bound-try; do
+  has=no; for part in $(unzip -Z1 "$apk" 'lib/*' '*.dex'); do [ "$(unzip -p "$apk" "$part" | grep -acF "$said")" = 0 ] || has=yes; done
+  case $kind-$has in release-no|debug-yes) ;; *) echo "\"$said\" in the $kind build: $has"; exit 1 ;; esac
+done
 find build/outputs/apk -name '*.apk' -path "*$kind*" -exec ls -l {} +

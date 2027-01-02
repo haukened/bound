@@ -140,7 +140,7 @@ def windows(folder):
 
 
 def android():
-    chosen = packages("bound-android-try", ["aarch64-linux-android"])
+    chosen = packages("bound-android", ["aarch64-linux-android"])
     # What Gradle brings, all under the same license. Its text is the same wherever it comes from.
     apache = next(read(file) for package in chosen for file in [pathlib.Path(package["manifest_path"]).parent / "LICENSE-APACHE"] if file.exists())
     known = {"com.google.zxing:core": "ZXing", "net.java.dev.jna:jna": "JNA"}

@@ -48,6 +48,15 @@ private val Adding.icon get() = if (isPerson) R.drawable.person else R.drawable.
 abstract class AddingPage(window: Window, title: String = "", subtitle: String? = null) : Page(window, title, subtitle) {
     override val cancel: (() -> Unit) = { window.act(Act.StopAdding) }
 
+    /** Without what Android calls "Nearby devices", there may be no way to the other device. */
+    private val nearby = Row(window, "\"${window.nearbyName}\" is off", valueType = Type.LINK) { window.openSettings() }
+    protected val nearbyCard = window.card(nearby)
+
+    override fun show(shown: Shown) {
+        nearbyCard.isThere = window.cannotFind != null
+        nearby.show(window.cannotFind, "Settings")
+    }
+
     protected fun addCancel(title: String = "Cancel") = addButton(title) { cancel() }
 
     protected fun addChoice(title: String, entry: Entry) = addButton(title) { window.act(Act.ChooseEntry(entry)) }
@@ -77,13 +86,16 @@ class CodePage(window: Window, adding: Adding) :
     private val code = MovingCode(window)
 
     init {
-        add(code)
+        add(nearbyCard, code)
         if (Bound.hasCamera) addChoice(if (adding.isPerson) "Scan their code" else "Scan a code", Entry.SCAN)
         addChoice("Use a code instead", Entry.SHOW_DIGITS)
         addCancel()
     }
 
-    override fun show(shown: Shown) { (shown.adding?.step as? AddingStep.Code)?.let { code.show(it.text) } }
+    override fun show(shown: Shown) {
+        super.show(shown)
+        (shown.adding?.step as? AddingStep.Code)?.let { code.show(it.text) }
+    }
 
     override fun arrange(width: Int, height: Int) {
         super.arrange(width, height)
@@ -101,13 +113,14 @@ class DigitsPage(window: Window, adding: Adding) :
     }
 
     init {
-        add(digits)
+        add(nearbyCard, digits)
         addChoice("Show a QR code", Entry.SHOW_CODE)
         addChoice("Enter a code", Entry.TYPE)
         addCancel()
     }
 
     override fun show(shown: Shown) {
+        super.show(shown)
         val all = (shown.adding?.step as? AddingStep.Digits)?.digits ?: return
         digits.text = all.chunked(4).joinToString(" ")
         digits.contentDescription = all.toList().joinToString(" ")
@@ -138,7 +151,7 @@ class TypingPage(window: Window, adding: Adding) : AddingPage(window, "Enter cod
     private val field = DigitsField(window) { window.act(Act.TypeDigits(it)) }
 
     init {
-        add(field)
+        add(field, nearbyCard)
         addChoice("Show a code", Entry.SHOW_CODE)
         addCancel()
     }
@@ -201,6 +214,7 @@ private class DigitsField(window: Window, done: (String) -> Unit) : FrameLayout(
 class ConnectingPage(window: Window) : AddingPage(window, "Connecting") {
     init {
         addRing()
+        add(nearbyCard)
         addCancel()
     }
 }

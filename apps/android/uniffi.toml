@@ -10,7 +10,6 @@ android = true
 android = true
 package_name = "us.hauken.bound.engine"
 
-# LATER: bound_android.
-[crates.bound_android_try.bindings.kotlin]
+[crates.bound_android.bindings.kotlin]
 android = true
 package_name = "us.hauken.bound.android"
