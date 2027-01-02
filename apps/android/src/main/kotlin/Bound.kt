@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.system.ErrnoException
 import android.util.Log
 import java.io.File
 import java.util.concurrent.Executors
@@ -104,6 +105,11 @@ object Bound : Screen {
 
     fun onScreen(act: () -> Unit) { main.post(act) }
 
-    fun note(what: String, error: Exception) { Log.w("Bound", what, error) }
+    /** Writes to Android's log, which bug reports contain. What an error says may name a file, so only its kind and place are there. */
+    fun note(what: String, error: Exception) {
+        val number = generateSequence<Throwable>(error) { it.cause }.firstNotNullOfOrNull { it as? ErrnoException }?.let { " ${it.errno}" } ?: ""
+        val place = error.stackTrace.firstOrNull { it.className.startsWith("us.hauken.bound") }?.let { " at ${it.fileName}:${it.lineNumber}" } ?: ""
+        Log.w("Bound", "$what: ${error.javaClass.simpleName}$number$place")
+    }
 }
 
