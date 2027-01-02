@@ -987,9 +987,11 @@ def broken(one, two, restarts=False):
         phone.adb("reboot")
         time.sleep(5)
         until(phone, lambda: phone.shell("getprop sys.boot_completed") == "1", "the phone", 200)
-        time.sleep(5)
-        phone.shell("input keyevent WAKEUP; wm dismiss-keyguard; input text 1234; input keyevent ENTER")
-        time.sleep(5)
+
+        def isOpen():
+            phone.shell("input keyevent WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER; sleep 3")
+            return phone.shell("getprop sys.user.0.ce_available") == "true"
+        until(phone, isOpen, "the phone to take its PIN", 90)
 
     one.shell("rm -rf /sdcard/Documents/*; head -c 300000000 /dev/urandom > /sdcard/Documents/Large.bin")
     whole = one.shell("md5sum < /sdcard/Documents/Large.bin")
