@@ -1,5 +1,5 @@
 //! Against a small server that misbehaves as it's told, and against a real relay.
-mod relay;
+pub(crate) mod relay;
 
 use std::{
     io::Write,

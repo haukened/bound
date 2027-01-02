@@ -168,6 +168,11 @@ pub fn push_path(device: DeviceId) -> String {
     format!("/v2/devices/{}/push", hex(&device.0))
 }
 
+/// The same through Google.
+pub fn google_push_path(device: DeviceId) -> String {
+    push_path(device) + "/google"
+}
+
 /// Whether this device may send to that one through the relay.
 pub fn may_use_relay(log: &IdentityLog, me: DeviceId, to: DeviceId) -> bool {
     let may = |id| log.active(&id).is_some_and(|device| device.policy.may_use_relay);

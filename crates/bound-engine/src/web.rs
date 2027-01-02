@@ -3,7 +3,7 @@
 //! Each call takes its thread until the relay has answered. Another thread can end it with its [`Cancel`].
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     fs::File,

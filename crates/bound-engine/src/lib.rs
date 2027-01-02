@@ -29,6 +29,7 @@ mod owners_key;
 mod people;
 mod photos;
 pub mod platform;
+mod push;
 mod recover;
 mod relay;
 mod secrets;

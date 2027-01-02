@@ -18,6 +18,7 @@ use crate::{
     failure::{Done, Failure},
     log::{Detail, Log},
     platform::{Keys, Platform, Safe, System},
+    push::Record,
     secrets::Secrets,
     settings::Settings,
 };
@@ -85,6 +86,7 @@ const WORDS: &str = "recovery-words-";
 const PREKEYS: &str = "prekeys-";
 const FALLBACK: &str = "fallback";
 const FAREWELLS: &str = "farewells";
+const PUSH: &str = "push";
 /// The note that the identity is being erased. Bound goes on with that if it was stopped.
 const ERASING: &str = "erasing";
 
@@ -433,6 +435,20 @@ impl Vault {
     pub fn keep_farewells(&self, due: &BTreeMap<String, u64>) -> Done {
         let text: String = due.iter().map(|(mark, due)| format!("{mark}\t{due}\n")).collect();
         self.secrets.save(FAREWELLS, text.as_bytes())
+    }
+
+    /// Which relay may have which ID of this phone. That's sealed too, as it names the relay.
+    pub fn push_record(&self) -> Option<Record> {
+        let text = String::from_utf8(self.secrets.read(PUSH).ok()??).ok()?;
+        let mut lines = text.lines().map(String::from);
+        Some(Record { relay: lines.next()?, id: lines.next()?, since: lines.next()?.parse().ok()? })
+    }
+
+    pub fn keep_push_record(&self, record: Option<&Record>) -> Done {
+        match record {
+            Some(Record { relay, id, since }) => self.secrets.save(PUSH, format!("{relay}\n{id}\n{since}").as_bytes()),
+            None => self.secrets.delete(PUSH),
+        }
     }
 
     // MARK: Secrets
