@@ -9,9 +9,11 @@
 
 Needs a debug build on both, or the release build on one, and a screen lock with the PIN 1234. It deletes the app's data
 first. RELAY is where `bound-relay` is. SCENE is the port for gRPC of the first phone's emulator, if its back camera sees
-the emulator's virtual scene (-camera-back virtualscene -grpc PORT). Without it, codes are typed.
+the emulator's virtual scene (-camera-back virtualscene -grpc PORT). Without it, codes are typed. "push" needs openssl, and a
+build with Google's push service, which it replaces. The relay itself may ask Google then, with a made-up key. "woken" goes
+after that, and ENGINE is where a debug build of `bound-engine` is.
 """
-import json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import contextlib, hashlib, json, os, re, shutil, socket, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
 import xml.etree.ElementTree as Tree
 
 APP = "us.hauken.bound.debug"
@@ -227,6 +229,38 @@ class Phone:
     def process(self):
         return self.shell(f"pidof {APP}")
 
+    def swipe(self):
+        """Takes the app off the list of recent apps."""
+        self.shell("input keyevent HOME")
+        time.sleep(1)
+        task = re.search(rf"taskId=(\d+): {APP}", self.shell("am stack list"))[1]
+        self.shell(f"am stack remove {task}")
+        end = time.time() + 10
+        while APP in (there := self.shell("am stack list")):
+            assert time.time() < end, f"it's still in the list of recent apps: {there}"
+            time.sleep(0.3)
+        say(f"  {self.name}: {'still runs' if self.process() else 'ended'}, {noticed(self)}")
+
+    def kill(self):
+        """As Android does if it needs the memory."""
+        self.shell(f"su 0 kill -9 {self.process()}")
+
+    def restart(self, unlocks=True):
+        self.adb("reboot")
+        time.sleep(5)
+        until(self, lambda: self.shell("getprop sys.boot_completed") == "1", "the phone", 200)
+        if unlocks:
+            until(self, self.unlock, "the phone to take its PIN", 90)
+
+    def unlock(self):
+        # Android's page for the PIN may stay black after a restart, until the screen was off.
+        self.shell("input keyevent SLEEP; sleep 1; input keyevent WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER; sleep 3")
+        return self.shell("getprop sys.user.0.ce_available") == "true"
+
+    def google(self):
+        """What it asked of what stands in for Google."""
+        return re.findall(r"Google: (.*)", self.shell("logcat -d -s bound-try:I"))
+
     def log(self):
         return self.adb("logcat", "-d", "-v", "brief", "-s", "Bound:*", "AndroidRuntime:E").decode(errors="replace")
 
@@ -246,6 +280,22 @@ class Relay:
     def go_on(self):
         self.runs = subprocess.Popen([os.environ["RELAY"]], env=self.settings, stdout=self.log, stderr=self.log)
 
+    def take_key(self):
+        """From now on it can push through Google. The key is made up, so Google would refuse it."""
+        made = subprocess.run("openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048".split(), capture_output=True, text=True, check=True).stdout
+        self.settings["BOUND_FCM_KEY_FILE"] = os.path.join(self.folder, "key.json")
+        with open(self.settings["BOUND_FCM_KEY_FILE"], "w") as file:
+            json.dump(dict(type="service_account", project_id="try", private_key_id="try", private_key=made, client_email="relay@try.example"), file)
+
+    @property
+    def has_key(self):
+        return "BOUND_FCM_KEY_FILE" in self.settings
+
+    def ids(self):
+        """How it reaches phones."""
+        with contextlib.closing(sqlite3.connect(os.path.join(self.folder, "relay.sqlite"))) as records:
+            return [id.decode() for id, in records.execute("SELECT token FROM push_token")]
+
     def invite(self):
         """The code as text, and as the picture that the relay shows, in which a block is light."""
         said = subprocess.run([os.environ["RELAY"], "invite"], env=self.settings, capture_output=True, text=True, check=True).stdout
@@ -259,6 +309,31 @@ class Relay:
 
     def stop(self):
         self.pause()
+        shutil.rmtree(self.folder)
+
+
+class PC:
+    """Another device of the owner's: the engine without a window, on this computer. It only knows the relay."""
+    def __init__(self, relay):
+        self.folder = tempfile.mkdtemp(prefix="try-pc-")
+        self.settings = dict(os.environ, BOUND_TEST_RELAY=f"http://127.0.0.1:{relay.PORT}", BOUND_TEST_APART="1")
+
+    def run(self, *what, text=""):
+        done = subprocess.run([os.environ["ENGINE"], "pc", *what], input=text, cwd=self.folder, env=self.settings, capture_output=True, text=True, timeout=200)
+        assert done.returncode == 0, f"the PC said: {done.stdout[-1000:]}"
+        return done.stdout
+
+    def leave(self, name, length):
+        """Leaves a new file for the phone at the relay."""
+        with open(os.path.join(self.folder, name), "wb") as file:
+            file.write(os.urandom(length))
+        assert "Sent." in self.run("leave", name)
+
+    def sum(self, name):
+        with open(os.path.join(self.folder, name), "rb") as file:
+            return hashlib.md5(file.read()).hexdigest() + "  -"
+
+    def close(self):
         shutil.rmtree(self.folder)
 
 
@@ -637,6 +712,10 @@ def recover(one, two):
 
 def ending(one, two):
     """The log and the licenses, and then the identity goes."""
+    if one.relay.has_key:
+        one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+        pretend_google(one, "end")
+        until(one, lambda: any(id.startswith("end") for id in one.relay.ids()), "an ID at the relay", 30)
     one.tap("You")
     one.tap("Settings")
     one.tap("Licenses")
@@ -662,6 +741,8 @@ def ending(one, two):
     one.tap("Delete")
     one.pin()
     one.wait("Set up", 30)
+    if one.relay.has_key:
+        until(one, lambda: not one.relay.ids() and "ended" in one.google(), "the end of push")
 
 
 def lock(one, two):
@@ -1167,37 +1248,12 @@ def broken(one, two, restarts=False):
     def rows(phone):
         return [says for says, _ in phone.dump() if says and "," in says]
 
-    def swipe(phone):
-        phone.shell("input keyevent HOME")
-        time.sleep(1)
-        task = re.search(rf"taskId=(\d+): {APP}", phone.shell("am stack list"))[1]
-        phone.shell(f"am stack remove {task}")
-        end = time.time() + 10
-        while APP in (there := phone.shell("am stack list")):
-            assert time.time() < end, f"it's still in the list of recent apps: {there}"
-            time.sleep(0.3)
-        say(f"  {phone.name}: {'still runs' if phone.process() else 'ended'}, {noticed(phone)}")
-
-    def kill(phone):
-        phone.shell(f"su 0 kill -9 {phone.process()}")
-
-    def restart(phone):
-        phone.adb("reboot")
-        time.sleep(5)
-        until(phone, lambda: phone.shell("getprop sys.boot_completed") == "1", "the phone", 200)
-
-        def isOpen():
-            # Android's page for the PIN may stay black after a restart, until the screen was off.
-            phone.shell("input keyevent SLEEP; sleep 1; input keyevent WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER; sleep 3")
-            return phone.shell("getprop sys.user.0.ce_available") == "true"
-        until(phone, isOpen, "the phone to take its PIN", 90)
-
     one.shell("rm -rf /sdcard/Documents/*; head -c 300000000 /dev/urandom > /sdcard/Documents/Large.bin")
     whole = one.shell("md5sum < /sdcard/Documents/Large.bin")
     for phone in (one, two):
         phone.leave()
-    ways = [("swiped away", swipe, two), ("swiped away", swipe, one), ("killed", kill, two), ("killed", kill, one)]
-    for what, act, phone in [("restarted", restart, two), ("restarted", restart, one)] if restarts else ways:
+    ways = [("swiped away", Phone.swipe, two), ("swiped away", Phone.swipe, one), ("killed", Phone.kill, two), ("killed", Phone.kill, one)]
+    for what, act, phone in [("restarted", Phone.restart, two), ("restarted", Phone.restart, one)] if restarts else ways:
         two.shell("rm -rf /sdcard/Download/*")
         share(one, "Large.bin")
         one.press("Send", 60)
@@ -1275,6 +1331,207 @@ def rejoin(one, two):
     two.wait("This phone was removed", 60)
     one.relay.go_on()
     one.tap("Home")
+
+
+def remember(phone, what, value):
+    """Ends the app, with something that Try.kt keeps for its next start. It only looks when the window is made."""
+    phone.shell(f"am force-stop {APP}; am start -W -n {APP}/us.hauken.bound.Window --es {what} '{value}'; am force-stop {APP}")
+
+
+def pretend_google(phone, id):
+    """Starts the app again. Google would give it this ID. An empty one is a phone without Google, and "broken" a Google that fails."""
+    remember(phone, "push", id)
+    phone.driver.wait(20)
+    phone.start(clear=False)
+    phone.wait("Home")
+
+
+def push(one, two):
+    """What the app asks of Google and of the relay, and when. Something in the app stands in for Google."""
+    relay, closed = one.relay, "While Bound is closed, it can't notify you. Open Bound to get your files."
+
+    def look(says):
+        """What the settings say, once the relay had time to answer."""
+        if "Cellular use" not in " ".join(one.words()):
+            one.tap("You"), one.tap("Settings")
+        one.wait("Save automatically")
+        if says:
+            time.sleep(5)
+            assert closed in one.words(), one.words()
+        else:
+            one.gone(closed, 30)
+
+    one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    pretend_google(one, "abc")
+    look(True)
+    assert not one.google() and not relay.ids(), f"Google was asked, but this relay can't push: {one.google()}"
+    relay.pause(), relay.take_key(), relay.go_on()
+    pretend_google(one, "")
+    look(True)
+    assert not one.google() and not relay.ids(), f"this phone is without Google: {one.google()}"
+    one.shot("push-none"), one.check("push-none")
+    pretend_google(one, "broken")
+    look(True)
+    assert one.google() == ["prepared", "asked for an ID"] or one.google() == ["asked for an ID"], one.google()
+    assert not relay.ids(), relay.ids()
+    say("  nothing breaks without push")
+
+    pretend_google(one, "abc")
+    look(False)
+    assert relay.ids() == ["abc-0"] and one.google().count("asked for an ID") == 1, (relay.ids(), one.google())
+    one.shot("push"), one.check("push")
+    one.tap("Notifications")
+    until(one, lambda: not relay.ids() and "ended" in one.google(), "the end of push", 30)
+    look(True)
+    one.tap("Notifications")
+    until(one, lambda: relay.ids() == ["abc-1"], "another ID at the relay", 30)
+    say("  turned off and on")
+
+    # Android ends the app for this.
+    one.shell(f"pm revoke {APP} android.permission.POST_NOTIFICATIONS")
+    one.driver.wait(20)
+    one.start(clear=False)
+    until(one, lambda: not relay.ids() and "ended" in one.google(), "the end of push", 30)
+    one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    pretend_google(one, "abc")
+    until(one, lambda: relay.ids() == ["abc-2"], "the ID once Android's settings allow it again", 30)
+    say("  refused and allowed in Android's settings")
+
+    one.kill(), one.driver.wait(20)
+    one.shell(f"logcat -c; cp $(pm path {APP} | cut -d: -f2) /data/local/tmp/again.apk; pm install -r /data/local/tmp/again.apk; rm /data/local/tmp/again.apk")
+    until(one, lambda: "asked for an ID" in one.google(), "Bound to ask again after an update", 60)
+    assert relay.ids() == ["abc-2"], relay.ids()
+    say("  asked again after an update, without being opened")
+
+    one.start(clear=False)
+    one.tap("You"), one.tap("Relay, Online", wait=20), one.tap("Remove"), one.tap("Remove", -1)
+    one.pin()
+    until(one, lambda: not relay.ids() and "ended" in one.google(), "the end of push at the relay that was left", 30)
+    say("  left the relay")
+    one.tap("Home")
+    add_relay(one, None)
+    until(one, lambda: relay.ids() == ["abc-3"], "another ID at the relay", 30)
+
+
+def woken(one, two):
+    """What messages from Google do while Bound is closed. A PC of the same owner sends the files."""
+    relay, pc = one.relay, PC(one.relay)
+    pc.run("recover", "PC", "relay.example", text=" ".join(one.key))
+    one.wait("PC", 60)
+
+    def message():
+        one.shell(f"am broadcast -n {APP}/us.hauken.bound.Message")
+
+    def come(name):
+        """The notification, and what's on it."""
+        until(one, lambda: "From PC" in noticed(one), "the notification", 60)
+        one.shell("cmd statusbar expand-notifications"), time.sleep(1.5)
+        says = [says for says, _ in one.dump() if says]
+        assert {"From PC", "Save", "Decline"} <= set(says) and any(name in text for text in says), says
+
+    def is_saved(name):
+        return one.shell(f"cat /sdcard/Download/{name} | md5sum") == pc.sum(name)
+
+    def press(what, name):
+        one.press(what)
+        if what == "Save":
+            until(one, lambda: is_saved(name), "the file", 60)
+        else:
+            assert "declined" in pc.run("status", name, "Not delivered, declined")
+        until(one, lambda: not noticed(one), "no notification", 30)
+
+    def restart():
+        one.restart(unlocks=False)
+        # It can't open anything yet. With Google, the message would wait.
+        message(), time.sleep(10)
+        assert not noticed(one), noticed(one)
+        until(one, one.unlock, "the phone to take its PIN", 90)
+
+    one.shell("rm -rf /sdcard/Download/*")
+    one.leave()
+    for count, (what, act) in enumerate([("killed", one.kill), ("swiped away", one.swipe), ("restarted", restart)]):
+        one.shell("input keyevent HOME"), time.sleep(1)
+        act()
+        for answer in "Save", "Decline":
+            name = f"{answer}-{count}.txt"
+            pc.leave(name, 20000)
+            message(), come(name)
+            one.shot(f"woken-{count}-{answer}")
+            press(answer, name)
+            one.shell("cmd statusbar collapse")
+            if one.process():
+                one.kill()
+        say(f"  {what}")
+
+    # Whoever holds the phone has to unlock it first.
+    for answer in "Save", "Decline":
+        name = f"{answer}-locked.txt"
+        one.shell("input keyevent SLEEP")
+        pc.leave(name, 20000)
+        message()
+        until(one, lambda: "From PC" in noticed(one), "the notification", 60)
+        one.shell("input keyevent WAKEUP"), time.sleep(2)
+        one.press("Expand"), time.sleep(1)
+        one.shot(f"woken-locked-{answer}")
+        one.press(answer), time.sleep(3)
+        assert "From PC" in noticed(one) and not is_saved(name), f"{answer} didn't wait for the PIN"
+        one.shell("input text 1234; input keyevent ENTER")
+        if answer == "Save":
+            until(one, lambda: is_saved(name), "the file", 60)
+        else:
+            assert "declined" in pc.run("status", name, "Not delivered, declined")
+        one.kill()
+    say("  locked")
+
+    # In deep sleep, Google's messages come with a few seconds in which the app may use the network.
+    try:
+        one.shell("svc power stayon false; dumpsys battery unplug; input keyevent SLEEP; sleep 3; dumpsys deviceidle force-idle")
+        pc.leave("Asleep.txt", 20000)
+        assert one.shell("dumpsys deviceidle get deep") == "IDLE"
+        one.shell(f"cmd deviceidle tempwhitelist -d 10000 {APP}"), message()
+        until(one, lambda: "From PC" in noticed(one), "the notification", 60)
+        assert one.shell("dumpsys deviceidle get deep") == "IDLE"
+    finally:
+        one.shell("dumpsys deviceidle unforce; dumpsys battery reset; svc power stayon true")
+    one.unlock()
+    one.shell("cmd statusbar expand-notifications"), time.sleep(1.5), press("Save", "Asleep.txt")
+    say("  asleep")
+
+    relay.pause()
+    one.kill()
+    message()
+    until(one, lambda: noticed(one) == ["A file is waiting"], "the notification without the relay", 90)
+    one.shell("cmd statusbar expand-notifications"), time.sleep(1.5)
+    one.shot("woken-waiting"), one.shell("cmd statusbar collapse")
+    time.sleep(20)
+    assert noticed(one) == ["A file is waiting"], noticed(one)
+    relay.go_on()
+    one.start(clear=False)
+    one.wait("Home")
+    until(one, lambda: not noticed(one), "no notification once Bound is open")
+    say("  without the relay")
+
+    # A file that takes longer than Android's job.
+    one.tap("You"), one.tap("Settings"), one.tap("Save automatically")
+    time.sleep(1)
+    remember(one, "pace", 2000000), one.driver.wait(20)
+    # Android would pass nothing on to an app that was stopped like that.
+    one.open(), one.kill()
+    pc.leave("Long.bin", 60_000_000)
+    message(), time.sleep(8)
+    assert not is_saved("Long.bin"), "it was too fast"
+    job = f"{APP} 2"
+    print(one.shell(f"cmd jobscheduler timeout {job}"))
+    time.sleep(3)
+    print(one.shell(f"cmd jobscheduler get-job-state {job}"), one.shell("ls -la /sdcard/Download | grep -i long"))
+    # Android would wait for about half a minute.
+    one.shell(f"cmd jobscheduler run {job}")
+    until(one, lambda: is_saved("Long.bin"), "the rest of the file", 120)
+    assert "AndroidRuntime" not in one.log(), one.log()
+    remember(one, "pace", 0), one.start(clear=False)
+    pretend_google(one, "")
+    one.tap("You"), one.tap("Settings"), one.tap("Save automatically"), one.tap("Home")
+    pc.close()
 
 
 # Screens as src/debug/kotlin/Pretend.kt makes them.
@@ -1745,7 +2002,7 @@ def released(first, second):
         print(phone.shell(f"su 0 find /data/data/{app}/no_backup /data/data/{app}/files -type f -exec ls -l {{}} +"))
 
 
-ALONE = {"setup": set_up, "relay": add_relay, "settings": settings, "nearby": nearby, "notices": notices, "recover": recover, "shared": shared, "hidden": hidden, "ending": ending, "lock": lock}
+ALONE = {"setup": set_up, "relay": add_relay, "settings": settings, "nearby": nearby, "notices": notices, "push": push, "woken": woken, "recover": recover, "shared": shared, "hidden": hidden, "ending": ending, "lock": lock}
 
 
 def main():
