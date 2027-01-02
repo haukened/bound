@@ -1251,6 +1251,7 @@ def broken(one, two, restarts=False):
     one.shell("rm -rf /sdcard/Documents/*; head -c 300000000 /dev/urandom > /sdcard/Documents/Large.bin")
     whole = one.shell("md5sum < /sdcard/Documents/Large.bin")
     for phone in (one, two):
+        phone.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
         phone.leave()
     ways = [("swiped away", Phone.swipe, two), ("swiped away", Phone.swipe, one), ("killed", Phone.kill, two), ("killed", Phone.kill, one)]
     for what, act, phone in [("restarted", Phone.restart, two), ("restarted", Phone.restart, one)] if restarts else ways:
