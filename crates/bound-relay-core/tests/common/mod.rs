@@ -153,8 +153,8 @@ impl RelayStore for Memory {
     fn push(&self, transfer: TransferId, device: DeviceId) -> Result<Option<Push>, StoreError> {
         Ok(self.pushes.get(&(transfer, device)).copied())
     }
-    fn next_push(&self) -> Result<Option<Push>, StoreError> {
-        Ok(self.pushes.values().filter(|push| push.sent_at.is_none()).min_by_key(|push| push.due).copied())
+    fn next_push(&self, service: Service) -> Result<Option<Push>, StoreError> {
+        Ok(self.pushes.values().filter(|push| push.service == service && push.sent_at.is_none()).min_by_key(|push| push.due).copied())
     }
     fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError> {
         let is_recent = |push: &&Push| (push.identity, push.device) == (identity, device) && push.sent_at.is_some_and(|at| at > after);

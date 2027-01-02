@@ -24,7 +24,7 @@ docker run -d --name $name --read-only --cap-drop ALL --security-opt no-new-priv
 healthy
 ok "health" "$health" healthy
 ok "healthz" "$(status /healthz)" 200
-ok "takes a push key" "$(docker logs $name 2>&1 | grep -c '"push":true')" 1
+ok "takes a push key" "$(docker logs $name 2>&1 | grep -c '"push":{"apple":true,"google":false}')" 1
 ok "strangers get nothing" "$(status /v2/inbox)" 401
 ok "metrics aren't on the public port" "$(status /metrics)" 404
 ok "makes an invite while running" "$(docker exec $name /bound-relay invite | grep -c '^BOUND2R:')" 1

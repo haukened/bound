@@ -80,7 +80,7 @@ impl TestRelay {
         let runtime = Runtime::new().unwrap();
         let apple = sends_pushes.then(|| runtime.block_on(FakeApple::new(&[])));
         if let Some(fake) = &apple {
-            let apple = Apple::elsewhere(&push, apple::NAME, ("127.0.0.1", fake.port), fake.roots.clone());
+            let apple = Apple::elsewhere(&push, apple::NAME, fake.port, fake.roots.clone());
             runtime.spawn(app.clone().send_pushes(apple.unwrap()));
         }
         let (inside, router) = (http::internal(app.clone()), http::public(app));

@@ -1,6 +1,6 @@
 # 0005: The relay sends push notifications itself
 
-Date: 2026-12-29 · Status: accepted
+Date: 2026-12-29 · Status: accepted. [0015](0015-push-to-android-through-firebase.md) adds Google for Android
 
 ## Context
 

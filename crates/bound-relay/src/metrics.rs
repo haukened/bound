@@ -26,13 +26,13 @@ pub struct Counters {
     requests: Mutex<BTreeMap<(String, u16), Times>>,
     security: Mutex<BTreeMap<&'static str, u64>>,
     finished: Mutex<BTreeMap<&'static str, u64>>,
-    pushes: Mutex<BTreeMap<&'static str, u64>>,
+    pushes: Mutex<BTreeMap<(&'static str, &'static str), u64>>,
     parts: AtomicU64,
     received: AtomicU64,
     sent: AtomicU64,
 }
 
-fn add(counts: &Mutex<BTreeMap<&'static str, u64>>, name: &'static str, more: u64) {
+fn add<K: Ord>(counts: &Mutex<BTreeMap<K, u64>>, name: K, more: u64) {
     *counts.lock().unwrap_or_else(PoisonError::into_inner).entry(name).or_default() += more;
 }
 
@@ -59,9 +59,9 @@ impl Counters {
         add(&self.finished, result, count);
     }
 
-    /// A push was sent, refused by Apple, or didn't get through.
-    pub fn push(&self, result: &'static str) {
-        add(&self.pushes, result, 1);
+    /// A push was sent through this service, refused by it, or didn't get through.
+    pub fn push(&self, service: &'static str, result: &'static str) {
+        add(&self.pushes, (service, result), 1);
     }
 
     /// A part was stored.
@@ -86,15 +86,17 @@ impl Counters {
         {
             metric(out, name, "counter", &[("", value.load(Relaxed))]);
         }
-        for (name, label, counts) in [
-            ("bound_transfers_finished_total", "result", &self.finished),
-            ("bound_pushes_total", "result", &self.pushes),
-            ("bound_security_events_total", "event", &self.security),
-        ] {
+        for (name, label, counts) in
+            [("bound_transfers_finished_total", "result", &self.finished), ("bound_security_events_total", "event", &self.security)]
+        {
             let _ = writeln!(out, "# TYPE {name} counter");
             for (value, count) in &*counts.lock().unwrap_or_else(PoisonError::into_inner) {
                 let _ = writeln!(out, "{name}{{{label}=\"{value}\"}} {count}");
             }
+        }
+        let _ = writeln!(out, "# TYPE bound_pushes_total counter");
+        for ((service, result), count) in &*self.pushes.lock().unwrap_or_else(PoisonError::into_inner) {
+            let _ = writeln!(out, "bound_pushes_total{{service=\"{service}\",result=\"{result}\"}} {count}");
         }
         let requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(out, "# TYPE bound_requests_total counter");

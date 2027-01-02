@@ -54,8 +54,11 @@ impl App {
             ("cleanup", cleans_up),
         ];
         // Everything else works without it, so it doesn't change the state.
-        if self.config.push.is_some() {
-            checks.push(("push key", !self.has_bad_key.load(Relaxed)));
+        if self.config.apple.is_some() {
+            checks.push(("Apple push key", !self.apple.has_bad_key.load(Relaxed)));
+        }
+        if self.config.google_key.is_some() {
+            checks.push(("Google push key", !self.google.has_bad_key.load(Relaxed)));
         }
         let (state, reason) = if self.is_stopping() {
             ("draining", "shutting down")

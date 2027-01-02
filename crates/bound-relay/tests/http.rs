@@ -14,6 +14,9 @@ mod bodies;
 mod common;
 #[path = "http/deletion.rs"]
 mod deletion;
+#[cfg(debug_assertions)]
+#[path = "http/google.rs"]
+mod google;
 #[path = "http/people.rs"]
 mod people;
 #[cfg(debug_assertions)]

@@ -226,6 +226,13 @@ fn a_device_says_how_apple_can_reach_it() {
     assert_eq!(tokens(&relay), 1, "the Mac deleted only its own");
     assert!(told(&relay, &phone, &delete) == [RelayStep::PushTokenDeleted]);
     assert_eq!(tokens(&relay), 0);
+    // If the system sends it twice, the app does it again on the next connection, and nothing changes by that.
+    relay.repeats.replace(Some([].into()));
+    let offline = RelayStep::Ended { problem: RelayProblem::Offline };
+    assert!(told(&relay, &phone, &save) == [offline.clone()] && tokens(&relay) == 1);
+    assert!(told(&relay, &phone, &save) == [RelayStep::PushTokenSaved] && tokens(&relay) == 1);
+    assert!(told(&relay, &phone, &delete) == [offline] && tokens(&relay) == 0);
+    assert!(told(&relay, &phone, &delete) == [RelayStep::PushTokenDeleted]);
 
     let relay = TestRelay::new("without");
     let (phone, ..) = using(&relay, "relay-without");

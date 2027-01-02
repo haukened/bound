@@ -18,10 +18,10 @@ fn delete(relay: &mut Tested, log: &IdentityLog, n: u8, by: u8, time: u64, nonce
 fn full() -> (Tested, Disk, IdentityLog) {
     let log = two_devices();
     let (mut relay, disk, one, two) = with_identity(&log, limits());
-    relay.turn_on_push();
+    relay.turn_on_push(Service::Apple);
     let to_ana = drop_id(ANA);
     relay.make_drop(&one, to_ana, &encode_new_drop(&public(ANA))).unwrap();
-    relay.save_push_token(&two, id(2), &encode_push_token(&[7; 32]), NOW).unwrap();
+    relay.save_push_token(&two, id(2), Service::Apple, &encode_push_token(&[7; 32]), NOW).unwrap();
     for n in [1, 2, 3] {
         Upload::new(&log, n, 100).send_all(&mut relay, &disk);
     }
@@ -102,7 +102,7 @@ fn everyone_hears_what_a_stranger_hears() {
     assert_eq!(relay.inbox(&session, 0, NOW).err(), Some(Refusal::Unauthorized));
     assert_eq!(relay.payload(&session, TransferId([1; 16]), NOW).err(), Some(Refusal::Unauthorized));
     assert_eq!(relay.drop_status(&(&Visitor { drop: drop_id(ANA) }).into(), drop_id(ANA), 0).err(), Some(Refusal::Unauthorized));
-    assert!(matches!(relay.next_push(NOW + 60), Ok(NextPush::Nothing)));
+    assert!(matches!(relay.next_push(Service::Apple, NOW + 60), Ok(NextPush::Nothing)));
     assert_eq!(relay.clean_up(NOW + 60), Ok(0));
     assert!(disk.0.borrow().1.is_empty());
 }

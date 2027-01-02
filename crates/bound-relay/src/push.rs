@@ -1,14 +1,17 @@
 //! Tells phones about files, one push after the other. Uploads never wait for it.
 use std::{
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
-use bound_relay_core::{NextPush, PushAnswer, Session};
+use bound_relay_core::{NextPush, PushAnswer, PushToSend, Service, Session};
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::{
-    apns::{Apple, Reply},
     http::{App, now},
     log,
 };
@@ -17,14 +20,48 @@ use crate::{
 /// otherwise reach the phone again and again.
 const AFTER_FAULT: Duration = Duration::from_secs(10 * 60);
 
+/// What came back.
+pub struct Reply {
+    /// What it means for the push.
+    pub answer: PushAnswer,
+    /// The service's word for the problem, or ours if it can't be reached.
+    pub reason: Option<String>,
+    /// Whether the service took the operator's key. Nobody knows if it can't be reached.
+    pub takes_key: Option<bool>,
+}
+
+/// Apple or Google.
+pub trait Messenger: Send + 'static {
+    /// Which of them.
+    const SERVICE: Service;
+    /// Sends one push and waits for the answer.
+    fn send(&mut self, push: &PushToSend, now: u64) -> impl Future<Output = Reply> + Send;
+}
+
+/// What the relay and the task that sends pushes through one service tell each other.
+#[derive(Default)]
+pub(crate) struct Sending {
+    /// There may be more to send.
+    pub news: Notify,
+    /// The service refused the operator's key.
+    pub has_bad_key: AtomicBool,
+}
+
 impl App {
-    /// Sends what's waiting, until the relay stops.
-    pub async fn send_pushes(self: Arc<Self>, mut apple: Apple) {
+    fn sending<M: Messenger>(&self) -> &Sending {
+        match M::SERVICE {
+            Service::Apple => &self.apple,
+            Service::Google => &self.google,
+        }
+    }
+
+    /// Sends what's waiting for this service, until the relay stops.
+    pub async fn send_pushes<M: Messenger>(self: Arc<Self>, mut messenger: M) {
         tokio::select! {
             () = self.stopped() => {}
             () = async {
                 loop {
-                    if self.send_next(&mut apple).await.is_err() {
+                    if self.send_next(&mut messenger).await.is_err() {
                         tokio::time::sleep(AFTER_FAULT).await;
                     }
                 }
@@ -32,31 +69,33 @@ impl App {
         }
     }
 
-    async fn send_next(&self, apple: &mut Apple) -> Result<(), bound_relay_core::StoreError> {
-        let push = match self.relay(|relay| relay.next_push(now()))? {
+    async fn send_next<M: Messenger>(&self, messenger: &mut M) -> Result<(), bound_relay_core::StoreError> {
+        let Sending { news, has_bad_key } = self.sending::<M>();
+        let push = match self.relay(|relay| relay.next_push(M::SERVICE, now()))? {
             NextPush::Send(push) => push,
             NextPush::Wait(until) => {
                 let pause = Duration::from_secs(until.saturating_sub(now()));
-                let _ = tokio::time::timeout(pause, self.has_pushes.notified()).await;
+                let _ = tokio::time::timeout(pause, news.notified()).await;
                 return Ok(());
             }
             NextPush::Nothing => {
-                self.has_pushes.notified().await;
+                news.notified().await;
                 return Ok(());
             }
         };
-        let Reply { answer, reason, takes_key } = apple.send(&push, now()).await;
-        self.counters.push(match answer {
+        let Reply { answer, reason, takes_key } = messenger.send(&push, now()).await;
+        let result = match answer {
             PushAnswer::Sent => "sent",
             _ if takes_key == Some(false) => "refused",
             PushAnswer::BadToken(_) | PushAnswer::Refused => "refused",
-            PushAnswer::TooMany | PushAnswer::NotNow(_) => "failed",
-        });
+            PushAnswer::TooMany(_) | PushAnswer::NotNow(_) => "failed",
+        };
+        self.counters.push(M::SERVICE.name(), result);
         if let Some(takes_key) = takes_key {
-            self.has_bad_key.store(!takes_key, Relaxed);
+            has_bad_key.store(!takes_key, Relaxed);
         }
         if let Some(reason) = reason {
-            log::warn("push_failed", json!({ "reason": reason }));
+            log::warn("push_failed", json!({ "service": M::SERVICE.name(), "reason": reason }));
         }
         self.relay(|relay| relay.pushed(&push, answer, now()))
     }

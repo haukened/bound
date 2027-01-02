@@ -23,7 +23,9 @@ use transfers::Progress;
 
 pub use access::{Session, Side, Visitor};
 pub use identities::{Deleted, INVITE_SECONDS, NewIdentity, Registration, are_vouched_for, check_entries, hash_invite, merge_entries};
-pub use ports::{Claim, DropBox, End, How, Note, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
+pub use ports::{
+    Claim, DropBox, End, How, Note, Part, PartStore, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, Service, StoreError, Transfer,
+};
 pub use push::{NextPush, PushAnswer, PushToSend};
 pub use transfers::{Arrival, Kept, PartTicket, ROOM_SECONDS, Saved, Totals};
 
