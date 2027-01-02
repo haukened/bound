@@ -559,6 +559,9 @@ def add_relay(one, two):
         one.tap("Continue")
     one.wait("Use relay.example?", 30)
     one.shot("relay-use"), one.check("relay-use")
+    if Camera.PORT:
+        # The next time, the camera would see it at once.
+        one.camera.see([[200] * 8] * 8)
     one.tap("Use")
     one.pin()
     one.wait("Relay added", 20)
