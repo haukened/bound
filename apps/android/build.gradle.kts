@@ -9,7 +9,8 @@ android {
         // The first with key agreement in the Keystore.
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
+        // Android only takes a higher one in place of another. build.sh counts the commits, as on the other systems.
+        versionCode = (findProperty("number") ?: "1").toString().toInt()
         versionName = "0.5.0"
         // The phone's, or the emulator's with -Pabi=x86_64.
         ndk { abiFilters += (findProperty("abi") ?: "arm64-v8a").toString() }
@@ -30,8 +31,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
-            // Until there's a key for releases.
-            signingConfig = signingConfigs.getByName("debug")
+            // Nobody can install it before it's signed, and the key for that is on no computer that builds.
+            signingConfig = null
         }
     }
     sourceSets["main"].kotlin.directories.add("src/generated")

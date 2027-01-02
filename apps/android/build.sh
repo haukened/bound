@@ -4,7 +4,8 @@
 #   build.sh emulator         the same for the emulator
 #   build.sh emulator debug   for the emulator, with what the tests need
 #   build.sh emulator shrunk  the same, but shrunk as for people, which can break what debug builds do
-# Needs Rust with both Android targets, NDK 30, the Android SDK 37.2, JDK 21 and Gradle 9.9.
+# What people get isn't signed yet. test-signed.sh makes a copy for a phone that's only for tests.
+# Needs Rust with both Android targets, NDK 30, the Android SDK 37.2 and JDK 21. It gets Gradle by itself.
 # APP=only leaves the engine as it was built last.
 set -euo pipefail
 cd "$(dirname "$0")"; here=$PWD
@@ -12,10 +13,9 @@ kind=${2:-release} more=() crate=bound-android
 case ${1:-} in
   phone) target=aarch64-linux-android abi=arm64-v8a ;;
   emulator) target=x86_64-linux-android abi=x86_64 ;;
-  *) sed -n 2,8p "$0"; exit 1 ;;
+  *) sed -n 2,9p "$0"; exit 1 ;;
 esac
 [ $kind = shrunk ] && { kind=debug; more=(-Pshrunk); }
-command -v gradle > /dev/null || { echo "Gradle is missing"; exit 1; }
 
 if [ "${APP:-}" != only ]; then
   tools=$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -33,10 +33,12 @@ if [ "${APP:-}" != only ]; then
   "$tools/llvm-strip" -o "$here/src/main/jniLibs/$abi/$file" "$library"
   cd "$here"
 fi
-gradle -q -Pabi=$abi "${more[@]}" "assemble${kind^}"
+# A copy without all commits can't count them, so what it builds is for nobody.
+build=$(git rev-list --count HEAD); [ "$(git rev-parse --is-shallow-repository)" = false ] || { build=1; echo "Not all commits are here, so this is build 1."; }
+./gradlew -q -Pabi=$abi -Pnumber=$build "${more[@]}" "assemble${kind^}"
 # Nothing for tests, and nothing that stands in for the phone, may get to people. Shrinking renames classes, so this looks for
 # what they say. It also has to find that in a debug build, or it would prove nothing.
-apk=build/outputs/apk/$kind/Bound-$kind.apk
+apk=build/outputs/apk/$kind/Bound-$kind.apk; [ $kind = debug ] || apk=${apk%.apk}-unsigned.apk
 for said in BOUND_TEST_RELAY BOUND_TEST_APART bound-try; do
   has=no; for part in $(unzip -Z1 "$apk" 'lib/*' '*.dex'); do [ "$(unzip -p "$apk" "$part" | grep -acF "$said")" = 0 ] || has=yes; done
   case $kind-$has in release-no|debug-yes) ;; *) echo "\"$said\" in the $kind build: $has"; exit 1 ;; esac
