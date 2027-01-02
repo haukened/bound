@@ -82,15 +82,18 @@ class Window : Activity() {
         Bound.watcher = ::look
         Bound.start()
         picker.window = this
-        if (saved == null) take(intent)
+        if (saved == null) takeSafely(intent)
         if (Bound.shown != null) look() else render()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        take(intent)
+        takeSafely(intent)
         if (page != null) render()
     }
+
+    /** What another app put in there may be something else than what it should be, and Android finds out only when it's read. */
+    private fun takeSafely(intent: Intent) = try { take(intent) } catch (error: RuntimeException) { Bound.note("Nothing to take", error) }
 
     /** Another app shared something, or the owner tapped a notification. */
     private fun take(intent: Intent) {

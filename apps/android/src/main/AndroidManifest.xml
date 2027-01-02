@@ -29,12 +29,14 @@
         android:label="Bound"
         android:supportsRtl="true"
         android:theme="@style/Bound">
-        <!-- What's typed stays when the phone is turned or the window changes. -->
+        <!-- From Android 15 on, another app can only share what it may read itself.
+             What's typed stays when the phone is turned or the window changes. -->
         <activity
             android:name=".Window"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:launchMode="singleTask"
+            android:requireContentUriPermissionFromCaller="read"
             android:windowSoftInputMode="adjustResize|stateUnspecified">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
