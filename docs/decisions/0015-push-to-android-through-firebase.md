@@ -6,7 +6,7 @@ Date: 2027-01-02 · Status: accepted
 
 Android stops apps that run in the background, so a closed Bound doesn't hear of a file. There were three ways around that:
 
-- **Bound never closes.** That needs a permanent notification and costs battery, and other apps don't ask for it.
+- **Bound never closes.** That needs a permanent notification and costs battery, and Bound does it on no other phone.
 - **Firebase Cloud Messaging,** Google's push service as it's documented for apps. It accepts messages only with a key of the app's publisher.
 - **Web Push,** which Google's servers also take. It needs no key from Google, so every relay could push. But Google documents it for browsers and not for apps, and could stop it or refuse the app.
 
