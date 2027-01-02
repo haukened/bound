@@ -22,6 +22,7 @@ class Phone:
     def __init__(self, serial, name, port, pictures):
         self.serial, self.name, self.port, self.pictures = serial, name, port, pictures
         self.problems = []
+        self.version = int(self.shell("getprop ro.build.version.sdk"))
 
     def adb(self, *what, **more):
         done = subprocess.run([ADB, "-s", self.serial, *what], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, **more)
@@ -161,6 +162,12 @@ class Phone:
 
     def pin(self):
         """Answers Android when it asks whether it's the owner."""
+        if self.version < 35:
+            # It has the usual keyboard there, which isn't among what this script sees.
+            self.find("Confirm to", wait=15)
+            time.sleep(1)
+            self.shell("input text 1234; input keyevent ENTER")
+            return self.gone("Confirm to")
         self.find("Enter", wait=15)
         # Its keys are there before it listens to them.
         time.sleep(0.5)
@@ -769,9 +776,10 @@ def nearby(one, two):
 def notices(one, two):
     """Notifications open their file, and their buttons do what they say."""
     one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
-    one.ask(do="pretend", text="home")
     for what in "Save", "Decline", "From My Mac":
+        one.ask(do="pretend", text="home")
         one.shell("input keyevent HOME")
+        until(one, lambda: one.see() and all(thing["app"] != APP for thing in one.all), "the window to be gone")
         one.ask(do="notice")
         until(one, lambda: "From My Mac" in noticed(one), "the notification")
         one.shell("cmd statusbar expand-notifications")
@@ -780,6 +788,17 @@ def notices(one, two):
         one.shot("notice")
         one.tap(what)
         until(one, lambda: "From My Mac" not in noticed(one), "no notification")
+        if what == "Save":
+            # Android lets Bound go on for that, even if it's closed.
+            until(one, lambda: "Moving files" in noticed(one), "what shows that it goes on")
+            # One of the files that it shows here never stops.
+            one.ask(do="pretend", text="")
+            until(one, lambda: "Moving files" not in noticed(one), "Bound to be done", 30)
+        if what != "From My Mac":
+            # The engine was asked, and it doesn't know that file.
+            one.ask(do="pretend", text="")
+            one.open()
+            one.wait("Not changed"), one.tap("OK")
     one.wait("From Anna")
     one.shot("notice-opened")
     one.ask(do="pretend", text="")
@@ -1249,6 +1268,8 @@ def files(one, two):
 
 def allow(phone):
     """Android asks about notifications once the first file is on its way."""
+    if phone.version < 33:
+        return
     phone.wait("Allow Bound to send you notifications?", 20)
     phone.tap("Allow")
     phone.wait("Home")
@@ -1502,9 +1523,9 @@ def main():
     wanted = wanted or list(parts)
     one.relay = None if hasLooks else Relay()
     one.camera = Camera(one) if Camera.PORT else None
-    together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in phones))
-    say("started")
     try:
+        together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in phones))
+        say("started")
         if hasLooks:
             looks(one, two, wanted)
         for name, part in parts.items():
@@ -1513,6 +1534,8 @@ def main():
                 say(name)
     except (Wrong, ConnectionError, AssertionError) as error:
         print(f"{time.time() - START:6.1f} s  WRONG: {error}")
+        if one.relay:
+            print(open(os.path.join(one.relay.folder, "log")).read()[-3000:])
         for phone in phones:
             phone.shot(f"wrong-{phone.name}")
             try:

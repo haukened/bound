@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Shader
 import android.net.LocalServerSocket
+import android.os.Build
 import android.os.Bundle
 import android.os.Parcel
 import android.provider.MediaStore
@@ -129,7 +130,8 @@ class Drive : Instrumentation() {
             })
             for (child in 0 until node.childCount) node.getChild(child)?.let { look(it, own) }
         }
-        automation.clearCache()
+        // Before Android 14, setting this again does the same.
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache() else automation.serviceInfo = automation.serviceInfo
         // Without Android's own bars and the keyboard.
         for (window in automation.windows) {
             if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION || window.isFocused && window.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) window.root?.let { look(it, -1) }

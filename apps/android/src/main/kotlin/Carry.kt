@@ -50,7 +50,8 @@ class Carry : JobService() {
         fun begin(context: Context, act: Act) { if (act is Act.Send || act is Act.Save || act is Act.Retry || act is Act.GoNow) begin(context) }
 
         fun note(context: Context): Notification = Notification.Builder(context, Notices.MOVING).setSmallIcon(R.drawable.notice).setContentTitle("Moving files")
-            .setContentIntent(PendingIntent.getActivity(context, 0, Notices.opening(context), PendingIntent.FLAG_IMMUTABLE)).setOngoing(true).build()
+            // Otherwise Android may fold it up with a file that waits for an answer, and hide the buttons of that.
+            .setGroup(Notices.MOVING).setContentIntent(PendingIntent.getActivity(context, 0, Notices.opening(context), PendingIntent.FLAG_IMMUTABLE)).setOngoing(true).build()
 
         val isMoving get() = Bound.shown?.let { it.isBusy && it.asksOwner == null || it.home?.files.orEmpty().any { file -> file.moved != null } } ?: !Bound.hasFailed
 
