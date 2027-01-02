@@ -1,6 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Nothing goes into a backup or to a new phone: the keys that seal it stay in this one. -->
+<!-- Nothing goes into a backup or to a new phone: the keys that seal it stay in this one. What isn't named would go. -->
 <data-extraction-rules>
-    <cloud-backup><exclude domain="root" /><exclude domain="external" /><exclude domain="device_root" /></cloud-backup>
-    <device-transfer><exclude domain="root" /><exclude domain="external" /><exclude domain="device_root" /></device-transfer>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+        <exclude domain="device_root" />
+        <exclude domain="device_file" />
+        <exclude domain="device_database" />
+        <exclude domain="device_sharedpref" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+        <exclude domain="device_root" />
+        <exclude domain="device_file" />
+        <exclude domain="device_database" />
+        <exclude domain="device_sharedpref" />
+    </device-transfer>
+    <cross-platform-transfer platform="ios">
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+        <exclude domain="device_root" />
+        <exclude domain="device_file" />
+        <exclude domain="device_database" />
+        <exclude domain="device_sharedpref" />
+    </cross-platform-transfer>
 </data-extraction-rules>
