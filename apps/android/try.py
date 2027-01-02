@@ -1009,7 +1009,8 @@ def broken(one, two, restarts=False):
         until(phone, lambda: phone.shell("getprop sys.boot_completed") == "1", "the phone", 200)
 
         def isOpen():
-            phone.shell("input keyevent WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER; sleep 3")
+            # Android's page for the PIN may stay black after a restart, until the screen was off.
+            phone.shell("input keyevent SLEEP; sleep 1; input keyevent WAKEUP; sleep 1; wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER; sleep 3")
             return phone.shell("getprop sys.user.0.ce_available") == "true"
         until(phone, isOpen, "the phone to take its PIN", 90)
 
