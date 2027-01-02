@@ -250,7 +250,7 @@ pub fn decode_batches(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Malformed> {
     if encode_batches(&batches) == bytes { Ok(batches) } else { Err(Malformed::NotCanonical) }
 }
 
-/// The longest token that Apple may give an app. Today they have 32 bytes.
+/// The longest token that Apple or Google may give an app. Today Apple's have 32 bytes, and Google's are shorter.
 pub const MAX_PUSH_TOKEN_BYTES: usize = 200;
 
 /// Encodes the token that a device wants to be woken with.

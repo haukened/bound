@@ -28,12 +28,14 @@ pub struct Config {
     /// What may be kept.
     pub limits: Limits,
     /// How to reach phones through Apple, if the operator has a key for that.
-    pub push: Option<PushConfig>,
+    pub apple: Option<AppleConfig>,
+    /// The file with the key to reach phones through Google, if the operator has one.
+    pub google_key: Option<PathBuf>,
 }
 
 /// What Apple needs to know about the operator's app.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PushConfig {
+pub struct AppleConfig {
     /// The file with the key from Apple.
     pub key_file: PathBuf,
     /// The key's ID.
@@ -90,7 +92,8 @@ impl Config {
                 person_bytes: size("BOUND_PERSON_QUOTA", 5 * GB)?,
                 people_bytes: size("BOUND_PEOPLE_QUOTA", identity_bytes / 2)?,
             },
-            push: read_push(&get)?,
+            apple: read_apple(&get)?,
+            google_key: get("BOUND_FCM_KEY_FILE").map(|path| path.trim().to_owned()).filter(|path| !path.is_empty()).map(Into::into),
         })
     }
 }
@@ -102,7 +105,7 @@ pub fn data_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
 
 /// Reads the settings for Apple: all of them or none. An empty one counts as missing, as Compose
 /// passes on variables that aren't set.
-fn read_push(get: impl Fn(&str) -> Option<String>) -> Result<Option<PushConfig>, String> {
+fn read_apple(get: impl Fn(&str) -> Option<String>) -> Result<Option<AppleConfig>, String> {
     const NAMES: [&str; 4] = ["BOUND_APNS_KEY_FILE", "BOUND_APNS_KEY_ID", "BOUND_APNS_TEAM_ID", "BOUND_APNS_TOPIC"];
     let values = NAMES.map(|name| get(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()));
     if values.iter().all(Option::is_none) {
@@ -110,7 +113,7 @@ fn read_push(get: impl Fn(&str) -> Option<String>) -> Result<Option<PushConfig>,
     }
     let [Some(key_file), Some(key_id), Some(team_id), Some(topic)] = values else {
         let missing: Vec<_> = NAMES.into_iter().zip(&values).filter(|(_, value)| value.is_none()).map(|(name, _)| name).collect();
-        return Err(format!("push needs all four BOUND_APNS_ settings, and there's no {}", missing.join(" or ")));
+        return Err(format!("push through Apple needs all four BOUND_APNS_ settings, and there's no {}", missing.join(" or ")));
     };
     for (name, id) in [("BOUND_APNS_KEY_ID", &key_id), ("BOUND_APNS_TEAM_ID", &team_id)] {
         if id.len() != 10 || !id.bytes().all(|c| c.is_ascii_alphanumeric()) {
@@ -120,7 +123,7 @@ fn read_push(get: impl Fn(&str) -> Option<String>) -> Result<Option<PushConfig>,
     if !topic.bytes().all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c)) {
         return Err("BOUND_APNS_TOPIC must be the app's bundle ID, such as com.example.app".into());
     }
-    Ok(Some(PushConfig { key_file: key_file.into(), key_id, team_id, topic }))
+    Ok(Some(AppleConfig { key_file: key_file.into(), key_id, team_id, topic }))
 }
 
 /// Reads `5GB`, `512 MB` or a number of bytes.
@@ -193,14 +196,21 @@ mod tests {
     }
 
     #[test]
-    fn push_needs_all_four_settings() {
+    fn push_through_google_needs_one_setting() {
+        let key = |value| load(&[URL, PROXY, ("BOUND_FCM_KEY_FILE", value)]).unwrap();
+        assert_eq!(key(" /run/secrets/fcm ").google_key, Some("/run/secrets/fcm".into()));
+        assert_eq!((key("").google_key, key("x").apple), (None, None));
+    }
+
+    #[test]
+    fn push_through_apple_needs_all_four_settings() {
         const ALL: [(&str, &str); 4] = [
             ("BOUND_APNS_KEY_FILE", "/run/secrets/apns"),
             ("BOUND_APNS_KEY_ID", "ABC123DEFG"),
             ("BOUND_APNS_TEAM_ID", "DEF123GHIJ"),
             ("BOUND_APNS_TOPIC", "com.example.app"),
         ];
-        let with = |push: &[(&str, &str)]| load(&[&[URL, PROXY], push].concat()).map(|config| config.push);
+        let with = |push: &[(&str, &str)]| load(&[&[URL, PROXY], push].concat()).map(|config| config.apple);
         assert_eq!(with(&[]).unwrap(), None);
         assert_eq!(with(&ALL.map(|(name, _)| (name, " "))).unwrap(), None);
         assert_eq!(with(&ALL).unwrap().unwrap().topic, "com.example.app");

@@ -53,10 +53,10 @@ Status: draft, not independently reviewed
 | Metadata in logs | Fixed list of loggable fields; full client addresses only for security events | E7-04 |
 | Guessing or flooding | Files are refused before they're read, and other requests if nobody here is named in them; limited places, time and rates; security events that ban tools can read | E7-03, E7-04 |
 | Metrics reveal activity | Totals only, on an internal port | E7-08 |
-| Push messages reveal something | They say only "A file is waiting", with a random ID. The phone fetches and decrypts the rest itself | E12-01 |
+| Push messages reveal something | Apple's say only "A file is waiting", with a random ID. Google's say nothing but that there's something. The phone fetches and decrypts the rest itself | E12-01 |
 | Unwanted pushes | Only a completely stored file causes one, and at most 10 files an hour from one person. No request asks for a push | E12-02, E17-04 |
 | Push with false words or buttons | The phone shows its own text, takes only the transfer's ID from a push, and adds names and buttons after checking the offer. **Save** and **Decline** count only in a notification that Bound made on that phone | E12-01 |
-| Stolen push key | Limited to Bound at Apple, never logged, and revocable. It opens nothing | E12-02 |
+| Stolen push key | Limited to Bound at Apple, and to sending messages at Google. Never logged, and revocable. It opens nothing | E12-02 |
 | False updates of the Mac app | The app and the list of versions are both signed, with a key that isn't on GitHub | E13-03 |
 | Relay used by strangers | Invite-only registration, quotas | E7-02, E7-03 |
 
@@ -109,7 +109,7 @@ What stays possible, and joins the known limits if this is approved:
 - Somebody nearby can still get in the way of a typed code, but not add a device with it. Scanning isn't affected.
 - On an iPhone, iPad or Mac, the admin key doesn't work without Face ID, Touch ID or the passcode. On Windows, Bound asks for Windows Hello before each change, but the key itself doesn't need it. So Windows Hello there protects against somebody who uses Bound on an unlocked PC, and not against other software that runs as the owner on it. Removing the PC from the owner's devices ends what its keys can do.
 - Hardware protection varies by device. The app must report when a key is not hardware-backed.
-- With push, the relay knows each phone's push token, and Apple knows when Bound gets a notification.
+- With push, the relay knows each phone's push token, and Apple or Google knows when Bound gets a notification, and from the address of which relay.
 - If iOS shows a push without letting Bound change it first, the words in it are the relay's. It has no **Save** or **Decline**, and tapping it only opens the file in Bound.
 - Whoever controls the place where Mac updates are published can hold them back, but not change them.
 - Whoever has the key that signs Mac updates, and that place, can replace Bound on every Mac that updates itself.

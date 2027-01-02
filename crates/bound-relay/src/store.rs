@@ -9,7 +9,9 @@ use std::{
 };
 
 use bound_domain::{DeviceId, DropId, Entry, EntryHash, IdentityLog, Sender, TransferId, VerifyingKey};
-use bound_relay_core::{Claim, DropBox, End, How, Note, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, StoreError, Transfer};
+use bound_relay_core::{
+    Claim, DropBox, End, How, Note, Part, PrekeyKind, Prekeys, PrekeysOf, Push, PushToken, RelayStore, Service, StoreError, Transfer,
+};
 use bound_wire::{NoteSlot, decode_log, decode_person_preamble, decode_preamble, decode_preamble_for_any, encode_log, encode_preamble};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -149,6 +151,13 @@ const UPGRADES: &[&str] = &[
         sealed BLOB NOT NULL,
         PRIMARY KEY (drop_id, is_owners, slot)
     ) STRICT;
+",
+    "
+    -- 0 is Apple, 1 is Google.
+    ALTER TABLE push_token ADD COLUMN service INTEGER NOT NULL DEFAULT 0 CHECK (service IN (0, 1));
+    ALTER TABLE push ADD COLUMN service INTEGER NOT NULL DEFAULT 0 CHECK (service IN (0, 1));
+    DROP INDEX waiting_push;
+    CREATE INDEX waiting_push ON push (service, due) WHERE sent_at IS NULL;
 ",
 ];
 
@@ -325,19 +334,32 @@ impl SqliteStore {
     }
 
     fn read_push(&self, condition: &str, values: impl rusqlite::Params) -> Result<Option<Push>, StoreError> {
-        let sql = format!("SELECT transfer, identity, device, due, tries, sent_at FROM push WHERE {condition}");
+        let sql = format!("SELECT transfer, identity, device, service, due, tries, sent_at FROM push WHERE {condition}");
         let read = |row: &Row| {
             Ok(Push {
                 transfer: TransferId(row.get(0)?),
                 identity: EntryHash(row.get(1)?),
                 device: DeviceId(row.get(2)?),
-                due: unsigned(row, 3)?,
-                tries: unsigned(row, 4)?,
-                sent_at: row.get::<_, Option<i64>>(5)?.map(i64::unsigned_abs),
+                service: service(row, 3)?,
+                due: unsigned(row, 4)?,
+                tries: unsigned(row, 5)?,
+                sent_at: row.get::<_, Option<i64>>(6)?.map(i64::unsigned_abs),
             })
         };
         self.db.query_row(&sql, values, read).optional().map_err(failed)
     }
+}
+
+/// How a service is written in the file.
+fn number(service: Service) -> u8 {
+    match service {
+        Service::Apple => 0,
+        Service::Google => 1,
+    }
+}
+
+fn service(row: &Row, column: usize) -> rusqlite::Result<Service> {
+    Ok(if row.get::<_, u8>(column)? == 0 { Service::Apple } else { Service::Google })
 }
 
 /// Keeps a copy of a file that's about to be upgraded.
@@ -566,14 +588,15 @@ impl RelayStore for SqliteStore {
     }
 
     fn save_push_token(&mut self, identity: EntryHash, device: DeviceId, token: &PushToken) -> Result<(), StoreError> {
-        let sql = "INSERT OR REPLACE INTO push_token (identity, device, token, saved_at) VALUES (?1, ?2, ?3, ?4)";
-        self.db.execute(sql, params![identity.0, device.0, token.token, signed(token.saved_at)]).map_err(failed)?;
+        let sql = "INSERT OR REPLACE INTO push_token (identity, device, service, token, saved_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+        let values = params![identity.0, device.0, number(token.service), token.token, signed(token.saved_at)];
+        self.db.execute(sql, values).map_err(failed)?;
         Ok(())
     }
 
     fn push_token(&self, identity: EntryHash, device: DeviceId) -> Result<Option<PushToken>, StoreError> {
-        let sql = "SELECT token, saved_at FROM push_token WHERE identity = ?1 AND device = ?2";
-        let read = |row: &Row| Ok(PushToken { token: row.get(0)?, saved_at: unsigned(row, 1)? });
+        let sql = "SELECT service, token, saved_at FROM push_token WHERE identity = ?1 AND device = ?2";
+        let read = |row: &Row| Ok(PushToken { service: service(row, 0)?, token: row.get(1)?, saved_at: unsigned(row, 2)? });
         self.db.query_row(sql, [identity.0, device.0], read).optional().map_err(failed)
     }
 
@@ -583,9 +606,9 @@ impl RelayStore for SqliteStore {
     }
 
     fn save_push(&mut self, push: &Push) -> Result<(), StoreError> {
-        let sql = "INSERT OR REPLACE INTO push (transfer, identity, device, due, tries, sent_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
-        let Push { transfer, identity, device, due, tries, sent_at } = push;
-        let values = params![transfer.0, identity.0, device.0, signed(*due), signed(*tries), sent_at.map(signed)];
+        let sql = "INSERT OR REPLACE INTO push (transfer, identity, device, service, due, tries, sent_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let Push { transfer, identity, device, service, due, tries, sent_at } = push;
+        let values = params![transfer.0, identity.0, device.0, number(*service), signed(*due), signed(*tries), sent_at.map(signed)];
         self.db.execute(sql, values).map_err(failed)?;
         Ok(())
     }
@@ -594,8 +617,8 @@ impl RelayStore for SqliteStore {
         self.read_push("transfer = ?1 AND device = ?2", params![transfer.0, device.0])
     }
 
-    fn next_push(&self) -> Result<Option<Push>, StoreError> {
-        self.read_push("sent_at IS NULL ORDER BY due LIMIT 1", [])
+    fn next_push(&self, service: Service) -> Result<Option<Push>, StoreError> {
+        self.read_push("service = ?1 AND sent_at IS NULL ORDER BY due LIMIT 1", [number(service)])
     }
 
     fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError> {
@@ -760,7 +783,7 @@ fn damaged(what: &str) -> StoreError {
 mod tests {
     use super::*;
 
-    /// Databases out there were made with these. Add a step instead of changing one. The fifth can
+    /// Databases out there were made with these. Add a step instead of changing one. The sixth can
     /// still change until a relay has it.
     #[test]
     fn shipped_steps_never_change() {
@@ -769,6 +792,8 @@ mod tests {
             "13a8d973b9ba360891c0e75763e23f844a19d9fc8047d260657ff77500e48ea9",
             "3a1a1dabdf32afa207d8f0da86d7fb27032c70e0fa68e8ca84f904e64305cf33",
             "1026e575072821bd935ecbc32d6315ec29ea987c084709fda3eec4de5dd3a597",
+            "78ac2847640f2f0e3d399cdbeeac72d588e4bf75a73476b7c24dbe0b6981d081",
+            "b908740504962fd77822e2c2e436ace89f8c1772a63497c163e140b165d0ad78",
         ];
         for (step, expected) in UPGRADES.iter().zip(shipped) {
             assert_eq!(crate::hex(&<[u8; 32]>::from(sha2::Sha256::digest(step))), expected);
@@ -812,6 +837,32 @@ mod tests {
             SqliteStore::check(&copy_before_upgrade(&path)).unwrap_err().split(',').next(),
             Some("that's a backup of a relay before version 0.5")
         );
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn tokens_from_before_are_apples() {
+        let folder = std::env::temp_dir().join(format!("bound-relay-apples-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("relay.sqlite");
+        let old = SqliteStore::open_with(&path, &UPGRADES[..5]).unwrap().db;
+        let of_each = "
+            INSERT INTO identity VALUES (zeroblob(32), zeroblob(32), x'01', 1);
+            INSERT INTO transfer (id, sender, preamble, their_expiry, expires_at, recipients) VALUES (zeroblob(16), zeroblob(32), x'01', 1, 1, x'');
+            INSERT INTO push_token VALUES (zeroblob(32), zeroblob(32), x'0102', 5);
+            INSERT INTO push VALUES (zeroblob(16), zeroblob(32), zeroblob(32), 6, 7, NULL);";
+        old.execute_batch(of_each).unwrap();
+        drop(old);
+        let mut store = SqliteStore::open(&path).unwrap();
+        let (identity, device) = (EntryHash([0; 32]), DeviceId([0; 32]));
+        let token = store.push_token(identity, device).unwrap().unwrap();
+        assert!((token.service, token.token.as_slice(), token.saved_at) == (Service::Apple, &[1, 2], 5));
+        let push = Push { transfer: TransferId([0; 16]), identity, device, service: Service::Apple, due: 6, tries: 7, sent_at: None };
+        assert_eq!((store.next_push(Service::Apple), store.next_push(Service::Google)), (Ok(Some(push)), Ok(None)));
+        let other = Push { service: Service::Google, ..push };
+        store.save_push(&other).unwrap();
+        assert_eq!((store.next_push(Service::Apple), store.next_push(Service::Google)), (Ok(None), Ok(Some(other))));
         fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -103,10 +103,31 @@ pub struct PrekeysOf {
     pub kind: PrekeyKind,
 }
 
-/// What Apple needs to reach a device.
+/// Who brings pushes to a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Service {
+    /// To iPhones.
+    Apple,
+    /// To phones with Android.
+    Google,
+}
+
+impl Service {
+    /// Its name for the operator.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Apple => "apple",
+            Self::Google => "google",
+        }
+    }
+}
+
+/// What a service needs to reach a device.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PushToken {
-    /// The bytes that Apple gave the app.
+    /// The service.
+    pub service: Service,
+    /// The bytes that it gave the app.
     pub token: Vec<u8>,
     /// When the app last sent it.
     pub saved_at: u64,
@@ -121,11 +142,13 @@ pub struct Push {
     pub identity: EntryHash,
     /// The device.
     pub device: DeviceId,
+    /// How to reach it.
+    pub service: Service,
     /// Not before this time.
     pub due: u64,
     /// How often it didn't work.
     pub tries: u64,
-    /// When Apple took it. Kept for a while, to count them.
+    /// When the service took it. Kept for a while, to count them.
     pub sent_at: Option<u64>,
 }
 
@@ -243,8 +266,8 @@ pub trait RelayStore {
     /// The push for this transfer and device, sent or not.
     fn push(&self, transfer: TransferId, device: DeviceId) -> Result<Option<Push>, StoreError>;
 
-    /// The one that's due first, of those that weren't sent.
-    fn next_push(&self) -> Result<Option<Push>, StoreError>;
+    /// The one that's due first, of those for this service that weren't sent.
+    fn next_push(&self, service: Service) -> Result<Option<Push>, StoreError>;
 
     /// How many were sent to a device after this time.
     fn pushes_sent(&self, identity: EntryHash, device: DeviceId, after: u64) -> Result<u64, StoreError>;

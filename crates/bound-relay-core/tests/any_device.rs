@@ -123,13 +123,13 @@ fn part_0_says_the_same_as_the_header() {
 #[test]
 fn every_phone_that_could_take_it_is_told() {
     let (mut relay, disk, log, sessions) = with_four();
-    relay.turn_on_push();
+    relay.turn_on_push(Service::Apple);
     for session in &sessions {
-        relay.save_push_token(session, session.device, &encode_push_token(&session.device.0), NOW).unwrap();
+        relay.save_push_token(session, session.device, Service::Apple, &encode_push_token(&session.device.0), NOW).unwrap();
     }
     send(&mut relay, &disk, &log, 7);
     let mut tokens = vec![];
-    while let NextPush::Send(push) = relay.next_push(NOW).unwrap() {
+    while let NextPush::Send(push) = relay.next_push(Service::Apple, NOW).unwrap() {
         relay.pushed(&push, PushAnswer::Sent, NOW).unwrap();
         tokens.push(push.token);
     }

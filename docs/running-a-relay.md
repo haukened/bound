@@ -109,7 +109,9 @@ All settings are in [relay.md](relay.md#deployment).
 
 ## Push
 
-Without this, your iPhone gets files when you open Bound. That's normal, and most relays stay that way. Apple accepts pushes only from the publisher of an app, so you need a developer account and your own build of Bound.
+Without this, your phone gets files when you open Bound. That's normal, and most relays stay that way. Apple and Google accept pushes only from the publisher of an app, so you need an account there and your own build of Bound. Without a key, the relay connects to nothing. With one, it connects to Apple or Google, which then [learn when a phone gets a file](relay.md#push).
+
+### iPhone
 
 1. In your developer account, make a key for the Apple Push Notification service, for production and only for your app. Download it as `apns-key.p8` into `bound/deploy`. Apple lets you do that once.
 2. Let only the relay read it: `sudo chown 10001 apns-key.p8 && sudo chmod 400 apns-key.p8`
@@ -126,9 +128,29 @@ Without this, your iPhone gets files when you open Bound. That's normal, and mos
        volumes: ["./apns-key.p8:/run/apns-key.p8:ro"]
    ```
 
-4. Run `docker compose up -d`. The log then has `"push":true` in the line `started`.
+4. Run `docker compose up -d`. The log then has `"apple":true` in the line `started`.
 
-The relay must be able to reach `api.push.apple.com` on port 443. It connects to nothing else. Whoever has the key can send notifications in your app's name, so keep it out of backups that others can read. If it gets out, revoke it in your developer account.
+The relay must be able to reach `api.push.apple.com` on port 443. Whoever has the key can send notifications in your app's name, so keep it out of backups that others can read. If it gets out, revoke it in your developer account.
+
+### Android
+
+1. In your Firebase project, turn off Google Analytics, and turn on the Firebase Cloud Messaging API. The app has to be built with this project.
+2. In the Google Cloud console, make a service account for the relay. Give it a role of your own with only the permission `cloudmessaging.messages.create`, so that it can send messages and nothing else.
+3. Make a JSON key for it, and put it on the server as `fcm-key.json` in `bound/deploy`. Google shows it only once.
+4. Let only the relay read it: `sudo chown 10001 fcm-key.json && sudo chmod 400 fcm-key.json`
+5. Add to `compose.override.yaml`, next to Apple's lines if there are any:
+
+   ```yaml
+   services:
+     relay:
+       environment:
+         BOUND_FCM_KEY_FILE: /run/fcm-key.json
+       volumes: ["./fcm-key.json:/run/fcm-key.json:ro"]
+   ```
+
+6. Run `docker compose up -d`. The log then has `"google":true` in the line `started`.
+
+The relay must be able to reach `oauth2.googleapis.com` and `fcm.googleapis.com` on port 443. Its clock has to be right, as Google refuses requests from another time. Keep this key as safe as Apple's. If it gets out, delete it in the Google Cloud console.
 
 ## Ban attackers
 
@@ -153,5 +175,5 @@ sudo systemctl restart crowdsec
 | "Not added, relay offline" | Open the `/healthz` address on the phone. If that fails too, check the domain, ports 80 and 443, and `docker compose logs caddy` |
 | "Not added, clock is wrong" | Set the date and time automatically on both the phone and the server |
 | "Not sent, relay full" | Free some disk space, or raise `BOUND_IDENTITY_QUOTA` in `.env` and run `docker compose up -d` |
-| No notifications | Look for `push_failed` in `docker compose logs relay`. `InvalidProviderToken` means that the key, its ID or the team ID is wrong, and `BadDeviceToken` or `DeviceTokenNotForTopic` that the app is another one or a development build |
+| No notifications | Look for `push_failed` in `docker compose logs relay`. `InvalidProviderToken` means that the key, its ID or the team ID is wrong, and `BadDeviceToken` or `DeviceTokenNotForTopic` that the app is another one or a development build. From Google, `invalid_grant` means that the key was deleted or the clock is wrong, `PERMISSION_DENIED` that the account may not send messages or the API is off, and `SENDER_ID_MISMATCH` that the app was built with another project |
 | The log says that a proxy isn't trusted | `BOUND_TRUSTED_PROXIES` doesn't have your proxy's address |

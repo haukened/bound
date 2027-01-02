@@ -297,6 +297,66 @@ fn connections_that_keep_dropping_lose_and_double_nothing() {
     assert_eq!(sam.inbox(), [("Big.bin".into(), content)]);
 }
 
+/// Whoever's system sends a request twice hears only that the second one came before. Nothing gets lost by
+/// that, and nobody has to do anything.
+#[test]
+fn requests_that_come_twice_lose_and_double_nothing() {
+    let [once, twice] = [false, true].map(send_and_cancel);
+    assert_eq!(once, twice);
+}
+
+/// Sends a file that arrives and one that's cancelled. Returns how many records the relay has after each.
+fn send_and_cancel(comes_twice: bool) -> Vec<[u32; 6]> {
+    let test = format!("twice-{comes_twice}");
+    let relay = TestRelay::named(&format!("far-{test}"), "sams");
+    relay.repeats.replace(comes_twice.then(|| [].into()));
+    let [ana, sam] = friends_at(&test, None, Some(&relay));
+    let records = || ["identity", "drop_box", "note", "people", "transfer", "part"].map(|table| relay.count(table));
+    let ended = RelayStep::Ended { problem: RelayProblem::Offline };
+    let until = |is_over: &dyn Fn() -> bool| {
+        let mut later = 0;
+        loop {
+            let told = sync(&sam, &relay);
+            if let Some(away) = Visit::due(&ana, &relay, now() + later) {
+                away.run();
+            }
+            if is_over() && !told.contains(&ended) {
+                break;
+            }
+            later += 60;
+            assert!(later < 6000, "{:?}", (ana.list(), sam.list()));
+        }
+    };
+    until(&|| relay.count("note") == 2);
+    // A note from each side.
+    let mut after = vec![records()];
+    assert_eq!(after[0], [1, 1, 2, 1, 0, 0]);
+
+    ana.send(&sam, "Yes.txt", b"yes").unwrap();
+    until(&|| sam.statuses() == WAITING);
+    sam.accept();
+    until(&|| ana.statuses() == DELIVERED);
+    assert_eq!((sam.statuses(), sam.inbox()), (DELIVERED.into(), vec![("Yes.txt".into(), b"yes".into())]));
+    after.push(records());
+
+    let other = ana.send(&sam, "Cancelled.txt", b"no").unwrap();
+    until(&|| sam.list().len() == 2);
+    ana.transfers.cancel(other.id).unwrap();
+    until(&|| ana.list()[0].relay_copy == RelayCopy::Over && relay.parts() == 0);
+    sam.accept();
+    until(&|| true);
+    assert_eq!(sam.inbox().len(), 1);
+    after.push(records());
+
+    let asked = relay.take_asked();
+    for method in ["Bound-Request GET", "Bound-Request PUT", "Bound-Request POST", "Bound-Drop GET", "Bound-Drop PUT", "Bound-Drop DELETE"] {
+        let is_refused = asked.iter().any(|(asked, status)| asked.starts_with(method) && *status == 401);
+        // Whoever the relay doesn't know yet is refused anyway, and asks with GET first.
+        assert!(is_refused == comes_twice || method.ends_with("GET"), "{method}: {asked:?}");
+    }
+    after
+}
+
 /// Which device of the owner did what with their first file, as this one knows.
 fn elsewhere(device: &Device) -> Option<(Vec<u8>, ElsewhereState)> {
     device.list()[0].elsewhere.clone().map(|elsewhere| (elsewhere.device, elsewhere.state))

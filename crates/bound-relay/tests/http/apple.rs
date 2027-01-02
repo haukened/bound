@@ -1,4 +1,4 @@
-//! A server that plays Apple's, for pushes. Tests of bound-ffi use it too.
+//! A server that plays Apple's, for pushes, or Google's. Tests of bound-ffi use it too.
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use axum::{
     body::Bytes,
     http::{HeaderMap, Response},
 };
-use bound_relay::config::PushConfig;
+use bound_relay::config::AppleConfig;
 use bound_wire::write_header;
 use p256::ecdsa::SigningKey;
 use ring::{
@@ -24,7 +24,7 @@ use rustls::{
     RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -60,16 +60,40 @@ pub fn key_file(folder: &Path) -> PathBuf {
     let point = SigningKey::from_slice(&[77; 32]).unwrap().verifying_key().to_sec1_point(false);
     let inner = der(0x30, &[&[2, 1, 1], &der(4, &[&[77; 32]]), &der(0xa0, &[&P256[11..]]), &der(0xa1, &[&der(3, &[&[0], point.as_bytes()])])]);
     let whole = der(0x30, &[&[2, 1, 0], &P256, &der(4, &[&inner])]);
-    let mut text = write_header(&whole).replace('-', "+").replace('_', "/");
-    text += &"=".repeat(text.len().next_multiple_of(4) - text.len());
     let path = folder.join("key.p8");
-    std::fs::write(&path, format!("-----BEGIN PRIVATE KEY-----\n{text}\n-----END PRIVATE KEY-----")).unwrap();
+    std::fs::write(&path, pem(&whole)).unwrap();
+    path
+}
+
+fn pem(key: &[u8]) -> String {
+    let mut text = write_header(key).replace('-', "+").replace('_', "/");
+    text += &"=".repeat(text.len().next_multiple_of(4) - text.len());
+    format!("-----BEGIN PRIVATE KEY-----\n{text}\n-----END PRIVATE KEY-----\n")
+}
+
+/// Made for these tests, and used nowhere else.
+pub const GOOGLE_KEY: &[u8] = include_bytes!("google-key.der");
+
+/// The key of a service account, in a file like those from Google.
+pub fn google_key_file(folder: &Path) -> PathBuf {
+    let path = folder.join("google.json");
+    let file = json!({
+        "type": "service_account",
+        "project_id": "test-project",
+        "private_key_id": "0123abcd",
+        "private_key": pem(GOOGLE_KEY),
+        "client_email": "push@test-project.iam.gserviceaccount.com",
+        "client_id": "1",
+        "token_uri": "https://elsewhere.example/token",
+    });
+    std::fs::write(&path, file.to_string()).unwrap();
     path
 }
 
 pub struct Got {
     pub path: String,
     pub headers: HeaderMap,
+    /// A text if it isn't JSON.
     pub body: Value,
 }
 
@@ -114,12 +138,12 @@ impl FakeApple {
                                 bytes.extend_from_slice(&some.unwrap());
                             }
                             assert_eq!(head.method, "POST");
-                            let body = serde_json::from_slice(&bytes).unwrap();
+                            let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| String::from_utf8(bytes).unwrap().into());
                             all.lock().unwrap().push(Got { path: head.uri.path().into(), headers: head.headers, body });
                             let (status, body) = answers.lock().unwrap().pop_front().unwrap_or((200, Value::Null));
                             let answer = Response::builder().status(status).body(()).unwrap();
-                            let mut stream = respond.send_response(answer, status == 200).unwrap();
-                            if status != 200 {
+                            let mut stream = respond.send_response(answer, body.is_null()).unwrap();
+                            if !body.is_null() {
                                 stream.send_data(Bytes::from(body.to_string()), true).unwrap();
                             }
                         });
@@ -144,6 +168,6 @@ impl FakeApple {
     }
 }
 
-pub fn config(key_file: PathBuf) -> PushConfig {
-    PushConfig { key_file, key_id: "ABC123DEFG".into(), team_id: "DEF123GHIJ".into(), topic: "com.example.app".into() }
+pub fn config(key_file: PathBuf) -> AppleConfig {
+    AppleConfig { key_file, key_id: "ABC123DEFG".into(), team_id: "DEF123GHIJ".into(), topic: "com.example.app".into() }
 }

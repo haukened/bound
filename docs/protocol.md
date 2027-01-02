@@ -549,7 +549,8 @@ There are three exceptions:
 | `POST`, `DELETE /v2/transfers/{id}/claim` | Take, renew or release a 10-minute lease, or a [longer one](#downloading-in-parts) with `?for=background` |
 | `GET /v2/transfers/{id}/payload` | Download the encrypted file with a lease, from any byte on |
 | `GET /v2/transfers/{id}/parts/{n}` | Download one part in the background |
-| `PUT`, `DELETE /v2/devices/{id}/push` | Save or delete this device's push token |
+| `PUT`, `DELETE /v2/devices/{id}/push` | Save or delete this device's push token from Apple |
+| `PUT`, `DELETE /v2/devices/{id}/push/google` | The same for Google's |
 | `POST /v2/transfers/{id}/receipt` | Submit the receipt |
 | `GET /v2/transfers/{id}/status` | Sender checks progress, and which parts are missing |
 | `DELETE /v2/transfers/{id}` | Sender cancels |
@@ -662,7 +663,11 @@ signed      = "bound/v2/relay/fetch" || [relay address, identity ID, device ID, 
 
 From v0.2, for relays that [offer it](relay.md#push). The body of `PUT /v2/devices/{id}/push` is `[2, token]`, with the 1 to 200 bytes that Apple gave the app. A device can only do this for itself. `DELETE` has no body. A relay without push answers `404`, and the app takes that as a normal answer. The app sends the token whenever Apple changes it, and at least every 30 days.
 
-The push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it takes nothing but the ID, shows its own text, asks the relay about that transfer, and checks the answer like any other. Names, **Save** and **Decline** come only from an offer it could open and check.
+A phone with Android does the same at `/v2/devices/{id}/push/google`, with its [Firebase installation ID](https://firebase.google.com/docs/cloud-messaging/migrate/tokens-to-fids) as the token: 1 to 200 visible ASCII characters. A relay answers `404` if it has no key for that service, and older relays do anyway. So no relay takes a token that it can't use. A device has only one token, and the last one counts.
+
+Apple's push has `aps` with the alert "A file is waiting" and `mutable-content`, and `t` with the transfer ID in base64url. The app treats it as a hint only: it takes nothing but the ID, shows its own text, asks the relay about that transfer, and checks the answer like any other. Names, **Save** and **Decline** come only from an offer it could open and check.
+
+Google's push has only `about` with the word `files`. The app takes nothing from it, and asks the relay what's new.
 
 ## Receipts
 

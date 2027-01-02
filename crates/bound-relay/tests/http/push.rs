@@ -1,7 +1,7 @@
 //! A relay that tells phones about files, and a server that plays Apple's.
 use std::{process::Command, sync::atomic::Ordering::Relaxed};
 
-use bound_relay::{apns::Apple, config::PushConfig};
+use bound_relay::{apns::Apple, config::AppleConfig};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use rustls::RootCertStore;
 use serde_json::{Value, json};
@@ -11,11 +11,11 @@ use super::{
     *,
 };
 
-const TOKEN: [u8; 32] = [0xab; 32];
+pub const TOKEN: [u8; 32] = [0xab; 32];
 
 /// A relay with a key, which takes this for Apple.
 async fn start_push(folder: &Folder, port: u16, roots: &RootCertStore) -> Server {
-    let PushConfig { key_file, key_id, team_id, topic } = config(key_file(&folder.0));
+    let AppleConfig { key_file, key_id, team_id, topic } = config(key_file(&folder.0));
     let server = start_with(&folder.0, |name| match name {
         "BOUND_APNS_KEY_FILE" => Some(key_file.to_str().unwrap().into()),
         "BOUND_APNS_KEY_ID" => Some(key_id.clone()),
@@ -25,12 +25,12 @@ async fn start_push(folder: &Folder, port: u16, roots: &RootCertStore) -> Server
         _ => None,
     })
     .await;
-    let apple = Apple::elsewhere(&config(key_file.clone()), NAME, ("127.0.0.1", port), roots.clone());
+    let apple = Apple::elsewhere(&config(key_file.clone()), NAME, port, roots.clone());
     tokio::spawn(server.app.clone().send_pushes(apple.unwrap()));
     server
 }
 
-fn push_path(n: u8) -> String {
+pub fn push_path(n: u8) -> String {
     format!("/v2/devices/{}/push", hex(&common::id(n).0))
 }
 
@@ -43,21 +43,24 @@ impl Server {
         self.save_token(&log).await;
         (self, log)
     }
-    async fn save_token(&self, log: &IdentityLog) {
+    pub async fn save_token(&self, log: &IdentityLog) {
         self.signed(log, 2, "PUT", &push_path(2), &encode_push_token(&TOKEN)).await.is(204, "");
     }
-    async fn send(&self, log: &IdentityLog, n: u8) -> File {
+    pub async fn send(&self, log: &IdentityLog, n: u8) -> File {
         let file = File::new(log, n, 1000);
         self.put(&file, 0, file.body(0)).await.is(202, "");
         self.put(&file, 1, file.body(1)).await.is(201, "");
         file
     }
-    async fn inside(&self, path: &str) -> String {
+    pub async fn inside(&self, path: &str) -> String {
         ask(self.inside, "GET", path, &[], b"").await.text().into()
     }
     async fn soon_counts(&self, line: &str) {
+        self.soon_counts_for("apple", line).await;
+    }
+    pub async fn soon_counts_for(&self, service: &str, line: &str) {
         for _ in 0..250 {
-            if self.inside("/metrics").await.contains(&format!("bound_pushes_total{{result={line}\n")) {
+            if self.inside("/metrics").await.contains(&format!("bound_pushes_total{{service=\"{service}\",result={line}\n")) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -66,7 +69,7 @@ impl Server {
     }
 }
 
-fn count(folder: &Folder, what: &str) -> u32 {
+pub fn count(folder: &Folder, what: &str) -> u32 {
     let records = rusqlite::Connection::open(folder.0.join("relay.sqlite")).unwrap();
     records.query_row(&format!("SELECT count(*) FROM {what}"), [], |row| row.get(0)).unwrap()
 }
@@ -118,7 +121,7 @@ async fn apple_hears_about_a_complete_file() {
 
     let metrics = server.inside("/metrics").await;
     assert!(![hex(&TOKEN), hex(&file.upload.id().0), id].iter().any(|secret| metrics.contains(secret)));
-    assert!(server.inside("/readyz?verbose").await.contains("[+] push key\n"));
+    assert!(server.inside("/readyz?verbose").await.contains("[+] Apple push key\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -169,7 +172,7 @@ async fn uploads_go_on_without_apple_and_a_restart_loses_nothing() {
     server.send(&log, 8).await;
     assert_eq!(server.inbox(&log, 2, 0, 0).await.waiting.len(), 2);
     assert_eq!(count(&folder, "push WHERE sent_at IS NULL"), 2);
-    assert!(server.inside("/readyz?verbose").await.contains("[+] push key\n"), "nobody knows");
+    assert!(server.inside("/readyz?verbose").await.contains("[+] Apple push key\n"), "nobody knows");
     server.app.stop();
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -200,7 +203,7 @@ async fn a_refused_key_stops_only_pushes() {
     server.send(&log, 7).await;
     server.soon_counts("\"refused\"} 1").await;
     let state = server.inside("/readyz?verbose").await;
-    assert!(state.starts_with("ready: ") && state.contains("[-] push key\n"), "{state}");
+    assert!(state.starts_with("ready: ") && state.contains("[-] Apple push key\n"), "{state}");
     server.send(&log, 8).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!((apple.count(), count(&folder, "push")), (1, 2), "it leaves Apple alone, and keeps them");

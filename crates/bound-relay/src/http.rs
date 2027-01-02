@@ -23,7 +23,8 @@ use axum::{
 };
 use bound_domain::{DeviceId, DropId, Entry, EntryHash, IdentityLog, Outcome, PART_BYTES, Sender, TransferId};
 use bound_relay_core::{
-    Arrival, Part, PartTicket, ROOM_SECONDS, Refusal, Registration, Relay, Saved, Session, Side, are_vouched_for, check_entries, merge_entries,
+    Arrival, Part, PartTicket, ROOM_SECONDS, Refusal, Registration, Relay, Saved, Service, Session, Side, are_vouched_for, check_entries,
+    merge_entries,
 };
 use bound_wire::{
     MAX_FIRST_PART_BYTES, MAX_LOG_BYTES, decode_caller, encode_batches, encode_inbox, encode_relay_status, encode_relay_use, read_header,
@@ -33,7 +34,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncSeekExt as _},
-    sync::{Notify, Semaphore, SemaphorePermit, watch},
+    sync::{Semaphore, SemaphorePermit, watch},
 };
 
 use crate::{
@@ -45,7 +46,7 @@ use crate::{
     metrics::Counters,
     parts::{DiskParts, NotSaved},
     people::{delete_drop, drop_status, leave_note, make_drop, read_note, read_people, replace_people, signed_by_side},
-    push::Listening,
+    push::{Listening, Sending},
     store::SqliteStore,
     turns::Turns,
     unhex,
@@ -122,10 +123,9 @@ pub struct App {
     /// Changes whenever an identity was deleted, so that what goes on for it stops.
     deletions: watch::Sender<u64>,
     stopping: watch::Sender<bool>,
-    /// Tells the task that sends pushes that there may be more.
-    pub(crate) has_pushes: Notify,
-    /// Whether Apple refused the operator's key.
-    pub(crate) has_bad_key: AtomicBool,
+    /// For the tasks that send pushes.
+    pub(crate) apple: Sending,
+    pub(crate) google: Sending,
     pub(crate) is_broken: AtomicBool,
     warned_of_proxy: AtomicBool,
     pub(crate) last_state: Mutex<&'static str>,
@@ -142,8 +142,11 @@ impl App {
     /// Starts with what's stored.
     pub fn new(config: Config, store: SqliteStore, parts: DiskParts) -> Result<Arc<Self>, String> {
         let mut relay = Relay::new(store, parts.clone(), config.public_url.clone(), config.limits.clone());
-        if config.push.is_some() {
-            relay.turn_on_push();
+        if config.apple.is_some() {
+            relay.turn_on_push(Service::Apple);
+        }
+        if config.google_key.is_some() {
+            relay.turn_on_push(Service::Google);
         }
         let lost = relay.remove_leftovers().map_err(|_| "leftover files can't be deleted")?;
         if lost > 0 {
@@ -171,8 +174,8 @@ impl App {
             told: Mutex::default(),
             deletions: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
-            has_pushes: Notify::new(),
-            has_bad_key: AtomicBool::new(false),
+            apple: Sending::default(),
+            google: Sending::default(),
             is_broken: AtomicBool::new(false),
             warned_of_proxy: AtomicBool::new(false),
             last_state: Mutex::new("starting"),
@@ -234,7 +237,8 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/v2/identities/{id}/log", get(read_log).post(add_entries))
         .route("/v2/recovery/{hash}", get(recover))
         .route("/v2/devices/{id}/prekeys", get(fetch_prekeys).put(publish_prekeys))
-        .route("/v2/devices/{id}/push", put(save_push_token).delete(remove_push_token))
+        .route("/v2/devices/{id}/push", put(save_apples_token).delete(remove_apples_token))
+        .route("/v2/devices/{id}/push/google", put(save_googles_token).delete(remove_googles_token))
         .route("/v2/usage", get(usage))
         .route("/v2/inbox", get(inbox))
         .route("/v2/transfers/{id}/parts/{number}", put(upload).get(fetch))
@@ -355,8 +359,9 @@ async fn record(State(app): Shared, mut request: Request, next: Next) -> Respons
         && let Some((event, reason)) = security_event(*refusal, &route)
     {
         app.security(event, reason, ip, &route, status, &id);
-        // A removed device or one with a wrong clock is probably the owner's, at the owner's address.
-        if event != "device_removed" && reason != "wrong_time" {
+        // A removed device or one with a wrong clock is probably the owner's, at the owner's address. So is
+        // whoever repeats a good request, which some systems do by themselves when a connection breaks.
+        if event != "device_removed" && !matches!(reason, "wrong_time" | "replayed") {
             app.gate.failed(ip);
         }
     }
@@ -673,17 +678,33 @@ async fn publish_prekeys(State(app): Shared, Path(device): Path<String>, request
     Ok(by(&session, StatusCode::NO_CONTENT))
 }
 
-/// Without push, both say that there's no such thing, and the app takes that for an answer.
-async fn save_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
-    let device = DeviceId(id(&device)?);
-    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, body, now());
-    let (session, ()) = signed(&app, request, MAX_BODY, save).await?;
+async fn save_apples_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    save_push_token(&app, Service::Apple, &device, request).await
+}
+
+async fn remove_apples_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    remove_push_token(&app, Service::Apple, &device, request).await
+}
+
+async fn save_googles_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    save_push_token(&app, Service::Google, &device, request).await
+}
+
+async fn remove_googles_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
+    remove_push_token(&app, Service::Google, &device, request).await
+}
+
+/// Without a key for the service, both say that there's no such thing, and the app takes that for an answer.
+async fn save_push_token(app: &App, service: Service, device: &str, request: Request) -> Answer {
+    let device = DeviceId(id(device)?);
+    let save = |relay: &mut Relay<_, _>, session: &Session, body: &[u8]| relay.save_push_token(session, device, service, body, now());
+    let (session, ()) = signed(app, request, MAX_BODY, save).await?;
     Ok(by(&session, StatusCode::NO_CONTENT))
 }
 
-async fn remove_push_token(State(app): Shared, Path(device): Path<String>, request: Request) -> Answer {
-    let device = DeviceId(id(&device)?);
-    let (session, ()) = signed(&app, request, 0, |relay, session, _| relay.remove_push_token(session, device)).await?;
+async fn remove_push_token(app: &App, service: Service, device: &str, request: Request) -> Answer {
+    let device = DeviceId(id(device)?);
+    let (session, ()) = signed(app, request, 0, |relay, session, _| relay.remove_push_token(session, device, service)).await?;
     Ok(by(&session, StatusCode::NO_CONTENT))
 }
 
@@ -853,7 +874,8 @@ async fn save(app: &App, ticket: &PartTicket, body: &mut BodyDataStream) -> Answ
     if saved == Saved::Partly {
         return Ok(StatusCode::ACCEPTED.into_response());
     }
-    app.has_pushes.notify_one();
+    app.apple.news.notify_one();
+    app.google.news.notify_one();
     app.tell();
     Ok(StatusCode::CREATED.into_response())
 }

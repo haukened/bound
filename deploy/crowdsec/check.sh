@@ -31,13 +31,14 @@ for _ in $(seq 30); do case "$(banned)" in *.7*) break;; esac; sleep 1; done
 sleep 3
 ok "bans the clients who keep failing, and not the proxy" "$(banned)" "203.0.113.7 "
 
-# What strangers can't cause, from a real line: a removed device or person, a wrong clock and ordinary refusals.
+# What strangers can't cause, from a real line: a removed device or person, a wrong clock, repeated requests and ordinary refusals.
 line=$(docker logs $relay 2>/dev/null | grep '"client_ip":"203.0.113.8"' | tail -1)
 ok "logs the client's address" "$([ -n "$line" ] && echo yes)" yes
 for _ in $(seq 60); do
   jq -c '.client_ip="203.0.113.20" | .event="device_removed" | .reason="removed" | .status=403' <<< "$line"
   jq -c '.client_ip="203.0.113.24" | .event="device_removed" | .reason="removed" | .route="/v2/drops/{id}"' <<< "$line"
   jq -c '.client_ip="203.0.113.21" | .reason="wrong_time"' <<< "$line"
+  jq -c '.client_ip="203.0.113.25" | .reason="replayed"' <<< "$line"
   jq -c 'del(.category) | .client_ip="203.0.113.22" | .event="request" | .level="info" | .status=409' <<< "$line"
 done > "$lines"
 # Proves that these lines were read at all.

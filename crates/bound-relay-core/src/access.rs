@@ -146,9 +146,7 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
 
     /// Whether a request, whose signature is good, was made just now and never came before.
     pub(crate) fn is_fresh(&mut self, caller: &Caller, now: u64) -> Result<(), Refusal> {
-        if caller.time.abs_diff(now) > CLOCK_SECONDS {
-            return Err(Refusal::WrongTime);
-        }
+        is_timely(caller, now)?;
         self.nonces.add(Known { owner: caller.identity, by: Ok(caller.device), nonce: caller.nonce }, caller.time, now)
     }
 
@@ -215,6 +213,10 @@ impl<S: RelayStore, P: PartStore> Relay<S, P> {
         let log = self.store.log(session.identity)?.ok_or(Refusal::Unauthorized)?;
         if log.active(&session.device).is_some() { Ok(log) } else { Err(Refusal::Removed) }
     }
+}
+
+pub(crate) fn is_timely(caller: &Caller, now: u64) -> Result<(), Refusal> {
+    if caller.time.abs_diff(now) > CLOCK_SECONDS { Err(Refusal::WrongTime) } else { Ok(()) }
 }
 
 /// Finds a device by its ID and checks its signature. Whether it was removed is only told to the

@@ -13,12 +13,12 @@ const DAY: u64 = 24 * HOUR;
 /// A relay that sends pushes, and that has a token of device 2.
 fn with_token() -> (Tested, Disk, Session, Session) {
     let (mut relay, disk, one, two) = with_identity(&two_devices(), limits());
-    relay.turn_on_push();
+    relay.turn_on_push(Service::Apple);
     save(&mut relay, &two, b"token", NOW);
     (relay, disk, one, two)
 }
 fn save(relay: &mut Tested, session: &Session, token: &[u8], now: u64) {
-    relay.save_push_token(session, session.device, &encode_push_token(token), now).unwrap();
+    relay.save_push_token(session, session.device, Service::Apple, &encode_push_token(token), now).unwrap();
 }
 fn send(relay: &mut Tested, disk: &Disk, n: u8, now: u64) -> TransferId {
     let mut preamble = Upload::new(&two_devices(), n, MIB).preamble;
@@ -30,14 +30,14 @@ fn send(relay: &mut Tested, disk: &Disk, n: u8, now: u64) -> TransferId {
 }
 #[track_caller]
 fn next(relay: &mut Tested, now: u64) -> PushToSend {
-    match relay.next_push(now).unwrap() {
+    match relay.next_push(Service::Apple, now).unwrap() {
         NextPush::Send(push) => push,
         NextPush::Wait(until) => panic!("waits until {}", until - NOW),
         NextPush::Nothing => panic!("nothing"),
     }
 }
 fn waits(relay: &mut Tested, now: u64) -> Option<u64> {
-    match relay.next_push(now).unwrap() {
+    match relay.next_push(Service::Apple, now).unwrap() {
         NextPush::Send(_) => panic!("there's one now"),
         NextPush::Wait(until) => Some(until),
         NextPush::Nothing => None,
@@ -66,27 +66,27 @@ fn a_complete_file_causes_one_push() {
 fn only_a_device_itself_saves_or_deletes_its_token() {
     let (mut relay, disk, one, two) = with_token();
     let body = encode_push_token(b"other");
-    assert_eq!(relay.save_push_token(&one, two.device, &body, NOW), Err(Refusal::Forbidden), "another device of the owner");
-    assert_eq!(relay.remove_push_token(&one, two.device), Err(Refusal::Forbidden));
+    assert_eq!(relay.save_push_token(&one, two.device, Service::Apple, &body, NOW), Err(Refusal::Forbidden), "another device of the owner");
+    assert_eq!(relay.remove_push_token(&one, two.device, Service::Apple), Err(Refusal::Forbidden));
 
     let stranger = Session { identity: enroll_other().id(), device: id(3) };
-    assert_eq!(relay.save_push_token(&stranger, id(3), &body, NOW), Err(Refusal::Unauthorized), "unknown here");
+    assert_eq!(relay.save_push_token(&stranger, id(3), Service::Apple, &body, NOW), Err(Refusal::Unauthorized), "unknown here");
     // Another owner who says that they have the same device.
     relay.invite(&[2; 16], NOW).unwrap();
     let other = enroll_other();
     let three = register(&mut relay, &other, 3, [2; 16], 9).unwrap();
-    assert_eq!(relay.save_push_token(&three, two.device, &body, NOW), Err(Refusal::Forbidden));
-    assert_eq!(relay.remove_push_token(&three, two.device), Err(Refusal::Forbidden));
+    assert_eq!(relay.save_push_token(&three, two.device, Service::Apple, &body, NOW), Err(Refusal::Forbidden));
+    assert_eq!(relay.remove_push_token(&three, two.device, Service::Apple), Err(Refusal::Forbidden));
     let two_there = Session { device: two.device, ..three };
     save(&mut relay, &two_there, b"theirs", NOW);
-    relay.remove_push_token(&two_there, two.device).unwrap();
+    relay.remove_push_token(&two_there, two.device, Service::Apple).unwrap();
 
     for bad in [&b""[..], b"token", &encode_push_token(b""), &encode_push_token(&[1; 201]), &[&body[..], b"x"].concat()] {
-        assert_eq!(relay.save_push_token(&two, two.device, bad, NOW), Err(Refusal::Malformed));
+        assert_eq!(relay.save_push_token(&two, two.device, Service::Apple, bad, NOW), Err(Refusal::Malformed));
     }
     send(&mut relay, &disk, 7, NOW);
     assert_eq!(next(&mut relay, NOW).token, b"token", "nothing of that changed it");
-    relay.remove_push_token(&two, two.device).unwrap();
+    relay.remove_push_token(&two, two.device, Service::Apple).unwrap();
     assert_eq!(waits(&mut relay, NOW), None);
 }
 
@@ -102,8 +102,8 @@ fn a_removed_device_loses_its_token() {
     send(&mut relay, &disk, 7, NOW);
     let longer = revoke(&two_devices(), 2, Some(1));
     relay.add_entries(two.identity, &entries(&longer, 2)).unwrap();
-    assert_eq!(relay.save_push_token(&two, two.device, &encode_push_token(b"new"), NOW), Err(Refusal::Removed));
-    assert_eq!(relay.remove_push_token(&two, two.device), Err(Refusal::Removed));
+    assert_eq!(relay.save_push_token(&two, two.device, Service::Apple, &encode_push_token(b"new"), NOW), Err(Refusal::Removed));
+    assert_eq!(relay.remove_push_token(&two, two.device, Service::Apple), Err(Refusal::Removed));
     assert!(relay.store().push_token(two.identity, two.device).unwrap().is_none());
     assert_eq!(waits(&mut relay, NOW), None);
 }
@@ -181,7 +181,7 @@ fn one_busy_device_doesnt_hold_up_others() {
     save(&mut relay, &one, b"one", NOW);
     send(&mut relay, &disk, 7, NOW);
     let push = next(&mut relay, NOW);
-    relay.pushed(&push, PushAnswer::TooMany, NOW).unwrap();
+    relay.pushed(&push, PushAnswer::TooMany(0), NOW).unwrap();
     assert_eq!(waits(&mut relay, NOW), Some(NOW + 30));
     let mut preamble = Upload::to(&two_devices(), 8, MIB, 1).preamble;
     preamble.sender = id(1).into();
@@ -189,6 +189,29 @@ fn one_busy_device_doesnt_hold_up_others() {
     upload.send(&mut relay, &disk, 0, NOW).unwrap();
     upload.send(&mut relay, &disk, 1, NOW).unwrap();
     assert_eq!(next(&mut relay, NOW).token, b"one");
+}
+
+#[test]
+fn trouble_with_one_service_doesnt_hold_up_the_other() {
+    let (mut relay, disk, one, _) = with_token();
+    relay.turn_on_push(Service::Google);
+    relay.save_push_token(&one, one.device, Service::Google, &encode_push_token(b"phone"), NOW).unwrap();
+    send(&mut relay, &disk, 7, NOW);
+    let push = next(&mut relay, NOW);
+    relay.pushed(&push, PushAnswer::NotNow(900), NOW).unwrap();
+    let mut preamble = Upload::to(&two_devices(), 8, MIB, 1).preamble;
+    preamble.sender = id(1).into();
+    Upload::with(preamble, 1).send_all(&mut relay, &disk);
+    assert_eq!(waits(&mut relay, NOW), Some(NOW + 900));
+    let NextPush::Send(push) = relay.next_push(Service::Google, NOW).unwrap() else { panic!() };
+    assert_eq!(push.token, b"phone");
+    // Google asks for more time than the relay would take.
+    relay.pushed(&push, PushAnswer::TooMany(60), NOW).unwrap();
+    assert!(matches!(relay.next_push(Service::Google, NOW).unwrap(), NextPush::Wait(until) if until == NOW + 60));
+
+    // The phone goes to the other service. What waited for the first one is dropped.
+    save(&mut relay, &one, b"apples", NOW);
+    assert!(matches!(relay.next_push(Service::Google, NOW + 60).unwrap(), NextPush::Nothing));
 }
 
 #[test]
@@ -229,7 +252,7 @@ fn a_device_gets_at_most_60_in_an_hour() {
     let (mut relay, disk, _, two) = with_token();
     for n in 0..70 {
         let id = send(&mut relay, &disk, n, NOW);
-        match relay.next_push(NOW).unwrap() {
+        match relay.next_push(Service::Apple, NOW).unwrap() {
             NextPush::Send(push) if n < 60 => relay.pushed(&push, PushAnswer::Sent, NOW).unwrap(),
             NextPush::Nothing if n >= 60 => {}
             _ => panic!("{n}"),
@@ -247,7 +270,7 @@ fn a_device_gets_at_most_60_in_an_hour() {
 fn one_person_causes_pushes_for_10_files_in_an_hour() {
     let log = enroll(&two_devices(), 3, Policy::UNRESTRICTED);
     let (mut relay, disk, one, two) = with_identity(&log, limits());
-    relay.turn_on_push();
+    relay.turn_on_push(Service::Apple);
     save(&mut relay, &two, b"two", NOW);
     save(&mut relay, &Session { device: id(3), ..one }, b"three", NOW);
     for drop in [100, 101] {
@@ -262,7 +285,7 @@ fn one_person_causes_pushes_for_10_files_in_an_hour() {
             file.send(&mut relay, &disk, number, now).unwrap();
         }
         let mut tokens = vec![];
-        while let NextPush::Send(push) = relay.next_push(now).unwrap() {
+        while let NextPush::Send(push) = relay.next_push(Service::Apple, now).unwrap() {
             assert_eq!(push.transfer, file.id());
             relay.pushed(&push, PushAnswer::Sent, now).unwrap();
             tokens.push(push.token);
@@ -289,10 +312,10 @@ fn receipt(n: u8) -> Vec<u8> {
 #[test]
 fn without_push_nothing_is_kept_or_sent() {
     let (mut relay, disk, _, two) = with_identity(&two_devices(), limits());
-    assert_eq!(relay.save_push_token(&two, two.device, &encode_push_token(b"token"), NOW), Err(Refusal::NotFound));
-    assert_eq!(relay.remove_push_token(&two, two.device), Err(Refusal::NotFound));
+    assert_eq!(relay.save_push_token(&two, two.device, Service::Apple, &encode_push_token(b"token"), NOW), Err(Refusal::NotFound));
+    assert_eq!(relay.remove_push_token(&two, two.device, Service::Apple), Err(Refusal::NotFound));
     send(&mut relay, &disk, 7, NOW);
     assert_eq!(waits(&mut relay, NOW), None);
-    relay.turn_on_push();
+    relay.turn_on_push(Service::Apple);
     assert_eq!(waits(&mut relay, NOW), None, "it had no token when the file came");
 }

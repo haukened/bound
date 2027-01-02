@@ -226,6 +226,13 @@ fn a_device_says_how_apple_can_reach_it() {
     assert_eq!(tokens(&relay), 1, "the Mac deleted only its own");
     assert!(told(&relay, &phone, &delete) == [RelayStep::PushTokenDeleted]);
     assert_eq!(tokens(&relay), 0);
+    // If the system sends it twice, the app does it again on the next connection, and nothing changes by that.
+    relay.repeats.replace(Some([].into()));
+    let offline = RelayStep::Ended { problem: RelayProblem::Offline };
+    assert!(told(&relay, &phone, &save) == [offline.clone()] && tokens(&relay) == 1);
+    assert!(told(&relay, &phone, &save) == [RelayStep::PushTokenSaved] && tokens(&relay) == 1);
+    assert!(told(&relay, &phone, &delete) == [offline] && tokens(&relay) == 0);
+    assert!(told(&relay, &phone, &delete) == [RelayStep::PushTokenDeleted]);
 
     let relay = TestRelay::new("without");
     let (phone, ..) = using(&relay, "relay-without");
@@ -647,6 +654,61 @@ fn prekeys_come_through_the_relay() {
     // The relay still has the same ones, which must not be used twice.
     relay.visit(&phone);
     assert_eq!(left(), 0);
+}
+
+/// As some systems do when a connection breaks.
+#[test]
+fn a_new_relay_and_device_and_the_end_work_if_requests_come_twice() {
+    let relay = TestRelay::new("twice");
+    relay.repeats.replace(Some([].into()));
+    // This registers the owner.
+    let (phone, mac, _) = using(&relay, "relay-twice");
+    let connect = |app: &App| {
+        let tries = (1..50).find(|_| !relay.visit(app).contains(&RelayStep::Ended { problem: RelayProblem::Offline }));
+        assert!(tries.is_some_and(|tries| tries > 1), "{:?}", relay.take_asked());
+    };
+    connect(&phone);
+    connect(&mac);
+    assert!(relay.visit(&mac) == [RelayStep::Connected, UNUSED], "the relay knows the new device");
+    let [deletion] = phone.identity().deletions(Arc::new(TestSigner(1))).try_into().ok().unwrap();
+    assert!(relay.delete(&deletion, 3) == DeletionStep::Gone);
+    assert_eq!(relay.count("identity"), 0);
+}
+
+#[test]
+fn a_registration_that_was_refused_never_looks_done() {
+    let relay = TestRelay::new("refused-twice");
+    let new = new_identity(keys(1), "My iPhone".into(), 100, signs(1)).unwrap();
+    let phone = App::new(1, store("refused-twice").0, vec![new.change.new_secret().unwrap().bytes]);
+    change(&phone, new.change);
+    let registration = |code: &RelayCode| code.registration(&phone.identity(), Arc::new(TestSigner(1))).unwrap();
+    let problem = |request: &RelayRequest| {
+        let (status, body) = relay.ask(request);
+        registration_problem(status, &body)
+    };
+    // The relay can't save it at first.
+    let request = registration(&relay.invite(1));
+    relay.records().execute_batch("CREATE TRIGGER full BEFORE INSERT ON identity BEGIN SELECT RAISE(ABORT, 'full'); END").unwrap();
+    for _ in 0..2 {
+        assert_eq!(problem(&request), Some(RelayProblem::Offline));
+    }
+    assert_eq!(relay.count("identity"), 0);
+    relay.records().execute_batch("DROP TRIGGER full").unwrap();
+    // The next one that comes does it after all. Only then do further ones say that it's done.
+    assert_eq!(relay.ask(&request).0, 201);
+    assert_eq!(relay.ask(&request), (401, b"replayed".into()));
+    assert_eq!((problem(&request), relay.count("identity")), (None, 1));
+
+    // A code that somebody else used.
+    let other = TestRelay::new("refused-used");
+    let code = other.invite(1);
+    other.records().execute("DELETE FROM invite", []).unwrap();
+    let request = registration(&code);
+    for _ in 0..2 {
+        let (status, body) = other.ask(&request);
+        assert_eq!(registration_problem(status, &body), Some(RelayProblem::CodeUsed));
+    }
+    assert_eq!(other.count("identity"), 0);
 }
 
 /// A Mac's inbox, and the keys that open what arrives.
