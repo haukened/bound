@@ -77,6 +77,8 @@ class Window : Activity() {
         // tells the first of each window as a whole, so it's not enough to leave out the fields.
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         window.decorView.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        // No other app draws over Bound while it's on screen.
+        window.setHideOverlayWindows(true)
         make()
         goingBack = GoingBack(this)
         Bound.watcher = ::look
