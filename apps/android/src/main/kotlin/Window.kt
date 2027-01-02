@@ -279,7 +279,7 @@ class Window : Activity() {
     /** Keeps secrets out of pictures, recordings and Android's list of recent apps, also while only a swipe shows them. */
     private fun hide() {
         val hasSecret = page?.isSecret == true || below?.second?.isSecret == true
-        if (hasSecret && (!BuildConfig.DEBUG || Bound.isSecret)) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
+        if (hasSecret && hidesSecrets) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
     }
 
     /** The warning goes up to the edges, and Android's own signs on it are white. */

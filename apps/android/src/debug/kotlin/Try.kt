@@ -12,6 +12,9 @@ import kotlin.concurrent.thread
 
 // Only in a build for tests.
 
+/** A test needs pictures of codes, unless it wants to see that there are none. */
+var hidesSecrets = false
+
 private val Context.tries get() = getSharedPreferences("try", Context.MODE_PRIVATE)
 
 /** Remembers where the test relay is: --es relay 10.0.2.2:8080 */

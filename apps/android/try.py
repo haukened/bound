@@ -1713,6 +1713,7 @@ def released(first, second):
     for what in "Add this phone", "Continue", "Enter code", "Show a code", "Use a code instead":
         two.press(what)
     digits = until_says(two, r"(\d ){7}\d").replace(" ", "")
+    assert is_black(two), "anybody can take pictures of the code"
     one.press("Enter code")
     time.sleep(2)
     one.shell(f"input text {digits}")
