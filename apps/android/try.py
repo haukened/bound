@@ -799,7 +799,7 @@ def notices(one, two):
             # The engine was asked, and it doesn't know that file.
             one.ask(do="pretend", text="")
             one.open()
-            one.wait("Not changed"), one.tap("OK")
+            one.wait({"Save": "Not saved, no longer available", "Decline": "Not declined, no longer available"}[what]), one.tap("OK")
     one.wait("From Anna")
     one.shot("notice-opened")
     one.ask(do="pretend", text="")

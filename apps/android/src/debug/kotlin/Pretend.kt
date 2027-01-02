@@ -195,7 +195,7 @@ object Pretend {
     )
 
     private fun file(id: Int, isSending: Boolean, name: String, other: String, status: String) = ShownFile(
-        id = byteArrayOf(id.toByte()), isSending = isSending, name = name, other = other, way = (if (isSending) "To " else "From ") + other, status = status, detail = null,
+        id = ByteArray(16) { id.toByte() }, isSending = isSending, name = name, other = other, way = (if (isSending) "To " else "From ") + other, status = status, detail = null,
         size = "3.2 MB", moved = null, sent = 1_795_000_000u, thumbnail = null, place = null, isInPhotos = false, isFolder = false, hasFailed = false, asks = false,
         canCancel = false, canRetry = false, canGoNow = false, sendAgainTo = null, needsFolder = false, isOver = true, isCleared = false, person = null,
         hasPreview = false, preview = null,

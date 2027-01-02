@@ -583,6 +583,14 @@ impl Pc {
 }
 
 #[test]
+fn a_file_that_is_gone_is_no_longer_available() {
+    // An answer in a notification can come after the file ended or was forgotten.
+    let phone = a_phone("gone");
+    assert_eq!(phone.why_not(Act::Save { file: vec![1; 16] }), "Not saved, no longer available");
+    assert_eq!(phone.why_not(Act::Decline { file: vec![1; 16] }), "Not declined, no longer available");
+}
+
+#[test]
 fn a_phone_that_cannot_confirm_says_so_at_once() {
     let phone = a_phone("says-so");
     let acts = || {
