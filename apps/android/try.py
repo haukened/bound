@@ -5,6 +5,7 @@
     try.py alone PHONE PICTURES [part ...]      what a single phone can do
     try.py looks FIRST SECOND PICTURES          pictures of every screen in every way that people can set up a phone
     try.py release PHONE                        starts the release build, as shrinking it can break what debug builds do
+    try.py release FIRST SECOND                 adds one release build to the other, and sends a file each way
 
 Needs a debug build on both, or the release build on one, and a screen lock with the PIN 1234. It deletes the app's data
 first. RELAY is where `bound-relay` is. SCENE is the port for gRPC of the first phone's emulator, if its back camera sees
@@ -1389,11 +1390,11 @@ def copies(one, two):
     two.wait("Home", 20)
 
 
-def share(phone, name):
+def share(phone, name, app=APP):
     """What another app does when somebody chooses Bound in its list for sharing."""
     found = phone.shell(f"content query --uri content://media/external/file --projection _id --where \"_display_name='{name}'\"")
     place = "content://media/external/file/" + re.findall(r"_id=(\d+)", found)[-1]
-    phone.shell(f"am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM {place} -d {place} --grant-read-uri-permission -n {APP}/us.hauken.bound.Window")
+    phone.shell(f"am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM {place} -d {place} --grant-read-uri-permission -n {app}/us.hauken.bound.Window")
 
 
 def pick(phone, *names, isFolder=False):
@@ -1508,12 +1509,65 @@ def release(serial):
     say("release build")
 
 
+def released(first, second):
+    """Two release builds, without a relay, as they only take one with a certificate."""
+    app = "us.hauken.bound"
+    one, two = Phone(first, "first", 0, "/tmp"), Phone(second, "second", 0, "/tmp")
+
+    def pin(phone):
+        until_says(phone, "Enter")
+        time.sleep(0.5)
+        for key in "1", "2", "3", "4", "Enter":
+            phone.press(key)
+
+    def until_says(phone, what):
+        end = time.time() + 40
+        while not (found := [says for says, _ in phone.dump() if says and re.fullmatch(what, says)]):
+            assert time.time() < end, f"{phone.name}: nothing says {what}: {[says for says, _ in phone.dump() if says]}"
+        return found[0]
+
+    for phone in (one, two):
+        phone.shell(f"pm clear {app}; rm -f /sdcard/Download/*.bin; logcat -c")
+        for permission in "ACCESS_LOCAL_NETWORK", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "CAMERA", "POST_NOTIFICATIONS":
+            phone.shell(f"pm grant {app} android.permission.{permission}")
+        phone.shell(f"mkdir -p /sdcard/Documents; head -c 30000000 /dev/urandom > /sdcard/Documents/{phone.name}.bin; am start -W -n {app}/us.hauken.bound.Window")
+    for what in "Set up", "Continue":
+        one.press(what)
+    pin(one), one.press("Later"), one.press("Add a device")
+    for what in "Add this phone", "Continue", "Enter code", "Show a code", "Use a code instead":
+        two.press(what)
+    digits = until_says(two, r"(\d ){7}\d").replace(" ", "")
+    one.press("Enter code")
+    time.sleep(2)
+    one.shell(f"input text {digits}")
+    one.press("Add", 60), pin(one)
+    two.press("Join"), pin(two)
+    until_says(two, "My phone.*")
+    say("added")
+    for giver, taker in (one, two), (two, one):
+        name = f"{giver.name}.bin"
+        share(giver, name, app)
+        until_says(giver, "Send to")
+        giver.press("Send")
+        taker.shell(f"am start -n {app}/us.hauken.bound.Window")
+        taker.press(f"Save {name}", 60)
+        whole, end = giver.shell(f"md5sum < /sdcard/Documents/{name}"), time.time() + 60
+        while taker.shell(f"cat /sdcard/Download/{name} 2>/dev/null | md5sum") != whole:
+            assert time.time() < end, f"{taker.name} didn't get it"
+            time.sleep(0.5)
+        say(f"from the {giver.name}")
+    for phone in (one, two):
+        assert "AndroidRuntime" not in phone.log(), phone.log()
+        # No key is there as it is: only what the Keystore sealed, and what everybody may know.
+        print(phone.shell(f"su 0 find /data/data/{app}/no_backup /data/data/{app}/files -type f -exec ls -l {{}} +"))
+
+
 ALONE = {"setup": set_up, "relay": add_relay, "settings": settings, "nearby": nearby, "notices": notices, "recover": recover, "shared": shared, "ending": ending, "lock": lock}
 
 
 def main():
     if sys.argv[1] == "release":
-        return release(sys.argv[2])
+        return release(sys.argv[2]) if len(sys.argv) == 3 else released(*sys.argv[2:])
     hasLooks, isAlone = sys.argv[1] == "looks", sys.argv[1] == "alone"
     first, second, pictures, *wanted = sys.argv[2:3] + [None] + sys.argv[3:] if isAlone else sys.argv[1 + hasLooks:]
     os.makedirs(pictures, exist_ok=True)
