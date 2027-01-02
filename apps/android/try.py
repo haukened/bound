@@ -11,6 +11,7 @@ first. RELAY is where `bound-relay` is. SCENE is the port for gRPC of the first 
 the emulator's virtual scene (-camera-back virtualscene -grpc PORT). Without it, codes are typed.
 """
 import json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import xml.etree.ElementTree as Tree
 
 APP = "us.hauken.bound.debug"
 ADB = os.path.join(os.environ.get("ANDROID_HOME", ""), "platform-tools/adb")
@@ -187,6 +188,37 @@ class Phone:
             if (right - left) / density < 47.5 or (bottom - top) / density < 47.5:
                 self.problems.append(f"{screen}: {inside(self.all, one)!r} is only {(right - left) / density:.0f} x {(bottom - top) / density:.0f}")
 
+    # Without what listens to this script, so that Android treats the app as it always does. It's slower.
+
+    def leave(self):
+        """Ends the app, and starts it again alone."""
+        self.shell(f"am force-stop {APP}")
+        self.driver.wait(20)
+        self.open()
+        time.sleep(2)
+
+    def dump(self):
+        """What's on the screen, and where."""
+        text = self.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
+        if "<" not in text:
+            return []
+        all = Tree.fromstring(text[:text.rfind(">") + 1]).iter("node")
+        return [(one.get("content-desc") or one.get("text"), [int(number) for number in re.findall(r"\d+", one.get("bounds"))]) for one in all]
+
+    def press(self, what, seconds=30):
+        end = time.time() + seconds
+        while True:
+            found = [box for says, box in self.dump() if says == what]
+            if found:
+                left, top, right, bottom = found[-1]
+                return self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+            if time.time() > end:
+                raise AssertionError(f"{self.name}: nothing says {what!r}: {[says for says, _ in self.dump() if says]}")
+            time.sleep(0.3)
+
+    def process(self):
+        return self.shell(f"pidof {APP}")
+
     def log(self):
         return self.adb("logcat", "-d", "-v", "brief", "-s", "Bound:*", "AndroidRuntime:E").decode(errors="replace")
 
@@ -201,6 +233,9 @@ class Relay:
             os.environ, BOUND_DATA_DIR=self.folder, BOUND_PUBLIC_URL="https://relay.example", BOUND_TRUSTED_PROXIES="192.0.2.1", BOUND_MIN_FREE_DISK="1GB",
             BOUND_LISTEN=f"127.0.0.1:{self.PORT}", BOUND_INTERNAL_LISTEN=f"127.0.0.1:{self.PORT + 1}")
         self.log = open(os.path.join(self.folder, "log"), "w")
+        self.go_on()
+
+    def go_on(self):
         self.runs = subprocess.Popen([os.environ["RELAY"]], env=self.settings, stdout=self.log, stderr=self.log)
 
     def invite(self):
@@ -210,9 +245,12 @@ class Relay:
         rows = [[255 * (one in full) for one in line for _ in range(8)] for line in picture for full in ("█▀", "█▄") for _ in range(8)]
         return re.search(r"^BOUND2R:.*$", said, re.M)[0], rows
 
-    def stop(self):
+    def pause(self):
         self.runs.terminate()
         self.runs.wait(20)
+
+    def stop(self):
+        self.pause()
         shutil.rmtree(self.folder)
 
 
@@ -472,6 +510,9 @@ def devices(one, two):
     one.pin()
     two.wait("This phone was removed", 40)
     two.shot("removed-real")
+    # It stays like that.
+    two.shell(f"am force-stop {APP}"), two.driver.wait(20), two.start(clear=False)
+    two.wait("This phone was removed", 20)
 
 
 def people(one, two):
@@ -523,6 +564,9 @@ def people(one, two):
     one.tap("Save")
     one.wait("Name, Anna B.", 10)
 
+    # That's only for one's own devices. A person's file asks all the same.
+    two.tap("You"), two.tap("Settings"), two.tap("Save automatically")
+    until(two, lambda: two.all[two.find("Save automatically", kind="Switch")].get("checked"), "the switch to be on")
     assert one.ask(do="photo", text="Covered.jpg")["done"]
     one.tap("Send")
     one.tap("Photo")
@@ -741,23 +785,29 @@ def notices(one, two):
     one.ask(do="pretend", text="")
 
 
+def choose(phone, *names):
+    """Shares several files from Android's own app for files."""
+    phone.shell("am start -W -a android.intent.action.VIEW -d content://com.android.externalstorage.documents/document/primary%3ADocuments -t vnd.android.document/directory")
+    time.sleep(2)
+    for count, name in enumerate(names, 1):
+        # The list may still be coming.
+        while f"{count} selected" not in phone.words():
+            place = phone.find(name, -1)
+            left, top, right, bottom = phone.all[place]["box"]
+            x, y = (left + right) // 2, (top + bottom) // 2
+            phone.shell(f"input swipe {x} {y} {x} {y} 1000")
+            time.sleep(1)
+    phone.tap("Share")
+    phone.wait(f"Sharing {len(names)} ", 20)
+    # Bound may be further down in it.
+    phone.shell("input swipe 500 1800 500 600 300")
+    phone.touch("Bound", wait=20)
+
+
 def shared(one, two):
     """Several files at once from Android's own app for files, by its own list of apps. They go on after the owner leaves."""
     one.shell("echo Hello > /sdcard/Documents/Notes.txt; dd if=/dev/urandom of=/sdcard/Documents/Large.bin bs=1048576 count=200")
-    one.shell("am start -W -a android.intent.action.VIEW -d content://com.android.externalstorage.documents/document/primary%3ADocuments -t vnd.android.document/directory")
-    for count, name in enumerate(["Notes.txt", "Large.bin"], 1):
-        # The list may still be coming.
-        while f"{count} selected" not in one.words():
-            place = one.find(name, -1)
-            left, top, right, bottom = one.all[place]["box"]
-            x, y = (left + right) // 2, (top + bottom) // 2
-            one.shell(f"input swipe {x} {y} {x} {y} 1000")
-            time.sleep(1)
-    one.tap("Share")
-    one.wait("Sharing 2 files", 20)
-    # Bound may be further down in it.
-    one.shell("input swipe 500 1800 500 600 300")
-    one.touch("Bound", wait=20)
+    choose(one, "Notes.txt", "Large.bin")
     one.wait("2 files", 60)
     one.shot("send-several"), one.check("send-several")
     if not two:
@@ -798,31 +848,20 @@ def told(one, two):
         until(one, lambda: "From First phone" in noticed(two), "the notification", 60)
 
     def press(what):
-        """Without what listens to this script."""
         two.shell("cmd statusbar expand-notifications")
         time.sleep(1.5)
-        import xml.etree.ElementTree as Tree
-        text = two.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
-        found = [one for one in Tree.fromstring(text[:text.rfind(">") + 1]).iter("node") if what in (one.get("text"), one.get("content-desc"))]
-        assert found, f"nothing says {what!r}: {text[-3000:]}"
-        left, top, right, bottom = (int(number) for number in re.findall(r"\d+", found[0].get("bounds")))
-        two.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
-
-    def process():
-        return two.shell(f"pidof {APP}")
+        two.press(what)
 
     def is_saved():
         return two.shell("cat /sdcard/Download/Notes.txt") == "Hello"
 
     one.shell("echo Hello > /sdcard/Documents/Notes.txt")
-    two.shell(f"rm -f /sdcard/Download/Notes.txt; am force-stop {APP}")
-    two.driver.wait(20)
-    two.open()
-    time.sleep(3)
+    two.shell("rm -f /sdcard/Download/Notes.txt")
+    two.leave()
     two.shell("input keyevent HOME")
     send(), come()
     two.shell("cmd statusbar expand-notifications"), time.sleep(1.5)
-    two.shot("told"), two.shell("cmd statusbar collapse")
+    two.shot("told")
     press("Save")
     until(one, is_saved, "the file", 30)
     until(one, lambda: "From First phone" not in noticed(two), "no notification")
@@ -831,14 +870,31 @@ def told(one, two):
     press("Decline")
     one.wait("Notes.txt, Not delivered, declined", 30)
 
+    # Whoever holds the phone has to unlock it first.
+    for what in "Save", "Decline":
+        two.shell("rm -f /sdcard/Download/Notes.txt")
+        send(), come()
+        two.shell("input keyevent SLEEP"), time.sleep(2), two.shell("input keyevent WAKEUP"), time.sleep(2)
+        two.shot(f"told-locked-{what}")
+        press(what)
+        time.sleep(2)
+        assert "From First phone" in noticed(two) and not is_saved(), f"{what} didn't wait for the PIN"
+        two.shell("input text 1234"), two.shell("input keyevent ENTER")
+        if what == "Save":
+            until(one, is_saved, "the file", 30)
+        else:
+            one.wait("Notes.txt, Not delivered, declined", 30)
+        one.tap("Clear")
+        two.shell("input keyevent HOME")
+
     # Android may end Bound while the notification stays.
     for what in "Save", "From First phone":
         two.shell("rm -f /sdcard/Download/Notes.txt")
         send(), come()
-        before = process()
+        before = two.process()
         two.shell(f"input keyevent HOME; su 0 kill -9 {before}")
         time.sleep(1)
-        assert before not in process().split() and "From First phone" in noticed(two), (process(), noticed(two))
+        assert before not in two.process().split() and "From First phone" in noticed(two), (two.process(), noticed(two))
         press(what)
         if what == "Save":
             until(one, is_saved, "the file, with Bound started for it", 60)
@@ -846,9 +902,176 @@ def told(one, two):
         time.sleep(3)
         two.shot("told-" + ("saved" if what == "Save" else "opened"))
     text = two.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
-    assert "From First phone" in text and "Notes.txt" in text and "Show preview" in text, text[-3000:]
+    assert "From First phone" in text and "Notes.txt" in text and "Decline" in text, text[-3000:]
     two.start(clear=False)
-    two.wait("Home")
+    two.tap("Decline Notes.txt")
+    one.wait("Notes.txt, Not delivered, declined", 30)
+
+
+def exchange(one, two):
+    """Several files, a photo and a folder, from each phone to the other: first without the relay, then only through it."""
+    def sums(phone, where):
+        return sorted(line.split()[0] for line in phone.shell(f"find {where} -type f -exec md5sum {{}} +").splitlines())
+
+    for phone in (one, two):
+        phone.shell("rm -rf /sdcard/Documents/* /sdcard/Download/*; mkdir -p /sdcard/Documents/Trip/Day; "
+                    "for f in Small.bin Trip/One.bin Trip/Day/Two.bin; do head -c 70000 /dev/urandom > /sdcard/Documents/$f; done; head -c 20000000 /dev/urandom > /sdcard/Documents/Middle.bin")
+        assert phone.ask(do="photo", text=f"{phone.name}.jpg")["done"]
+        phone.shell(f"cp /sdcard/Pictures/{phone.name}.jpg /sdcard/Documents/Shot.jpg; head -c 32 /dev/urandom >> /sdcard/Documents/Shot.jpg")
+    for hasRelay in False, True:
+        for giver, taker in (one, two), (two, one):
+            how = f"{'relay' if hasRelay else 'direct'}, from the {giver.name}"
+            if hasRelay:
+                taker.shell(f"am force-stop {APP}")
+                taker.driver.wait(20)
+            else:
+                one.relay.pause()
+            taker.shell("rm -rf /sdcard/Download/* /sdcard/Pictures/Shot*")
+            choose(giver, "Middle.bin", "Shot.jpg", "Small.bin")
+            giver.wait("3 files", 60)
+            giver.tap("Send")
+            giver.gone("Send to", 30)
+            giver.tap("Send"), giver.tap("Folder")
+            pick(giver, "Documents", "Trip", isFolder=True)
+            giver.tap("USE THIS FOLDER"), giver.tap("ALLOW")
+            giver.wait("Trip"), giver.tap("Send")
+            giver.gone("Send to", 30)
+            if hasRelay:
+                # All of it is there once nothing waits or moves.
+                until(giver, lambda: not [text for text in giver.words() if re.search("Waiting|Sending|Preparing", text)], "the relay to have it", 90)
+                giver.shell(f"am force-stop {APP}")
+                giver.driver.wait(20)
+                taker.start(clear=False)
+            for name in "Middle.bin", "Shot.jpg", "Small.bin", "Trip":
+                taker.tap(f"Save {name}", wait=60)
+            until(taker, lambda: sums(taker, "/sdcard/Download") == sorted(sums(giver, "/sdcard/Documents/*.bin") + sums(giver, "/sdcard/Documents/Trip")), f"the same files, {how}", 90)
+            assert taker.shell("cd /sdcard/Download/Trip && find . -type f | sort") == "./Day/Two.bin\n./One.bin"
+            until(taker, lambda: sums(taker, "/sdcard/Pictures/Shot*") == sums(giver, "/sdcard/Documents/Shot.jpg"), f"the same photo, {how}")
+            if hasRelay:
+                giver.start(clear=False)
+            else:
+                one.relay.go_on()
+            for phone in (giver, taker):
+                phone.tap("Home")
+                until(phone, lambda: not [text for text in phone.words() if re.search("Waiting|Sending|Receiving", text)], "the end", 60)
+                phone.tap("Clear")
+            say(f"  {how}")
+
+
+def broken(one, two, restarts=False):
+    """Something ends the app in the middle of a large file. It comes all the same, once and whole."""
+    def files(phone):
+        return phone.shell("ls -la /sdcard/Download | grep -i large; ls -s /sdcard/Download/Large.bin")
+
+    def left(phone):
+        return phone.shell(f"su 0 find /data/data/{APP} -type f -size +1000k -not -name 'bound.sqlite*'").split()
+
+    def rows(phone):
+        return [says for says, _ in phone.dump() if says and "," in says]
+
+    def swipe(phone):
+        phone.shell("input keyevent HOME")
+        time.sleep(1)
+        task = re.search(rf"taskId=(\d+): {APP}", phone.shell("am stack list"))[1]
+        phone.shell(f"am stack remove {task}")
+        end = time.time() + 10
+        while APP in (there := phone.shell("am stack list")):
+            assert time.time() < end, f"it's still in the list of recent apps: {there}"
+            time.sleep(0.3)
+        say(f"  {phone.name}: {'still runs' if phone.process() else 'ended'}, {noticed(phone)}")
+
+    def kill(phone):
+        phone.shell(f"su 0 kill -9 {phone.process()}")
+
+    def restart(phone):
+        phone.adb("reboot")
+        time.sleep(5)
+        until(phone, lambda: phone.shell("getprop sys.boot_completed") == "1", "the phone", 200)
+        time.sleep(5)
+        phone.shell("input keyevent WAKEUP; wm dismiss-keyguard; input text 1234; input keyevent ENTER")
+        time.sleep(5)
+
+    one.shell("rm -rf /sdcard/Documents/*; head -c 300000000 /dev/urandom > /sdcard/Documents/Large.bin")
+    whole = one.shell("md5sum < /sdcard/Documents/Large.bin")
+    for phone in (one, two):
+        phone.leave()
+    ways = [("swiped away", swipe, two), ("swiped away", swipe, one), ("killed", kill, two), ("killed", kill, one)]
+    for what, act, phone in [("restarted", restart, two), ("restarted", restart, one)] if restarts else ways:
+        two.shell("rm -rf /sdcard/Download/*")
+        share(one, "Large.bin")
+        one.press("Send", 60)
+        two.press("Save Large.bin", 90)
+        time.sleep(2)
+        assert not two.shell("md5sum < /sdcard/Download/Large.bin").startswith(whole[:32]), "it was too fast"
+        act(phone)
+        if what != "swiped away":
+            phone.open()
+        begun = time.time()
+
+        def isThere():
+            return two.shell("cat /sdcard/Download/Large.bin 2>/dev/null | md5sum") == whole
+        end = time.time() + 120
+        while not isThere():
+            if time.time() > end and what == "swiped away":
+                say(f"  {phone.name} doesn't go on by itself")
+                phone.open()
+                what += ", opened"
+                end = time.time() + 120
+            assert time.time() < end, f"{phone.name} {what}: no whole file. {files(two)} {rows(one)} {rows(two)} {left(two)}"
+            time.sleep(1)
+        say(f"  {phone.name} {what}: whole after {time.time() - begun:.0f} s")
+        # Nothing comes a second time, and nothing stays.
+        for other in (one, two):
+            other.open()
+        time.sleep(12)
+        found = two.shell("ls -A /sdcard/Download")
+        assert found == "Large.bin", found
+        for other in (one, two):
+            rows = [says for says, _ in other.dump() if says and says.startswith("Large.bin,")]
+            assert len(rows) == 1, (other.name, rows)
+            assert not left(other), left(other)
+            other.press("Clear")
+            time.sleep(1)
+    for phone in (one, two):
+        phone.start(clear=False)
+        phone.wait("Home")
+
+
+def restarted(one, two):
+    """The same with the whole phone."""
+    broken(one, two, restarts=True)
+
+
+def rejoin(one, two):
+    """The removed phone comes back by a scanned code. Then it's removed while it's closed, and finds out later."""
+    # Nothing can go to it anymore.
+    one.tap("Home")
+    one.wait("No devices")
+    two.tap("Start again"), two.pin()
+    two.tap("Add this phone")
+    two.fill("Name", "Second phone"), two.tap("Continue")
+    two.wait("Camera.")
+    two.tap("Enter code"), two.tap("Show a code")
+    two.wait("Pairing code")
+    one.tap("Add a device"), one.wait("Camera.")
+    one.camera.watch(two, lambda: "Add Second phone?" in one.words())
+    one.tap("Add"), one.pin()
+    two.wait("Join First phone?", 30), two.tap("Join"), two.pin()
+    one.wait("Second phone", 40), two.wait("First phone", 40)
+    say("  added by a scan")
+    print(one.words(), two.words())
+    two.shell(f"am force-stop {APP}"), two.driver.wait(20)
+    if "Done" in one.words():
+        one.tap("Done")
+    one.tap("You"), one.tap("Second phone"), one.tap("Remove"), one.wait("Remove Second phone?"), one.tap("Remove", 0), one.pin()
+    one.wait("Your name", 20)
+    one.relay.pause()
+    two.start(clear=False)
+    time.sleep(10)
+    print("without the relay", two.words())
+    one.relay.go_on()
+    two.wait("This phone was removed", 60)
+    one.tap("Home")
 
 
 # Screens as src/debug/kotlin/Pretend.kt makes them.
@@ -1177,13 +1400,12 @@ def permission(one, two):
     one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
 
 
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, shared, told, moving, copies, settings, permission, devices, people, recover, ending, lock]
-NAMES = ["setup", "join", "relay", "touched", "files", "shared", "told", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending", "lock"]
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, shared, told, exchange, broken, restarted, moving, copies, settings, permission, devices, rejoin, people, recover, ending, lock]
+NAMES = ["setup", "join", "relay", "touched", "files", "shared", "told", "exchange", "broken", "restarted", "moving", "copies", "settings", "permission", "devices", "rejoin", "people", "recover", "ending", "lock"]
 
 
 def release(serial):
     """The release build has nothing for tests, so Android's own tool looks at the screen."""
-    import xml.etree.ElementTree as Tree
     app = "us.hauken.bound"
     phone = Phone(serial, "release", 0, "/tmp")
 
