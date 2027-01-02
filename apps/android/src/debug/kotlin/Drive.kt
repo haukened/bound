@@ -21,6 +21,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
+import us.hauken.bound.engine.Notice
+import us.hauken.bound.engine.NoticeKind
 
 /**
  * Lets try.py use Bound the way TalkBack does. It sends a line of JSON for each request: {"do": "see"} answers with
@@ -68,6 +70,8 @@ class Drive : Instrumentation() {
             "photo" -> done(makePhoto(asked.getString("text")))
             "saves" -> JSONObject().put("text", saves())
             "secret" -> JSONObject().put("done", true).also { Bound.isSecret = asked.getString("text") == "on" }
+            // As the engine would, about the file that Pretend shows.
+            "notice" -> JSONObject().put("done", true).also { Bound.tell(Notice(byteArrayOf(1), false, NoticeKind.ASKS, "From My Mac", "Notes.txt, 6 bytes", true, "")) }
             "pretend" -> done(Pretend.start(asked.getString("text")))
             else -> done(false)
         }

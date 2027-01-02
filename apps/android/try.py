@@ -2,6 +2,7 @@
 """Uses the app on two phones as people with TalkBack would: it finds everything by what it says. Takes pictures.
 
     try.py FIRST SECOND PICTURES [part ...]     FIRST and SECOND as in `adb devices`
+    try.py alone PHONE PICTURES [part ...]      what a single phone can do
     try.py looks FIRST SECOND PICTURES          pictures of every screen in every way that people can set up a phone
     try.py release PHONE                        starts the release build, as shrinking it can break what debug builds do
 
@@ -33,7 +34,8 @@ class Phone:
         if clear:
             self.shell(f"pm clear {APP}")
             # How often it asks is Android's matter. That it's asked is tried once, in `permission`.
-            self.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK; pm grant {APP} android.permission.CAMERA")
+            for one in "ACCESS_LOCAL_NETWORK", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "CAMERA":
+                self.shell(f"pm grant {APP} android.permission.{one}")
             # An earlier try may have ended in between.
             self.set_clock()
         self.shell("logcat -c")
@@ -414,6 +416,9 @@ def join(one, two):
 def add_relay(one, two):
     """The last step of setting up. The camera sees the relay's code, or it's typed."""
     text, picture = one.relay.invite()
+    if not two:
+        one.tap("You")
+        one.tap("Add a relay")
     one.wait("Camera.")
     one.shot("relay-scan"), one.check("relay-scan")
     one.tap("Enter code")
@@ -422,7 +427,7 @@ def add_relay(one, two):
     one.wait("Not a code from a relay")
     one.shot("relay-code"), one.check("relay-code")
     if Camera.PORT:
-        one.tap("Skip")
+        one.tap("Skip" if two else "Cancel")
         one.tap("You")
         one.tap("Add a relay")
         one.wait("Camera.")
@@ -444,8 +449,9 @@ def add_relay(one, two):
     one.shot("relay"), one.check("relay")
     one.tap("Back")
     one.tap("Home")
-    one.wait("Nearby", 20)
-    one.shot("home")
+    if two:
+        one.wait("Nearby", 20)
+        one.shot("home")
 
 
 def devices(one, two):
@@ -560,11 +566,15 @@ def recover(one, two):
     one.tap("Continue")
     one.wait("Remove lost devices")
     one.shot("lost-devices"), one.check("lost-devices")
+    if not two:
+        # It stays, so there's a device to send to, even if it never answers.
+        one.tap("First phone")
     one.tap("Continue")
     one.pin()
-    one.wait("Your people", 30)
-    one.shot("check-people"), one.check("check-people")
-    one.tap("Keep all")
+    if two:
+        one.wait("Your people", 30)
+        one.shot("check-people"), one.check("check-people")
+        one.tap("Keep all")
     while "Recovered" not in one.words():
         if any(text.startswith("Confirm to") for text in one.words()):
             one.pin()
@@ -607,7 +617,8 @@ def lock(one, two):
     def open_again():
         # That's when the engine asks for the lock.
         one.shell("input keyevent HOME")
-        time.sleep(1)
+        # Android may take its time to tell the window that it's gone.
+        until(one, lambda: "mStopped=true" in one.shell(f"dumpsys activity {APP}/us.hauken.bound.Window"), "the window to be gone")
         one.shell(f"am start -n {APP}/us.hauken.bound.Window")
     # Otherwise Android asks as soon as there's a file.
     one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
@@ -628,20 +639,30 @@ def lock(one, two):
     try:
         one.shell("locksettings clear --old 1234")
         open_again()
-        one.wait("No screen lock, Without one")
+        # Android deletes the key at once.
+        one.wait("This phone can't confirm changes anymore")
         one.gone("Add a device")
+        one.shot("no-key"), one.check("no-key")
+        one.tap("This phone can't confirm changes anymore")
+        one.wait("Nothing can bring your identity back")
+        one.tap("Start over")
+        # There's no lock to ask for, and this needs no key.
+        one.tap("Set up")
+        one.tap("Continue")
+        one.wait("No screen lock")
         one.shot("no-lock"), one.check("no-lock")
-        one.tap("People")
-        one.tap("Add a person")
         one.tap("OK")
-        one.tap("Home")
-        one.tap("No screen lock, Without one")
-        until(one, lambda: one.see() and one.all[0]["app"] != APP, "Android's own screen for a lock")
-        one.shot("no-lock-settings")
     finally:
         one.shell("locksettings set-pin 1234")
-    # Back from Android's settings.
-    one.back()
+    open_again()
+    one.tap("Continue")
+    one.pin()
+    one.tap("Later")
+    one.wait("Add a device")
+    # A new lock doesn't bring the key back.
+    one.shell("locksettings clear --old 1234")
+    one.shell("locksettings set-pin 1234")
+    open_again()
     one.tap("This phone can't confirm changes anymore")
     one.wait("Nothing can bring your identity back")
     one.shot("lock-lost"), one.check("lock-lost")
@@ -654,10 +675,8 @@ def settings(one, two):
     one.tap("You")
     one.tap("Settings")
     one.wait("Save automatically")
-    one.tap("Receive while closed")
-    until(one, lambda: one.all[one.find("Receive while closed", kind="Switch")].get("checked"), "the switch to be on")
+    one.wait("While Bound is closed, it can't notify you.")
     one.shot("settings"), one.check("settings")
-    one.tap("Receive while closed")
     one.tap("Files expire after")
     one.wait("30 days")
     one.shot("expires")
@@ -668,6 +687,168 @@ def settings(one, two):
     one.gone("Show me to people nearby, People can")
     one.tap("Back")
     one.wait("Your name")
+
+
+def noticed(phone):
+    """The title of every notification that Bound has now."""
+    all = phone.shell("dumpsys notification --noredact").split("NotificationRecord(")[1:]
+    return [title for one in all if f"pkg={APP} " in one for title in re.findall(r"android.title=String \((.*)\)", one)[:1]]
+
+
+def nearby(one, two):
+    """Without Bluetooth, adding still works on the same Wi-Fi. Without the local network, it can't."""
+    bluetooth, network = ["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT"], ["ACCESS_LOCAL_NETWORK"]
+    try:
+        for lost, says, name in (bluetooth, "Connect both devices to the same Wi-Fi.", "bluetooth"), (bluetooth + network, "Bound can't find the other device.", "nearby"):
+            for permission in lost:
+                one.shell(f"pm revoke {APP} android.permission.{permission}")
+                # Android gives back a part by itself while the owner allows another, unless they refused it for good.
+                one.shell(f"pm {'set' if name == 'bluetooth' else 'clear'}-permission-flags {APP} android.permission.{permission} user-fixed user-set")
+            one.driver.wait(20)
+            one.start(clear=False)
+            one.tap("Add a device")
+            if name == "nearby":
+                one.wait("Allow", 20)
+                one.shot("nearby-asks")
+                one.tap(next(text for text in one.words() if re.match("Don.t allow", text)))
+            one.tap("Enter code")
+            one.wait(f'"Nearby devices" is off, {says}')
+            one.tap("Show a code")
+            one.wait(f'"Nearby devices" is off, {says}')
+            one.shot(f"{name}-off"), one.check(f"{name}-off")
+            one.tap("Cancel")
+    finally:
+        for permission in bluetooth + network:
+            one.shell(f"pm clear-permission-flags {APP} android.permission.{permission} user-fixed user-set; pm grant {APP} android.permission.{permission}")
+
+
+def notices(one, two):
+    """Notifications open their file, and their buttons do what they say."""
+    one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    one.ask(do="pretend", text="home")
+    for what in "Save", "Decline", "From My Mac":
+        one.shell("input keyevent HOME")
+        one.ask(do="notice")
+        until(one, lambda: "From My Mac" in noticed(one), "the notification")
+        one.shell("cmd statusbar expand-notifications")
+        one.wait("From My Mac")
+        time.sleep(1)
+        one.shot("notice")
+        one.tap(what)
+        until(one, lambda: "From My Mac" not in noticed(one), "no notification")
+    one.wait("From Anna")
+    one.shot("notice-opened")
+    one.ask(do="pretend", text="")
+
+
+def shared(one, two):
+    """Several files at once from Android's own app for files, by its own list of apps. They go on after the owner leaves."""
+    one.shell("echo Hello > /sdcard/Documents/Notes.txt; dd if=/dev/urandom of=/sdcard/Documents/Large.bin bs=1048576 count=200")
+    one.shell("am start -W -a android.intent.action.VIEW -d content://com.android.externalstorage.documents/document/primary%3ADocuments -t vnd.android.document/directory")
+    for count, name in enumerate(["Notes.txt", "Large.bin"], 1):
+        # The list may still be coming.
+        while f"{count} selected" not in one.words():
+            place = one.find(name, -1)
+            left, top, right, bottom = one.all[place]["box"]
+            x, y = (left + right) // 2, (top + bottom) // 2
+            one.shell(f"input swipe {x} {y} {x} {y} 1000")
+            time.sleep(1)
+    one.tap("Share")
+    one.wait("Sharing 2 files", 20)
+    # Bound may be further down in it.
+    one.shell("input swipe 500 1800 500 600 300")
+    one.touch("Bound", wait=20)
+    one.wait("2 files", 60)
+    one.shot("send-several"), one.check("send-several")
+    if not two:
+        # There are no keys of the other device, so nothing can be sent to it.
+        one.tap("Cancel")
+        return one.shell("rm /sdcard/Documents/Notes.txt /sdcard/Documents/Large.bin")
+    two.shell("rm -f /sdcard/Download/Notes.txt /sdcard/Download/Large.bin")
+    one.tap("Send")
+    two.tap("Save Notes.txt", wait=60)
+    two.tap("Save Large.bin", wait=60)
+    one.wait("Large.bin, Sending", 60)
+    for phone in (one, two):
+        phone.shell("input keyevent HOME")
+    time.sleep(1)
+    for phone in (one, two):
+        assert "Moving files" in noticed(phone), (phone.name, noticed(phone))
+    there = "ls -s /sdcard/Download/Large.bin"
+    until(two, lambda: two.shell(there)[:1].isdigit(), "the large file", 180)
+    say("  it came while both were closed")
+    for phone in (one, two):
+        until(phone, lambda: "Moving files" not in noticed(phone), "Bound to be done", 60)
+    assert one.shell("cat /sdcard/Documents/*.* | md5sum") == two.shell("cat /sdcard/Download/Large.bin /sdcard/Download/Notes.txt | md5sum")
+    print(noticed(one), noticed(two))
+    for phone in (one, two):
+        phone.open()
+        phone.wait("Home")
+
+
+def told(one, two):
+    """Files that come while the window is closed, answered from their notifications."""
+    def send():
+        share(one, "Notes.txt")
+        one.wait("Send to", 30)
+        one.tap("Send")
+        one.gone("Send to", 20)
+
+    def come():
+        until(one, lambda: "From First phone" in noticed(two), "the notification", 60)
+
+    def press(what):
+        """Without what listens to this script."""
+        two.shell("cmd statusbar expand-notifications")
+        time.sleep(1.5)
+        import xml.etree.ElementTree as Tree
+        text = two.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
+        found = [one for one in Tree.fromstring(text[:text.rfind(">") + 1]).iter("node") if what in (one.get("text"), one.get("content-desc"))]
+        assert found, f"nothing says {what!r}: {text[-3000:]}"
+        left, top, right, bottom = (int(number) for number in re.findall(r"\d+", found[0].get("bounds")))
+        two.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+    def process():
+        return two.shell(f"pidof {APP}")
+
+    def is_saved():
+        return two.shell("cat /sdcard/Download/Notes.txt") == "Hello"
+
+    one.shell("echo Hello > /sdcard/Documents/Notes.txt")
+    two.shell(f"rm -f /sdcard/Download/Notes.txt; am force-stop {APP}")
+    two.driver.wait(20)
+    two.open()
+    time.sleep(3)
+    two.shell("input keyevent HOME")
+    send(), come()
+    two.shell("cmd statusbar expand-notifications"), time.sleep(1.5)
+    two.shot("told"), two.shell("cmd statusbar collapse")
+    press("Save")
+    until(one, is_saved, "the file", 30)
+    until(one, lambda: "From First phone" not in noticed(two), "no notification")
+
+    send(), come()
+    press("Decline")
+    one.wait("Notes.txt, Not delivered, declined", 30)
+
+    # Android may end Bound while the notification stays.
+    for what in "Save", "From First phone":
+        two.shell("rm -f /sdcard/Download/Notes.txt")
+        send(), come()
+        before = process()
+        two.shell(f"input keyevent HOME; su 0 kill -9 {before}")
+        time.sleep(1)
+        assert before not in process().split() and "From First phone" in noticed(two), (process(), noticed(two))
+        press(what)
+        if what == "Save":
+            until(one, is_saved, "the file, with Bound started for it", 60)
+            say("  saved by a Bound that had ended")
+        time.sleep(3)
+        two.shot("told-" + ("saved" if what == "Save" else "opened"))
+    text = two.adb("exec-out", "uiautomator", "dump", "/dev/tty").decode(errors="replace")
+    assert "From First phone" in text and "Notes.txt" in text and "Show preview" in text, text[-3000:]
+    two.start(clear=False)
+    two.wait("Home")
 
 
 # Screens as src/debug/kotlin/Pretend.kt makes them.
@@ -996,8 +1177,8 @@ def permission(one, two):
     one.shell(f"pm grant {APP} android.permission.ACCESS_LOCAL_NETWORK")
 
 
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, moving, copies, settings, permission, devices, people, recover, ending, lock]
-NAMES = ["setup", "join", "relay", "touched", "files", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending", "lock"]
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, shared, told, moving, copies, settings, permission, devices, people, recover, ending, lock]
+NAMES = ["setup", "join", "relay", "touched", "files", "shared", "told", "moving", "copies", "settings", "permission", "devices", "people", "recover", "ending", "lock"]
 
 
 def release(serial):
@@ -1076,28 +1257,33 @@ def release(serial):
     say("release build")
 
 
+ALONE = {"setup": set_up, "relay": add_relay, "settings": settings, "nearby": nearby, "notices": notices, "recover": recover, "shared": shared, "ending": ending, "lock": lock}
+
+
 def main():
     if sys.argv[1] == "release":
         return release(sys.argv[2])
-    hasLooks = sys.argv[1] == "looks"
-    first, second, pictures, *wanted = sys.argv[1 + hasLooks:]
+    hasLooks, isAlone = sys.argv[1] == "looks", sys.argv[1] == "alone"
+    first, second, pictures, *wanted = sys.argv[2:3] + [None] + sys.argv[3:] if isAlone else sys.argv[1 + hasLooks:]
     os.makedirs(pictures, exist_ok=True)
-    one, two = Phone(first, "first", 7601, pictures), Phone(second, "second", 7602, pictures)
-    wanted = wanted or ([] if hasLooks else NAMES)
+    one, two = Phone(first, "first", 7601, pictures), second and Phone(second, "second", 7602, pictures)
+    phones = [phone for phone in (one, two) if phone]
+    parts = {} if hasLooks else ALONE if isAlone else dict(zip(NAMES, PARTS))
+    wanted = wanted or list(parts)
     one.relay = None if hasLooks else Relay()
     one.camera = Camera(one) if Camera.PORT else None
-    together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in (one, two)))
+    together(*(lambda phone=phone: phone.start(hasLooks or "setup" in wanted) for phone in phones))
     say("started")
     try:
         if hasLooks:
             looks(one, two, wanted)
-        for name, part in [] if hasLooks else zip(NAMES, PARTS):
+        for name, part in parts.items():
             if name in wanted:
                 part(one, two)
                 say(name)
     except (Wrong, ConnectionError, AssertionError) as error:
         print(f"{time.time() - START:6.1f} s  WRONG: {error}")
-        for phone in (one, two):
+        for phone in phones:
             phone.shot(f"wrong-{phone.name}")
             try:
                 print(f"{phone.name}: {' | '.join(phone.words())}\n{phone.log()[-3000:]}")
@@ -1105,7 +1291,7 @@ def main():
                 print(error)
         sys.exit(1)
     finally:
-        for phone in (one, two):
+        for phone in phones:
             for problem in dict.fromkeys(phone.problems):
                 print("       ", problem)
             phone.shell(f"am force-stop {APP}")
