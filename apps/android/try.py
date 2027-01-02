@@ -1290,6 +1290,7 @@ def screens(phone, prefix, names):
         assert phone.ask(do="pretend", text=name)["done"], name
         time.sleep(0.6)
         phone.shot(prefix + name), phone.check(prefix + name)
+        assert not name.startswith("file-") or "Nearby" not in phone.words(), f"{name} shows Home"
         if name == "problem":
             phone.tap("OK")
     phone.ask(do="pretend", text="")
