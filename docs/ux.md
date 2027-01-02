@@ -174,7 +174,7 @@ The same as on the iPhone, apart from what Android does in its own way:
 - **Without "Nearby devices",** the screens for adding have a card: ""Nearby devices" is off", then "Connect both devices to the same Wi-Fi." if only Bluetooth is missing, otherwise "Bound can't find the other device." **Settings** opens Android's settings for Bound.
 - **Confirming** is Android's own question, "Confirm to set up this phone", with the fingerprint, PIN or pattern. If the key for it fails, it says "Not confirmed", then "Try again."
 - **Adding over Bluetooth** needs an iPhone or a Mac at the other end. Android's side can only connect, and can't be found. Two phones with Android, or one and a PC with Windows, have to be on the same Wi-Fi.
-- **Notifications** have the same text as on the iPhone, with **Decline** and **Save** while a file waits for an answer. Android may ask to unlock the phone for those. A tap opens the file.
+- **Notifications** have the same text as on the iPhone, with **Decline** and **Save** while a file waits for an answer. Android may ask to unlock the phone for those. A tap opens the file. If the lock screen hides what's private, it only says "A file is waiting".
 - **While files move,** there's a silent notification, "Moving files", also after Bound is closed. It goes away by itself.
 - **Without push,** Settings says "While Bound is closed, it can't notify you. Open Bound to get your files."
 

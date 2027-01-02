@@ -33,13 +33,15 @@ object Notices {
 
     fun tell(context: Context, notice: Notice) {
         val id = notice.file.toHexString()
-        fun made() = Notification.Builder(context, if (notice.hasSound) FILES else SENT).setSmallIcon(R.drawable.notice).setContentTitle(notice.title)
+        fun made(title: String) = Notification.Builder(context, if (notice.hasSound) FILES else SENT).setSmallIcon(R.drawable.notice).setContentTitle(title)
         // Android tells them apart by the identifier, and not by what else is in them.
         val open = opening(context).setIdentifier("$id ${notice.isSending}").putExtra(Window.FILE, id).putExtra(Window.IS_SENDING, notice.isSending)
-        val note = made().setContentText(notice.text).setAutoCancel(true)
+        val note = made(notice.title).setContentText(notice.text).setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
-            // Where the owner hides what's private on the lock screen, it names no file.
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(made().build())
+            // Where the owner hides what's private on the lock screen, it names no file and nobody. Without a public version, Android
+            // only says that there's something from Bound.
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+        if (notice.kind == NoticeKind.ASKS) note.setPublicVersion(made("A file is waiting").build())
         if (notice.kind == NoticeKind.ASKS) for (act in listOf(Answer.DECLINE, Answer.SAVE)) {
             val intent = Intent(context, Answer::class.java).setAction(act).setIdentifier(id).putExtra(Window.FILE, notice.file)
             val pending = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
