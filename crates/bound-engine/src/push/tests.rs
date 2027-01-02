@@ -39,6 +39,8 @@ struct Way {
     /// connection breaks.
     repeats: AtomicBool,
     is_cut: AtomicBool,
+    /// The next request about push gets there, but its answer doesn't come back, and then the way is cut.
+    loses: AtomicBool,
     /// What was asked about push.
     asked: Mutex<Vec<String>>,
 }
@@ -63,6 +65,13 @@ impl Carrier for Over {
                 let mut first = open()?;
                 first.send()?;
                 first.answer()?;
+            }
+            if self.0.loses.swap(false, SeqCst) {
+                let mut lost = open()?;
+                lost.send()?;
+                lost.answer()?;
+                self.0.is_cut.store(true, SeqCst);
+                return Err(io::ErrorKind::ConnectionReset.into());
             }
         }
         open()
@@ -302,6 +311,26 @@ fn what_was_turned_off_without_a_connection_ends_later() {
     phone.way.is_cut.store(false, SeqCst);
     phone.say(Act::SetReach { reach: Reach::Never });
     has(&relay, &[]);
+}
+
+#[test]
+fn bound_asks_again_if_it_ended_before_the_relay_answered() {
+    let relay = TestRelay::new("push-unanswered");
+    let phone = Mine::new("unanswered", &relay);
+    phone.say(Act::SetReach { reach: Reach::Possible });
+    phone.becomes(PushState::Wanted);
+    phone.way.loses.store(true, SeqCst);
+    phone.reach("first");
+    has(&relay, &["first"]);
+    wait(|| phone.way.is_cut.load(SeqCst), || "the answer came".into());
+    let phone = phone.again();
+    phone.way.is_cut.store(false, SeqCst);
+    // The app knows no ID after it started, until it has asked Google.
+    phone.say(Act::SetReach { reach: Reach::Possible });
+    phone.becomes(PushState::Wanted);
+    phone.reach("first");
+    phone.becomes(PushState::On);
+    assert_eq!(ids(&relay), ["first"]);
 }
 
 #[test]

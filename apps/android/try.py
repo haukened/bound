@@ -1401,7 +1401,7 @@ def push(one, two):
     one.kill(), one.driver.wait(20)
     one.shell(f"logcat -c; cp $(pm path {APP} | cut -d: -f2) /data/local/tmp/again.apk; pm install -r /data/local/tmp/again.apk; rm /data/local/tmp/again.apk")
     until(one, lambda: "asked for an ID" in one.google(), "Bound to ask again after an update", 60)
-    assert relay.ids() == ["abc-2"], relay.ids()
+    until(one, lambda: relay.ids() == ["abc-2"], "the ID at the relay after the update", 30)
     say("  asked again after an update, without being opened")
 
     one.start(clear=False)

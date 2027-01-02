@@ -101,8 +101,11 @@ impl Work {
                 self.push.is_asking = true;
                 self.ask_link(link, move |connection| connection.save_push_id(&id).unwrap_or_default());
             }
-            // Google is only asked for an ID if the relay can use one. Deleting tells that too.
-            (Some(true), None) if record.is_none() && self.push.is_possible.is_none() => self.delete_push_id(link),
+            // Google is only asked for an ID if the relay can use one. Deleting tells that too. An ID that the relay never
+            // confirmed counts for nothing, as Bound may have ended before the answer came.
+            (Some(true), None) if record.as_ref().is_none_or(|record| record.since == 0) && self.push.is_possible.is_none() => {
+                self.delete_push_id(link)
+            }
             (Some(false), _) if record.is_some() => self.delete_push_id(link),
             _ => {}
         }
