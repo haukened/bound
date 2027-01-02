@@ -802,6 +802,18 @@ def notices(one, two):
             one.wait({"Save": "Not saved, no longer available", "Decline": "Not declined, no longer available"}[what]), one.tap("OK")
     one.wait("From Anna")
     one.shot("notice-opened")
+    # Where the owner hides what's private, the lock screen names nobody.
+    one.shell("settings put secure lock_screen_show_notifications 1; settings put secure lock_screen_allow_private_notifications 0; input keyevent HOME")
+    until(one, lambda: one.see() and all(thing["app"] != APP for thing in one.all), "the window to be gone")
+    one.ask(do="notice")
+    until(one, lambda: "From My Mac" in noticed(one), "the notification")
+    one.shell("input keyevent SLEEP"), time.sleep(2), one.shell("input keyevent WAKEUP"), time.sleep(2)
+    shown = " ".join(one.words())
+    one.shot("notice-locked")
+    assert "My Mac" not in shown and "Notes.txt" not in shown, shown
+    assert "A file is waiting" in shown, shown
+    one.shell("settings put secure lock_screen_allow_private_notifications 1; wm dismiss-keyguard; sleep 1; input text 1234; input keyevent ENTER"), time.sleep(2)
+    one.open()
     one.ask(do="pretend", text="")
 
 
@@ -854,6 +866,169 @@ def shared(one, two):
     for phone in (one, two):
         phone.open()
         phone.wait("Home")
+
+
+def give(one, folder, name="Same.bin", kind="application/octet-stream"):
+    """What another app does with one of several files with the same name."""
+    where = f"_display_name='{name}' AND relative_path LIKE '%{folder}/'"
+    found = until(one, lambda: re.findall(r"_id=(\d+)", one.shell(f"content query --uri content://media/external/file --projection _id --where \"{where}\"")), name)
+    place = f"content://media/external/file/{found[-1]}"
+    return start(one, f"--eu android.intent.extra.STREAM {place} -d {place} -t {kind} --grant-read-uri-permission")
+
+
+def start(one, more):
+    return one.shell(f"am start -a android.intent.action.SEND {more} -n {APP}/us.hauken.bound.Window 2>&1")
+
+
+def copied(one):
+    return one.shell(f"su 0 find /data/data/{APP}/no_backup/picked -type f").split()
+
+
+def picks(one, two):
+    """Each thing that's shared is on its own, also right after another with the same name, and whatever the other app does."""
+    def made(folder, size):
+        one.shell(f"mkdir -p /sdcard/Documents/{folder}; dd if=/dev/urandom of=/sdcard/Documents/{folder}/Same.bin bs=1048576 count={size}")
+        return one.shell(f"md5sum < /sdcard/Documents/{folder}/Same.bin")
+
+    def came(count):
+        names = ["Same.bin"] + [f"Same ({number}).bin" for number in range(2, count + 1)]
+        until(two, lambda: two.shell("ls /sdcard/Download | grep -c ^Same") == str(count), f"{count} files", 90)
+        return sorted(two.shell("cd /sdcard/Download; for one in Same*.bin; do md5sum < \"$one\"; done").split("\n"))
+
+    two.shell("rm -f /sdcard/Download/Same*")
+    sums = [made("One", 3), made("Two", 150), made("Three", 2)]
+
+    # One right after the other: only the last one goes.
+    give(one, "One"), give(one, "Three")
+    one.wait("Send to", 30)
+    until(one, lambda: len(copied(one)) == 1, "only one copy")
+    one.wait("2 MB")
+    one.tap("Send")
+    two.tap("Save Same.bin", wait=30)
+    assert came(1) == [sums[2]], "the wrong file went"
+
+    # One that's shared while another is still encrypted changes nothing about that.
+    give(one, "Two")
+    one.wait("150 MB", 60)
+    one.tap("Send")
+    give(one, "One")
+    one.wait("3 MB", 60)
+    two.tap("Save Same.bin", wait=60)
+    assert came(2) == sorted([sums[2], sums[1]]), "the wrong file went"
+    one.wait("3 MB"), one.tap("Send")
+    two.tap("Save Same.bin", wait=60)
+    assert came(3) == sorted(sums), "the wrong file went"
+    until(one, lambda: not copied(one), "no copy")
+
+    say("  each on its own")
+
+    # What isn't from another app, and what's no file at all. Android already refuses some of it.
+    for more in (f"--eu android.intent.extra.STREAM content://{APP}.log/log", f"--eu android.intent.extra.STREAM content://0@{APP}.log/log",
+                 f"--eu android.intent.extra.STREAM file:///data/user/0/{APP}/no_backup/bound/settings", "--es android.intent.extra.STREAM hello",
+                 "--ei android.intent.extra.STREAM 5", "--esa android.intent.extra.STREAM a,b", ""):
+        before, answer = one.process(), start(one, "-t text/plain " + more)
+        if "SecurityException" not in answer:
+            one.wait("Not sent, file can't be read", 10), one.tap("OK")
+        assert one.process() == before and not copied(one), (more, answer)
+        assert "hello" not in one.log() and "no_backup" not in one.log() and "log/log" not in one.log(), one.log()
+    say("  nothing else")
+
+    # Another app that never answers keeps nobody waiting.
+    start(one, "-t text/plain --eu android.intent.extra.STREAM content://odd/silent")
+    one.wait("Preparing")
+    give(one, "One")
+    one.wait("3 MB", 20), one.tap("Cancel")
+    start(one, "-t text/plain --eu android.intent.extra.STREAM content://odd/silent")
+    one.wait("Preparing"), one.tap("Cancel"), one.wait("Home")
+    # One that never stops doesn't fill the phone.
+    free = int(one.shell("df -k /data | tail -1").split()[3]) // 1024
+    one.shell(f"su 0 fallocate -l {free - 1000}M /data/local/tmp/full")
+    try:
+        start(one, "-t text/plain --eu android.intent.extra.STREAM content://odd/endless")
+        one.wait("Not sent, storage full", 90)
+        assert int(one.shell("df -k /data | tail -1").split()[3]) // 1024 > 300
+        one.tap("OK")
+        until(one, lambda: not copied(one), "no copy")
+    finally:
+        one.shell("su 0 rm /data/local/tmp/full")
+    one.shell("rm -r /sdcard/Documents/One /sdcard/Documents/Two /sdcard/Documents/Three"), two.shell("rm -f /sdcard/Download/Same*")
+    for phone in (one, two):
+        phone.tap("Clear") if "Clear" in phone.words() else None
+
+
+def chosen(one, two):
+    """Whoever was chosen for one thing isn't for the next one, and that has its own picture."""
+    def chosen():
+        one.see()
+        return [inside(one.all, thing) for thing in one.all if thing.get("checked")]
+
+    def color():
+        """In the middle of the small picture of what's picked."""
+        left, top, right, bottom = one.all[one.find("Same.jpg")]["box"]
+        taken = one.adb("exec-out", "screencap")
+        wide, high = struct.unpack("<2I", taken[:8])
+        place = len(taken) - wide * high * 4 + (wide * ((top + bottom) // 2) + wide // 7) * 4
+        return ["red", "green", "blue"][max(range(3), key=lambda part: taken[place + part])]
+
+    assert one.ask(do="photo", text="Same.jpg", folder="Pictures/One", color="#ff0000")["done"]
+    assert one.ask(do="photo", text="Same.jpg", folder="Pictures/Two", color="#0000ff")["done"]
+    give(one, "One", "Same.jpg", "image/jpeg")
+    one.wait("Send to", 30), time.sleep(1)
+    assert chosen() == [], chosen()
+    who = next(thing["says"] for thing in one.all if thing.get("checkable"))
+    one.tap(who)
+    until(one, lambda: len(chosen()) == 1, "somebody to be chosen")
+    assert color() == "red", color()
+    give(one, "Two", "Same.jpg", "image/jpeg")
+    until(one, lambda: chosen() == [], "nobody to be chosen")
+    assert not next(thing for thing in one.all if inside(one.all, thing) == "Send").get("on")
+    until(one, lambda: color() == "blue", "the other picture", 5)
+    one.shot("send-next")
+    one.tap("Cancel")
+    until(one, lambda: not copied(one), "no copy")
+
+
+def hidden(one, two):
+    """No picture shows a code or recovery words: no screenshot, not Android's list of recent apps, and not during a swipe back."""
+    # Else, Android asks as soon as there are files, and those screens have some.
+    one.shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
+    one.ask(do="secret", text="on")
+    try:
+        for name in SECRET + ["home"]:
+            assert one.ask(do="pretend", text=name)["done"], name
+            time.sleep(0.8)
+            assert is_black(one) == (name != "home"), f"a picture of {name} is {'' if name == 'home' else 'not '}black"
+        # Android takes the picture for that list when Bound is left. A plain one has one color.
+        for name in "home", "code", "digits", "words":
+            one.ask(do="pretend", text=name), time.sleep(0.8)
+            one.shell("input keyevent HOME"), time.sleep(1.5), one.shell("input keyevent APP_SWITCH"), time.sleep(2)
+            one.shot(f"recents-{name}")
+            taken = one.adb("exec-out", "screencap")
+            wide, high = struct.unpack("<2I", taken[:8])
+            start = len(taken) - wide * high * 4
+            colors = {taken[start + (y * wide + x) * 4:][:3] for y in range(high * 3 // 10, high * 6 // 10, 7) for x in range(wide * 35 // 100, wide * 65 // 100, 5)}
+            assert (len(colors) > 8) == (name == "home"), f"{name}: {len(colors)} colors in the list of recent apps"
+            one.open(), one.wait("Home") if name == "home" else time.sleep(1)
+        # The words that were typed are below the screen for the relay's address.
+        if one.version >= 34:
+            # Without animations, a swipe shows nothing of it.
+            one.shell("settings put global animator_duration_scale 1"), time.sleep(1)
+            one.ask(do="pretend", text="recover-address"), one.wait("Enter your relay's address"), time.sleep(1)
+            # The first way back only closes the keyboard.
+            one.back(), time.sleep(1), one.wait("Enter your relay's address")
+            assert not is_black(one)
+            size = [int(part) for part in re.findall(r"\d+", one.shell("wm size"))[-2:]]
+            one.shell("input motionevent DOWN 1 1200; " + "; ".join(f"input motionevent MOVE {x} 1200" for x in range(20, size[0] // 2, 60)))
+            time.sleep(0.5)
+            # Android's own arrow is in the middle.
+            isBlack = is_black(one, top=0.6)
+            one.shell("; ".join(f"input motionevent MOVE {x} 1200" for x in range(size[0] // 2, 0, -60)) + "; input motionevent MOVE 1 1200; input motionevent UP 1 1200")
+            one.wait("Enter your relay's address"), time.sleep(1)
+            assert isBlack, "a swipe back shows the words"
+            assert not is_black(one), "it's still hidden after the swipe"
+    finally:
+        one.shell("settings put global animator_duration_scale 0")
+        one.ask(do="secret", text="off"), one.ask(do="pretend", text="")
 
 
 def told(one, two):
@@ -1120,15 +1295,15 @@ def screens(phone, prefix, names):
     phone.ask(do="pretend", text="")
 
 
-SECRET = ["words", "check-words", "replace-key", "recover", "settle"]
+SECRET = ["words", "check-words", "replace-key", "recover", "settle", "code", "digits", "typing", "scan", "relay-code"]
 
 
-def is_black(phone):
+def is_black(phone, top=0.1):
     """Whether a picture of the screen shows nothing, apart from Android's own bars."""
     taken = phone.adb("exec-out", "screencap")
     width, height = struct.unpack("<II", taken[:8])
     dots = taken[len(taken) - width * height * 4:]
-    middle = dots[width * 4 * (height // 10):width * 4 * (height * 9 // 10)]
+    middle = dots[width * 4 * int(height * top):width * 4 * (height * 9 // 10)]
     return not any(middle[0::4]) and not any(middle[1::4]) and not any(middle[2::4])
 
 
@@ -1431,8 +1606,8 @@ def permission(one, two):
         one.shell(f"pm grant {APP} android.permission.{permission}")
 
 
-PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, shared, told, exchange, broken, restarted, moving, copies, settings, permission, devices, rejoin, people, recover, ending, lock]
-NAMES = ["setup", "join", "relay", "touched", "files", "shared", "told", "exchange", "broken", "restarted", "moving", "copies", "settings", "permission", "devices", "rejoin", "people", "recover", "ending", "lock"]
+PARTS = [lambda one, two: together(lambda: set_up(one, two), lambda: name_second(one, two)), join, add_relay, touched, files, shared, picks, told, exchange, broken, restarted, moving, copies, settings, permission, devices, rejoin, people, chosen, recover, hidden, ending, lock]
+NAMES = ["setup", "join", "relay", "touched", "files", "shared", "picks", "told", "exchange", "broken", "restarted", "moving", "copies", "settings", "permission", "devices", "rejoin", "people", "chosen", "recover", "hidden", "ending", "lock"]
 
 
 def release(serial):
@@ -1563,7 +1738,7 @@ def released(first, second):
         print(phone.shell(f"su 0 find /data/data/{app}/no_backup /data/data/{app}/files -type f -exec ls -l {{}} +"))
 
 
-ALONE = {"setup": set_up, "relay": add_relay, "settings": settings, "nearby": nearby, "notices": notices, "recover": recover, "shared": shared, "ending": ending, "lock": lock}
+ALONE = {"setup": set_up, "relay": add_relay, "settings": settings, "nearby": nearby, "notices": notices, "recover": recover, "shared": shared, "hidden": hidden, "ending": ending, "lock": lock}
 
 
 def main():

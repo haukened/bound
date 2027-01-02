@@ -61,6 +61,8 @@ object Pretend {
     private fun show(window: Window, place: Place?, change: ((Shown) -> Shown)?, tab: Tab = Tab.HOME) = window.runOnUiThread {
         window.path.clear()
         window.path.tab = tab
+        // There's only one way to this one.
+        if (place?.where == Where.FIND_DEVICES) window.path.places += Place(Where.RECOVER)
         place?.let { window.path.places += it }
         Bound.pretends = change
         Bound.changed()
@@ -212,7 +214,7 @@ object Pretend {
     private fun receiver(id: Int, name: String, detail: String, kind: ReceiverKind) = Receiver(byteArrayOf(id.toByte()), name, detail, kind, null, null, null)
 
     private val toSend = ToSend(
-        title = "3 files", detail = "12.4 MB", thumbnail = null, leftOut = null, hasFolder = false, receiver = byteArrayOf(1), onlyOwnDevices = null, waits = null,
+        title = "3 files", detail = "12.4 MB", thumbnail = null, leftOut = null, hasFolder = false, receiver = byteArrayOf(1), onlyOwnDevices = null, waits = null, pick = 1u,
         receivers = listOf(
             receiver(9, "Any of my devices", "Whichever you save it on", ReceiverKind.ANY),
             receiver(1, "My Mac", "Nearby", ReceiverKind.DEVICE),

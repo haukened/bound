@@ -7,6 +7,7 @@ import android.app.UiAutomation
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
@@ -68,24 +69,25 @@ class Drive : Instrumentation() {
             "fill" -> done(at?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, asked.getString("text"))
             }))
-            "photo" -> done(makePhoto(asked.getString("text")))
+            "photo" -> done(makePhoto(asked.getString("text"), asked.optString("folder", "Pictures"), asked.optString("color")))
             "saves" -> JSONObject().put("text", saves())
             "secret" -> JSONObject().put("done", true).also { Bound.isSecret = asked.getString("text") == "on" }
             // As the engine would, about the file that Pretend shows.
-            "notice" -> JSONObject().put("done", true).also { Bound.tell(Notice(byteArrayOf(1), false, NoticeKind.ASKS, "From My Mac", "Notes.txt, 6 bytes", true, "")) }
+            "notice" -> JSONObject().put("done", true).also { Bound.tell(Notice(ByteArray(16) { 1 }, false, NoticeKind.ASKS, "From My Mac", "Notes.txt, 6 bytes", true, "")) }
             "pretend" -> done(Pretend.start(asked.getString("text")))
             else -> done(false)
         }
     }
 
     /** Puts a picture in the photo library. */
-    private fun makePhoto(name: String): Boolean {
+    private fun makePhoto(name: String, folder: String, color: String): Boolean {
         val picture = Bitmap.createBitmap(1200, 900, Bitmap.Config.ARGB_8888)
         val sky = LinearGradient(0f, 0f, 1200f, 900f, 0xff1b3cdc.toInt(), 0xffffb45e.toInt(), Shader.TileMode.CLAMP)
-        Canvas(picture).drawPaint(Paint().apply { shader = sky })
+        if (color == "") Canvas(picture).drawPaint(Paint().apply { shader = sky }) else picture.eraseColor(Color.parseColor(color))
         val all = targetContext.contentResolver
         val place = all.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
         }) ?: return false
         return all.openOutputStream(place)!!.use { picture.compress(Bitmap.CompressFormat.JPEG, 90, it) }
