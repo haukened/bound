@@ -45,7 +45,7 @@ Only approve a new device while it says it's waiting for you.
 
 ## This code adds a device, or a person
 
-A code works for one thing only. **Add a device** in **You** is for your own iPhones and Macs, which then share everything. **Add a person** in **People** is for somebody else. The two of you can send each other files, but neither sees the other's devices or files.
+A code works for one thing only. **Add a device** in **You** is for your own phones and computers, which then share everything. **Add a person** in **People** is for somebody else. The two of you can send each other files, but neither sees the other's devices or files.
 
 If it says **Wrong code**, check the digits, and that both of you chose **Add a person**, or both **Add a device**. After a wrong code, the next one takes a few seconds longer, so that nobody nearby can guess quickly.
 
@@ -95,7 +95,7 @@ One person can't fill your relay, as each has a limited share, and at most 50 fi
 
 You can't send each other files any more, and they aren't told. Files already saved stay. **Not updated** on one of your devices means that it hasn't heard yet. To undo it, add each other again.
 
-If you remove one of your devices, the people that it had added need your approval. Usually the same Face ID, Touch ID or passcode covers both. Otherwise, **People** says **Sending paused** until you approve them or remove them.
+If you remove one of your devices, the people that it had added need your approval. Usually you confirm both at once, for example with Face ID or your fingerprint. Otherwise, **People** says **Sending paused** until you approve them or remove them.
 
 ## Your recovery key
 
@@ -132,6 +132,18 @@ If a relay says **Doesn't know you** and you deleted nothing, its operator may h
 ## Sending paused, devices changed twice
 
 Two of your devices changed the device list while they were apart. If you didn't make both changes, one device may be in someone else's hands. Keep the version you recognize, and confirm with your recovery key.
+
+## Bound on Android
+
+Bound needs Android 12 or later, and a screen lock.
+
+- **Files arrive while Bound is closed** only if your relay can send notifications through Google, and the phone has Google Play services. Otherwise they wait at the relay until you open Bound. **Settings** says so if that's the case.
+- **After "Force stop"** in Android's settings, nothing arrives until you open Bound again.
+- **Saved files** are in Downloads, and photos and videos in Photos.
+- **Two Android phones** can't add each other over Bluetooth. Connect both to the same Wi-Fi.
+- **"Nearby devices" is off** means that Android doesn't let Bound look for your devices. Choose **Settings**, then allow it under the permissions.
+
+**Keep your screen lock.** If you remove it, Android deletes the key that confirms changes, and a new lock doesn't bring it back. The phone still gets files, but it can't add or remove anything. Then remove it on another of your devices, and add it again. Changing the PIN or adding a fingerprint is fine.
 
 ## Updates on the Mac
 

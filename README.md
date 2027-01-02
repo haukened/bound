@@ -22,7 +22,10 @@ Bound is an open-source alternative to AirDrop and Send Anywhere that you can ho
 | **v0.1** | iPhone share sheet, Mac receiver and relay, for one person's devices |
 | **v0.2** | Sending from the Mac, receiving on the iPhone, and a Mac app that updates itself |
 | **v0.3** | Other people |
-| **Later** | Android, Windows, and sending with no network at all |
+| **v0.4** | Folders, and sending to any of your devices |
+| **v0.5** | Keys that should withstand quantum computers |
+| **Being tested** | Apps for Android and Windows |
+| **Later** | Sending with no network at all |
 
 ## In this repository
 
@@ -30,6 +33,9 @@ Bound is an open-source alternative to AirDrop and Send Anywhere that you can ho
 |---|---|
 | [`docs/`](docs/plan.md) | Plan, architecture, protocol, threat model and user stories |
 | [`apps/apple/`](apps/apple) | The iPhone and Mac apps |
+| [`apps/android/`](apps/android) | The Android app, for Android 12 and later |
+| [`apps/windows/`](apps/windows) | The Windows app |
+| [`crates/`](crates) | The Rust code that all apps share, and the relay |
 | [`deploy/`](deploy) | A ready-made setup for [running a relay](docs/running-a-relay.md) |
 | [`prototypes/`](prototypes) | Throwaway experiments. They don't encrypt files, so use test files only |
 

@@ -1,6 +1,6 @@
 # Privacy policy
 
-Effective 31 December 2026, for the test versions of Bound on iPhone and Mac. Bound is published by [haukened](https://github.com/haukened), one person, called "I" here.
+Effective 2 January 2027, for the test versions of Bound on iPhone, Mac, Android and Windows. Bound is published by [haukened](https://github.com/haukened), one person, called "I" here.
 
 **Bound sends me nothing.** It has no account, ads, analytics or tracking. The only exception is a relay that I run, if I've invited you to it.
 
