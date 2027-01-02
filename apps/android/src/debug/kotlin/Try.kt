@@ -17,9 +17,32 @@ var hidesSecrets = false
 
 private val Context.tries get() = getSharedPreferences("try", Context.MODE_PRIVATE)
 
-/** Remembers where the test relay is: --es relay 10.0.2.2:8080 */
+/** Remembers where the test relay is: --es relay 10.0.2.2:8080, and the ID that Google would give this phone: --es push abc */
 fun readTry(context: Context, intent: Intent) {
-    intent.getStringExtra("relay")?.let { context.tries.edit().putString("relay", it).commit() }
+    for (what in listOf("relay", "push")) intent.getStringExtra(what)?.let { context.tries.edit().putString(what, it).commit() }
+}
+
+/** Stands in for Google, which has no project for tests. Each ID is a new one. An empty one is a phone without Google. */
+fun pretendWaker(context: Context): Waker? = context.tries.getString("push", null)?.let { start ->
+    object : Waker {
+        override val isHere = start != ""
+        override fun prepare() = say("prepared")
+        override fun begin() {
+            say("asked for an ID")
+            if (start == "broken") throw java.io.IOException("SERVICE_NOT_AVAILABLE")
+            Push.got("$start-${context.tries.getInt("ids", 0)}")
+        }
+        override fun end() {
+            say("ended")
+            context.tries.edit().putInt("ids", context.tries.getInt("ids", 0) + 1).commit()
+        }
+        private fun say(what: String) { android.util.Log.i("bound-try", "Google: $what") }
+    }
+}
+
+/** A message from Google: am broadcast -n us.hauken.bound.debug/us.hauken.bound.Message */
+class Message : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = Push.arrived(context)
 }
 
 /**

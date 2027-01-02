@@ -19,6 +19,12 @@ object Notices {
     /** A file can come and go at once, if the owner sends it to themselves. */
     private const val INCOMING = 1
     private const val OUTGOING = 2
+    /** A file that Bound couldn't ask the relay about. */
+    private const val WAITING = 3
+
+    /** How often the owner was told something since Bound started. */
+    @Volatile var told = 0
+        private set
 
     private val Context.notices get() = getSystemService(NotificationManager::class.java)
 
@@ -31,7 +37,22 @@ object Notices {
 
     fun opening(context: Context): Intent = Intent(context, Window::class.java)
 
+    fun areAllowed(context: Context) = context.notices.areNotificationsEnabled()
+
+    /** There's a file at the relay, and no way to find out more. */
+    fun tellWaiting(context: Context) = context.notices.notify(WAITING, Notification.Builder(context, FILES)
+        .setSmallIcon(R.drawable.notice).setContentTitle("A file is waiting").setContentText("Open Bound to get it.").setAutoCancel(true)
+        // It names nobody, so a locked phone can show it.
+        .setVisibility(Notification.VISIBILITY_PUBLIC)
+        .setContentIntent(PendingIntent.getActivity(context, 0, opening(context), PendingIntent.FLAG_IMMUTABLE)).build())
+
+    fun forgetWaiting(context: Context) = context.notices.cancel(WAITING)
+
     fun tell(context: Context, notice: Notice) {
+        if (!notice.isSending) {
+            told++
+            forgetWaiting(context)
+        }
         val id = notice.file.toHexString()
         fun made(title: String) = Notification.Builder(context, if (notice.hasSound) FILES else SENT).setSmallIcon(R.drawable.notice).setContentTitle(title)
         // Android tells them apart by the identifier, and not by what else is in them.

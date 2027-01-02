@@ -5,6 +5,10 @@ apps/windows/Licenses.txt and apps/android/src/main/assets/Licenses.txt.
 With --check, only says whether those files are up to date. What doesn't come from Cargo is kept as it is.
 With --nuget and the folder that has NuGet's packages, only the Windows app's file is looked at, and the
 parts from there are written or checked too. Only a build of the app gets those packages.
+
+With --gradle and the folder that has Gradle's libraries, only apps/android/src/google/assets/Google.txt is, which has
+those for Google's push service. Give it the list of them:
+  gradle dependencies --configuration googleReleaseRuntimeClasspath | licenses.py --gradle ~/.gradle/caches/modules-2/files-2.1
 """
 import argparse
 import difflib
@@ -13,11 +17,14 @@ import pathlib
 import re
 import subprocess
 import sys
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APPLE = ROOT / "apps/apple/Shared/Licenses.txt"
 WINDOWS = ROOT / "apps/windows/Licenses.txt"
 ANDROID = ROOT / "apps/android/src/main/assets/Licenses.txt"
+GOOGLE = ROOT / "apps/android/src/google/assets/Google.txt"
+GRADLE = ROOT / "apps/android/build.gradle.kts"
 PROJECT = ROOT / "apps/windows/Bound.csproj"
 LINE = "\n" + "-" * 40 + "\n\n"
 # What the App Store and AGPL-3.0 both allow. Anything else needs a look first.
@@ -29,6 +36,16 @@ MIT = """Permission is hereby granted, free of charge, to any person obtaining a
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+
+BSD = """Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+* Neither the name of Google Inc. nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
 
 
 def packages(crate, targets):
@@ -144,7 +161,7 @@ def android():
     # What Gradle brings, all under the same license. Its text is the same wherever it comes from.
     apache = next(read(file) for package in chosen for file in [pathlib.Path(package["manifest_path"]).parent / "LICENSE-APACHE"] if file.exists())
     known = {"com.google.zxing:core": "ZXing", "net.java.dev.jna:jna": "JNA"}
-    found = re.findall(r'implementation\("(.*?):([0-9.]+)(?:@aar)?"\)', (ROOT / "apps/android/build.gradle.kts").read_text("utf-8"))
+    found = re.findall(r'\bimplementation\("(.*?):([0-9.]+)(?:@aar)?"\)', GRADLE.read_text("utf-8"))
     if unknown := {name for name, _ in found} - known.keys():
         sys.exit(f"Look at the licenses of {', '.join(unknown)}, and add them to scripts/licenses.py.")
     names = ", ".join(["Kotlin's standard library", *(f"{known[name]} {version}" for name, version in found)])
@@ -152,11 +169,61 @@ def android():
     return joined([f"{names}\n\n{apache}", ffi, *crates(chosen)])
 
 
+def google(folder):
+    """What Google's push service brings into the Android app. Some of it has no source, and Google's own terms."""
+    wanted = re.search(r'googleImplementation"\("(.*?)"\)', GRADLE.read_text("utf-8"))[1]
+    if not folder:
+        made = GOOGLE.read_text("utf-8")
+        if wanted not in made:
+            sys.exit(f"{wanted} isn't in {GOOGLE.relative_to(ROOT).as_posix()}. Run scripts/licenses.py --gradle.")
+        return made
+    tree = re.findall(r"--- ([\w.-]+):([\w.-]+):(?:\S+ -> )?([\w.-]+)", sys.stdin.read())
+    groups, inside = {"Apache": [], "Android Software": [], "BSD-3": []}, {}
+    for group, name, version in sorted(set(tree)):
+        place = folder / group / name / version
+        poms = list(place.glob("*/*.pom"))
+        # Those in the other file, and those that only say which versions fit together.
+        if group in ("com.google.zxing", "net.java.dev.jna", "org.jetbrains.kotlin") or name.endswith("-bom"):
+            continue
+        said = re.findall(r"<license>\s*<name>(.*?)</name>", poms[0].read_text("utf-8")) if poms else []
+        # Its license is that of Guava, which it's a part of.
+        said = said or ["Apache"] * (name == "listenablefuture")
+        kind = next((kind for kind in groups if len(said) == 1 and kind in said[0]), None)
+        if not kind:
+            sys.exit(f"{group}:{name}:{version} is under {said}. Look at that, and add it to scripts/licenses.py.")
+        groups[kind].append(f"{group}:{name}:{version}")
+        for file in place.glob("*/*.aar"):
+            with zipfile.ZipFile(file) as library:
+                if "third_party_licenses.json" in library.namelist():
+                    text = library.read("third_party_licenses.txt")
+                    for part, where in json.loads(library.read("third_party_licenses.json")).items():
+                        one = text[where["start"]:][:where["length"]].decode("utf-8", "replace").strip()
+                        # The file for the whole app has that one.
+                        plain = " ".join(one.split())
+                        if "Apache License Version 2.0, January 2004" not in plain[:400]:
+                            inside.setdefault(plain, (one, set()))[1].add(part)
+    apache, closed, bsd = groups.values()
+    return joined([
+        f"For Google's push service, under the Apache License 2.0, which is above\n\n{', '.join(apache)}",
+        f"Google's own, without source\n\n{', '.join(closed)}\n\nThey're under the Android Software Development Kit License, which is at"
+        " https://developer.android.com/studio/terms. Only these parts of Bound aren't free software. There's a build without them.",
+        f"{', '.join(bsd)}\n\nCopyright 2008 Google Inc.  All rights reserved.\n\n{BSD}",
+        *(", ".join(sorted(names)) + "\n\n" + text for text, names in sorted(inside.values(), key=lambda one: min(one[1]))),
+    ])
+
+
 options = argparse.ArgumentParser()
 options.add_argument("--check", action="store_true")
 options.add_argument("--nuget", type=pathlib.Path)
+options.add_argument("--gradle", type=pathlib.Path)
 options = options.parse_args()
-for file, made in [(WINDOWS, windows(options.nuget))] + ([] if options.nuget else [(APPLE, apple()), (ANDROID, android())]):
+if options.gradle:
+    files = [(GOOGLE, google(options.gradle))]
+elif options.nuget:
+    files = [(WINDOWS, windows(options.nuget))]
+else:
+    files = [(WINDOWS, windows(None)), (APPLE, apple()), (ANDROID, android()), (GOOGLE, google(None))]
+for file, made in files:
     name = file.relative_to(ROOT).as_posix()
     if not options.check:
         file.write_text(made, "utf-8", newline="\n")

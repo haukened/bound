@@ -218,6 +218,17 @@ One-time and fallback prekeys are software keys stored in the keychain with the 
 - The app can't run when the phone is unlocked. A file that couldn't be saved while it was locked is saved the next time Bound runs, at the latest when it's opened.
 - **None of this is proven on a real iPhone yet** (P12 to P14 in [plan.md](plan.md#v02-prototypes)).
 
+## Android behaviour
+
+- **Nothing of Bound runs all the time.** While a file moves, Bound may go on after the owner leaves it, and Android shows a notification for just as long.
+- **Push goes through Firebase** ([0015](decisions/0015-push-to-android-through-firebase.md)). The engine decides whether it's wanted: only with notifications on, Google Play services on the phone, and a relay that can use Google. It asks the relay first, by deleting an ID that the relay may not have. Until the relay has said yes, Bound asks Google for nothing.
+- The app then registers at Google each time it starts, as Google wants that. It tells the relay if the ID is new or the relay got it more than a week ago. After an update of the app, this also happens without opening it.
+- When notifications are turned off, in Bound or in Android, or the owner leaves the relay or deletes their identity, the relay forgets the ID. The app has Google delete it. If either can't be reached, it's tried again later.
+- **A push only says that there's something.** It starts Bound without its window, in an expedited job of a few minutes. Bound asks the relay, shows the notification with **Save** and **Decline**, and with "Save automatically" on gets the file. If that takes longer than Android's job may, Android starts it again later, and the file goes on from there. If the relay can't be reached, the notification only says "A file is waiting".
+- **Without push, files wait at the relay until Bound is opened,** and Settings say so. The same goes after "Force stop", until Bound is opened again.
+- There are two builds. `google` has Google's library, and `plain` has nothing of Google's. The four public values of the Firebase project aren't in the repository: `FIREBASE=file` gives them to `build.sh`, in the format of `apps/android/firebase.properties`. Without them, `google` has no push either, and the build says so.
+- **Push isn't proven on a real phone yet,** nor with Google's servers.
+
 ## macOS behaviour
 
 - The app registers as a login item with `SMAppService` and lives in the menu bar.

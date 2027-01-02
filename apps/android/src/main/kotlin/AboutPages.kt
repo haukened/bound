@@ -53,7 +53,8 @@ class LicensesPage(window: Window) : LongPage(window, "Licenses", Space.SMALL) {
             window.text("It includes these libraries."),
         )
         fill {
-            val all = window.assets.open("Licenses.txt").bufferedReader().use { it.readText() }
+            val files = listOf("Licenses.txt") + listOf("Google.txt").filter { BuildConfig.FLAVOR == "google" }
+            val all = files.joinToString("\n" + "-".repeat(40) + "\n\n") { file -> window.assets.open(file).bufferedReader().use { it.readText() } }
             // Its first paragraph names what it's for.
             all.split("\n" + "-".repeat(40) + "\n\n").flatMap { license ->
                 // Its lines are as long as on paper.

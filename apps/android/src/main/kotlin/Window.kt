@@ -119,15 +119,18 @@ class Window : Activity() {
     override fun onStart() {
         super.onStart()
         isLeaving = false
+        isOpen = true
         // The owner may come back from Android's settings.
         if (wantsContrast() != hadContrast) return recreate()
         Bound.act(Act.Woke)
+        Bound.aside { Push.look() }
         if (page != null) render()
     }
 
     override fun onResume() {
         super.onResume()
         Bound.act(Act.See(Sight.IN_FRONT))
+        Notices.forgetWaiting(this)
     }
 
     override fun onPause() {
@@ -138,6 +141,7 @@ class Window : Activity() {
     }
 
     override fun onStop() {
+        isOpen = false
         // Adding goes on while Android asks for something. Otherwise the engine has to look again once the owner is back,
         // because they may have changed the screen lock.
         if (!isChangingConfigurations && !(isLeaving && shown?.adding != null)) Bound.act(Act.See(Sight.CLOSED))
@@ -479,7 +483,7 @@ class Window : Activity() {
     /** What Android's settings call the local network and Bluetooth. */
     val nearbyName by lazy { packageManager.getPermissionGroupInfo("android.permission-group.NEARBY_DEVICES", 0).loadLabel(packageManager).toString() }
 
-    val mayNotify get() = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+    val mayNotify get() = Notices.areAllowed(this)
 
     /** Asks once the first file is on its way, as it's clear then what for. */
     private fun mayAskForNotices() {
@@ -507,6 +511,7 @@ class Window : Activity() {
         isAskingForCamera = false
         // What didn't work before may work now.
         Bound.act(Act.Woke)
+        Bound.aside { Push.look() }
         render()
     }
 
@@ -529,6 +534,9 @@ class Window : Activity() {
         /** For a notification: opens the file with this ID in hex, and whether it goes from here. */
         const val FILE = "file"
         const val IS_SENDING = "sending"
+        /** The owner sees it. */
+        @Volatile var isOpen = false
+            private set
         private val BLUETOOTH = listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         /** Each is asked once, also if the window is made again meanwhile. */

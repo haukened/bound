@@ -11,3 +11,4 @@ const val hidesSecrets = true
 
 fun readTry(context: Context, intent: Intent) {}
 fun prepareTry(app: Application) {}
+fun pretendWaker(context: Context): Waker? = null
