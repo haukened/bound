@@ -20,6 +20,8 @@ import us.hauken.bound.engine.Act
  * Keeps Bound running while a file moves, also after the owner leaves, with a notification for just as long. Android has
  * jobs for that from version 14 on. Before, it takes a [CarryBefore14].
  */
+// Nothing starts it before version 14.
+@android.annotation.SuppressLint("NewApi", "InlinedApi")
 class Carry : JobService() {
     override fun onStartJob(job: JobParameters): Boolean {
         setNotification(job, 2, note(this), JOB_END_NOTIFICATION_POLICY_REMOVE)

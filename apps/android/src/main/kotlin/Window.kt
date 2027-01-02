@@ -323,6 +323,7 @@ class Window : Activity() {
     }
 
     @Deprecated("Android 12 has nothing newer")
+    @android.annotation.SuppressLint("GestureBackNavigation")
     override fun onBackPressed() {
         @Suppress("DEPRECATION")
         back()?.invoke() ?: super.onBackPressed()
