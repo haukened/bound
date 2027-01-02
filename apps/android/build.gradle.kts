@@ -46,4 +46,6 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // Reads QR codes. Android has nothing for that without Google's services.
     implementation("com.google.zxing:core:3.5.3")
+    // Runs the tests in src/test.
+    testImplementation("junit:junit:4.13.2")
 }
